@@ -1,4 +1,5 @@
-// Pixel-grid aurora for the hero. One fragment-shader pass at one texel per
+// Fallback pixel-grid aurora for the hero, used when the watercolor renderer
+// (hero.js) can't start. One fragment-shader pass at one texel per
 // grid cell; CSS scales it up with image-rendering: pixelated and draws the
 // grid lines over it. Follows the pointer a little. Still frame when the
 // visitor prefers reduced motion; a gradient when WebGL is missing.
@@ -17,6 +18,7 @@
     }
   }
 
+  if (window.__watercolor) return;
   const gl = canvas.getContext('webgl', { antialias: false, alpha: false, premultipliedAlpha: false });
   if (!gl) { host.classList.add('fallback'); canvas.remove(); return; }
 

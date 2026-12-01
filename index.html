@@ -18,7 +18,7 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <main id="main">
 <section class="hero" id="top">
-  <div class="hero-aurora" aria-hidden="true"><canvas class="aurora-canvas"></canvas></div>
+  <div class="hero-aurora" aria-hidden="true"><canvas class="aurora-canvas" data-horizon="none"></canvas></div>
   <header class="site-header wrap">
     <a class="brand" href="#top" aria-label="Trusted Inference home">
       <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="6" height="6" rx="1" fill="#f2c14e"/><rect x="9" y="2" width="6" height="6" rx="1" fill="#e2574c"/><rect x="16" y="2" width="6" height="6" rx="1" fill="#8a6fe0"/><rect x="9" y="9" width="6" height="6" rx="1" fill="#cb5a7a"/><rect x="9" y="16" width="6" height="6" rx="1" fill="#b45ea8"/></svg>
@@ -26,6 +26,7 @@
     </a>
     <nav aria-label="Main">
       <a href="#why">Why</a>
+      <a href="#hackers">For hackers</a>
       <a href="#numbers">Numbers</a>
       <a href="#models">Models</a>
       <a href="#llamacpp">vs llama.cpp</a>
@@ -44,6 +45,7 @@
 </section>
 
 <div class="wrap" id="why">
+<div class="group-head"><p class="kicker">Why an enterprise would want it</p><p class="group-lede">Three things together: a stack small enough to audit, running on CPU you already pay for, entirely inside your network.</p></div>
 <section>
   <div class="section-copy">
     <p class="kicker">01 · Audit surface</p>
@@ -116,6 +118,21 @@
 <span class="c"># no request left the subnet</span></code></pre>
   </figure>
 </section>
+</div>
+
+
+<div class="wrap" id="hackers">
+<div class="group-head"><p class="kicker">Why you'd want it if you run models yourself</p><p class="group-lede">Small enough to understand end to end, quick on cheap hardware, and reproducible down to the byte.</p></div>
+<div class="tiles">
+  <div class="tile"><h3>You can read all of it</h3><p>From the moment the firmware hands over to the last token on the wire, it's one codebase in one language. If you've wanted to know exactly what happens when a model answers, this is the shortest path there is.</p></div>
+  <div class="tile"><h3>Quick on cheap ARM</h3><p>Faster than llama.cpp at generating text on AWS Graviton, every model measured. Qwen3-0.6B does about 103 tokens a second on a 4-vCPU box that costs about $0.15 an hour.</p></div>
+  <div class="tile"><h3>Boots in seconds</h3><p>The bare-metal image answers its first request about 15 seconds after a fresh cloud instance launches. Spin up a private endpoint, use it, throw it away.</p></div>
+  <div class="tile"><h3>Drop-in API</h3><p>OpenAI-compatible chat completions with streaming, logprobs and logit bias. Your existing clients and SDKs just work.</p></div>
+  <div class="tile"><h3>Decisions without parsing</h3><p>The decision endpoint scores a fixed set of answers in one pass and returns a probability for each. No coaxing JSON out of a model and hoping it parses.</p></div>
+  <div class="tile"><h3>Reproducible</h3><p>Exact mode gives byte-identical output on ARM and x86. Rerun an experiment months later on different hardware and get the same bytes.</p></div>
+  <div class="tile"><h3>Your files work</h3><p>Stock Qwen3 and Qwen3.5 GGUF files from Hugging Face load as they are, on ARM64 today.</p></div>
+  <div class="tile"><h3>Hackable</h3><p>Every kernel is checked byte for byte against recorded outputs, so you know right away when a change broke something. MIT licensed.</p></div>
+</div>
 </div>
 
 <div class="band" id="numbers">
@@ -195,10 +212,11 @@
 
 <footer class="site-footer">
   <div class="wrap">
-    <span>MIT licensed. Built on <a href="https://github.com/alesha-pro/llm.asm">alesha-pro/llm.asm</a>.</span>
+    <span>MIT licensed. Built on <a href="https://github.com/alesha-pro/llm.asm">alesha-pro/llm.asm</a>. Aurora by Mike Ryan.</span>
     <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
   </div>
 </footer>
+<script type="module" src="hero.js"></script>
 <script src="aurora.js" defer></script>
 </body>
 </html>
