@@ -38,13 +38,6 @@
 // matmul_q8_0_range dispatches here while matmul_set_wq4(1 | 2) is in effect.
 // ============================================================================
 
-// The exact Q4 kernels below keep plain SDOT (v30/v31 are constants and
-// accumulators there, not free scratch). An A64_PORTABLE exact build refuses
-// Q4/Q4_K models at load; the fast Q4 kernels use Q4DOT (matmul.s).
-        .ifdef A64_PORTABLE
-        .arch   armv8.2-a+dotprod
-        .endif
-
         .global matmul_set_wq4
         .global dequant_row_q4_0
         .global matmul_q4_0_range
@@ -178,6 +171,13 @@ dequant_row_q4_0:
 .endm
 
         .if     A64_EXACT
+// The exact Q4 kernels keep plain sdot (v28-v31 are temporaries, constants and
+// accumulators there). An exact A64_PORTABLE build refuses Q4_0 / Q4_K models
+// at load (a64_q4_supported, matmul.s), so they are never reached in it; sdot
+// is allowed for these kernels only.
+        .ifdef  A64_PORTABLE
+        .arch   armv8.2-a+dotprod
+        .endif
 // ============================ exact (x86 order) =============================
 
 // One 64-weight group: 32 packed bytes at [x12, #poff], activations at
@@ -383,6 +383,9 @@ matmul_q4k_range:
         ret
         .size matmul_q4k_range, . - matmul_q4k_range
 
+        .ifdef  A64_PORTABLE
+        .arch   armv8-a
+        .endif
         .else   // !A64_EXACT
 // =============================== fast (Q4-A5) ===============================
 

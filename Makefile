@@ -400,14 +400,19 @@ A64_MARCH   ?= -march=armv8.2-a+dotprod+lse
 # A64_PORTABLE=1: ARMv8.0-A build (no dotprod, no LSE) for Cortex-A72/A53
 # boards such as the Radxa ROCK 4D. The exact kernel still produces the same
 # bytes as x86: Q8DOT is an exact SDOT replacement, and the thread pool uses
-# LL/SC instead of LSE atomics. Q4/Q4_K and the run-time-selected kernels are
-# not available in this build.
+# LL/SC instead of LSE atomics. The fast build takes Q8_VARIANT 1, 2 or 15
+# (matmul.s refuses to assemble the four-row and the run-time-selected kernels)
+# and runs Q4_0 / Q4_K; the exact build refuses models with Q4 matrices at load.
+# One BUILD directory holds the objects of one setting: every A64 object
+# depends on a stamp that changes with A64_PORTABLE.
 A64_PORTABLE ?= 0
 ifeq ($(A64_PORTABLE),1)
 A64_MARCH    := -march=armv8-a
 A64_PORTABLE_DEFSYM := --defsym A64_PORTABLE=1
-else
+else ifeq ($(A64_PORTABLE),0)
 A64_PORTABLE_DEFSYM :=
+else
+$(error A64_PORTABLE must be 0 or 1)
 endif
 A64_CLANG   ?= clang
 PYTHON      ?= python3
@@ -425,11 +430,15 @@ FORCE:
 $(A64_BUILD):
 	mkdir -p $(A64_BUILD)
 
+A64_PSTAMP  := $(A64_BUILD)/portable.stamp
+$(A64_PSTAMP): FORCE | $(A64_BUILD)
+	@echo '$(A64_PORTABLE)' | cmp -s - $@ || echo '$(A64_PORTABLE)' > $@
+
 # Mode-independent objects: aarch64/*.s, and the test drivers in aarch64/tests/
-$(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+$(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+$(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
 # --- 2. Engine build modes ---------------------------------------------------
@@ -468,22 +477,22 @@ KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-sym
 $(A64_XDIR) $(A64_FDIR) $(A64_VDIR) $(A64_RDIR):
 	mkdir -p $@
 
-$(A64_XDIR)/matmul.o: $(A64_MM_DEPS) | $(A64_XDIR)
+$(A64_XDIR)/matmul.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_XDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=1 $< -o $@
 
 $(A64_FDIR)/.variant_$(Q8_VARIANT): | $(A64_FDIR)
 	rm -f $(A64_FDIR)/.variant_* && touch $@
 
-$(A64_FDIR)/matmul.o: $(A64_MM_DEPS) $(A64_FDIR)/.variant_$(Q8_VARIANT) | $(A64_FDIR)
+$(A64_FDIR)/matmul.o: $(A64_MM_DEPS) $(A64_FDIR)/.variant_$(Q8_VARIANT) $(A64_PSTAMP) | $(A64_FDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=0 $(Q8_FAST_DEFSYM) $< -o $@
 
-$(A64_RDIR)/matmul.o: $(A64_MM_DEPS) | $(A64_RDIR)
+$(A64_RDIR)/matmul.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_RDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=0 --defsym Q8_RTSEL=1 $< -o $@
 
 $(A64_RDIR)/matmul_t.o: $(A64_RDIR)/matmul.o
 	$(A64_OBJCOPY) $(KT_GLOBALS) $< $@
 
-$(A64_VDIR)/matmul-v%.o: $(A64_MM_DEPS) | $(A64_VDIR)
+$(A64_VDIR)/matmul-v%.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_VDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=0 --defsym Q8_VARIANT=$* $< -o $@
 
 $(A64_XDIR)/matmul_t.o: $(A64_XDIR)/matmul.o
@@ -511,7 +520,7 @@ A64_SPIN_DEFSYM := $(foreach k,$(A64_TP_KNOBS),$(if $(strip $($(k))),--defsym $(
 $(A64_BUILD)/spin.stamp: FORCE | $(A64_BUILD)
 	@echo '$(strip $(A64_SPIN_DEFSYM))' | cmp -s - $@ || echo '$(strip $(A64_SPIN_DEFSYM))' > $@
 
-$(A64_BUILD)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp | $(A64_BUILD)
+$(A64_BUILD)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $(strip $(A64_SPIN_DEFSYM)) $< -o $@
 
 # --- 3. Engine binaries, variants --------------------------------------------
@@ -569,7 +578,7 @@ RT_KID_r2pf512  := 2
 RT_KID_il16sdot := 3
 RT_KID_il8mmla  := 4
 
-$(A64_RDIR)/kt_sel-%.o: $(A64_DIR)/tests/kt_sel.s $(A64_DIR)/constants.inc | $(A64_RDIR)
+$(A64_RDIR)/kt_sel-%.o: $(A64_DIR)/tests/kt_sel.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_RDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym KT_KERNEL=$(RT_KID_$*) $< -o $@
 
 $(A64_RDIR)/kt_a64-%: $(A64_BUILD)/kt_a64.o $(A64_RDIR)/kt_sel-%.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_RDIR)/matmul_t.o
@@ -582,7 +591,7 @@ Q4_KERNELS := q4r1 q4il
 Q4_KID_q4r1 := 0
 Q4_KID_q4il := 1
 
-$(A64_RDIR)/kt_selq4-%.o: $(A64_DIR)/tests/kt_sel.s $(A64_DIR)/constants.inc | $(A64_RDIR)
+$(A64_RDIR)/kt_selq4-%.o: $(A64_DIR)/tests/kt_sel.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_RDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym KT_KERNEL=2 --defsym KT_Q4KERNEL=$(Q4_KID_$*) $< -o $@
 
 $(A64_RDIR)/kt_a64-q4%: $(A64_BUILD)/kt_a64.o $(A64_RDIR)/kt_selq4-q4%.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_RDIR)/matmul_t.o
@@ -628,7 +637,7 @@ $(A64_TDIR)/tune.stamp: FORCE
 	@mkdir -p $(A64_TDIR)
 	@echo '$(strip $(TUNE_DEFSYM))' | cmp -s - $@ || echo '$(strip $(TUNE_DEFSYM))' > $@
 
-$(A64_TDIR)/matmul.o: $(A64_MM_DEPS) $(A64_TDIR)/tune.stamp
+$(A64_TDIR)/matmul.o: $(A64_MM_DEPS) $(A64_TDIR)/tune.stamp $(A64_PSTAMP)
 	$(A64_AS) $(A64_ASFLAGS) $(TUNE_DEFSYM) $< -o $@
 
 $(A64_TDIR)/matmul_t.o: $(A64_TDIR)/matmul.o
@@ -919,7 +928,7 @@ $(A64_TINY):
 $(A64_TINY)/spin.stamp: FORCE | $(A64_TINY)
 	@echo '$(A64_TINY_SPIN)' | cmp -s - $@ || echo '$(A64_TINY_SPIN)' > $@
 
-$(A64_TINY)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp | $(A64_TINY)
+$(A64_TINY)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp $(A64_PSTAMP) | $(A64_TINY)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_SPIN_LIMIT=$(A64_TINY_SPIN) $< -o $@
 
 $(A64_TINY)/asm-llm: $(A64_P1_TINY_OBJS)
@@ -959,10 +968,10 @@ TP_STRESS_BIN  := $(if $(filter tiny,$(TP_SPIN)),$(A64_TINY),$(A64_BUILD))/tp_st
 TP_RUN_ARGS     = -t $(TP_THREADS) -s $(TP_SECONDS) -i $(TP_ITERS) -m $(TP_MIX) -z $(TP_SIZE) \
                   -p $(TP_PAUSE_US) -P $(TP_PAUSE_EVERY) -r $(TP_REINIT) -S $(TP_SEED) $(TP_ARGS)
 
-$(A64_BUILD)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp | $(A64_BUILD)
+$(A64_BUILD)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $(strip $(A64_SPIN_DEFSYM)) --defsym A64_TP_DEBUG=1 $< -o $@
 
-$(A64_TINY)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp | $(A64_TINY)
+$(A64_TINY)/threads_dbg.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_TINY)/spin.stamp $(A64_PSTAMP) | $(A64_TINY)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_SPIN_LIMIT=$(A64_TINY_SPIN) --defsym A64_TP_DEBUG=1 $< -o $@
 
 $(A64_BUILD)/tp_stress: $(A64_BUILD)/tp_stress.o $(A64_BUILD)/threads_dbg.o $(TP_STRESS_OBJS)
@@ -977,7 +986,7 @@ test-tp-stress-a64: $(TP_STRESS_BIN)
 # Usable-CPU count, spin budget choice and default -t (tests/cpus_test.py):
 # cpus_probe links the normal pool, cpus_probe-fixed one with explicit
 # A64_SPIN_US / A64_JOIN_SPIN_US (budgets must stay fixed).
-$(A64_BUILD)/threads_fixed.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+$(A64_BUILD)/threads_fixed.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_SPIN_US=123 --defsym A64_JOIN_SPIN_US=77 $< -o $@
 
 $(A64_BUILD)/cpus_probe: $(A64_BUILD)/cpus_probe.o $(A64_BUILD)/threads.o $(TP_STRESS_OBJS)
@@ -1030,11 +1039,11 @@ TPV_BASE         := dyn static nosleep wsleep jsleep
 $(foreach n,$(TPV_BASE),$(eval TPV_DEFS_$(n)-tiny := $(TPV_DEFS_$(n)) A64_SPIN_LIMIT=$(A64_TINY_SPIN)))
 TPV_NAMES        := $(TPV_BASE) $(addsuffix -tiny,$(TPV_BASE)) dyn-nodbg
 
-$(A64_BUILD)/tpv/dyn-nodbg/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc
+$(A64_BUILD)/tpv/dyn-nodbg/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	mkdir -p $(@D)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_BUILD)/tpv/%/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc
+$(A64_BUILD)/tpv/%/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	mkdir -p $(@D)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_TP_DEBUG=1 $(foreach d,$(TPV_DEFS_$*),--defsym $(d)) $< -o $@
 
@@ -1812,11 +1821,23 @@ PORTABLE_BUILD  ?= $(BUILD)/portable
 PORTABLE_RUN    ?= $(if $(strip $(A64_RUN)),qemu-aarch64 -cpu cortex-a72)
 PORTABLE_MAKE    = $(MAKE) --no-print-directory A64_PORTABLE=1 Q8_VARIANT=15 BUILD=$(PORTABLE_BUILD) \
                    A64_RUN="$(PORTABLE_RUN)"
-.PHONY: test-portable-a64 portable-a64
+.PHONY: test-portable-a64 portable-a64 test-portable-guard-a64
 portable-a64:
 	$(PORTABLE_MAKE) inference-a64-exact inference-a64-fast
 
-test-portable-a64: portable-a64 $(WORKER_DEP) $(GGUF_DIR)/gguf.json
+# matmul.s itself refuses the kernels the ARMv8.0 build cannot hold (four rows per pass, run-time
+# selection), whichever target asks for them; the one- and two-row variants assemble.
+PORTABLE_REFUSED := var/matmul-v16.o var/matmul-v19.o rt/matmul.o tune/r4/matmul.o
+test-portable-guard-a64:
+	$(PORTABLE_MAKE) -s $(foreach v,1 2 15,$(PORTABLE_BUILD)/a64/var/matmul-v$(v).o)
+	@for o in $(PORTABLE_REFUSED); do \
+		if $(PORTABLE_MAKE) -s TUNE_NAME=r4 TUNE="Q8T_R=4" $(PORTABLE_BUILD)/a64/$$o > $(PORTABLE_BUILD)/guard.log 2>&1; then \
+			echo "FAIL  $$o assembled in an A64_PORTABLE build"; exit 1; fi; \
+		grep -q 'Error: A64_PORTABLE: ' $(PORTABLE_BUILD)/guard.log || { cat $(PORTABLE_BUILD)/guard.log; exit 1; }; \
+		echo "PASS  $$o refused: $$(grep -o 'A64_PORTABLE: .*' $(PORTABLE_BUILD)/guard.log | head -1)"; \
+	done
+
+test-portable-a64: portable-a64 test-portable-guard-a64 $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(A64_DIR)/tests/portable_test.py --exact $(PORTABLE_BUILD)/a64/exact/asm-llm \
 		--fast $(PORTABLE_BUILD)/a64/fast/asm-llm --models $(WORKER_MODELS) --gguf $(GGUF_DIR) \
 		--run "$(PORTABLE_RUN)" --objdump $(A64_PREFIX)objdump

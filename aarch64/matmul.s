@@ -50,6 +50,9 @@
 // Q4DOT does the same for the fast Q4 kernels; the exact Q4 kernels keep SDOT
 // and are refused at load in an A64_PORTABLE exact build.
         .ifdef A64_PORTABLE
+        .if     A64_PORTABLE != 1
+        .error  "A64_PORTABLE: define it as 1 or not at all"
+        .endif
         .arch   armv8-a
 // Fast kernels: the block scale is uniform across the 4 lanes, so the integer
 // lane grouping does not have to match SDOT; this form is enough. SADALP
@@ -751,6 +754,14 @@ matmul_q8_0_range:
         .endif
         .if     Q8_R > 1 && Q8_ARITH == 1
         .error  "multi-row passes are only implemented for Q8_ARITH 2 and 5"
+        .endif
+        .ifdef  A64_PORTABLE
+        .if     Q8_RTSEL || Q8_REPACK
+        .error  "A64_PORTABLE: the run-time selection and repack kernels need sdot (use Q8_VARIANT 1, 2 or 15)"
+        .endif
+        .if     Q8_R == 4
+        .error  "A64_PORTABLE: the four-row kernels (Q8_VARIANT 16 and 19, Q8T_R=4) keep v30/v31 live, which Q8DOT uses (use Q8_VARIANT 1, 2 or 15)"
+        .endif
         .endif
 // ---------------------------------------------------------------- helpers ---
 // Store s<n> to [x2], #4 with the x86 default-NaN mapping. Clobbers w16, w17.
