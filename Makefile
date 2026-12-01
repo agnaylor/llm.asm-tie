@@ -1804,6 +1804,23 @@ test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json test
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --dir $(GGUF_DIR) --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
 
+# The ARMv8.0 build (A64_PORTABLE=1, built in its own directory) on Q8_0, Q4_0 and Q4_K models,
+# .asmbin and GGUF, under a CPU model without dotprod and LSE: nothing ends with SIGILL, and
+# the exact build refuses the Q4 models at load (aarch64/tests/portable_test.py).
+#   make test-portable-a64 [PORTABLE_RUN="qemu-aarch64 -cpu cortex-a72"]
+PORTABLE_BUILD  ?= $(BUILD)/portable
+PORTABLE_RUN    ?= $(if $(strip $(A64_RUN)),qemu-aarch64 -cpu cortex-a72)
+PORTABLE_MAKE    = $(MAKE) --no-print-directory A64_PORTABLE=1 Q8_VARIANT=15 BUILD=$(PORTABLE_BUILD) \
+                   A64_RUN="$(PORTABLE_RUN)"
+.PHONY: test-portable-a64 portable-a64
+portable-a64:
+	$(PORTABLE_MAKE) inference-a64-exact inference-a64-fast
+
+test-portable-a64: portable-a64 $(WORKER_DEP) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(A64_DIR)/tests/portable_test.py --exact $(PORTABLE_BUILD)/a64/exact/asm-llm \
+		--fast $(PORTABLE_BUILD)/a64/fast/asm-llm --models $(WORKER_MODELS) --gguf $(GGUF_DIR) \
+		--run "$(PORTABLE_RUN)" --objdump $(A64_PREFIX)objdump
+
 # quality.py (perplexity and per-token agreement with llama.cpp, scripts/quality/) on the generated
 # files against the numpy reference; LLAMA_PERPLEXITY=<built llama-perplexity> adds a run with the real one.
 .PHONY: test-quality
