@@ -963,7 +963,7 @@ TP_SEED        ?= 1
 TP_SPIN        ?= normal
 TP_ARGS        ?=
 TP_STRESS_OBJS := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_XDIR)/matmul.o \
-                  $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o
+                  $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/pretok.o
 TP_STRESS_BIN  := $(if $(filter tiny,$(TP_SPIN)),$(A64_TINY),$(A64_BUILD))/tp_stress
 TP_RUN_ARGS     = -t $(TP_THREADS) -s $(TP_SECONDS) -i $(TP_ITERS) -m $(TP_MIX) -z $(TP_SIZE) \
                   -p $(TP_PAUSE_US) -P $(TP_PAUSE_EVERY) -r $(TP_REINIT) -S $(TP_SEED) $(TP_ARGS)
