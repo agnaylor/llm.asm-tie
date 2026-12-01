@@ -1,3 +1,6 @@
+> The tok/s and NPU numbers in this folder are the contributor's measurements on his own board; the project has not reproduced them.
+> The scripts in `setup/` change the boot kernel and are not needed to build or run the engine.
+
 # Radxa ROCK 4D (RK3576): ARMv8.0 CPU build + 6 TOPS NPU
 
 This folder is the board support package for the Radxa ROCK 4D (RK3576,

@@ -77,6 +77,25 @@ else
     fail=$((fail + 1))
 fi
 
+# The fast build, which every tok/s figure in results.md comes from. Its Q8
+# kernels (variants 1, 2 and 15) against the exact kernel and the x86
+# recordings; its Q4 kernels on the recorded Q4 inputs (part A only: part B
+# runs the exact Q4 kernels, which need sdot); the fast engine on the e2e
+# matrix without the Q4 models (fast_e2e.py replays a case that diverges on
+# the exact build, which refuses them); then both builds on every kind of
+# model, Q4_0 and Q4_K included (.asmbin and generated GGUF files, 1.3 GB under
+# $BUILD/gguf): the fast build runs them, the exact build refuses the Q4 ones.
+FAST_VARIANTS="1 2 15"
+run "fast kernels (Q8 variants $FAST_VARIANTS)" make test-fast-kernels-a64 "${COMMON[@]}" \
+    GOLDEN="$GOLDEN" FAST_VARIANTS="$FAST_VARIANTS"
+run "fast Q4 kernels (recorded inputs)" python3 aarch64/tests/fast_q4_kernels.py \
+    --exact-kt "$BUILD/a64/kt_a64" --kt "v15:$BUILD/a64/var/kt_a64-v15" --kt "v2:$BUILD/a64/var/kt_a64-v2" \
+    --golden "$GOLDEN" --parts A
+run "fast end-to-end" make test-fast-e2e-a64 "${COMMON[@]}" Q8_VARIANT=15 GOLDEN_E2E="$GOLDEN_E2E" \
+    E2E="$E2E_FILTER" E2E_TIMEOUT=300 E2E_JOBS="$(nproc)" E2E_FLAGS="${E2E_ARGS[*]}"
+run "model types (Q8_0, Q4_0, Q4_K; .asmbin, GGUF)" make test-portable-a64 "${COMMON[@]}" \
+    PORTABLE_BUILD="$BUILD" PORTABLE_RUN= WORKER_MODELS="$GOLDEN_E2E/models"
+
 run "cpus" make test-cpus-a64 "${COMMON[@]}" GOLDEN_E2E="$GOLDEN_E2E"
 run "worker" make test-worker-a64 "${COMMON[@]}" GOLDEN_E2E="$GOLDEN_E2E"
 run "thread-pool stress" make test-tp-stress-a64-all "${COMMON[@]}"
