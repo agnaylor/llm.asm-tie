@@ -100,7 +100,7 @@ make test-a64-native GOLDEN=/path/to/golden-a64.tar.gz    # aarch64: every A64 s
 
 The ARM engine needs ARMv8.2-A with dotprod and LSE atomics (Graviton2 or newer, Apple silicon under Linux); the x86 engine needs AVX2, FMA and F16C (upstream's `AVX1=1` build runs Q8_0 files on Sandy Bridge and Ivy Bridge: [docs/USAGE.md](docs/USAGE.md#x86-64-engine)). Modes, kernel selection, thread counts, CPU quotas, NUMA and worker mode: [docs/USAGE.md](docs/USAGE.md). Every test target, natively and under `qemu-aarch64`: [docs/TESTING.md](docs/TESTING.md).
 
-On ARMv8.0 boards without dotprod/LSE (Cortex-A72: Radxa ROCK 4D, Raspberry Pi 4), build with `A64_PORTABLE=1`: it reimplements `sdot` exactly with `SMULL`/`SADALP`, replaces LSE atomics with LL/SC, and keeps the exact Q8 kernel byte-identical to x86. Board setup, models, benchmarks and the supported test suites for the ROCK 4D are in [`rock-4d/`](rock-4d/).
+On ARMv8.0 boards without dotprod/LSE (Cortex-A72: Radxa ROCK 4D, Raspberry Pi 4), build with `A64_PORTABLE=1`: it reimplements `sdot` exactly with `SMULL`/`SADDLP`, replaces LSE atomics with LL/SC, and keeps the exact Q8 kernel byte-identical to x86 and each fast kernel byte-identical to the same kernel of the default build. Its exact build refuses models with Q4 matrices; its fast build runs them with one fixed kernel. What it is and what it leaves out: [docs/USAGE.md](docs/USAGE.md#armv80-build); how it is tested under `qemu-aarch64 -cpu cortex-a72`: [docs/TESTING.md](docs/TESTING.md#armv80-build). Board setup, models, benchmarks and the supported test suites for the ROCK 4D, as its contributor measured them, are in [`rock-4d/`](rock-4d/).
 
 ## Verified and not verified
 

@@ -7,6 +7,7 @@
 | Engine | CPU | Build tools |
 |---|---|---|
 | ARM64 | ARMv8.2-A with dotprod (`asimddp`) and LSE atomics (`atomics` in `/proc/cpuinfo`), e.g. AWS Graviton2 or newer, Apple Silicon under Linux | GNU `binutils` and `make` on an aarch64 host |
+| ARM64, `A64_PORTABLE=1` | ARMv8.0-A with Advanced SIMD: Cortex-A53, A57, A72, A73 (Raspberry Pi 3 and 4, RK3399, the A72 and A53 cores of an RK3576). [ARMv8.0 build](#armv80-build) | the same |
 | x86-64 | AVX2, FMA and F16C | `nasm`, `ld` and `make` |
 
 Each binary checks its CPU at startup; on a CPU without the features it prints one error line and exits with status 4.
@@ -73,6 +74,29 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - Both engines cut prompt text with the reference tokenizer's pre-tokenizer before BPE ([MODELS.md](MODELS.md#tokenizer)), in every build; `--no-pretok` gives upstream's tokenization (the text as one piece), `--pretok` is the default spelled out. The expression is the one of the model's architecture: Qwen3.5's counts combining marks as letters.
 
 Fast mode has five int8 matmul kernels, a `clone()` + `futex()` thread pool, weights placed interleaved across nodes on NUMA machines, and a default thread count taken from a container's CPU quota. The sections below describe each.
+
+## ARMv8.0 build
+
+`A64_PORTABLE=1` builds the ARM engine for CPUs without dotprod and without LSE atomics. Give it a build directory of its own:
+
+```bash
+make inference-a64-exact inference-a64-fast A64_PORTABLE=1 BUILD=build/portable
+```
+
+| | Default build | `A64_PORTABLE=1` |
+|---|---|---|
+| CPU check at startup | dotprod and LSE atomics | Advanced SIMD only |
+| int8 dot product | `sdot` | `smull`, `smull2`, `saddlp`, `addp`: the same four 32-bit lanes for every input |
+| Thread pool | LSE (`ldaddal`, `casal`, `swpal`) | `ldaxr` / `stlxr` loops and `stlr` |
+| Exact build | every model | Q8_0 models, and GGUF files whose matrices are Q8_0 or a type converted to Q8_0 at load. A model with Q4_0 or Q4_K matrices, `.asmbin` or GGUF, is refused at load: `error: this A64_PORTABLE build supports Q8_0 weights only (Q4_0/Q4_K need SDOT)`, exit status 2 |
+| Fast build | kernel chosen at startup (`Q8_VARIANT=rt`), or one fixed variant | one fixed variant: `Q8_VARIANT=15` (the default here), `1` or `2`. Q8_0, Q4_0 and Q4_K models |
+| Does not assemble | | `Q8_VARIANT=16` and `19`, the run-time selection build, a tunable build with `Q8T_R=4` or `Q8T_REPACK=1`: `matmul.s` stops with an error |
+
+- The exact build gives the x86 engine's bytes, as the default exact build does. The fast build gives the bytes of the same `Q8_VARIANT` in the default build.
+- The exact Q4 kernels still hold `sdot`; the refusal keeps the exact build out of them. No other instruction of a later architecture is in either binary (`make test-portable-a64` looks).
+- One `BUILD` directory holds the objects of one setting. Changing `A64_PORTABLE` in a directory rebuilds every A64 object there.
+- The bare-metal image is not built this way: its platform code uses LSE.
+- It has run under `qemu-aarch64 -cpu cortex-a72` only ([TESTING.md](TESTING.md#armv80-build)). The contributor's measurements on a Radxa ROCK 4D, not reproduced by the project, are in [rock-4d/](../rock-4d/).
 
 ## Kernel selection
 

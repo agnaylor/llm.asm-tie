@@ -267,6 +267,8 @@ never x18). Callers (`transformer_forward`, `main.s`) rely on nothing else.
   stderr and exit code 4, before argument parsing. QEMU 8.2: passes on
   `max`, `neoverse-n1`, `neoverse-v1`, `cortex-a76`, `cortex-a55`; fails on
   `a64fx` (LSE but no dotprod), `cortex-a72/a57/a53` (neither).
+  An `A64_PORTABLE=1` build checks HWCAP_ASIMD = 1 << 1 only and passes on
+  all of them (see "ARMv8.0 build").
 - Intentional text differences: usage banner
   `asm-llm (pure AArch64 NEON Qwen3-0.6B Q8_0, zero libc)` instead of
   `asm-llm (pure x86-64 AVX2/FMA Qwen3-0.6B Q8_0, zero libc)`, the A64-only
@@ -400,6 +402,41 @@ Register/stack details: the worker's tid is in callee-saved `x21` at the
 stack top differ), so nothing is popped from the new stack; the stack top is
 page aligned, so `sp` is 16-byte aligned at the first instruction. The worker
 zeroes `x29`/`x30` and keeps its state in x19-x27 across AAPCS64 calls.
+
+### ARMv8.0 build
+
+`--defsym A64_PORTABLE=1` (make `A64_PORTABLE=1`) assembles the engine for
+ARMv8.0-A. Three things change; the default build's objects do not.
+
+- `matmul.s`: the kernels call the macro `Q8DOT d, a, b` where they had
+  `sdot`. In the default build it is `sdot`. Here it is `smull` / `smull2`
+  (16 products in int16; the largest, -128 * -128, fits), `saddlp` twice
+  (adjacent pairs in 32 bits), `addp` (pairs of pairs) and `add`: lane k of
+  the sum is p[4k] + .. + p[4k+3], as sdot's, for every input. Scratch
+  v30/v31, which the exact kernel and the one- and two-row fast kernels leave
+  free; the four-row kernels do not, and with the run-time selection and
+  repack kernels (`sdot` and `smmla` in q8il.inc, q4il.inc) they stop the
+  assembler with `.error`. The fast Q4 kernels use `Q4DOT` (two products per
+  int16 lane, then `sadalp`): they add the four lanes up before the first
+  float operation, so only the total has to be sdot's. The exact Q4 kernels
+  keep `sdot`; `a64_q4_supported` is 0 in the exact build, and both loaders
+  (model_load for an `.asmbin`, gg_add_mat for a GGUF file) refuse a model
+  with Q4 matrices before a kernel can run.
+- `threads.s`: `ldaddal` becomes a loop of `ldaxr`, `add`, `stlxr`; `casal`
+  a loop that stores only on equality and repeats only when the store fails;
+  `swpal`, whose old value was never used, `stlr`. Every `dmb ish` stays. In
+  the ordering argument below read each LSE instruction as its loop: the
+  loop's `ldaxr` is the acquire, its successful `stlxr` the release, and no
+  other access sits between them. Under contention a loop repeats where the
+  LSE instruction does not; the contributor reports the claim loop as the
+  cost that made him raise `A64_CHUNKS_PER_THREAD` on his board
+  (rock-4d/results.md).
+- `main.s`: the CPU check asks for Advanced SIMD only.
+
+`.arch armv8-a` is in force in these three files, so the assembler rejects a
+later instruction; in q4.inc `armv8.2-a+dotprod` is switched on for the exact
+Q4 kernels alone. The other sources keep their `.arch` line and hold no such
+instruction (`make test-portable-a64` disassembles the objects).
 
 ### Ordering argument
 
