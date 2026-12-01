@@ -10,7 +10,8 @@ source linked with matmul.s assembled with A64_EXACT=0 Q8_VARIANT=N, so every
 call also goes through the AAPCS64 callee-saved check of kt_a64.s).
 --tuned adds drivers of tunable builds (Q8_VARIANT=0, make test-tune-a64): each
 gets every check of its family and must be byte-identical with the first
-listed variant of that family.
+listed variant of that family. The drivers of an A64_PORTABLE build are added
+the same way (make test-portable-fast-a64), run with --tuned-run.
 
 Part A, golden inputs. The matmul_q8_0_range records of build/golden whose
 processed rows [r0, r1) contain no weight byte -128 (0x80) are replayed (the
@@ -120,6 +121,11 @@ def split_records(blob):
         args = struct.unpack_from("<12Q", blob, off + 32)
         yield dict(op=op, raw=blob[off:off + ln], args=args, out_off=oo, out_len=ol)
         off += ln
+
+
+def runner_of(args, v):
+    """The emulator command of a driver: --tuned-run for the --tuned ones if it is given."""
+    return args.a64_run if isinstance(v, int) or args.tuned_run is None else args.tuned_run
 
 
 def run_driver(binary, runner, recs):
@@ -297,7 +303,7 @@ def part_a(args, kts, exact_kt):
     total_bad = 0
     for v, kt in kts:
         rep = Report(args.max_report)
-        outs = run_driver(kt, args.a64_run, [(c["raw"], len(c["exp"])) for c in cases])
+        outs = run_driver(kt, runner_of(args, v), [(c["raw"], len(c["exp"])) for c in cases])
         results[v] = outs
         maxrel = 0.0
         for c, got in zip(cases, outs):
@@ -419,7 +425,7 @@ def part_b(args, kts, exact_kt):
     fill = lambda M: FILL * M
     for v, kt in kts:
         rep = Report(args.max_report)
-        outs = run_driver(kt, args.a64_run, recs)
+        outs = run_driver(kt, runner_of(args, v), recs)
         i = 0
         singles_all = []
         for m in mats:
@@ -463,6 +469,9 @@ def main():
                     help="extra drivers 'name:family:path ...' (tunable builds); each must be "
                          "byte-identical with the first listed driver of its family")
     ap.add_argument("--a64-run", default="")
+    ap.add_argument("--tuned-run", default=None,
+                    help="run the --tuned drivers with this command (default: --a64-run), e.g. the "
+                         "ARMv8.0 build's drivers under a CPU model without dotprod")
     ap.add_argument("--golden", required=True)
     ap.add_argument("--seed", type=int, default=20261128)
     ap.add_argument("--parts", default="AB")

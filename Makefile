@@ -1837,6 +1837,49 @@ test-portable-guard-a64:
 		echo "PASS  $$o refused: $$(grep -o 'A64_PORTABLE: .*' $(PORTABLE_BUILD)/guard.log | head -1)"; \
 	done
 
+# The fast ARMv8.0 kernels give the bytes of the same variant's sdot build: the kernel drivers
+# on the golden inputs and on random matrices (fast_kernels.py; the portable V1 also equals the
+# exact kernel, that is x86), then the engines on the e2e matrix (same_bytes.py). The sdot
+# build runs under A64_RUN, the portable build under PORTABLE_RUN. PORTABLE_E2E filters the cases.
+PORTABLE_VARIANTS := 1 2 15
+PORTABLE_E2E      ?= $(E2E)
+PORTABLE_VDIR     := $(PORTABLE_BUILD)/a64/var
+.PHONY: test-portable-fast-a64 test-portable-fast-kernels-a64 test-portable-fast-e2e-a64
+test-portable-fast-kernels-a64: $(A64_KT) $(foreach v,$(PORTABLE_VARIANTS),$(A64_VDIR)/kt_a64-v$(v)) $(GOLDEN_DEP)
+	$(PORTABLE_MAKE) $(foreach v,$(PORTABLE_VARIANTS),$(PORTABLE_VDIR)/kt_a64-v$(v))
+	$(PYTHON) $(FAST_PY) --exact-kt $(A64_KT) --var-dir $(A64_VDIR) --variants "$(PORTABLE_VARIANTS)" \
+		--tuned "$(foreach v,$(PORTABLE_VARIANTS),portable-v$(v):$(if $(filter 1,$(v)),1,2):$(PORTABLE_VDIR)/kt_a64-v$(v))" \
+		--a64-run "$(A64_RUN)" --tuned-run "$(PORTABLE_RUN)" --golden $(GOLDEN)
+
+test-portable-fast-e2e-a64: $(foreach v,$(PORTABLE_VARIANTS),$(A64_VDIR)/asm-llm-v$(v)) $(GOLDEN_E2E_DEP)
+	$(PORTABLE_MAKE) $(foreach v,$(PORTABLE_VARIANTS),$(PORTABLE_VDIR)/asm-llm-v$(v))
+	@set -e; for v in $(PORTABLE_VARIANTS); do \
+		$(PYTHON) $(A64_DIR)/tests/same_bytes.py --a $(A64_VDIR)/asm-llm-v$$v --run "$(A64_RUN)" \
+			--b $(PORTABLE_VDIR)/asm-llm-v$$v --run-b "$(PORTABLE_RUN)" --golden $(GOLDEN_E2E) \
+			--filter "$(PORTABLE_E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS)); done
+
+test-portable-fast-a64: test-portable-fast-kernels-a64 test-portable-fast-e2e-a64
+
+# The exact ARMv8.0 build against the x86 recordings: every kernel group but the two Q4 matmul
+# kernels (sdot; the engine refuses their models), the e2e matrix without the Q4 models
+# (byte-identical, as test-e2e-a64), and test_math against NumPy.
+PORTABLE_E2E_EXACT ?= ^(?!q4-|tdet-q4|err-q4)
+.PHONY: test-portable-kernels-a64 test-portable-e2e-a64 test-portable-math-a64
+test-portable-kernels-a64: $(GOLDEN_DEP)
+	$(PORTABLE_MAKE) $(PORTABLE_BUILD)/a64/kt_a64 $(PORTABLE_BUILD)/a64/test_math
+	$(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 $(PORTABLE_BUILD)/a64/kt_a64 \
+		--test-math $(PORTABLE_BUILD)/a64/test_math --a64-run "$(PORTABLE_RUN)" --golden $(GOLDEN) \
+		--kernel "$$($(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 x --golden $(GOLDEN) --list | \
+			awk '{print $$1}' | grep -v '^matmul_q4' | paste -sd, -)"
+
+test-portable-e2e-a64: portable-a64 $(GOLDEN_E2E_DEP)
+	$(PYTHON) $(E2E_PY) compare --bin $(PORTABLE_BUILD)/a64/exact/asm-llm --run "$(PORTABLE_RUN)" \
+		--golden $(GOLDEN_E2E) --filter '$(PORTABLE_E2E_EXACT)' --timeout $(E2E_TIMEOUT) \
+		$(if $(E2E_JOBS),-j $(E2E_JOBS)) $(E2E_FLAGS)
+
+test-portable-math-a64:
+	$(PORTABLE_MAKE) test-math-a64
+
 test-portable-a64: portable-a64 test-portable-guard-a64 $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(A64_DIR)/tests/portable_test.py --exact $(PORTABLE_BUILD)/a64/exact/asm-llm \
 		--fast $(PORTABLE_BUILD)/a64/fast/asm-llm --models $(WORKER_MODELS) --gguf $(GGUF_DIR) \

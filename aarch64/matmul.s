@@ -45,41 +45,32 @@
 // ============================================================================
 
 // A64_PORTABLE=1: ARMv8.0-A build for CPUs without dotprod (Cortex-A72/A53,
-// Raspberry Pi 4 / Radxa ROCK 4D). Q8DOT reproduces SDOT bit-for-bit with
-// SMULL/SMULL2/SADALP/ADDP, so the exact kernel stays byte-identical to x86.
-// Q4DOT does the same for the fast Q4 kernels; the exact Q4 kernels keep SDOT
-// and are refused at load in an A64_PORTABLE exact build.
+// Raspberry Pi 4 / Radxa ROCK 4D). Q8DOT is sdot written with ARMv8.0
+// instructions: d += the four int32 lanes of sdot(a, b), lane for lane, for
+// every pair of input bytes (a product is at most 16384 and fits int16; the
+// sums are taken in 32 bits). So the exact kernel stays byte-identical to x86
+// and each fast kernel gives the bytes of the same kernel in the sdot build.
+// Scratch v30/v31: free in the exact kernel and in the fast kernels of one or
+// two rows per pass; the four-row kernels keep them live and are refused
+// below, as are the run-time selection and repack kernels (sdot / smmla).
+// Q4DOT is for the fast Q4 kernels, which add the four lanes up before any
+// float step: only the lane total has to match. The exact Q4 kernels keep
+// sdot (q4.inc); an exact A64_PORTABLE build refuses Q4 models at load.
         .ifdef A64_PORTABLE
         .if     A64_PORTABLE != 1
         .error  "A64_PORTABLE: define it as 1 or not at all"
         .endif
         .arch   armv8-a
-// Fast kernels: the block scale is uniform across the 4 lanes, so the integer
-// lane grouping does not have to match SDOT; this form is enough. SADALP
-// accumulates into its destination, so v30 is zeroed first.
         .macro  Q8DOT d, a, b
-        movi    v31.16b, #0
-        smlal   v31.8h, \a\().8b, \b\().8b
-        smlal2  v31.8h, \a\().16b, \b\().16b
-        movi    v30.4s, #0
-        sadalp  v30.4s, v31.8h
+        smull   v30.8h, \a\().8b, \b\().8b
+        smull2  v31.8h, \a\().16b, \b\().16b
+        saddlp  v30.4s, v30.8h
+        saddlp  v31.4s, v31.8h
+        addp    v30.4s, v30.4s, v31.4s
         add     \d\().4s, \d\().4s, v30.4s
         .endm
-// Exact kernel: reproduce SDOT's 4-byte lane grouping bit-for-bit. v31 is
-// preserved by matmul_q8_0_range's contract (it clobbers v16-v30 only), so
-// this uses v28/v29/v30.
-        .macro  Q8DOTX d, a, b
-        smull   v28.8h, \a\().8b, \b\().8b
-        smull2  v29.8h, \a\().16b, \b\().16b
-        movi    v30.4s, #0
-        sadalp  v30.4s, v28.8h
-        movi    v28.4s, #0
-        sadalp  v28.4s, v29.8h
-        addp    v30.4s, v30.4s, v28.4s
-        add     \d\().4s, \d\().4s, v30.4s
-        .endm
-// Fast Q4 kernels: v28/v29 are free there; grouping is irrelevant because the
-// block scale is uniform across the four lanes.
+// Scratch v28/v29 (free in the fast Q4 kernels). Codes are 0..15 and x is in
+// [-127, 127]: two products per int16 lane are at most 3810.
         .macro  Q4DOT d, a, b
         movi    v28.16b, #0
         smlal   v28.8h, \a\().8b, \b\().8b
@@ -91,9 +82,6 @@
         .else
         .arch   armv8.2-a+dotprod
         .macro  Q8DOT d, a, b
-        sdot    \d\().4s, \a\().16b, \b\().16b
-        .endm
-        .macro  Q8DOTX d, a, b
         sdot    \d\().4s, \a\().16b, \b\().16b
         .endm
         .macro  Q4DOT d, a, b
@@ -352,8 +340,8 @@ quantize_x_q8_0:
         bit     v3.16b, v1.16b, v7.16b
         movi    v6.4s, #0
         movi    v7.4s, #0
-        Q8DOTX   v6, v4, v2           // vpmaddubsw + vpmaddwd(ones)
-        Q8DOTX   v7, v5, v3
+        Q8DOT   v6, v4, v2                      // vpmaddubsw + vpmaddwd(ones)
+        Q8DOT   v7, v5, v3
         scvtf   v6.4s, v6.4s
         scvtf   v7.4s, v7.4s
         fmla    \acc_lo\().4s, v6.4s, v24.s[\lane]
@@ -838,8 +826,8 @@ matmul_q8_0_range:
         LDXW    \off, 0, 1, 2, 3
         movi    v6.4s, #0
         movi    v7.4s, #0
-        Q8DOT    v6, v0, v2
-        Q8DOT    v7, v1, v3
+        Q8DOT   v6, v0, v2
+        Q8DOT   v7, v1, v3
         scvtf   v6.4s, v6.4s
         scvtf   v7.4s, v7.4s
         fmla    v\lo\().4s, v6.4s, v\s\().s[\lane]
@@ -850,8 +838,8 @@ matmul_q8_0_range:
 .macro  B2 off, acc, s, lane, x0, x1, w0, w1, i
         LDXW    \off, \x0, \x1, \w0, \w1
         movi    v\i\().4s, #0
-        Q8DOT    v\i, v\x0, v\w0
-        Q8DOT    v\i, v\x1, v\w1
+        Q8DOT   v\i, v\x0, v\w0
+        Q8DOT   v\i, v\x1, v\w1
         scvtf   v\i\().4s, v\i\().4s
         fmla    v\acc\().4s, v\i\().4s, v\s\().s[\lane]
 .endm
@@ -869,8 +857,8 @@ matmul_q8_0_range:
         ldp     q\x0, q\x1, [x13, #\off]
         ldp     q\w0, q\w1, [x12, #\off]
         movi    v\i\().4s, #0
-        Q8DOT    v\i, v\x0, v\w0
-        Q8DOT    v\i, v\x1, v\w1
+        Q8DOT   v\i, v\x0, v\w0
+        Q8DOT   v\i, v\x1, v\w1
 .endm
 
 // A5 group tail: lanes of block totals -> F (v<f>) += float(T) * v<s> (lanewise)
@@ -919,8 +907,8 @@ matmul_q8_0_range:
         ldp     q0, q1, [x0], #32
         ldp     q2, q3, [\wr], #32
         movi    v4.4s, #0
-        Q8DOT    v4, v0, v2
-        Q8DOT    v4, v1, v3
+        Q8DOT   v4, v0, v2
+        Q8DOT   v4, v1, v3
         scvtf   v4.4s, v4.4s
         fmla    v\a\().4s, v4.4s, v15.s[0]
         subs    x26, x26, #32
@@ -937,8 +925,8 @@ matmul_q8_0_range:
         ldp     q0, q1, [x0], #32
         ldp     q2, q3, [\wr], #32
         movi    v4.4s, #0
-        Q8DOT    v4, v0, v2
-        Q8DOT    v4, v1, v3
+        Q8DOT   v4, v0, v2
+        Q8DOT   v4, v1, v3
         addv    s4, v4.4s
         scvtf   s4, s4
         fmadd   s\t, s4, s15, s\t
@@ -1103,27 +1091,27 @@ matmul_q8_0_range:
         ldp     q0, q1, [x4, #\off]
         ldp     q2, q3, [x12, #\off]
         movi    v4.4s, #0
-        Q8DOT    v4, v0, v2
-        Q8DOT    v4, v1, v3
+        Q8DOT   v4, v0, v2
+        Q8DOT   v4, v1, v3
         scvtf   v4.4s, v4.4s
         fmla    v\a0\().4s, v4.4s, v8.s[\lane]
         ldp     q5, q6, [x13, #\off]
         movi    v7.4s, #0
-        Q8DOT    v7, v0, v5
-        Q8DOT    v7, v1, v6
+        Q8DOT   v7, v0, v5
+        Q8DOT   v7, v1, v6
         scvtf   v7.4s, v7.4s
         fmla    v\a1\().4s, v7.4s, v9.s[\lane]
         .if     Q8_R == 4
         ldp     q2, q3, [x14, #\off]
         movi    v12.4s, #0
-        Q8DOT    v12, v0, v2
-        Q8DOT    v12, v1, v3
+        Q8DOT   v12, v0, v2
+        Q8DOT   v12, v1, v3
         scvtf   v12.4s, v12.4s
         fmla    v\a2\().4s, v12.4s, v10.s[\lane]
         ldp     q5, q6, [x15, #\off]
         movi    v13.4s, #0
-        Q8DOT    v13, v0, v5
-        Q8DOT    v13, v1, v6
+        Q8DOT   v13, v0, v5
+        Q8DOT   v13, v1, v6
         scvtf   v13.4s, v13.4s
         fmla    v\a3\().4s, v13.4s, v11.s[\lane]
         .endif
@@ -1136,20 +1124,20 @@ matmul_q8_0_range:
         sub     x25, x25, #16
         ldp     q16, q17, [\wr]
         movi    v18.4s, #0
-        Q8DOT    v18, v0, v16
-        Q8DOT    v18, v1, v17
+        Q8DOT   v18, v0, v16
+        Q8DOT   v18, v1, v17
         ldp     q12, q13, [\wr, #32]
         movi    v19.4s, #0
-        Q8DOT    v19, v2, v12
-        Q8DOT    v19, v3, v13
+        Q8DOT   v19, v2, v12
+        Q8DOT   v19, v3, v13
         ldp     q14, q15, [\wr, #64]
         movi    v20.4s, #0
-        Q8DOT    v20, v4, v14
-        Q8DOT    v20, v5, v15
+        Q8DOT   v20, v4, v14
+        Q8DOT   v20, v5, v15
         ldp     q10, q11, [\wr, #96]
         movi    v21.4s, #0
-        Q8DOT    v21, v6, v10
-        Q8DOT    v21, v7, v11
+        Q8DOT   v21, v6, v10
+        Q8DOT   v21, v7, v11
         add     \wr, \wr, #128
         ADDP4   \f, 26, 18, 19, 20, 21, 22, 23
 .endm
