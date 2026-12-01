@@ -265,6 +265,8 @@ def main():
     ap.add_argument("--jobs", "-j", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--timeout", type=float, default=40.0)
     ap.add_argument("--tol-rel", type=float, default=0.04)
+    ap.add_argument("--ignore-threads", action="store_true",
+                    help="as e2e.py compare --ignore-threads (recordings made under qemu-user)")
     a = ap.parse_args()
     man = e2e.load_manifest(a.golden)
     LAYERS.update({m["file"]: m["layers"] for m in man["models"]["models"]})
@@ -294,10 +296,13 @@ def main():
         problems, notes = [], []
         if knames and len(knames) != n_dec:
             problems.append(f"{len(knames)} kernel suffixes for {n_dec} decode lines")
-        if e2e.default_t(c["args"]):
+        if e2e.default_t(c["args"]) and not a.ignore_threads:
             gm_err, n_rw, n_dec = e2e.set_decode_threads(gm_err, e2e.X86_DEFAULT_THREADS, e2e.a64_default_threads())
             if n_rw != n_dec:
                 problems.append(f"default-threads rule: rewrote {n_rw} of {n_dec} decode lines")
+        if a.ignore_threads:
+            gm_err = e2e.DECODE_THREADS_RE.sub(rb"\1*", gm_err)
+            am_err = e2e.DECODE_THREADS_RE.sub(rb"\1*", am_err)
         if r["rc"] != c["rc"]:
             problems.append(f"exit code {r['rc']} != {c['rc']}")
         if g_nm != a_nm:

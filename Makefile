@@ -1102,7 +1102,7 @@ test-fast-kernels-a64: $(A64_KT) $(foreach v,$(FAST_VARIANTS),$(A64_VDIR)/kt_a64
 
 test-fast-e2e-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GOLDEN_E2E_DEP)
 	$(PYTHON) $(FAST_E2E_PY) --fast $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) --run "$(A64_RUN)" \
-		--golden $(GOLDEN_E2E) --filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
+		--golden $(GOLDEN_E2E) --filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS)) $(E2E_FLAGS)
 
 test-fast-a64: test-fast-kernels-a64 test-fast-e2e-a64
 
@@ -1839,17 +1839,25 @@ test-portable-guard-a64:
 
 # The fast ARMv8.0 kernels give the bytes of the same variant's sdot build: the kernel drivers
 # on the golden inputs and on random matrices (fast_kernels.py; the portable V1 also equals the
-# exact kernel, that is x86), then the engines on the e2e matrix (same_bytes.py). The sdot
-# build runs under A64_RUN, the portable build under PORTABLE_RUN. PORTABLE_E2E filters the cases.
+# exact kernel, that is x86; fast_q4_kernels.py: the Q4 kernels of both builds side by side
+# under A64_RUN, which runs either, then the portable ones on the recorded inputs under
+# PORTABLE_RUN), then the engines on the e2e matrix (same_bytes.py). The sdot build runs under
+# A64_RUN, the portable build under PORTABLE_RUN. PORTABLE_E2E filters the cases.
 PORTABLE_VARIANTS := 1 2 15
 PORTABLE_E2E      ?= $(E2E)
 PORTABLE_VDIR     := $(PORTABLE_BUILD)/a64/var
 .PHONY: test-portable-fast-a64 test-portable-fast-kernels-a64 test-portable-fast-e2e-a64
 test-portable-fast-kernels-a64: $(A64_KT) $(foreach v,$(PORTABLE_VARIANTS),$(A64_VDIR)/kt_a64-v$(v)) $(GOLDEN_DEP)
-	$(PORTABLE_MAKE) $(foreach v,$(PORTABLE_VARIANTS),$(PORTABLE_VDIR)/kt_a64-v$(v))
+	$(PORTABLE_MAKE) $(foreach v,$(PORTABLE_VARIANTS),$(PORTABLE_VDIR)/kt_a64-v$(v)) $(PORTABLE_BUILD)/a64/kt_a64
 	$(PYTHON) $(FAST_PY) --exact-kt $(A64_KT) --var-dir $(A64_VDIR) --variants "$(PORTABLE_VARIANTS)" \
 		--tuned "$(foreach v,$(PORTABLE_VARIANTS),portable-v$(v):$(if $(filter 1,$(v)),1,2):$(PORTABLE_VDIR)/kt_a64-v$(v))" \
 		--a64-run "$(A64_RUN)" --tuned-run "$(PORTABLE_RUN)" --golden $(GOLDEN)
+	$(PYTHON) $(Q4_PY) --exact-kt $(A64_KT) --kt v2:$(A64_VDIR)/kt_a64-v2 \
+		$(foreach v,$(PORTABLE_VARIANTS),--kt portable-v$(v):$(PORTABLE_VDIR)/kt_a64-v$(v)) \
+		--a64-run "$(A64_RUN)" --golden $(GOLDEN)
+	$(PYTHON) $(Q4_PY) --exact-kt $(PORTABLE_BUILD)/a64/kt_a64 --parts A \
+		$(foreach v,$(PORTABLE_VARIANTS),--kt portable-v$(v):$(PORTABLE_VDIR)/kt_a64-v$(v)) \
+		--a64-run "$(PORTABLE_RUN)" --golden $(GOLDEN)
 
 test-portable-fast-e2e-a64: $(foreach v,$(PORTABLE_VARIANTS),$(A64_VDIR)/asm-llm-v$(v)) $(GOLDEN_E2E_DEP)
 	$(PORTABLE_MAKE) $(foreach v,$(PORTABLE_VARIANTS),$(PORTABLE_VDIR)/asm-llm-v$(v))
@@ -1879,6 +1887,14 @@ test-portable-e2e-a64: portable-a64 $(GOLDEN_E2E_DEP)
 
 test-portable-math-a64:
 	$(PORTABLE_MAKE) test-math-a64
+
+# The thread pool with LL/SC in place of the LSE instructions: the stress driver's configurations,
+# the usable-CPU rule, the worker protocol (the fast ARMv8.0 build).
+.PHONY: test-portable-pool-a64
+test-portable-pool-a64: $(WORKER_DEP)
+	$(PORTABLE_MAKE) test-tp-stress-a64-all
+	$(PORTABLE_MAKE) test-cpus-a64 WORKER_MODELS=$(abspath $(WORKER_MODELS))
+	$(PORTABLE_MAKE) test-worker-a64 WORKER_MODELS=$(abspath $(WORKER_MODELS))
 
 test-portable-a64: portable-a64 test-portable-guard-a64 $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(A64_DIR)/tests/portable_test.py --exact $(PORTABLE_BUILD)/a64/exact/asm-llm \
