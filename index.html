@@ -30,11 +30,12 @@
       <a href="#numbers">Numbers</a>
       <a href="#models">Models</a>
       <a href="#llamacpp">vs llama.cpp</a>
+      <a href="#next">What's next</a>
       <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
     </nav>
   </header>
   <div class="hero-copy wrap">
-    <p class="eyebrow"><span class="status-dot"></span> Open source · MIT · early</p>
+    <p class="eyebrow"><span class="status-dot"></span> Open source · MIT</p>
     <h1><span>LLM inference with</span> <span>almost nothing under it</span></h1>
     <p class="hero-description">An OpenAI-compatible model server written in assembly. Run it as a container, or boot it as an image with no operating system on AWS, Azure or Google Cloud. CPU only, inside your own network.</p>
     <div class="hero-actions">
@@ -195,16 +196,18 @@
   </div>
 </section>
 
-<section class="limits">
+<section class="limits" id="next">
   <div class="section-copy">
-    <p class="kicker">07 · Where it stands</p>
-    <h2>Early, and honest about it</h2>
+    <p class="kicker">07 · What's next</p>
+    <h2>What we're working on</h2>
+    <p>Where we're pushing next, roughly in order.</p>
   </div>
   <ul class="limit-list">
-    <li><strong>One request at a time per engine.</strong> Extra requests queue briefly, then get a 503 with Retry-After. Serving several at once is next.</li>
-    <li><strong>Prompts read slower than llama.cpp.</strong> The lead is in generating text. Batched prompt processing is the fix.</li>
-    <li><strong>No TLS in the image yet.</strong> Keep it on a private network or behind a TLS load balancer. The container has TLS now.</li>
-    <li><strong>Our own security review, not an outside audit.</strong> What is and isn't defended is written down in <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</li>
+    <li><strong>Many requests at once.</strong> Each engine serves one request at a time today, with a short queue. Next: a worker pool, then batched decoding.</li>
+    <li><strong>Faster prompt reading.</strong> We lead llama.cpp at generating text. Batched prompt processing is how we close the gap on long prompts.</li>
+    <li><strong>The x86-64 bare-metal image.</strong> The same no-OS image for x86 VMs on AWS, Azure and Google Cloud.</li>
+    <li><strong>More models.</strong> Llama, Qwen2.5, Mistral, Phi, Granite, SmolLM; then embeddings and rerankers, Gemma, and small mixture-of-experts models. Kev-4B for decisions.</li>
+    <li><strong>TLS in the image, then hardening and an outside audit.</strong> The container has TLS today. What's defended now is in <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</li>
   </ul>
 </section>
 </div>
