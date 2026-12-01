@@ -98,8 +98,11 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
 .util-grid { display: grid; grid-template-columns: repeat(10, 18px); gap: 5px; }
 .util-grid i { width: 18px; height: 18px; border-radius: 2px; background: #2a2433; }
 .util-grid i.on { background: var(--gold); }
-.util-num strong { display: block; font-size: 72px; font-weight: 450; letter-spacing: -3px; color: #f8f3e8; line-height: 1; }
-.util-num span { display: block; color: var(--muted); font-size: 14px; margin-top: 12px; max-width: 18ch; }
+.util-nums { display: grid; gap: 28px; }
+.util-num strong { display: block; font-size: 64px; font-weight: 450; letter-spacing: -3px; color: #f8f3e8; line-height: 1; }
+.util-num span { display: block; color: var(--muted); font-size: 13.5px; margin-top: 8px; max-width: 24ch; line-height: 1.45; }
+.figure-src { font-size: 11px; color: var(--quiet); padding: 0 40px 18px; margin-top: -18px; }
+.figure-src a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
 
 /* terminal */
 .term { margin: 0; padding: 24px 26px; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; color: #e9e2f2; overflow-x: auto; }

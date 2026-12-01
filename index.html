@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -82,15 +82,19 @@
   <div class="section-copy">
     <p class="kicker">02 · Budget</p>
     <h2>Paid for out of compute you already have</h2>
-    <p>Token spend is a new line item that grows with every call, and everyone sees it. CPU is already in the budget, and most of it sits idle: Cast AI measured average CPU utilization across Kubernetes clusters on AWS, GCP and Azure at 8% in 2025.</p>
+    <p>Token spend is a new line item that grows with every call, and everyone sees it. CPU is already in the budget, and most of it sits idle: Cast AI measured average CPU utilization across Kubernetes clusters on AWS, GCP and Azure at 8% in 2025, with CPU overprovisioning at 69%.</p>
     <p>Run it as a container on nodes you've already provisioned, or as an image on an ordinary instance. The workload becomes a share of a compute line you already have.</p>
   </div>
   <figure class="demo-window" aria-label="Eight percent of a hundred CPU cells lit">
-    <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>average CPU utilization, 2025</span></div>
+    <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>kubernetes clusters on AWS, GCP and Azure, 2025</span></div>
     <div class="util">
       <div class="util-grid" id="util-grid"></div>
-      <div class="util-num"><strong>8%</strong><span>used. The rest is already paid for.</span></div>
+      <div class="util-nums">
+        <div class="util-num"><strong>8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
+        <div class="util-num"><strong>69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
+      </div>
     </div>
+    <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
   </figure>
 </section>
 
@@ -219,7 +223,7 @@
     <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
   </div>
 </footer>
-<script type="module" src="hero.js"></script>
-<script src="aurora.js" defer></script>
+<script type="module" src="hero.js?v=3"></script>
+<script src="aurora.js?v=3" defer></script>
 </body>
 </html>
