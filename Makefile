@@ -1794,7 +1794,7 @@ test-baremetal-models-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGE
 GGUF_DIR ?= $(BUILD)/gguf
 .PHONY: test-gguf-a64 test-gguf-real-a64 test-gguf-quant
 $(GGUF_DIR)/gguf.json: $(A64_DIR)/tests/gen_gguf.py $(A64_DIR)/tests/qwen3_chat_template.jinja \
-                       $(A64_DIR)/tests/qwen35_chat_template.jinja $(wildcard $(A64_DIR)/tests/qwen3_chat_template_unsloth_*.jinja)
+                       $(A64_DIR)/tests/qwen35_chat_template.jinja $(wildcard $(A64_DIR)/tests/qwen3_chat_template_*.jinja)
 	$(PYTHON) $(A64_DIR)/tests/gen_gguf.py --out $(GGUF_DIR)
 
 test-gguf-quant:

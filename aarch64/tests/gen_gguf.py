@@ -40,7 +40,9 @@ qwen35_chat_template.jinja); the comments in main() list them.
 synth-p1.gguf and synth-p35.gguf are synth-g1 and synth-q1 with a vocabulary
 made for the pre-tokenizer test (PIECE_TEXTS below). synth-ta.gguf and
 synth-tb.gguf are synth-g1 with the chat templates of Unsloth's Qwen3 GGUF
-files (qwen3_chat_template_unsloth_a.jinja: Qwen3-1.7B; _b: Qwen3-0.6B).
+files (qwen3_chat_template_unsloth_a.jinja: Qwen3-1.7B; _b: Qwen3-0.6B),
+synth-tc.gguf with the one of ggml-org's Qwen3-0.6B-GGUF files
+(qwen3_chat_template_hf.jinja).
 
 DIR/gguf.json lists them. The container is written by this script (python3 +
 numpy), in the layout of GGUF version 3: header, key / value table, tensor
@@ -537,11 +539,11 @@ def main():
         tpl = kw.pop("template", template35)
         open(os.path.join(a.out, name + ".gguf"), "wb").write(build35(np.random.default_rng(a.seed + 2), tpl, **kw))
         files["bad"][name + ".gguf"] = line
-    # g1 with the two chat templates of Unsloth's Qwen3 files (other text than Qwen's, the same output for
-    # what the engine renders): accepted, and the same bytes as g1
+    # g1 with the two chat templates of Unsloth's Qwen3 files and the one of ggml-org's Qwen3-0.6B files
+    # (other text than Qwen's, the same output for what the engine renders): accepted, and the same bytes as g1
     files["template"] = []
-    for n in "ab":
-        tpl = open(os.path.join(HERE, "qwen3_chat_template_unsloth_%s.jinja" % n), "rb").read()
+    for n, f in (("a", "unsloth_a"), ("b", "unsloth_b"), ("c", "hf")):
+        tpl = open(os.path.join(HERE, "qwen3_chat_template_%s.jinja" % f), "rb").read()
         blob, _ = build(np.random.default_rng(a.seed), tpl)
         open(os.path.join(a.out, "synth-t%s.gguf" % n), "wb").write(blob)
         files["template"].append("synth-t%s.gguf" % n)
