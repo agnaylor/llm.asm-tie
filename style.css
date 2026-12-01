@@ -191,3 +191,23 @@ section.flip > .section-copy > p:not(.kicker) { max-width: 420px; }
   section.flip { grid-template-columns: 1fr; }
   section.flip > .section-copy { order: 0; }
 }
+
+/* roadmap (07) */
+.roadmap { padding: 120px 0 130px; }
+.roadmap-head { text-align: center; max-width: 720px; margin: 0 auto 64px; }
+.track { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 28px; position: relative; counter-reset: step; }
+.track::before { content: ""; position: absolute; top: 7px; left: 8px; right: 8px; height: 2px; background: linear-gradient(90deg, #f2c14e, #ee8a3c, #e2574c, #b45ea8, #8a6fe0, #5b8def); opacity: .7; }
+.track li { position: relative; padding-top: 34px; counter-increment: step; }
+.track .dot { position: absolute; top: 0; left: 0; width: 16px; height: 16px; border-radius: 4px; background: var(--bg); border: 2px solid var(--violet); }
+.track li:nth-child(1) .dot { border-color: #f2c14e; } .track li:nth-child(2) .dot { border-color: #ee8a3c; }
+.track li:nth-child(3) .dot { border-color: #e2574c; } .track li:nth-child(4) .dot { border-color: #b45ea8; } .track li:nth-child(5) .dot { border-color: #5b8def; }
+.track h3::before { content: counter(step, decimal-leading-zero) " "; font-family: var(--mono); font-size: 12px; color: var(--quiet); margin-right: 6px; }
+.track p { color: var(--muted); font-size: 13.5px; margin-top: 10px; line-height: 1.6; }
+.track a { color: var(--violet); }
+@media (max-width: 960px) {
+  .roadmap-head { text-align: left; margin-bottom: 40px; }
+  .track { grid-template-columns: 1fr; gap: 26px; padding-left: 30px; }
+  .track::before { top: 8px; bottom: 8px; left: 7px; right: auto; width: 2px; height: auto; background: linear-gradient(180deg, #f2c14e, #e2574c, #8a6fe0, #5b8def); }
+  .track li { padding-top: 0; }
+  .track .dot { left: -30px; }
+}

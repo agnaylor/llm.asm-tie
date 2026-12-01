@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -200,20 +200,19 @@
   </div>
 </section>
 
-<section class="limits" id="next">
-  <div class="section-copy">
+<div class="roadmap" id="next">
+  <div class="roadmap-head">
     <p class="kicker">07 · What's next</p>
     <h2>What we're working on</h2>
-    <p>Where we're pushing next, roughly in order.</p>
   </div>
-  <ul class="limit-list">
-    <li><strong>Many requests at once.</strong> Each engine serves one request at a time today, with a short queue. Next: a worker pool, then batched decoding.</li>
-    <li><strong>Faster prompt reading.</strong> We lead llama.cpp at generating text. Batched prompt processing is how we close the gap on long prompts.</li>
-    <li><strong>The x86-64 bare-metal image.</strong> The same no-OS image for x86 VMs on AWS, Azure and Google Cloud.</li>
-    <li><strong>More models.</strong> Llama, Qwen2.5, Mistral, Phi, Granite, SmolLM; then embeddings and rerankers, Gemma, and small mixture-of-experts models. Kev-4B for decisions.</li>
-    <li><strong>TLS in the image, then hardening and an outside audit.</strong> The container has TLS today. What's defended now is in <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</li>
-  </ul>
-</section>
+  <ol class="track">
+    <li><span class="dot"></span><h3>Many requests at once</h3><p>A worker pool in the server, then batched decoding. Each engine serves one request at a time today.</p></li>
+    <li><span class="dot"></span><h3>Faster prompt reading</h3><p>Batched prompt processing, to close the gap with llama.cpp on long prompts.</p></li>
+    <li><span class="dot"></span><h3>x86-64 bare-metal image</h3><p>The same no-OS image for x86 VMs on AWS, Azure and Google Cloud.</p></li>
+    <li><span class="dot"></span><h3>More models</h3><p>Llama, Qwen2.5, Mistral, Phi, Granite, SmolLM; then embeddings, Gemma and small mixture-of-experts. Kev-4B for decisions.</p></li>
+    <li><span class="dot"></span><h3>TLS, hardening, outside audit</h3><p>TLS in the image (the container has it today), then hardening and an independent review. Current state: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></li>
+  </ol>
+</div>
 </div>
 </main>
 
