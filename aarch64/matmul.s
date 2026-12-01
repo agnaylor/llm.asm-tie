@@ -1495,23 +1495,17 @@ q8k_r2pf512:
 
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
 
-// x0 = 1 if this build can execute the Q4 kernels. The exact portable build
-// cannot: its Q4 kernels keep SDOT (no free scratch registers), so it refuses
-// Q4 models at load. The fast portable build emulates them with Q4DOT.
+        .ifdef  A64_PORTABLE
+// a64_q4_supported() -> x0 = 1 if this build can run Q4_0 / Q4_K matrices: the
+// fast build (Q4DOT), not the exact build, whose Q4 kernels keep sdot. The
+// loader asks before a model with Q4 matrices is accepted.
         .global a64_q4_supported
         .type a64_q4_supported, %function
 a64_q4_supported:
-        .ifdef A64_PORTABLE
-        .if     A64_EXACT
-        mov     x0, #0
-        .else
-        mov     x0, #1
-        .endif
-        .else
-        mov     x0, #1
-        .endif
+        mov     x0, #(1 - A64_EXACT)
         ret
         .size a64_q4_supported, . - a64_q4_supported
+        .endif
 
         .if     !Q8_REPACK && !Q8_RTSEL
 // Stubs (every build except the repack and run-time selection builds): callers

@@ -917,9 +917,11 @@ model_load:
         bl      ld_release
         mov     x0, #-3
         b       .Lml_ret
+        .ifdef  A64_PORTABLE
 .Lml_err_q4:
         ADDR    x0, ld_e_q4
         b       .Lml_err_shape
+        .endif
 .Lml_err_overlap:
         ADDR    x0, ld_e_overlap
         b       .Lml_err_shape
@@ -1430,7 +1432,10 @@ ld_linux_map:
 ld_e_overlap:   .asciz "error: tensors in the model file overlap\n"
 ld_e_mem:       .asciz "error: not enough memory for the model\n"
 ld_e_read:      .asciz "error: cannot read the model file\n"
+        .ifdef  A64_PORTABLE
+        .global ld_e_q4                         // (gguf.s: Q4_K matrices of a GGUF file)
 ld_e_q4:        .asciz "error: this A64_PORTABLE build supports Q8_0 weights only (Q4_0/Q4_K need SDOT)\n"
+        .endif
         .balign 8
 ld_linux_ops:
         .quad   ld_linux_read, ld_linux_alloc, ld_linux_free

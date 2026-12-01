@@ -42,7 +42,9 @@
         .equ    AT_NULL,        0
         .equ    AT_HWCAP,       16
         .equ    AT_HWCAP2,      26              // include/uapi/linux/auxvec.h
-        .equ    HWCAP_ASIMD_BIT,  1
+        .ifdef  A64_PORTABLE
+        .equ    HWCAP_ASIMD_BIT, 1
+        .endif
         .equ    HWCAP_ATOMICS_BIT, 8
         .equ    HWCAP_ASIMDDP_BIT, 20
         .equ    EXIT_CPU,       4
