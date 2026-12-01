@@ -930,6 +930,9 @@ def k_contract(rng):
     return recs
 
 
+TEST_MATH_IN = 2048 + 640 + 1440 + 1360        # as IN_TOTAL_BYTES in test_math.s / test_math.asm
+
+
 def test_math_payloads(rng, count=60):
     """Inputs for the test_math binaries (same layout as scripts/test_math.py)."""
     out = []
@@ -945,20 +948,22 @@ def test_math_payloads(rng, count=60):
         w = rng.normal(1.0, 0.3, size=128).astype(np.float32)
         gate = rng.normal(0.0, 5.0, size=64).astype(np.float32)
         up = rng.normal(0.0, 2.0, size=64).astype(np.float32)
-        mm_x = (rng.normal(0.0, 1.5, size=64) * sc).astype(np.float32)
-        wf = rng.normal(0.0, 0.5, size=(8, 64)).astype(np.float32)
-        wb = wf.reshape(8, 2, 32)
+        # matmul: 8 rows x 160 columns = one 128-byte body and one 32-byte tail block
+        K, NB = 160, 5
+        mm_x = (rng.normal(0.0, 1.5, size=K) * sc).astype(np.float32)
+        wf = rng.normal(0.0, 0.5, size=(8, K)).astype(np.float32)
+        wb = wf.reshape(8, NB, 32)
         ws = (np.max(np.abs(wb), axis=2) / np.float32(127.0)).astype(np.float32)
         wq = np.clip(np.rint(wb / ws[:, :, None]), -127, 127).astype(np.int8)
-        w1 = np.concatenate([wq.reshape(8, 64).view(np.uint8),
-                             ws.astype("<f4").view(np.uint8).reshape(8, 8)], axis=1).tobytes()
+        w1 = np.concatenate([wq.reshape(8, K).view(np.uint8),
+                             ws.astype("<f4").view(np.uint8).reshape(8, NB * 4)], axis=1).tobytes()
         ws16 = ws.astype(np.float16)
         wq16 = np.clip(np.rint(wb / ws16.astype(np.float32)[:, :, None]), -127, 127).astype(np.int8)
-        w2 = np.concatenate([wq16.reshape(8, 64).view(np.uint8),
-                             ws16.astype("<f2").view(np.uint8).reshape(8, 4)], axis=1).tobytes()
+        w2 = np.concatenate([wq16.reshape(8, K).view(np.uint8),
+                             ws16.astype("<f2").view(np.uint8).reshape(8, NB * 2)], axis=1).tobytes()
         blob = (in_exp.tobytes() + in_sc.tobytes() + x.tobytes() + w.tobytes() + gate.tobytes()
                 + up.tobytes() + mm_x.tobytes() + w1 + w2)
-        assert len(blob) == 3424
+        assert len(blob) == TEST_MATH_IN
         out.append(blob)
     return out
 
@@ -1058,7 +1063,7 @@ def main():
             })
         manifest["kernels"].append(kent)
         print(f"  {name:20s} {len(recs):6d} cases  {len(chunks)} chunk(s)")
-    # test_math: one process per 3424-byte payload; outputs concatenated
+    # test_math: one process per 5488-byte payload; outputs concatenated
     rng = np.random.default_rng([args.seed, 1000])
     pls = test_math_payloads(rng)
     tcmd = shlex.split(args.x86_run) + [os.path.abspath(args.test_math)]
@@ -1072,7 +1077,7 @@ def main():
     with open(os.path.join(args.out, "test_math.0.out"), "wb") as f:
         f.write(out)
     manifest["kernels"].append({"name": "test_math", "mode": "records", "driver": "test_math",
-                                "in_len": 3424, "cases": len(pls), "chunks": [{
+                                "in_len": TEST_MATH_IN, "cases": len(pls), "chunks": [{
                                     "base": "test_math.0", "cases": len(pls),
                                     "out_lens": [2112] * len(pls),
                                     "labels": [f"test_math payload {i}" for i in range(len(pls))],

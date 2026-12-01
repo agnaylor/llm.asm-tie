@@ -14,7 +14,7 @@
         .arch   armv8.2-a+dotprod
         .include "constants.inc"
 
-        .equ    IN_TOTAL_BYTES, (2304 + 640 + 1440 + 1360)
+        .equ    IN_TOTAL_BYTES, (2048 + 640 + 1440 + 1360)
 
         .text
         .global _start
