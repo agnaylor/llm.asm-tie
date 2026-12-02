@@ -26,6 +26,7 @@ bits 64
 default rel
 
 %include "constants.inc"
+%include "isa.inc"
 %ifndef SSE2
 %define SSE2 0
 %endif
@@ -1916,7 +1917,20 @@ transformer_forward:
     mov     eax, [rsp + 112]            ; att_scale float32 bits (lower 32 bits)
     or      rdx, rax
     mov     rcx, [rbx + CTX_N_HEADS]
+%if SSE2 == 0
+    ; an even GQA ratio: each item is two query heads of one KV head
+    mov     eax, [rsp + 116]
+    not     eax
+    and     eax, 1                      ; 1: pairs
+    mov     [rel ga_pair], rax
+    jz      .ga_single
+    shr     rcx, 1
+.ga_single:
+%endif
     call    tp_gqa_attn
+%if SSE2 == 0
+    mov     qword [rel ga_pair], 0
+%endif
 %else
     ; Legacy layout: cache[l, pos, kv_h, head_dim]
     mov     rcx, [rsp + 0]              ; pos
@@ -2522,13 +2536,18 @@ gqa_attn_range:
     push    r13
     push    r14
     push    r15
+%if SSE2
     sub     rsp, 40                     ; 6 pushes(48) + 40 + ret(8) = 96 (16B aligned)
+%else
+    sub     rsp, 72                     ; 6 pushes(48) + 72 + ret(8) = 128 (16B aligned)
+%endif
     ; [rsp + 0]  = layer_kv_base
     ; [rsp + 8]  = pos
     ; [rsp + 16] = att_scale (f32)
     ; [rsp + 20] = gqa_ratio (u32)
     ; [rsp + 24] = h1
     ; [rsp + 32] = kv_head_stride (max_seq * head_dim * 4)
+    ; [rsp + 40] = head (pair items), [rsp + 48] / [rsp + 56] = scores of h + 1 / h
 
     mov     [rsp + 0], rdi
     mov     [rsp + 8], rsi
@@ -2548,6 +2567,10 @@ gqa_attn_range:
 .h_lp:
     cmp     r12, [rsp + 24]
     jae     .h_done
+%if SSE2 == 0
+    cmp     qword [rel ga_pair], 0
+    jne     .p_item
+%endif
 
     ; kv_h = h / gqa_ratio; r13 = layer_kv_base + kv_h * kv_head_stride
     mov     eax, r12d
@@ -2647,8 +2670,150 @@ gqa_attn_range:
     inc     r12
     jmp     .h_lp
 
+%if SSE2 == 0
+    ; Item r12 = query heads h = 2 * r12 and h + 1 of one KV head: one pass
+    ; over the cached K for both heads' scores and one over V for both
+    ; outputs; per head the operations and their order are dot_f32_avx2's,
+    ; softmax_avx2's and saxpy_f32_avx2's.
+.p_item:
+    lea     rax, [r12 + r12]
+    mov     [rsp + 40], rax
+    xor     edx, edx
+    div     dword [rsp + 20]            ; kv_h = h / gqa_ratio
+    imul    rax, [rsp + 32]
+    add     rax, [rsp + 0]
+    mov     r13, rax
+    mov     rax, [rsp + 40]
+    imul    rax, rbp
+    mov     r14, [rbx + CTX_BUF_Q]
+    add     r14, rax                    ; q of h
+    mov     r11, [rsp + 40]
+    imul    r11, [rbx + CTX_MAX_SEQ]
+    shl     r11, 2
+    add     r11, [rbx + CTX_BUF_ATT_SCR] ; scores of h
+    mov     [rsp + 56], r11
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    lea     rax, [r11 + rax*4]
+    mov     [rsp + 48], rax             ; scores of h + 1
+    lea     r10, [r14 + rbp]            ; q of h + 1
+    mov     r15, [rbx + CTX_BUF_K_CACHE]
+    add     r15, r13
+    xor     ecx, ecx
+.p_sc:
+    cmp     rcx, [rsp + 8]
+    ja      .p_soft
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    vxorps  ymm6, ymm6, ymm6
+    vxorps  ymm7, ymm7, ymm7
+    xor     eax, eax
+.p_c:
+    vmovups ymm12, [r15 + rax]
+    vmovups ymm13, [r15 + rax + 32]
+    vmovups ymm14, [r15 + rax + 64]
+    vmovups ymm15, [r15 + rax + 96]
+    VFMADD231PS ymm0, ymm12, [r14 + rax], ymm8
+    VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
+    VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
+    VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
+    VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
+    VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
+    VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
+    VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
+    add     rax, 128
+    cmp     rax, rbp
+    jb      .p_c
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vextractf128 xmm1, ymm0, 1
+    vaddps  xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmulss  xmm0, xmm0, [rsp + 16]
+    vmovss  [r11 + rcx*4], xmm0
+    vaddps  ymm4, ymm4, ymm5
+    vaddps  ymm6, ymm6, ymm7
+    vaddps  ymm4, ymm4, ymm6
+    vextractf128 xmm5, ymm4, 1
+    vaddps  xmm4, xmm4, xmm5
+    vhaddps xmm4, xmm4, xmm4
+    vhaddps xmm4, xmm4, xmm4
+    vmulss  xmm4, xmm4, [rsp + 16]
+    mov     rdx, [rsp + 48]
+    vmovss  [rdx + rcx*4], xmm4
+    add     r15, rbp
+    inc     rcx
+    jmp     .p_sc
+.p_soft:
+    mov     rdi, [rsp + 56]
+    mov     rsi, [rsp + 8]
+    inc     rsi
+    call    softmax_avx2
+    mov     rdi, [rsp + 48]
+    mov     rsi, [rsp + 8]
+    inc     rsi
+    call    softmax_avx2
+    mov     rax, [rsp + 40]
+    imul    rax, rbp
+    mov     r14, [rbx + CTX_BUF_ATT_OUT]
+    add     r14, rax                    ; out of h; out of h + 1 = r14 + rbp
+    mov     r11, [rsp + 56]
+    mov     r10, [rsp + 48]
+    add     r13, [rbx + CTX_BUF_V_CACHE]
+    xor     r8d, r8d                    ; column byte offset
+.p_vc:
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    vxorps  ymm6, ymm6, ymm6
+    vxorps  ymm7, ymm7, ymm7
+    lea     r9, [r13 + r8]
+    xor     ecx, ecx
+.p_vt:
+    vbroadcastss ymm8, [r11 + rcx*4]
+    vbroadcastss ymm9, [r10 + rcx*4]
+    VFMADD231PS ymm0, ymm8, [r9], ymm10
+    VFMADD231PS ymm1, ymm8, [r9 + 32], ymm10
+    VFMADD231PS ymm2, ymm8, [r9 + 64], ymm10
+    VFMADD231PS ymm3, ymm8, [r9 + 96], ymm10
+    VFMADD231PS ymm4, ymm9, [r9], ymm10
+    VFMADD231PS ymm5, ymm9, [r9 + 32], ymm10
+    VFMADD231PS ymm6, ymm9, [r9 + 64], ymm10
+    VFMADD231PS ymm7, ymm9, [r9 + 96], ymm10
+    add     r9, rbp
+    inc     rcx
+    cmp     rcx, [rsp + 8]
+    jbe     .p_vt
+    vmovups [r14 + r8], ymm0
+    vmovups [r14 + r8 + 32], ymm1
+    vmovups [r14 + r8 + 64], ymm2
+    vmovups [r14 + r8 + 96], ymm3
+    lea     rdx, [r14 + rbp]
+    vmovups [rdx + r8], ymm4
+    vmovups [rdx + r8 + 32], ymm5
+    vmovups [rdx + r8 + 64], ymm6
+    vmovups [rdx + r8 + 96], ymm7
+    add     r8, 128
+    cmp     r8, rbp
+    jb      .p_vc
+    inc     r12
+    jmp     .h_lp
+%endif
+
 .h_done:
+%if SSE2
     add     rsp, 40
+%else
+    add     rsp, 72
+%endif
     pop     r15
     pop     r14
     pop     r13
@@ -2733,6 +2898,9 @@ section .bss
 alignb 64
 g_ctx: resb CTX_SIZE
 g_model_err: resq 1                    ; message of the last model_init -5
+%if SSE2 == 0
+ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads
+%endif
 %ifdef QWEN35
 alignb 64
 g_dn_job: resq 8                  ; deltanet_layer -> deltanet_heads_range job parameters

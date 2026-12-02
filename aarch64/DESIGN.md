@@ -1723,6 +1723,10 @@ the operations and their order are those of `dot_f32_avx2`,
 `softmax_avx2` and `saxpy_f32_avx2`, so exact mode stays byte-identical to
 the x86 engine.
 
+The x86 engine (`shared/transformer.asm`) has the same path in its AVX2/FMA
+and AVX1 builds, with the same order of operations, so its output does not
+change either. The SSE2 bare-metal build keeps the call per head.
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per
