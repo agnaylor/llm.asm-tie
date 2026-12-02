@@ -201,6 +201,7 @@ _start:
         STQ     xzr, opt_dump_logits
         STQ     xzr, opt_kernel
         STQ     xzr, opt_batch
+        STQ     wzr, opt_nopfb
         STQ     xzr, opt_midr
         STQ     xzr, opt_numa_online
         STQ     xzr, opt_cpus
@@ -322,6 +323,11 @@ _start:
         STQ     x0, opt_batch
         b       .Larg_next
 .Lchk_kernel2:
+        FLAG    flg_nopfb, .Lchk_kernel3
+        mov     w10, #1
+        STQ     w10, opt_nopfb
+        b       .Larg_next
+.Lchk_kernel3:
         FLAG    flg_kernel, .Lchk_q4kernel
         NEXTARG
         STQ     x0, opt_kernel
@@ -474,6 +480,13 @@ _start:
         LDQ     x10, opt_batch
         cmp     x10, #1
         b.hi    batch_bench
+        // prompts read up to 16 tokens at a time where the model allows it
+        LDQ     w10, opt_nopfb
+        cbnz    w10, 1f
+        mov     x0, #16
+        bl      tfb_prefill_init
+        ADDR    x23, g_ctx
+1:
         LDQ     w10, opt_worker
         cbnz    w10, worker_main
         LDQ     w10, opt_chat
@@ -807,6 +820,28 @@ run_tokens:
         bl      w_poll_cancel
         cbnz    x0, .Lrt_prefill_cancel
 .Lpf_tok:
+        // up to tfb_pf_max tokens at a time through the batched path, all but
+        // the last prompt token (whose logits are needed)
+        ADDR    x10, tfb_pf_max
+        ldr     x10, [x10]
+        cbz     x10, .Lpf_one
+        LDQ     x11, dump_all_fd
+        tbz     x11, #63, .Lpf_one              // --dump-all-logits: one at a time
+        sub     x12, x20, x19
+        sub     x12, x12, #1
+        cmp     x12, #2
+        b.lo    .Lpf_one
+        cmp     x12, x10
+        csel    x12, x10, x12, hi
+        mov     x26, x12
+        add     x0, x22, x19, lsl #2
+        mov     x1, x12
+        mov     x2, x21
+        bl      tfb_prefill
+        add     x19, x19, x26
+        add     x21, x21, x26
+        b       4b
+.Lpf_one:
         ldr     w0, [x22, x19, lsl #2]          // token_id (zero-extended)
         mov     x1, x21
         add     x10, x19, #1
@@ -2825,6 +2860,7 @@ flg_chat:       .asciz "--chat"
 flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
 flg_batch:      .asciz "--batch"
+flg_nopfb:      .asciz "--no-batch-prompt"
 flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
 flg_midr:       .asciz "--midr"
@@ -2920,6 +2956,7 @@ opt_tokens_csv:   .skip 8
 opt_dump_logits:  .skip 8
 opt_kernel:       .skip 8
 opt_batch:        .skip 8
+opt_nopfb:        .skip 8
 opt_q4_kernel:    .skip 8
 opt_q4_id:        .skip 8
 opt_dump_all:     .skip 8

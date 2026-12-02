@@ -1814,6 +1814,84 @@ tfb_embed:
         .equ    TB_PACK,   120
         .equ    TB_FRAME,  128
 
+// ----------------------------------------------------------------------------
+// int64 tfb_prefill_init(x0 P): set up P sequences' worth of activation
+// buffers for reading prompts P tokens at a time (tfb_prefill). 0, or
+// negative (not supported for this model / no memory: prompts are read one
+// token at a time). Only the activation buffers of the extra arenas are ever
+// touched; their KV caches stay unmapped pages.
+// ----------------------------------------------------------------------------
+        .global tfb_prefill_init
+        .type tfb_prefill_init, %function
+tfb_prefill_init:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+        bl      tfb_init
+        cbnz    x0, 1f
+        ADDR    x9, tfb_pf_max
+        str     x19, [x9]
+1:
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size tfb_prefill_init, . - tfb_prefill_init
+
+// ----------------------------------------------------------------------------
+// void tfb_prefill(x0 const u32 *tokens, x1 n (1..tfb_pf_max), x2 pos):
+// tokens[0..n) of the current sequence at positions pos.. through the batched
+// path, writing their K and V into the sequence's cache; no logits. Each
+// token's arithmetic is the same as transformer_forward's.
+// ----------------------------------------------------------------------------
+        .global tfb_prefill
+        .type tfb_prefill, %function
+tfb_prefill:
+        stp     x29, x30, [sp, #-176]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+        mov     x0, #0
+        bl      tfb_save                        // slot 0 = the sequence as it is
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_BUF_K_CACHE]
+        ldr     x11, [x9, #CTX_BUF_V_CACHE]
+        ADDR    x12, tfb_slots
+        mov     x13, #0
+1:
+        str     x10, [x12, #(CTX_BUF_K_CACHE - TFB_LO)]
+        str     x11, [x12, #(CTX_BUF_V_CACHE - TFB_LO)]
+        add     x14, sp, #48
+        add     x15, x21, x13
+        str     x15, [x14, x13, lsl #3]         // positions
+        add     x12, x12, #TFB_SZ
+        add     x13, x13, #1
+        cmp     x13, x20
+        b.lo    1b
+        ADDR    x9, tfb_n
+        ldr     x22, [x9]
+        str     x20, [x9]
+        ADDR    x9, tfb_nolm
+        mov     x10, #1
+        str     x10, [x9]
+        mov     x0, x19
+        add     x1, sp, #48
+        bl      transformer_forward_batch
+        ADDR    x9, tfb_nolm
+        str     xzr, [x9]
+        ADDR    x9, tfb_n
+        str     x22, [x9]
+        mov     x0, #0
+        bl      tfb_swap
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #176
+        ret
+        .size tfb_prefill, . - tfb_prefill
+
 // profiling (build with --defsym TFB_PROF=1): ticks per category in tfb_prof
 .macro  PROF_B
         .ifdef  TFB_PROF
@@ -1989,6 +2067,9 @@ transformer_forward_batch:
         PROF_E 1
         b       .Ltb_layer
 2:
+        ADDR    x9, tfb_nolm                    // prompt chunks: KV only, no logits
+        ldr     x9, [x9]
+        cbnz    x9, 3f
         mov     x0, #PH_RES_FIN
         PROF_B
         bl      tfb_run
@@ -2000,6 +2081,7 @@ transformer_forward_batch:
         PROF_B
         bl      tfb_mm
         PROF_E 0
+3:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -2018,6 +2100,9 @@ tfb_phase: .skip  8
 tfb_lt:    .skip  8
 tfb_kvb:   .skip  8
 ga_pair:  .skip  8
+tfb_nolm: .skip  8
+        .global tfb_pf_max
+tfb_pf_max: .skip 8
         .ifdef  TFB_PROF
         .global tfb_prof
 tfb_t0:   .skip 8
