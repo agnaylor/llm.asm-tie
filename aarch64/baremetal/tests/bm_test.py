@@ -390,7 +390,6 @@ REQUESTS = [
     ("n = 2", {"messages": [U("a")], "n": 2}),
     ("stop", {"messages": [U("a")], "stop": ["x"]}),
     ("tools", {"messages": [U("a")], "tools": [{"type": "function"}]}),
-    ("logprobs", {"messages": [U("a")], "logprobs": True}),
     ("max_tokens 0", {"messages": [U("a")], "max_tokens": 0}),
     ("max_tokens too large", {"messages": [U("a")], "max_tokens": 100000}),
     ("temperature 3", {"messages": [U("a")], "temperature": 3}),
@@ -458,6 +457,12 @@ def cmd_server(args):
             else:
                 print("FAIL %s\n  bare metal %s\n  go + linux %s" % (name, da, db))
                 fails += 1
+        # logprobs: the Go front end answers them, the image refuses them
+        a = post(bport, "/v1/chat/completions", {"messages": [U("a")], "logprobs": True})
+        da = digest(a[0], a[1], a[2], False)
+        ok = da == (400, "invalid_request_error", "unsupported_parameter", "logprobs")
+        print("%s logprobs refused by the image          %s" % ("ok  " if ok else "FAIL", da))
+        fails += 0 if ok else 1
         fails += server_only(args, bport)
         # curl, as a client we did not write (sends Expect: 100-continue for large bodies)
         if shutil.which("curl"):
