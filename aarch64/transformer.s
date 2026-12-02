@@ -147,6 +147,41 @@ model_init:
         b.hi    .Lmi_arena
         str     x20, [x19, #CTX_MAX_SEQ]
 .Lmi_arena:
+        bl      ctx_alloc_arena
+        b       .Lmi_ret
+
+.Lmi_err_arena:
+        mov     x0, #-4
+        b       .Lmi_ret
+.Lmi_err_close:
+        mov     x0, x21
+        bl      sys_close
+.Lmi_err:
+        mov     x0, #-1
+.Lmi_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #MI_FRAME
+        ret
+        .size model_init, . - model_init
+
+
+// ----------------------------------------------------------------------------
+// int64 ctx_alloc_arena(void): allocate the activation buffers, KV cache and
+// state for the dimensions in g_ctx in one anonymous mapping, store their
+// pointers in g_ctx (and CTX_ARENA_BASE / SIZE), fill ones[] and the RoPE
+// frequencies. 0, or -4 (no memory). Called by model_init, and by tfb_init
+// once per extra sequence of a batch.
+// ----------------------------------------------------------------------------
+        .type ctx_alloc_arena, %function
+ctx_alloc_arena:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x24, [sp, #16]
+        ADDR    x19, g_ctx
         // Arena layout: exact 64-byte aligned relative offsets, relocated below
         mov     x24, #0
 
@@ -257,7 +292,7 @@ model_init:
         // Allocate arena via anonymous mmap
         mov     x0, x24
         bl      sys_mmap_anon
-        tbnz    x0, #63, .Lmi_err_arena
+        tbnz    x0, #63, 8f
         str     x0, [x19, #CTX_ARENA_BASE]
 
         // Relocate the CTX_BUF_* offsets -> absolute pointers (20, then the second group)
@@ -294,26 +329,15 @@ model_init:
         ldr     s0, [x19, #CTX_ROPE_THETA]
         bl      init_rope_freqs
 
-        mov     x0, #0                          // success
-        b       .Lmi_ret
-
-.Lmi_err_arena:
+        mov     x0, #0
+        b       9f
+8:
         mov     x0, #-4
-        b       .Lmi_ret
-.Lmi_err_close:
-        mov     x0, x21
-        bl      sys_close
-.Lmi_err:
-        mov     x0, #-1
-.Lmi_ret:
-        ldp     x19, x20, [sp, #16]
-        ldp     x21, x22, [sp, #32]
-        ldp     x23, x24, [sp, #48]
-        ldp     x25, x26, [sp, #64]
-        ldp     x27, x28, [sp, #80]
-        ldp     x29, x30, [sp], #MI_FRAME
+9:
+        ldp     x19, x24, [sp, #16]
+        ldp     x29, x30, [sp], #32
         ret
-        .size model_init, . - model_init
+        .size ctx_alloc_arena, . - ctx_alloc_arena
 
 // ----------------------------------------------------------------------------
 // void model_layer_table(x0 ctx, x1 descriptors, x2 base): fill CTX_LAYER_TAB, one LT_STRIDE entry per
@@ -1331,6 +1355,660 @@ transformer_forward:
         ret
         .size transformer_forward, . - transformer_forward
 
+// ============================================================================
+// Batched decode: B sequences (2..TFB_MAX), each with its own activation
+// buffers, KV cache and position, advanced one token per call with one
+// batched matmul per projection (q8b_quant / q8b_range: the weights are read
+// once for all B). Each sequence's buffer pointers (g_ctx bytes
+// TFB_LO..TFB_HI) are kept in a slot; tfb_swap(s) puts slot s into g_ctx, so
+// the single-sequence code (transformer_forward for prefill, the attention
+// job, the norms) runs on that sequence unchanged. Slot 0 is the model's own
+// arena. Supported: Qwen3 layers (type 0), Q8_0 weights, W_proj in one
+// piece, the il8mmla kernel; tfb_init refuses anything else.
+//
+//   tfb_init(x0 B) -> 0, -1 (unsupported model or kernel, or B out of
+//                    range), -4 (no memory)
+//   tfb_swap(x0 s)   slot s into g_ctx (leaf)
+//   transformer_forward_batch(x0 const uint32 *tokens, x1 const uint64 *pos)
+//                    logits of every sequence in its own buffer; ends with
+//                    slot 0 in g_ctx
+// ============================================================================
+        .equ    TFB_MAX, 16
+        .equ    TFB_LO, CTX_BUF_X               // 208 .. 416: the CTX_BUF_* pointers
+        .equ    TFB_HI, CTX_LAYER_TAB
+        .equ    TFB_SZ, (TFB_HI - TFB_LO)
+        .global tfb_init
+        .global tfb_swap
+        .global transformer_forward_batch
+
+        .type tfb_swap, %function
+tfb_swap:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x0, x10, x9
+        ADDR    x10, g_ctx
+        add     x10, x10, #TFB_LO
+        mov     x11, #(TFB_SZ / 16)
+1:
+        ldr     q0, [x9], #16
+        str     q0, [x10], #16
+        subs    x11, x11, #1
+        b.ne    1b
+        ret
+        .size tfb_swap, . - tfb_swap
+
+// copy g_ctx[TFB_LO, TFB_HI) to slot x0 (leaf)
+        .type tfb_save, %function
+tfb_save:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x0, x10, x9
+        ADDR    x10, g_ctx
+        add     x10, x10, #TFB_LO
+        mov     x11, #(TFB_SZ / 16)
+1:
+        ldr     q0, [x10], #16
+        str     q0, [x9], #16
+        subs    x11, x11, #1
+        b.ne    1b
+        ret
+        .size tfb_save, . - tfb_save
+
+        .type tfb_init, %function
+tfb_init:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        mov     x20, x0                         // B
+        ADDR    x19, g_ctx
+        cmp     x20, #2
+        b.lo    8f
+        cmp     x20, #TFB_MAX
+        b.hi    8f
+        bl      q8b_supported
+        cbz     x0, 8f
+        ldr     w9, [x19, #CTX_Q4_LAYERS]
+        ldr     w10, [x19, #CTX_Q4_EMBED]
+        orr     w9, w9, w10
+        cbnz    w9, 8f
+        ldr     x9, [x19, #CTX_GATE_DIM]
+        cbnz    x9, 8f
+        ldr     x9, [x19, #CTX_N_LIN]
+        cbnz    x9, 8f
+        ldr     x21, [x19, #CTX_LAYER_TAB]
+        ldr     x22, [x19, #CTX_N_LAYERS]
+1:
+        ldr     x9, [x21, #LT_TYPE]
+        cbnz    x9, 8f
+        ldr     x9, [x21, #LT_NPC]
+        cbnz    x9, 8f
+        ldrb    w9, [x21, #LT_WT_V]
+        cmp     w9, #LT_WT_FUSED
+        b.ne    8f
+        add     x21, x21, #LT_STRIDE
+        subs    x22, x22, #1
+        b.ne    1b
+        // slot 0: the model's arena; slots 1 .. B-1: one arena each
+        ldp     x23, x24, [x19, #CTX_ARENA_BASE]
+        mov     x0, #0
+        bl      tfb_save
+        mov     x21, #1
+2:
+        cmp     x21, x20
+        b.hs    3f
+        bl      ctx_alloc_arena
+        cbnz    x0, 9f
+        mov     x0, x21
+        bl      tfb_save
+        add     x21, x21, #1
+        b       2b
+3:
+        mov     x0, #0
+        bl      tfb_swap
+        stp     x23, x24, [x19, #CTX_ARENA_BASE]
+        ADDR    x9, tfb_n
+        str     x20, [x9]
+        mov     x0, #0
+        b       10f
+8:
+        mov     x0, #-1
+        b       10f
+9:
+        mov     x22, x0
+        mov     x0, #0
+        bl      tfb_swap
+        stp     x23, x24, [x19, #CTX_ARENA_BASE]
+        mov     x0, x22
+10:
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size tfb_init, . - tfb_init
+
+// The per-sequence work between the matmuls runs as pool jobs over the
+// sequences (tfb_mode = TFB_MODE_PHASE: gqa_attn_range hands items to
+// tfb_phase_one), and attention as one job over sequences x heads
+// (TFB_MODE_ATTN), so every step uses all threads. Each phase ends with the
+// sequence's input to the next matmul quantized into its half of a pair
+// (q8b_quant). Same arithmetic per sequence as transformer_forward.
+        .equ    TFB_MODE_ATTN, 1
+        .equ    TFB_MODE_PHASE, 2
+        .equ    PH_IN, 0                        // xb = rmsnorm(x, in_norm); quantize xb
+        .equ    PH_QK, 1                        // QK-norm, RoPE, KV store
+        .equ    PH_AO, 2                        // quantize att_out
+        .equ    PH_POST, 3                      // x += xb; xb = rmsnorm(x, post_norm); quantize xb
+        .equ    PH_SILU, 4                      // gate = silu(gate) * up; quantize gate
+        .equ    PH_RES_IN, 5                    // x += xb, then PH_IN (next layer)
+        .equ    PH_RES_FIN, 6                   // x += xb; x = rmsnorm(x, final_norm); quantize x
+
+.macro  SLOTP reg, field
+        ldr     \reg, [x19, #(\field - TFB_LO)]
+.endm
+
+// tfb_phase_range(x3 s0, x4 s1): tfb_phase_one for s in [s0, s1)
+        .type tfb_phase_range, %function
+tfb_phase_range:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x3
+        mov     x20, x4
+1:
+        cmp     x19, x20
+        b.hs    2f
+        mov     x0, x19
+        bl      tfb_phase_one
+        add     x19, x19, #1
+        b       1b
+2:
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size tfb_phase_range, . - tfb_phase_range
+
+// tfb_phase_one(x0 s): phase tfb_phase for sequence s, on its own buffers.
+// x19 = slot, x20 = g_ctx, x21 = layer entry, x22 = s, x23 = phase
+        .type tfb_phase_one, %function
+tfb_phase_one:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     x22, x0
+        ADDR    x19, tfb_slots
+        mov     x9, #TFB_SZ
+        madd    x19, x22, x9, x19
+        ADDR    x20, g_ctx
+        ADDR    x9, tfb_lt
+        ldr     x21, [x9]
+        ADDR    x9, tfb_phase
+        ldr     x23, [x9]
+        cmp     x23, #PH_QK
+        b.eq    .Lph_qk
+        cmp     x23, #PH_AO
+        b.eq    .Lph_ao
+        cmp     x23, #PH_POST
+        b.eq    .Lph_post
+        cmp     x23, #PH_SILU
+        b.eq    .Lph_silu
+        cmp     x23, #PH_RES_IN
+        b.eq    .Lph_res_in
+        cmp     x23, #PH_RES_FIN
+        b.eq    .Lph_res_fin
+.Lph_in:
+        SLOTP   x0, CTX_BUF_XB
+        SLOTP   x1, CTX_BUF_X
+        ldr     x2, [x21, #LT_SLOT + 0*8]
+        ldr     x3, [x20, #CTX_DIM]
+        ldr     s0, [x20, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        SLOTP   x0, CTX_BUF_XB
+        ldr     x1, [x20, #CTX_DIM]
+        b       .Lph_quant
+.Lph_res_in:
+        SLOTP   x0, CTX_BUF_X
+        SLOTP   x1, CTX_BUF_XB
+        ldr     x2, [x20, #CTX_DIM]
+        bl      vec_add_avx2
+        b       .Lph_in
+.Lph_res_fin:
+        SLOTP   x0, CTX_BUF_X
+        SLOTP   x1, CTX_BUF_XB
+        ldr     x2, [x20, #CTX_DIM]
+        bl      vec_add_avx2
+        SLOTP   x0, CTX_BUF_X
+        SLOTP   x1, CTX_BUF_X
+        ldr     x2, [x20, #CTX_FINAL_NORM_PTR]
+        ldr     x3, [x20, #CTX_DIM]
+        ldr     s0, [x20, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        SLOTP   x0, CTX_BUF_X
+        ldr     x1, [x20, #CTX_DIM]
+        b       .Lph_quant
+.Lph_post:
+        SLOTP   x0, CTX_BUF_X
+        SLOTP   x1, CTX_BUF_XB
+        ldr     x2, [x20, #CTX_DIM]
+        bl      vec_add_avx2
+        SLOTP   x0, CTX_BUF_XB
+        SLOTP   x1, CTX_BUF_X
+        ldr     x2, [x21, #LT_SLOT + 1*8]
+        ldr     x3, [x20, #CTX_DIM]
+        ldr     s0, [x20, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        SLOTP   x0, CTX_BUF_XB
+        ldr     x1, [x20, #CTX_DIM]
+        b       .Lph_quant
+.Lph_silu:
+        SLOTP   x0, CTX_BUF_GATE
+        SLOTP   x1, CTX_BUF_UP
+        ldr     x2, [x20, #CTX_HIDDEN_DIM]
+        bl      silu_mul_avx2
+        SLOTP   x0, CTX_BUF_GATE
+        ldr     x1, [x20, #CTX_HIDDEN_DIM]
+        b       .Lph_quant
+.Lph_ao:
+        SLOTP   x0, CTX_BUF_ATT_OUT
+        ldr     x1, [x20, #CTX_Q_DIM]
+.Lph_quant:
+        mov     x2, x22
+        ADDR    x9, tfb_n
+        ldr     x3, [x9]
+        bl      q8b_quant
+        b       .Lph_done
+.Lph_qk:
+        ldr     x24, [x20, #CTX_HEAD_DIM]
+        lsl     x24, x24, #2                    // head_bytes
+        SLOTP   x25, CTX_BUF_Q
+        ldr     x26, [x20, #CTX_N_HEADS]
+1:
+        mov     x0, x25
+        mov     x1, x25
+        ldr     x2, [x21, #LT_SLOT + 6*8]
+        ldr     x3, [x20, #CTX_HEAD_DIM]
+        ldr     s0, [x20, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        mov     x0, x25
+        SLOTP   x1, CTX_BUF_COS
+        SLOTP   x2, CTX_BUF_SIN
+        mov     x3, #1
+        ldr     x4, [x20, #CTX_ROT_DIM]
+        bl      rope_apply_avx2
+        add     x25, x25, x24
+        subs    x26, x26, #1
+        b.ne    1b
+        SLOTP   x25, CTX_BUF_K
+        ldr     x26, [x20, #CTX_N_KV_HEADS]
+2:
+        mov     x0, x25
+        mov     x1, x25
+        ldr     x2, [x21, #LT_SLOT + 7*8]
+        ldr     x3, [x20, #CTX_HEAD_DIM]
+        ldr     s0, [x20, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        mov     x0, x25
+        SLOTP   x1, CTX_BUF_COS
+        SLOTP   x2, CTX_BUF_SIN
+        mov     x3, #1
+        ldr     x4, [x20, #CTX_ROT_DIM]
+        bl      rope_apply_avx2
+        add     x25, x25, x24
+        subs    x26, x26, #1
+        b.ne    2b
+        // K, V at cache[full_ord, kv_h, pos, head_dim]
+        mov     x12, x24
+        ldr     x13, [x20, #CTX_MAX_SEQ]
+        mul     x13, x13, x12                   // kv_head_stride
+        ADDR    x9, tfb_pos
+        ldr     x9, [x9]
+        ldr     x10, [x9, x22, lsl #3]
+        ADDR    x9, tfb_kvb
+        ldr     x9, [x9]
+        madd    x9, x10, x12, x9
+        SLOTP   x0, CTX_BUF_K_CACHE
+        add     x0, x0, x9
+        SLOTP   x2, CTX_BUF_V_CACHE
+        add     x2, x2, x9
+        SLOTP   x1, CTX_BUF_K
+        SLOTP   x3, CTX_BUF_V
+        ldr     x14, [x20, #CTX_N_KV_HEADS]
+3:
+        mov     x9, #0
+4:
+        cmp     x9, x12
+        b.hs    5f
+        add     x10, x1, x9
+        ldp     q0, q1, [x10]
+        add     x10, x3, x9
+        ldp     q2, q3, [x10]
+        add     x10, x0, x9
+        stp     q0, q1, [x10]
+        add     x10, x2, x9
+        stp     q2, q3, [x10]
+        add     x9, x9, #32
+        b       4b
+5:
+        add     x1, x1, x12
+        add     x3, x3, x12
+        add     x0, x0, x13
+        add     x2, x2, x13
+        subs    x14, x14, #1
+        b.ne    3b
+.Lph_done:
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size tfb_phase_one, . - tfb_phase_one
+
+// tfb_run(x0 phase): the phase for every sequence, as one pool job
+        .type tfb_run, %function
+tfb_run:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x9, tfb_phase
+        str     x0, [x9]
+        ADDR    x9, tfb_mode
+        mov     x10, #TFB_MODE_PHASE
+        str     x10, [x9]
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #1                          // not 0 (that is the DeltaNet job)
+        ADDR    x9, tfb_n
+        ldr     x3, [x9]
+        bl      tp_gqa_attn
+        ADDR    x9, tfb_mode
+        str     xzr, [x9]
+        ldp     x29, x30, [sp], #16
+        ret
+        .size tfb_run, . - tfb_run
+
+// tfb_mm(x0 W, x1 M, x2 K, x3 output field): out_s = W @ (the quantized
+// inputs in q8b_px / q8b_ps) for every sequence s, one batched matmul
+        .type tfb_mm, %function
+tfb_mm:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x9, tfb_n
+        ldr     x10, [x9]
+        ADDR    x11, tfb_slots
+        ADDR    x12, q8b_out
+        sub     x3, x3, #TFB_LO
+        mov     x13, #0
+1:
+        ldr     x14, [x11, x3]
+        str     x14, [x12, x13, lsl #3]
+        add     x11, x11, #TFB_SZ
+        add     x13, x13, #1
+        cmp     x13, x10
+        b.lo    1b
+        ADDR    x9, q8b_n
+        str     x10, [x9]
+        mov     x4, x2
+        mov     x3, x1
+        ldr     x2, [x12]
+        mov     x1, #0                          // inputs already quantized
+        bl      tp_matmul_q8_0
+        ADDR    x9, q8b_n
+        str     xzr, [x9]
+        ldp     x29, x30, [sp], #16
+        ret
+        .size tfb_mm, . - tfb_mm
+
+// embedding row of token x0 into buf_x (Q8_0 embedding; ids without a row:
+// zeros), as transformer_forward step 1
+        .type tfb_embed, %function
+tfb_embed:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADDR    x19, g_ctx
+        ldr     x9, [x19, #CTX_DIM]
+        ldr     w10, [x19, #CTX_SCALE_SHIFT]
+        lsr     x11, x9, x10
+        add     x11, x11, x9                    // emb row stride (Q8_0)
+        ldr     x12, [x19, #CTX_EMB_ROWS]
+        cmp     x0, x12
+        b.lo    1f
+        ldr     x1, [x19, #CTX_BUF_X]
+2:
+        str     wzr, [x1], #4
+        subs    x9, x9, #1
+        b.ne    2b
+        b       3f
+1:
+        mov     x1, x0
+        ldr     x0, [x19, #CTX_EMB_PTR]
+        mov     x2, x9
+        mov     w3, #0
+        mov     x4, x11
+        bl      q8_emb_row
+        ldr     x1, [x19, #CTX_BUF_X]
+        ldr     x2, [x19, #CTX_DIM]
+        bl      dequant_row_q8_0
+3:
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size tfb_embed, . - tfb_embed
+
+        .equ    TB_TOK,    96
+        .equ    TB_POS,    104
+        .equ    TB_FULL,   112
+        .equ    TB_PACK,   120
+        .equ    TB_FRAME,  128
+
+// profiling (build with --defsym TFB_PROF=1): ticks per category in tfb_prof
+.macro  PROF_B
+        .ifdef  TFB_PROF
+        mrs     x9, cntvct_el0
+        ADDR    x10, tfb_t0
+        str     x9, [x10]
+        .endif
+.endm
+.macro  PROF_E idx
+        .ifdef  TFB_PROF
+        mrs     x9, cntvct_el0
+        ADDR    x10, tfb_t0
+        ldr     x11, [x10]
+        sub     x9, x9, x11
+        ADDR    x10, tfb_prof
+        ldr     x11, [x10, #(\idx * 8)]
+        add     x11, x11, x9
+        str     x11, [x10, #(\idx * 8)]
+        .endif
+.endm
+
+        .type transformer_forward_batch, %function
+transformer_forward_batch:
+        stp     x29, x30, [sp, #-TB_FRAME]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        str     x0, [sp, #TB_TOK]
+        str     x1, [sp, #TB_POS]
+        ADDR    x9, tfb_pos
+        str     x1, [x9]
+        ADDR    x19, g_ctx
+        ADDR    x9, tfb_n
+        ldr     x20, [x9]                       // B
+        // (gqa_ratio << 32) | att_scale bits, as transformer_forward
+        ldr     x9, [x19, #CTX_HEAD_DIM]
+        scvtf   s0, x9
+        fsqrt   s0, s0
+        fmov    s1, #1.0
+        fdiv    s1, s1, s0
+        fmov    w11, s1
+        ldr     x9, [x19, #CTX_N_HEADS]
+        ldr     x10, [x19, #CTX_N_KV_HEADS]
+        udiv    x9, x9, x10
+        orr     x9, x11, x9, lsl #32
+        str     x9, [sp, #TB_PACK]
+        mov     x0, #0
+        bl      matmul_set_wq4
+
+        // embeddings and RoPE tables (serial: q8_emb_row has one buffer)
+        PROF_B
+        mov     x21, #0
+1:
+        mov     x0, x21
+        bl      tfb_swap
+        ldr     x9, [sp, #TB_TOK]
+        ldr     w0, [x9, x21, lsl #2]
+        bl      tfb_embed
+        ldr     x0, [x19, #CTX_BUF_COS]
+        ldr     x1, [x19, #CTX_BUF_SIN]
+        ldr     x2, [x19, #CTX_BUF_INV_FREQ]
+        ldr     x3, [x19, #CTX_ROT_DIM]
+        lsr     x3, x3, #1
+        ldr     x9, [sp, #TB_POS]
+        ldr     x4, [x9, x21, lsl #3]
+        bl      compute_rope_cs
+        add     x21, x21, #1
+        cmp     x21, x20
+        b.lo    1b
+        mov     x0, #0
+        bl      tfb_swap
+        PROF_E 3
+
+        str     xzr, [sp, #TB_FULL]
+        ldr     x27, [x19, #CTX_LAYER_TAB]
+        ldr     x28, [x19, #CTX_N_LAYERS]
+        ADDR    x9, tfb_lt
+        str     x27, [x9]
+        mov     x0, #PH_IN
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+.Ltb_layer:
+        ldr     x0, [x27, #LT_SLOT + 2*8]       // Q | K | V
+        ldr     x1, [x27, #LT_PROJ_M]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_Q
+        PROF_B
+        bl      tfb_mm
+        PROF_E 0
+        ldr     x9, [sp, #TB_FULL]
+        ldr     x10, [x19, #CTX_MAX_SEQ]
+        mul     x9, x9, x10
+        ldr     x10, [x19, #CTX_KV_DIM]
+        mul     x9, x9, x10
+        lsl     x26, x9, #2                     // layer_kv_base_bytes
+        ADDR    x9, tfb_kvb
+        str     x26, [x9]
+        mov     x0, #PH_QK
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+        ADDR    x9, tfb_mode                    // attention: sequences x heads
+        mov     x10, #TFB_MODE_ATTN
+        str     x10, [x9]
+        mov     x0, x26
+        mov     x1, #0
+        ldr     x2, [sp, #TB_PACK]
+        ldr     x3, [x19, #CTX_N_HEADS]
+        mul     x3, x3, x20
+        PROF_B
+        bl      tp_gqa_attn
+        PROF_E 2
+        ADDR    x9, tfb_mode
+        str     xzr, [x9]
+        ldr     x9, [sp, #TB_FULL]
+        add     x9, x9, #1
+        str     x9, [sp, #TB_FULL]
+        mov     x0, #PH_AO
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+        ldr     x0, [x27, #LT_SLOT + 3*8]       // o_proj
+        ldr     x1, [x19, #CTX_DIM]
+        ldr     x2, [x19, #CTX_Q_DIM]
+        mov     x3, #CTX_BUF_XB
+        PROF_B
+        bl      tfb_mm
+        PROF_E 0
+        mov     x0, #PH_POST
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+        ldr     x0, [x27, #LT_SLOT + 4*8]       // gate | up
+        ldr     x1, [x19, #CTX_HIDDEN_DIM]
+        add     x1, x1, x1
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_GATE
+        PROF_B
+        bl      tfb_mm
+        PROF_E 0
+        mov     x0, #PH_SILU
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+        ldr     x0, [x27, #LT_SLOT + 5*8]       // down
+        ldr     x1, [x19, #CTX_DIM]
+        ldr     x2, [x19, #CTX_HIDDEN_DIM]
+        mov     x3, #CTX_BUF_XB
+        PROF_B
+        bl      tfb_mm
+        PROF_E 0
+        add     x27, x27, #LT_STRIDE
+        subs    x28, x28, #1
+        b.eq    2f
+        ADDR    x9, tfb_lt
+        str     x27, [x9]
+        mov     x0, #PH_RES_IN
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+        b       .Ltb_layer
+2:
+        mov     x0, #PH_RES_FIN
+        PROF_B
+        bl      tfb_run
+        PROF_E 1
+        ldr     x0, [x19, #CTX_EMB_PTR]         // tied LM head
+        ldr     x1, [x19, #CTX_VOCAB_SIZE]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_LOGITS
+        PROF_B
+        bl      tfb_mm
+        PROF_E 0
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #TB_FRAME
+        ret
+        .size transformer_forward_batch, . - transformer_forward_batch
+
+        .bss
+        .balign 16
+tfb_slots: .skip  TFB_MAX * TFB_SZ
+tfb_n:     .skip  8
+tfb_mode:  .skip  8
+tfb_phase: .skip  8
+tfb_lt:    .skip  8
+tfb_kvb:   .skip  8
+        .ifdef  TFB_PROF
+        .global tfb_prof
+tfb_t0:   .skip 8
+tfb_prof: .skip 64
+        .endif
+tfb_pos:   .skip  8
+        .text
+
+
 // ----------------------------------------------------------------------------
 // void rope_heads(x0 float *vec, x1 n_heads): split-half RoPE on the first
 // rot_dim dims of each head (stride head_dim); cos / sin from g_ctx. With
@@ -1714,7 +2392,13 @@ deltanet_heads_range:
         .equ    GA_GQA,    100          // u32
         .equ    GA_H1,     104
         .equ    GA_STRIDE, 112          // kv_head_stride = max_seq * head_bytes
-        .equ    GA_FRAME,  128
+        .equ    GA_QB,     120          // this sequence's buf_q, buf_att_scr, buf_att_out,
+        .equ    GA_SCRB,   128          // k cache, v cache
+        .equ    GA_OUTB,   136
+        .equ    GA_KCB,    144
+        .equ    GA_VCB,    152
+        .equ    GA_HEAD,   160          // the head of the current item
+        .equ    GA_FRAME,  176
 
         .type gqa_attn_range, %function
 gqa_attn_range:
@@ -1723,6 +2407,10 @@ gqa_attn_range:
         mov     x1, x4
         b       deltanet_heads_range
 1:
+        adrp    x9, tfb_mode
+        ldr     x9, [x9, :lo12:tfb_mode]
+        cmp     x9, #TFB_MODE_PHASE
+        b.eq    tfb_phase_range
         stp     x29, x30, [sp, #-GA_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -1743,30 +2431,66 @@ gqa_attn_range:
         ldr     x9, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x20
         str     x9, [sp, #GA_STRIDE]
+        ldr     x9, [x19, #CTX_BUF_Q]
+        str     x9, [sp, #GA_QB]
+        ldr     x9, [x19, #CTX_BUF_ATT_SCR]
+        str     x9, [sp, #GA_SCRB]
+        ldr     x9, [x19, #CTX_BUF_ATT_OUT]
+        str     x9, [sp, #GA_OUTB]
+        ldr     x9, [x19, #CTX_BUF_K_CACHE]
+        str     x9, [sp, #GA_KCB]
+        ldr     x9, [x19, #CTX_BUF_V_CACHE]
+        str     x9, [sp, #GA_VCB]
 
         mov     x21, x3                         // h = h0
 .Lga_h:
         ldr     x9, [sp, #GA_H1]
         cmp     x21, x9
         b.hs    .Lga_done
-
+        mov     x26, x21                        // the head of this item
+        adrp    x9, tfb_mode
+        ldr     x9, [x9, :lo12:tfb_mode]
+        cbz     x9, 7f
+        // batch: item = sequence * n_heads + head; that sequence's buffers
+        ldr     x10, [x19, #CTX_N_HEADS]
+        udiv    x11, x21, x10                   // sequence
+        msub    x26, x11, x10, x21              // head
+        ADDR    x12, tfb_slots
+        mov     x13, #TFB_SZ
+        madd    x12, x11, x13, x12
+        ldr     x9, [x12, #(CTX_BUF_Q - TFB_LO)]
+        str     x9, [sp, #GA_QB]
+        ldr     x9, [x12, #(CTX_BUF_ATT_SCR - TFB_LO)]
+        str     x9, [sp, #GA_SCRB]
+        ldr     x9, [x12, #(CTX_BUF_ATT_OUT - TFB_LO)]
+        str     x9, [sp, #GA_OUTB]
+        ldr     x9, [x12, #(CTX_BUF_K_CACHE - TFB_LO)]
+        str     x9, [sp, #GA_KCB]
+        ldr     x9, [x12, #(CTX_BUF_V_CACHE - TFB_LO)]
+        str     x9, [sp, #GA_VCB]
+        ADDR    x12, tfb_pos
+        ldr     x9, [x12]
+        ldr     x9, [x9, x11, lsl #3]
+        str     x9, [sp, #GA_POS]
+7:
         // kv_h = h / gqa_ratio (32-bit, as x86 `div dword`)
         ldr     w9, [sp, #GA_GQA]
-        udiv    w9, w21, w9
+        udiv    w9, w26, w9
         ldr     x10, [sp, #GA_STRIDE]
         ldr     x11, [sp, #GA_BASE]
         madd    x22, x9, x10, x11               // layer_kv_base + kv_h * kv_head_stride
 
-        ldr     x9, [x19, #CTX_BUF_Q]
-        madd    x23, x21, x20, x9               // q_head
+        ldr     x9, [sp, #GA_QB]
+        madd    x23, x26, x20, x9               // q_head
 
         ldr     x9, [x19, #CTX_MAX_SEQ]
-        mul     x25, x21, x9
-        ldr     x10, [x19, #CTX_BUF_ATT_SCR]
+        mul     x25, x26, x9
+        ldr     x10, [sp, #GA_SCRB]
         add     x25, x10, x25, lsl #2           // scr_h = buf_att_scr + h * max_seq * 4
 
+        str     x26, [sp, #GA_HEAD]
         // Scores[0..pos] = dot(q_head, k_cache[l, kv_h, t]) * att_scale
-        ldr     x24, [x19, #CTX_BUF_K_CACHE]
+        ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
         mov     x26, #0
 1:
@@ -1790,8 +2514,9 @@ gqa_attn_range:
         bl      softmax_avx2
 
         // Zero att_head = buf_att_out + h * head_bytes (32-byte chunks as x86)
-        ldr     x9, [x19, #CTX_BUF_ATT_OUT]
-        madd    x23, x21, x20, x9
+        ldr     x26, [sp, #GA_HEAD]
+        ldr     x9, [sp, #GA_OUTB]
+        madd    x23, x26, x20, x9
         movi    v0.2d, #0
         mov     x9, #0
 3:
@@ -1803,7 +2528,7 @@ gqa_attn_range:
         b       3b
 4:
         // att_head += probs[t] * v_cache[l, kv_h, t]
-        ldr     x24, [x19, #CTX_BUF_V_CACHE]
+        ldr     x24, [sp, #GA_VCB]
         add     x24, x24, x22
         mov     x26, #0
 5:

@@ -1587,6 +1587,24 @@ q8_rt_init:
         mov     x0, #0
         ret
         .size q8_rt_init, . - q8_rt_init
+// Batched decode (q8il.inc in the run-time selection build): not here.
+        .global q8b_supported
+        .global q8b_quant
+        .global q8b_n
+        .global q8b_out
+        .type q8b_supported, %function
+q8b_supported:
+        .type q8b_quant, %function
+q8b_quant:
+        mov     x0, #0
+        ret
+        .size q8b_quant, . - q8b_quant
+        .size q8b_supported, . - q8b_supported
+        .bss
+        .balign 8
+q8b_n:   .skip   8
+q8b_out: .skip   16 * 8
+        .text
         .type q8_numa_init, %function
 q8_numa_init:                                   // x0 mode: -1 (auto) -> 0, else 2 (x1, x2 unused)
         cmn     x0, #1

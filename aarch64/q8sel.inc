@@ -192,6 +192,12 @@ matmul_q8_0_range:
         br      x16
 92:
         ldr     x0, [x8, #8]
+        adrp    x16, q8b_n                      // batched decode (q8b_quant inputs)
+        ldr     x16, [x16, :lo12:q8b_n]
+        cbz     x16, 94f
+        cbnz    w9, 94f
+        b       q8b_range
+94:
         adrp    x16, q8_hit_fn
         add     x16, x16, :lo12:q8_hit_fn
         ldr     x16, [x16, x9, lsl #3]
@@ -199,6 +205,20 @@ matmul_q8_0_range:
 9:
         ret
         .size matmul_q8_0_range, . - matmul_q8_0_range
+
+// ----------------------------------------------------------------------------
+// q8b_supported() -> x0 = 1 if batched decode can run: the selected Q8 kernel
+// is il8mmla (q8b_range reads its layout). Leaf.
+// ----------------------------------------------------------------------------
+        .global q8b_supported
+        .type q8b_supported, %function
+q8b_supported:
+        adrp    x0, q8_sel_id
+        ldr     x0, [x0, :lo12:q8_sel_id]
+        cmp     x0, #Q8K_IL8MMLA
+        cset    x0, eq
+        ret
+        .size q8b_supported, . - q8b_supported
 
 // ----------------------------------------------------------------------------
 // const char *q8_kernel_name_of(x0 id): name, or 0 for id >= Q8K_N. Leaf.

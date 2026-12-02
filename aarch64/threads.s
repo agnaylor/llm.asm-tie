@@ -925,9 +925,12 @@ tp_matmul_q8_0:
         mov     x23, x4                         // K
 
         // Quantize x[0..K) to Q8_0 ONCE, on the caller, before any range runs
+        // (x = 0: already done, by q8b_quant for a batched matmul)
+        cbz     x1, 1f
         mov     x0, x1
         mov     x1, x4
         bl      quantize_x_q8_0
+1:
 
         ADDR    x9, tp_ctl
         ldr     x24, [x9, #CTL_N]

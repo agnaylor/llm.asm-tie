@@ -200,6 +200,7 @@ _start:
         STQ     xzr, opt_tokens_csv
         STQ     xzr, opt_dump_logits
         STQ     xzr, opt_kernel
+        STQ     xzr, opt_batch
         STQ     xzr, opt_midr
         STQ     xzr, opt_numa_online
         STQ     xzr, opt_cpus
@@ -315,6 +316,12 @@ _start:
         STQ     w10, opt_worker
         b       .Larg_next
 .Lchk_kernel:
+        FLAG    flg_batch, .Lchk_kernel2
+        NEXTARG
+        bl      parse_u64
+        STQ     x0, opt_batch
+        b       .Larg_next
+.Lchk_kernel2:
         FLAG    flg_kernel, .Lchk_q4kernel
         NEXTARG
         STQ     x0, opt_kernel
@@ -464,6 +471,9 @@ _start:
         STQ     x0, opt_threads                 // threads in the pool (as x86)
 
         ADDR    x23, g_ctx
+        LDQ     x10, opt_batch
+        cmp     x10, #1
+        b.hi    batch_bench
         LDQ     w10, opt_worker
         cbnz    w10, worker_main
         LDQ     w10, opt_chat
@@ -1100,6 +1110,192 @@ run_tokens:
         STQ     x21, w_pos
         b       .Lrt_ret
         .size run_tokens, . - run_tokens
+
+
+// ----------------------------------------------------------------------------
+// batch_bench (--batch B, not in the usage text): B copies of the -p prompt,
+// sequence s without its first s tokens (so that the sequences differ and
+// each can be checked against a single run of the same tokens), each
+// prefilled on its own (transformer_forward, slot by slot), then -n
+// decode steps of all B together (transformer_forward_batch), greedy. Writes
+// each sequence's generated ids to stderr (GEN_TOKENS lines, as
+// --print-tokens), then the decode time and total tokens per second. No stop
+// at EOS: every sequence runs -n steps. Exits through .Lshutdown.
+// ----------------------------------------------------------------------------
+        .equ    BB_TOK, 0                       // u32[16] next tokens
+        .equ    BB_POS, 64                      // u64[16] positions
+        .equ    BB_FRAME, 192
+batch_bench:
+        sub     sp, sp, #BB_FRAME
+        LDQ     x0, opt_batch
+        bl      tfb_init
+        cbnz    x0, .Lbb_err
+        LDQ     x0, opt_prompt
+        ldr     x1, [x23, #CTX_BUF_PROMPT]
+        mov     x2, #MAX_PROMPT_TOKENS
+        LDQ     w3, opt_raw
+        LDQ     w4, opt_think
+        bl      tok_build_chat_prompt
+        mov     x19, x0                         // n_prompt
+        cbz     x19, .Lerr_prompt
+        LDQ     x24, opt_batch
+        ldr     x21, [x23, #CTX_BUF_PROMPT]     // slot 0's buffer holds the prompt
+        // prefill, sequence by sequence (each in its own buffers)
+        bl      sys_clock_ns
+        STQ     x0, tm_prefill_start
+        mov     x25, #0
+1:
+        mov     x0, x25
+        bl      tfb_swap
+        sub     x10, x19, #1                    // sequence s skips the first s prompt
+        cmp     x25, x10                        // tokens (at most n - 1), so that the
+        csel    x22, x25, x10, lo               // sequences differ
+        mov     x26, x22
+2:
+        ldr     w0, [x21, x26, lsl #2]
+        sub     x1, x26, x22
+        add     x10, x26, #1
+        cmp     x10, x19
+        cset    x2, eq
+        bl      transformer_forward
+        add     x26, x26, #1
+        cmp     x26, x19
+        b.lo    2b
+        bl      pick_next_token
+        add     x9, sp, #BB_TOK
+        str     w0, [x9, x25, lsl #2]
+        ldr     x9, [x23, #CTX_BUF_GEN]
+        str     w0, [x9]
+        add     x9, sp, #BB_POS
+        sub     x10, x19, x22
+        str     x10, [x9, x25, lsl #3]
+        add     x25, x25, #1
+        cmp     x25, x24
+        b.lo    1b
+        mov     x0, #0
+        bl      tfb_swap
+        bl      sys_clock_ns
+        STQ     x0, tm_prefill_end
+        // decode: -n - 1 batched steps (the first token came from prefill)
+        bl      sys_clock_ns
+        STQ     x0, tm_decode_start
+        LDQ     x27, opt_max_tok
+        mov     x28, #1                         // tokens per sequence so far
+3:
+        cmp     x28, x27
+        b.hs    6f
+        add     x0, sp, #BB_TOK
+        add     x1, sp, #BB_POS
+        bl      transformer_forward_batch
+        .ifdef  TFB_PROF
+        mrs     x12, cntvct_el0
+        STQ     x12, tm_tmp
+        .endif
+        mov     x25, #0
+4:
+        mov     x0, x25
+        bl      tfb_swap
+        bl      pick_next_token
+        add     x9, sp, #BB_TOK
+        str     w0, [x9, x25, lsl #2]
+        ldr     x9, [x23, #CTX_BUF_GEN]
+        str     w0, [x9, x28, lsl #2]
+        add     x9, sp, #BB_POS
+        ldr     x10, [x9, x25, lsl #3]
+        add     x10, x10, #1
+        str     x10, [x9, x25, lsl #3]
+        add     x25, x25, #1
+        cmp     x25, x24
+        b.lo    4b
+        .ifdef  TFB_PROF
+        mrs     x12, cntvct_el0
+        LDQ     x10, tm_tmp
+        sub     x9, x12, x10
+        ADDR    x10, tfb_prof
+        ldr     x11, [x10, #32]
+        add     x11, x11, x9
+        str     x11, [x10, #32]
+        .endif
+        add     x28, x28, #1
+        b       3b
+6:
+        bl      sys_clock_ns
+        STQ     x0, tm_decode_end
+        mov     x25, #0
+7:
+        mov     x0, x25
+        bl      tfb_swap
+        PUTS    2, msg_gtoks
+        ldr     x0, [x23, #CTX_BUF_GEN]
+        mov     x1, x28
+        bl      write_tok_csv_stderr
+        add     x25, x25, #1
+        cmp     x25, x24
+        b.lo    7b
+        mov     x0, #0
+        bl      tfb_swap
+        // [asm-llm] batch B: decode N steps in T ms (X tok/s in all, threads=..)
+        PUTS    2, msg_bb_a
+        mov     x0, #2
+        mov     x1, x24
+        bl      write_u64
+        PUTS    2, msg_bb_b
+        sub     x20, x28, #1                    // batched steps
+        mov     x0, #2
+        mov     x1, x20
+        bl      write_u64
+        PUTS    2, msg_bb_c
+        LDQ     x10, tm_decode_end
+        LDQ     x11, tm_decode_start
+        subs    x10, x10, x11
+        b.ne    8f
+        mov     x10, #1
+8:
+        scvtf   d0, x10
+        STQ     d0, tm_tmp
+        ADDR    x11, d_consts
+        ldr     d1, [x11, #0]
+        fdiv    d0, d0, d1
+        mov     x0, #2
+        bl      write_f64_2dp
+        PUTS    2, msg_bb_d
+        mul     x10, x20, x24
+        scvtf   d0, x10
+        ADDR    x11, d_consts
+        ldr     d1, [x11, #8]
+        fmul    d0, d0, d1
+        LDQ     d1, tm_tmp
+        fdiv    d0, d0, d1
+        mov     x0, #2
+        bl      write_f64_2dp
+        PUTS    2, msg_tps_thr
+        mov     x0, #2
+        LDQ     x1, opt_threads
+        bl      write_u64
+        PUTS    2, msg_close_nl
+        .ifdef  TFB_PROF
+        PUTS    2, msg_prof
+        mov     x25, #0
+9:
+        ADDR    x10, tfb_prof
+        ldr     x1, [x10, x25, lsl #3]
+        mov     x0, #2
+        bl      write_u64
+        PUTS    2, msg_sp
+        add     x25, x25, #1
+        cmp     x25, #5
+        b.lo    9b
+        mrs     x1, cntfrq_el0
+        mov     x0, #2
+        bl      write_u64
+        PUTS    2, msg_nl1
+        .endif
+        add     sp, sp, #BB_FRAME
+        b       .Lshutdown
+.Lbb_err:
+        PUTS    2, msg_bb_err
+        mov     x0, #1
+        bl      sys_exit_group
 
 // ----------------------------------------------------------------------------
 // int64 read_stdin_line(char *buf in x0, uint64 max_len in x1)
@@ -2628,6 +2824,7 @@ flg_ptoks:      .asciz "--print-tokens"
 flg_chat:       .asciz "--chat"
 flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
+flg_batch:      .asciz "--batch"
 flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
 flg_midr:       .asciz "--midr"
@@ -2659,12 +2856,22 @@ msg_ptoks:      .asciz "PROMPT_TOKENS:"
 msg_gtoks:      .asciz "GEN_TOKENS:"
 msg_prefill:    .asciz "[asm-llm] prefill: "
 msg_decode:     .asciz "[asm-llm] decode : "
+msg_bb_a:       .asciz "[asm-llm] batch "
+msg_bb_b:       .asciz ": decode "
+msg_bb_c:       .asciz " steps in "
+msg_bb_d:       .asciz " ms ("
+msg_bb_err:     .asciz "error: --batch needs 2 to 16 sequences, a Qwen3 Q8_0 model and the il8mmla kernel (--kernel il8mmla)\n"
 msg_in:         .asciz " tok in "
 msg_ms_open:    .asciz " ms ("
 msg_tps_end:    .asciz " tok/s)\n"
 msg_tps_thr:    .asciz " tok/s, threads="
 msg_ctx_lbl:    .asciz ") ctx="
 msg_close_nl:   .asciz ")\n"
+        .ifdef  TFB_PROF
+msg_prof: .asciz "[prof] mm ph att emb pick freq: "
+msg_sp:   .asciz " "
+msg_nl1:  .asciz "\n"
+        .endif
 msg_chat_help:  .asciz "Interactive Multi-Turn Chat (/clear, /think, /nothink, /quit)\n"
 msg_chat_prompt: .asciz "\nasm-llm> "
 msg_chat_cleared: .asciz "[chat] history cleared (ctx=0/"
@@ -2712,6 +2919,7 @@ opt_ctx_len:      .skip 8
 opt_tokens_csv:   .skip 8
 opt_dump_logits:  .skip 8
 opt_kernel:       .skip 8
+opt_batch:        .skip 8
 opt_q4_kernel:    .skip 8
 opt_q4_id:        .skip 8
 opt_dump_all:     .skip 8
