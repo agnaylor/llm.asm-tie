@@ -1,9 +1,9 @@
-# Phase 2: Bare-Metal Bootable Qwen3-0.6B OS in 25 KB of Pure Assembly
+# Phase 2: Bare-Metal Bootable Qwen3-0.6B OS in 39 KB of Pure Assembly
 
 A standalone bootable x86-64 operating system that runs **Qwen/Qwen3-0.6B** directly on hardware or KVM with **no Linux, no Windows, no C, no Rust, and no libc**.
 
-- **27,164 bytes** stripped static Multiboot 1 kernel (`FAST_Q8=1`, default: `.text` = 19,111 B, `.rodata` = 3,700 B, `.bss` = 2.1 MiB `NOBITS`, zero dynamic dependencies), or **26,524 bytes** (`FAST_Q8=0`, legacy Q8_0xFP32).
-- **74–94 ms cold boot** to interactive `asm-llm>` multi-turn chat with persistent KV-cache across turns, all SMP cores online, and the `.asmbin` v2 (`614 MiB` FP16 scales) or v1 (`649 MiB` FP32 scales) model bound zero-copy from physical RAM on 2 MiB huge pages.
+- **39,188 bytes** stripped static Multiboot 1 kernel (`FAST_Q8=1`, default: `.text` = 29,101 B, `.rodata` = 5,741 B, `.bss` = 2.8 MiB `NOBITS`, zero dynamic dependencies), or **32,332 bytes** (`FAST_Q8=0`, legacy Q8_0xFP32).
+- **74-94 ms cold boot** to interactive `asm-llm>` multi-turn chat with persistent KV-cache across turns, all SMP cores online, and the `.asmbin` v2 (`614 MiB` FP16 scales), v1 (`649 MiB` FP32 scales), or v4 Q4_0 / Q4_K model bound zero-copy from physical RAM on 2 MiB huge pages. The banner prints `Q8_0`, `Q4_0`, or `Q4_K` (and `-mix` / `-all` when some tensors stay Q8 or the embedding is Q4).
 - **100% token-exact and byte-for-byte parity** with [Phase 1](../01-qwen3-inference/) across `1..32` vCPUs.
 - **134.9 tok/s** decode on QEMU KVM (AMD EPYC 7642, 16 vCPUs; **23.7 tok/s** at 1 vCPU, **118.1 tok/s** at 8 vCPUs, **136.6 tok/s** peak) and **55.4 tok/s** live on a **0 GB disk Proxmox VE VM** (Intel Xeon E5-2670 v3, 12 cores).
 
@@ -42,7 +42,7 @@ make os-check
 Expected output (`FAST_Q8=1`):
 
 ```text
--rwxr-xr-x 1 user user 27164 build/asm-llm-os.elf
+-rwxr-xr-x 1 user user 32572 build/asm-llm-os.elf
 build/asm-llm-os.elf: ELF 32-bit LSB executable, Intel 80386, version 1 (SYSV), statically linked, stripped
 There is no dynamic section in this file.
 ```
@@ -88,7 +88,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 2G -smp 16 \
 
 ### Option B: Bootable Hybrid BIOS+UEFI ISO
 
-Packages the 25 KB kernel, GRUB2 Multiboot 1 config, and the 649 MiB `.asmbin` model into a single self-contained `~661 MiB` bootable ISO (`build/asm-llm-os.iso`):
+Packages the 39 KB kernel, GRUB2 Multiboot 1 config, and the 649 MiB `.asmbin` model into a single self-contained `~661 MiB` bootable ISO (`build/asm-llm-os.iso`):
 
 ```bash
 make os-iso MODEL=models/qwen3-0.6b-q8_0.asmbin
@@ -157,6 +157,8 @@ Both PS/2 keyboard (VGA) and COM1 serial (`115200 8N1`) are polled simultaneousl
 | `/more` | Continue a reply that was cut at `max_tokens` (the cut leaves the assistant turn open; any other input closes it first). Prints a hint when a reply is cut; "nothing to continue" otherwise |
 | `/think` | Enable Qwen3 `<think>...</think>` reasoning mode |
 | `/nothink` | Disable reasoning mode (direct answers, default) |
+| `/tokens <text>` | Count the proposed prompt with the loaded tokenizer and current raw/think settings. Includes chat-template tokens in chat mode, before context-length clipping. Preserves history and pending `/more` continuation. |
+| `/status` | Print one versioned JSON readiness record with the active core count and live chat context usage |
 | `/bench` | Reset KV-cache and run built-in latency/throughput benchmark prompt |
 | `/halt` or `/quit` | Trigger clean ACPI S5 poweroff |
 | `/reboot` | Hard reset: `0xCF9 <- 0x02, 0x06, 0x0E` first, then 8042 pulse if present (skipped if port `0x64` reads `0xFF` or stays full), then triple fault. Serial markers: `rst:cf9`, `rst:kbc`, `rst:tf`. |
@@ -175,14 +177,17 @@ Pass via QEMU `-append "..."`, `make os-run CMDLINE='...'`, or `make os-iso CMDL
 | `threads=N` | `0` | Limit active SMP cores (`0` = all online cores) |
 | `think=0\|1` | `0` | Enable or disable Qwen3 reasoning mode |
 | `raw=0\|1` | `0` | Skip Qwen3 chat template |
+| `ctx_shift=0..90` | `0` | `0`: when the context is full the whole chat is reset (unchanged). `P > 0`: drop only the oldest whole turns and keep the newest ones that fit in P% of the context (the first 4 tokens always stay). The KV-cache is moved in place, not recomputed, so it is instant; the kept turns are approximate. `raw=1` and the qwen35 kernel (its DeltaNet state cannot be rolled back) still reset |
 | `single_turn=0\|1` | `0` | Disable multi-turn KV-cache retention (`0` = multi-turn chat by default) |
 | `temp=F` | `0.0` | Sampling temperature (`0.0` = greedy) |
 | `topp=F` | `0.95` | Top-p threshold |
 | `seed=N` | `42` | PRNG seed |
 | `print_tokens=0\|1` | `0` | Print `PROMPT_TOKENS:` and `GEN_TOKENS:` markers |
 | `shutdown=0\|1` | `0` | Power off via ACPI after batch prompt completes |
+| `selftest=0\|1` | `0` | UEFI boots: also run the RAM read/write and heap allocation tests above 4 GiB (skips the loaded model) |
 | `taps=0\|1` | `0` | qwen35 kernel only: print one `TAP` line (f64 sum, sum of abs, sum of squares, first 8 values) per layer and position, for comparison with a reference via `scripts/diff_taps.py` |
 | `logits=0\|1` | `0` | qwen35 kernel only: print the top-5 logits (`LG id:f32bits`) of every sampled token |
+| `batch=N` | `32` | Prefill chunk size (`0`/`1` = token by token); batched prefill is bit-identical |
 
 ---
 
@@ -205,7 +210,7 @@ Phase 2 compiles the exact same `shared/math.asm`, `shared/matmul.asm`, `shared/
 
 ## Qwen3.5-2B
 
-Qwen3.5-2B is a hybrid model: 18 Gated DeltaNet layers (linear attention with a recurrent state and a short causal convolution) and 6 full-attention layers with an output gate and partial RoPE, tied embeddings, 248k vocabulary. It runs on a second kernel that is selected at build time, like `FAST_Q8`: `make os-qwen35` (equivalent to `make os MODEL_ARCH=qwen35`) assembles the shared sources with `-DQWEN35=1` and writes `build/asm-llm-os-qwen35.elf` (29,768 bytes). The default build is unchanged: it produces the same 25,404-byte kernel as before, byte for byte, and reads `.asmbin` v1/v2. The qwen35 kernel reads only `.asmbin` v3 (layout in [scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md)) and rejects other versions.
+Qwen3.5-2B is a hybrid model: 18 Gated DeltaNet layers (linear attention with a recurrent state and a short causal convolution) and 6 full-attention layers with an output gate and partial RoPE, tied embeddings, 248k vocabulary. It runs on a second kernel that is selected at build time, like `FAST_Q8`: `make os-qwen35` (equivalent to `make os MODEL_ARCH=qwen35`) assembles the shared sources with `-DQWEN35=1` and writes `build/asm-llm-os-qwen35.elf` (34,632 bytes with `FAST_Q8=1`, 33,992 with `FAST_Q8=0`). The default build is unchanged: it produces the same kernel as `main`, byte for byte, and reads `.asmbin` v1/v2. The qwen35 kernel reads only `.asmbin` v3 (layout in [scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md)) and rejects other versions. At load it checks the v3 header, the layer descriptor table and every tensor extent against the module size, and stops with an `error: ...` line if the file is damaged or has a shape it cannot run.
 
 ```bash
 # Export (Qwen3.5 is detected from config.json and written as v3, about 2.0 GB)
@@ -220,7 +225,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 4G -smp 8 \
 # Makefile shortcuts (RAM defaults to 4G with MODEL_ARCH=qwen35)
 make os-run MODEL_ARCH=qwen35 SMP=8 CMDLINE='prompt="Say hi in 5 words." print_tokens=1 shutdown=1'
 make os-iso MODEL_ARCH=qwen35 MODEL=models/qwen35-2b-q8_0-v3.asmbin
-make os-iso-dual     # one ISO with a GRUB menu entry for each kernel/model pair
+make os-iso-dual     # one ISO, GRUB menu: MODEL on the default kernel, MODEL2 on the qwen35 kernel
 python3 scripts/verify_qwen35.py --smp 1,4,8,16
 ```
 
@@ -228,6 +233,7 @@ The module is about 2 GB, so the guest needs `-m 4G`. The chat template is the s
 
 Checks:
 - `scripts/verify_qwen35.py` boots the kernel on a fixed prompt and compares the prompt token ids and the generated ids with the Hugging Face float32 reference stored in `scripts/qwen35/golden_2b.json`. `scripts/qwen35/ref_numpy.py` is a small numpy implementation of the same model used to cross-check the layer math. Prompt `Say hi in 5 words.` gives the 19 reference prompt ids and `Hello there!` (ids 9419, 1017, 0) at 1, 4, 8 and 16 vCPUs.
+- `scripts/test_model_check_v3.py` boots damaged copies of the v3 file (truncated, descriptor table or a tensor past the end, unknown flag bits, unknown layer type, ...) and expects each one to stop with its own error line.
 - Greedy tokens are identical across vCPU counts on the prompts tried.
 - Against the Hugging Face float32 reference, three longer prompts (Italian, code with indentation, a 150-token paragraph; 32 generated tokens each) follow the reference until one position each (tokens 21, 31 and 5), where the reference's two best candidates were 0.004, 0.076 and 0.033 logit apart; the text stays coherent. On the code prompt the logit difference to the reference is about 0.085 rms, the same size as for an independent numpy int8 emulation of this kernel (0.079), so the flips look like W8A8 rounding noise. This was analysed in depth on that one prompt only.
 
@@ -238,7 +244,7 @@ Limits:
 - Needs 4 GiB of guest RAM.
 - Prefill is not batched.
 - Tested at positions up to about 190. Sampling with `temp` > 0 was not tested for this model.
-- `FAST_Q8=1` (the default) is the configuration that was tested. `FAST_Q8=0` builds and links but was not run on the model.
+- `FAST_Q8=1` (the default) is the configuration that was tested most. `FAST_Q8=0` passes `scripts/verify_qwen35.py` at 1 and 8 vCPUs.
 
 ---
 
@@ -271,3 +277,33 @@ All 5 parity prompts (English technical, English concise, Russian UTF-8, arithme
 |---|---:|---:|---:|---:|
 | CPU cache explanation (3 sentences) | 25 | 52 | 286.20 ms (**87.35 tok/s**) | 920.15 ms (**55.43 tok/s**) |
 | Alice & Bob apples word problem | 39 | 96 | 446.86 ms (**87.28 tok/s**) | 1770.49 ms (**53.66 tok/s**) |
+
+### Query an idle guest from the host
+
+Start the kernel with a dedicated COM1 socket on the loopback interface. QEMU
+waits for the first client before booting. This example uses software emulation.
+
+```sh
+make os
+qemu-system-x86_64 -accel tcg -cpu max -m 2G -smp 2 \
+  -kernel build/asm-llm-os.elf -initrd models/qwen3-0.6b-q8_0.asmbin \
+  -display none -monitor none -nic none \
+  -serial tcp:127.0.0.1:4444,server=on,wait=on
+```
+
+In a second terminal, run `python3 scripts/os_status.py --wait-boot` for the
+first connection. Run `python3 scripts/os_status.py` for subsequent checks.
+Use `--timeout 60` for a slow boot. A successful probe writes one JSON object
+to stdout and exits 0. Connection, timeout, and protocol failures exit 1.
+
+The command runs on the same input loop as chat. Give the probe exclusive use
+of an idle console with an empty input line. During generation the guest polls
+for reboot keys and can discard serial input. A timeout therefore cannot
+distinguish a busy guest from an unresponsive one. The loopback socket exposes
+the full guest console to local clients.
+
+The guest prefixes the JSON line with `LLM_STATUS `. Version 1 reports
+`ready` after model initialization, `cores` from SMP initialization,
+`context_used` from the live chat position, and `context_capacity` from the
+active model context. The probe strips the prefix. To run the integration
+test with synthetic weights, use `python3 scripts/test_os_status.py`.

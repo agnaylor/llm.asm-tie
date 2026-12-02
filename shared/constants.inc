@@ -53,7 +53,7 @@
 %define ASMBIN_VERSION_V2   2
 %define ASMBIN_VERSION_V3   3           ; the earlier Q4 files (as v4, mask at 112); layer_stride != 0
 %endif
-%define ASMBIN_VERSION_V4   4           ; v2 + Q4 tensors (see HDR_FLAG_Q4_*)
+%define ASMBIN_VERSION_V4   4           ; v2 + Q4_0 / Q4_K tensors (see HDR_FLAG_Q4_*)
 ; Two layouts carry version 3. Qwen3.5 (the QWEN35 build): 256-byte header,
 ; layer table, HDR_LAYER_STRIDE == 0. Q4 (the default build): the 128-byte v2
 ; header with Q4 flags, HDR_LAYER_STRIDE != 0. Each build rejects the other.
@@ -80,9 +80,9 @@
 %define HDR_FLAG_TIED_EMB   1
 %define HDR_FLAG_QK_NORM    2
 %define HDR_FLAG_FP16_SCALES 4
-%define HDR_FLAG_Q4_LAYERS  8           ; v3: the 7 per-layer projections are Q4_0
-%define HDR_FLAG_Q4_EMBED   16          ; v3: tied embedding / LM head is Q4_0
-%define HDR_FLAG_Q4K        32          ; v3: the Q4 layer projections use the Q4_K layout
+%define HDR_FLAG_Q4_LAYERS  8           ; v3/v4: the 7 per-layer projections are Q4_0 / Q4_K
+%define HDR_FLAG_Q4_EMBED   16          ; v3/v4: tied embedding / LM head is Q4_0
+%define HDR_FLAG_Q4K        32          ; v3/v4: the Q4 layer projections use the Q4_K layout
 
 %define HDR_MAGIC           0
 %define HDR_VERSION         4
@@ -132,14 +132,20 @@
 %define HDR_ARGMAX_LIMIT    212         ; valid token ids are < this (0 -> vocab_size)
 ; 216..255 reserved (zero)
 %endif
+; Offset 112 (v1/v2/v4): u64 offset of an untied Q8_0 lm_head [vocab, dim], same
+; row layout as the embedding; 0 when the LM head is tied to embed_tokens
+; (HDR_FLAG_TIED_EMB). Offset 120 is HDR_Q4_MASK (.asmbin v4).
+%define HDR_OFF_LM_HEAD     112
 %ifndef QWEN35
-%define HDR_OFF_LM_HEAD     112         ; v1, v2, v4 uint64, reserved for an untied LM head; 0 = tied (refused otherwise)
 %define HDR_Q4_MASK         120         ; v4 u32: bit i = projection i (q,k,v,o,gate,up,down)
                                         ; is Q4; 0 = all seven (if HDR_FLAG_Q4_LAYERS)
                                         ; bytes 124..127 reserved
 %define HDR_Q4_MASK_V3      112         ; the same in a version 3 file with Q4 tensors
 %endif
 %define ASMBIN_HEADER_BYTES 128
+%ifdef QWEN35
+%define ASMBIN_V3_HEADER_BYTES 256
+%endif
 
 %ifdef QWEN35
 ; --- Per-layer descriptor table (HDR_OFF_LAYER_TABLE, n_layers entries) ---
@@ -202,7 +208,7 @@
 %define MAX_PROMPT_TOKENS   8192
 %define MAX_GEN_TOKENS      8192
 
-; --- Runtime Context Struct (g_ctx, 256 bytes in .bss) ---
+; --- Runtime Context Struct (g_ctx, CTX_SIZE bytes in .bss) ---
 %define CTX_MMAP_BASE       0
 %define CTX_MMAP_SIZE       8
 %define CTX_ARENA_BASE      16
@@ -262,6 +268,7 @@
 %define CTX_BUF_PROBS       360
 %define CTX_FP16_SCALES     368         ; uint32: 0 = v1 fp32 scales, 1 = v2 fp16 scales
 %define CTX_SCALE_SHIFT     372         ; uint32: 3 = fp32 (K>>3), 4 = fp16 (K>>4)
+%define CTX_LMHEAD_PTR      376         ; Q8_0 [vocab, dim] logits weights (embed if tied)
 %ifdef QWEN35
 ; --- Qwen3.5 additions (relocated arena pointers first, 4 entries) ---
 %define CTX_BUF_DN_STATE    384         ; DeltaNet S [n_lin][H][128][128] f32 (zeroed at pos 0)
@@ -294,14 +301,29 @@
 %define CTX_LIN_GROUP       592         ; Hv / Hk: value heads per key head (value head h reads key head h / group)
 %define CTX_SIZE            640
 %else
-; Q4_0 (v3): row_stride(K) = (K >> q4) + (K >> scale_shift), q4 = 1 for Q4_0, 0 for Q8_0
-%define CTX_Q4_LAYERS       376         ; uint32: Q4C_* mask of the Q4_0 projection groups
+; Q4_0 / Q4_K (v3 and v4): row_stride(K) = (K >> q4) + (K >> scale_shift), q4 = 1 for Q4, 0 for Q8_0
+%define CTX_Q4_LAYERS       384         ; uint32: Q4C_* mask of the Q4 projection groups
 %define Q4C_QKV             1           ;   fused q|k|v
 %define Q4C_O               2           ;   o_proj
 %define Q4C_GU              4           ;   fused gate|up
 %define Q4C_DOWN            8           ;   down_proj
 %define Q4C_ALL             15
-%define CTX_Q4_TYPE         384         ; uint32: weight type of the Q4 projections (1 Q4_0, 2 Q4_K)
-%define CTX_Q4_EMBED        380         ; uint32: 1 = tied embedding / LM head is Q4_0
-%define CTX_SIZE            392
+%define CTX_Q4_EMBED        388         ; uint32: 1 = tied embedding / LM head is Q4_0
+%define CTX_Q4_TYPE         392         ; uint32: weight type of the Q4 projections (1 Q4_0, 2 Q4_K)
+; Batched-prefill activation buffers (PREFILL_BATCH_MAX tokens each)
+%define CTX_BB_X            400         ; [B][dim]           residual stream
+%define CTX_BB_XB           408         ; [B][dim]           normed input / matmul out
+%define CTX_BB_QKV          416         ; [B][q+2kv]         fused Q|K|V
+%define CTX_BB_ATT          424         ; [B][q_dim]         attention output
+%define CTX_BB_GU           432         ; [B][2*hidden]      fused gate|up
+%define CTX_BB_COS          440         ; [B][head_dim/2]    RoPE cos per position
+%define CTX_BB_SIN          448         ; [B][head_dim/2]    RoPE sin per position
+%define CTX_SIZE            456
 %endif
+
+; --- Batched prefill ---
+%define PREFILL_BATCH_MAX   32          ; max tokens per transformer_forward_batch
+%define PREFILL_MAX_K       MODEL_MAX_K ; max matmul K of the batched path: any model that loads
+; Quantized activation slots; strides padded off 4 KiB multiples (L1D sets)
+%define Q8B_XQ_STRIDE       (PREFILL_MAX_K + 64)
+%define Q8B_XS_STRIDE       ((PREFILL_MAX_K / 32) * 4 + 64)

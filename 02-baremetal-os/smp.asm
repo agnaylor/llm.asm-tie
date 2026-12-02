@@ -17,13 +17,15 @@ default rel
 %define FAST_Q8 1
 %endif
 
+extern g_uefi_rsdp
 extern pml4_table
 extern gdt64_ptr
 extern idt64_ptr
 extern enable_avx_fpu
 extern pit_delay_us
 extern timer_ns
-extern matmul_q8_0_range
+extern matmul_q8_0_range_any
+extern q8b_n
 %if FAST_Q8
 extern quantize_x_q8_0
 extern gqa_attn_range
@@ -318,6 +320,16 @@ acpi_discover_madt:
     mov     dword [rel n_ap_ids], 0
     mov     dword [rel g_smp_total_cpus], 1
 
+    ; 0. UEFI boot: RSDP handed over from the firmware configuration table
+    mov     rax, [rel g_uefi_rsdp]
+    test    rax, rax
+    jz      .scan_ebda
+    cmp     dword [rax], 'RSD '
+    jne     .scan_ebda
+    cmp     dword [rax + 4], 'PTR '
+    je      .have_rsdp
+
+.scan_ebda:
     ; 1. Scan EBDA (BDA 0x40E << 4, 1 KiB)
     movzx   rdi, word [abs 0x40E]
     shl     rdi, 4
@@ -630,7 +642,7 @@ ap_entry64:
 %endif
     mov     r8,  r14                    ; r0
     mov     r9,  r15                    ; r1
-    call    matmul_q8_0_range
+    call    matmul_q8_0_range_any
     jmp     .job_done
 %if FAST_Q8
 .run_attn:
@@ -678,6 +690,8 @@ tp_shutdown:
 ; ----------------------------------------------------------------------------
 tp_matmul_q8_0:
 %if FAST_Q8
+    cmp     qword [rel q8b_n], 0     ; batched: activations already quantized
+    jne     .quant_done
     ; Quantize input vector x[0..K-1] to Q8_0 ONCE before waking AP cores
     push    rdi
     push    rsi
@@ -692,6 +706,7 @@ tp_matmul_q8_0:
     pop     rdx
     pop     rsi
     pop     rdi
+.quant_done:
 %endif
     mov     rax, [rel tp_n_threads]
     cmp     rax, 1
@@ -743,7 +758,7 @@ tp_matmul_q8_0:
 %endif
     xor     r8d, r8d                    ; r0 = 0
     mov     r9,  rax                    ; r1
-    call    matmul_q8_0_range
+    call    matmul_q8_0_range_any
     jmp     .wait_workers
 %if FAST_Q8
 .bsp_attn:
@@ -790,7 +805,7 @@ tp_matmul_q8_0:
     mov     r9,  rcx                    ; r1 = M
     mov     rcx, r8                     ; K
     xor     r8d, r8d                    ; r0 = 0
-    jmp     matmul_q8_0_range
+    jmp     matmul_q8_0_range_any
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------

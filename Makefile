@@ -141,7 +141,8 @@ OS_OBJS := \
 	$(OS_BUILD)/math.o \
 	$(OS_BUILD)/matmul.o \
 	$(OS_BUILD)/tokenizer.o \
-	$(OS_BUILD)/transformer.o
+	$(OS_BUILD)/transformer.o \
+	$(OS_BUILD)/ctxshift.o
 
 # --- Phase 3: Pure x86-64 Mini-GPT Training & Inference Engine (static ELF) ---
 P3_DIR       := 03-minigpt-train
@@ -158,7 +159,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference inference-qwen35 test-math check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check clean
+.PHONY: all inference inference-qwen35 test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check pretok-check clean
 
 ifneq ($(HOST_ARCH),aarch64)
 
@@ -198,7 +199,7 @@ $(TEST): $(TEST_OBJS)
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy)
-$(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD)
+$(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(TEST_Q4): $(TEST_Q4_OBJS) | q4-avx-guard
@@ -206,7 +207,7 @@ $(TEST_Q4): $(TEST_Q4_OBJS) | q4-avx-guard
 
 .PHONY: q4-avx-guard
 q4-avx-guard:
-	@test "$(AVX1)" != 1 || { echo "test-q4 has no AVX1 build (Q4 kernels need AVX2+FMA+F16C)" >&2; exit 2; }
+	@test "$(AVX1)" != 1 -a "$(SSE2)" != 1 || { echo "test-q4 has no AVX1/SSE2 build (Q4 kernels need AVX2+FMA+F16C)" >&2; exit 2; }
 
 .PHONY: test-q4
 test-q4: $(TEST_Q4)
@@ -253,6 +254,9 @@ $(OS_BUILD)/matmul.o: $(SHARED_DIR)/$(MATMUL_SRC).asm $(SHARED_DIR)/isa.inc $(FA
 $(OS_BUILD)/tokenizer.o: $(SHARED_DIR)/tokenizer.asm $(SHARED_DIR)/constants.inc | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
+$(OS_BUILD)/ctxshift.o: $(SHARED_DIR)/ctxshift.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
+	$(NASM) $(OS_AFLAGS) $< -o $@
+
 $(OS_BUILD)/transformer.o: $(SHARED_DIR)/transformer.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/sse2_compat.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
@@ -278,13 +282,6 @@ os-check: $(OS_ELF)
 os-iso: $(OS_ELF)
 	bash scripts/mkiso.sh "$(OS_ELF)" "$(MODEL)" "$(OS_ISO)" '$(CMDLINE)'
 
-# One ISO with a GRUB menu: Qwen3-0.6B (default kernel) and Qwen3.5-2B (qwen35 kernel); needs a 4G+ VM
-MODEL2  ?= models/qwen35-2b-q8_0-v3.asmbin
-os-iso-dual:
-	$(MAKE) os
-	$(MAKE) os-qwen35
-	KERNEL2=$(BUILD)/asm-llm-os-qwen35.elf MODEL2=$(MODEL2) bash scripts/mkiso.sh $(BUILD)/asm-llm-os.elf models/qwen3-0.6b-q8_0.asmbin $(BUILD)/asm-llm-os-dual.iso '$(CMDLINE)'
-
 # Scan built binaries for instructions outside the selected baseline.
 #   AVX1=1: Phase 1 + Phase 2 binaries against the AVX1 (Sandy Bridge) profile
 #   SSE2=1: the Phase 2 kernel against the x86-64 SSE2 profile
@@ -300,6 +297,14 @@ endif
 .PHONY: need-isa
 need-isa:
 	@test "$(AVX1)" = 1 -o "$(SSE2)" = 1 || { echo "isa-check needs AVX1=1 or SSE2=1 (it scans the AVX1 / SSE2 binaries)" >&2; exit 2; }
+
+# One ISO with a GRUB menu: MODEL on the default kernel (Qwen3) and MODEL2 on the qwen35 kernel
+# (Qwen3.5-2B); needs a 4G+ VM
+MODEL2  ?= models/qwen35-2b-q8_0-v3.asmbin
+os-iso-dual:
+	$(MAKE) os
+	$(MAKE) os-qwen35
+	KERNEL2=$(BUILD)/asm-llm-os-qwen35.elf MODEL2="$(MODEL2)" bash scripts/mkiso.sh $(BUILD)/asm-llm-os.elf "$(MODEL)" $(BUILD)/asm-llm-os-dual.iso '$(CMDLINE)'
 
 os-run: $(OS_ELF)
 	qemu-system-x86_64 -enable-kvm -cpu host -m $(RAM) -smp $(SMP) \
@@ -1684,6 +1689,11 @@ image-server-multi: image-multi-check
 # test-worker-a64 test-server) inside a PLATFORM build, on that platform.
 image-test:
 	$(DOCKER) build --platform $(PLATFORM) --progress=plain --target test $(DOCKER_FLAGS) .
+
+# --pretok against the reference tokenizer (Hugging Face `tokenizers`; skipped
+# without it) and the default against plain BPE, on a fabricated model.
+pretok-check: $(TARGET)
+	$(PYTHON) scripts/test_pretok.py $(TARGET)
 
 clean:
 	rm -rf $(BUILD)

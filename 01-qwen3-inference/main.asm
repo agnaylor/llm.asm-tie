@@ -32,6 +32,7 @@ default rel
 %define WT_CANCEL           0x02
 %define WT_SCORE            0x03
 %define WT_POINT            0x04
+%define PREFILL_SLICE       128         ; worker mode: prompt tokens between cancel polls
 %define WT_READY            0x81        ; engine -> front end
 %define WT_TOKEN            0x82
 %define WT_DONE             0x83
@@ -116,6 +117,8 @@ extern model_init
 extern g_model_err
 extern model_free
 extern transformer_forward
+extern transformer_prefill
+extern g_prefill_batch
 
 ; CPUID.1:ECX bits the build needs; OSXSAVE(27) and AVX(28) in both builds
 %if AVX1
@@ -399,8 +402,25 @@ _start:
     lea     rsi, [rel flg_nopretok]
     call    str_eq
     test    eax, eax
-    jz      .chk_worker
+    jz      .chk_nobatch
     mov     qword [rel g_tok_pretok], 0
+    jmp     .arg_next
+
+.chk_nobatch:
+    ; --no-batch (and the ARM engine's name, --no-batch-prompt): read the
+    ; prompt one token at a time
+    mov     rdi, r14
+    lea     rsi, [rel flg_nobatch]
+    call    str_eq
+    test    eax, eax
+    jnz     .nobatch
+    mov     rdi, r14
+    lea     rsi, [rel flg_nobatch_prompt]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_worker
+.nobatch:
+    mov     dword [rel g_prefill_batch], 1   ; per token
     jmp     .arg_next
 
 .chk_worker:
@@ -1269,6 +1289,44 @@ run_tokens:
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
     xor     ebx, ebx                    ; i = 0
     mov     r14, [rbp + CTX_BUF_PROMPT]
+    ; --dump-all-logits needs logits at every position: token by token
+    cmp     qword [rel dump_all_fd], 0
+    jge     .prefill_lp
+    ; Batched prefill (chunks of g_prefill_batch tokens, bit-identical to the
+    ; per-token path); logits of the last prompt token in CTX_BUF_LOGITS.
+    ; Worker mode reads the prompt in slices of PREFILL_SLICE tokens with a
+    ; cancel poll before each.
+    cmp     dword [rel opt_worker], 0
+    jne     .pf_slice
+    mov     rdi, r14
+    mov     rsi, r12
+    mov     rdx, r13
+    call    transformer_prefill
+    mov     rbx, r12                    ; i = n_prompt
+    add     r13, r12                    ; pos = g_chat_pos + n_prompt
+    jmp     .prefill_done
+.pf_slice:
+    cmp     rbx, r12
+    jae     .prefill_done
+    call    w_poll_cancel
+    test    eax, eax
+    jnz     .rt_prefill_cancel
+    mov     rsi, r12
+    sub     rsi, rbx
+    cmp     rsi, PREFILL_SLICE
+    jbe     .pf_slice_n
+    mov     esi, PREFILL_SLICE
+.pf_slice_n:
+    lea     rdi, [r14 + rbx*4]
+    mov     rdx, r13
+    push    rsi
+    sub     rsp, 8
+    call    transformer_prefill
+    add     rsp, 8
+    pop     rsi
+    add     rbx, rsi
+    add     r13, rsi
+    jmp     .pf_slice
 .prefill_lp:
     cmp     rbx, r12
     jae     .prefill_done
@@ -2665,6 +2723,8 @@ flg_worker:     db "--worker", 0
 flg_slots:      db "--slots", 0
 flg_pretok:     db "--pretok", 0
 flg_nopretok:   db "--no-pretok", 0
+flg_nobatch:    db "--no-batch", 0
+flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0
 flg_help:       db "--help", 0
 flg_cpus:       db "--cpus", 0

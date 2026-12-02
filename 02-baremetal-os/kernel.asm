@@ -1,5 +1,5 @@
 ; ============================================================================
-; os/kernel.asm — asm-llm OS v2.0 Bare-Metal Kernel, Boot Banner & REPL
+; os/kernel.asm â€” asm-llm OS v2.0 Bare-Metal Kernel, Boot Banner & REPL
 ;
 ; Boots directly on x86-64 hardware / QEMU KVM via Multiboot 1 (no OS, no libc):
 ;   - Initializes COM1 Serial + 80x25 Color VGA + PIT/RDTSC Timer + SMP APIC
@@ -15,11 +15,15 @@ default rel
 %include "constants.inc"
 %include "os_constants.inc"
 %include "isa.inc"
+%include "uefi_handoff.inc"
 
 extern g_ctx
 extern g_mb_magic
 extern g_mb_info
 extern g_has_avx2_fma
+extern g_boot_path
+extern g_uefi_model_base
+extern g_uefi_model_size
 extern g_tsc_mhz
 extern g_total_ram_mb
 extern g_arena_used_mb
@@ -41,10 +45,22 @@ extern machine_reboot
 extern check_reboot_key
 
 extern mem_init
+extern g_heap_base
+extern g_heap_end
+extern highmem_test
+extern sys_mmap_anon
+extern highmem_alloc_test
 extern smp_init
 extern tp_shutdown
 extern model_init
+%ifdef QWEN35
+extern g_model_err
+%endif
 extern transformer_forward
+extern cs_note_turn
+extern cs_shift
+extern transformer_prefill
+extern g_prefill_batch
 extern tok_build_chat_prompt
 extern tok_write_stdout
 extern argmax_f32
@@ -66,6 +82,9 @@ extern write_hex64_raw
 %if SSE2
 %include "sse2_compat.inc"
 %endif
+
+; Prefill slice between Ctrl-R / BREAK checks (a multiple of PREFILL_BATCH_MAX)
+%define PREFILL_SLICE 128
 
 section .text
 
@@ -109,6 +128,7 @@ kernel_main:
     mov     qword [rel opt_req_threads], 0 ; 0 = all online SMP cores
     mov     dword [rel opt_think], 0
     mov     dword [rel opt_raw], 0
+    mov     qword [rel opt_shift], 0
     mov     dword [rel opt_single_turn], 0
     mov     dword [rel opt_shutdown], 0
     mov     dword [rel opt_print_toks], 0
@@ -145,6 +165,19 @@ kernel_main:
     call    parse_cmdline
 .no_cmdline:
 
+    ; Locate .asmbin: UEFI handoff (full 64-bit base/size, may be > 4 GiB)
+    ; or the Multiboot 1 module (32-bit mod_start/mod_end, legacy fallback)
+    cmp     dword [rel g_boot_path], BOOT_PATH_UEFI
+    jne     .mb1_module
+    mov     r13, [rel g_uefi_model_base] ; r13 = model base
+    mov     r14, [rel g_uefi_model_size]
+    test    r14, r14
+    jz      .err_no_module
+    add     r14, r13                    ; r14 = model end
+    jc      .err_no_module
+    jmp     .have_module
+
+.mb1_module:
     ; Locate .asmbin Multiboot module (flags bit 3 = 0x08, mods_count >= 1)
     mov     eax, [r12 + MBI_FLAGS]
     test    eax, 0x08
@@ -156,6 +189,7 @@ kernel_main:
     mov     eax, [r12 + MBI_MODS_ADDR]  ; ptr to first mb_module_t
     mov     r13d, [rax + MB_MOD_START]  ; r13 = mod_start
     mov     r14d, [rax + MB_MOD_END]    ; r14 = mod_end
+.have_module:
     cmp     r14, r13
     jbe     .err_no_module
     mov     [rel g_mod_start], r13
@@ -175,6 +209,82 @@ kernel_main:
     call    mem_init
     test    rax, rax
     js      .err_oom
+
+    ; High-memory diagnostics: UEFI boots only (the path that places the model
+    ; and heap above 4 GiB). Multiboot boots go straight on to SMP + model.
+    cmp     dword [rel g_boot_path], BOOT_PATH_UEFI
+    jne     .alloc_test_done
+
+    ; Diagnostic: display allocator-selected heap boundaries
+    mov     edi, 1
+    lea     rsi, [rel msg_heap_base]
+    call    write_cstr
+    mov     rdi, [rel g_heap_base]
+    call    write_hex64_raw
+
+    mov     edi, 1
+    lea     rsi, [rel msg_heap_end]
+    call    write_cstr
+    mov     rdi, [rel g_heap_end]
+    call    write_hex64_raw
+
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+
+    ; 3.5 / 3.6 write to RAM and take heap: only with selftest=1 on the cmdline
+    cmp     dword [rel opt_selftest], 0
+    je      .alloc_test_done
+
+    ; 3.5 Verify read/write access to RAM above 4 GiB (outside the model)
+    mov     rdi, r12
+    mov     rsi, r13                    ; mod_start
+    mov     rdx, r14                    ; mod_end
+    call    highmem_test
+    test    rax, rax
+    js      .highmem_failed
+
+    push    rdx                         ; Preserve tested address
+    mov     edi, 1
+    lea     rsi, [rel msg_highmem_pass]
+    call    write_cstr
+    pop     rdi
+    call    write_hex64_raw
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    jmp     .highmem_done
+
+.highmem_failed:
+    mov     edi, 1
+    lea     rsi, [rel msg_highmem_fail]
+    call    write_cstr
+
+.highmem_done:
+
+    ; 3.6 Test real heap allocation above 4 GiB
+    call    highmem_alloc_test
+    test    rax, rax
+    js      .alloc_test_failed
+
+    push    rdx
+    mov     edi, 1
+    lea     rsi, [rel msg_alloc_test_pass]
+    call    write_cstr
+    pop     rdi
+    call    write_hex64_raw
+
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    jmp     .alloc_test_done
+
+.alloc_test_failed:
+    mov     edi, 1
+    lea     rsi, [rel msg_alloc_test_fail]
+    call    write_cstr
+
+.alloc_test_done:
 
     ; 4. Boot all SMP AP cores via Local APIC INIT-SIPI-SIPI + 16-bit trampoline
     mov     rdi, [rel opt_req_threads]
@@ -307,14 +417,14 @@ kernel_main:
     test    eax, eax
     jnz     .do_halt
 
-    ; /reboot — hard reset (KBC -> 0xCF9 -> triple fault)
+    ; /reboot â€” hard reset (KBC -> 0xCF9 -> triple fault)
     mov     rdi, r12
     lea     rsi, [rel cmd_reboot]
     call    str_eq
     test    eax, eax
     jnz     .do_reboot
 
-    ; /clear, /new, /reset — reset multi-turn KV-cache history
+    ; /clear, /new, /reset â€” reset multi-turn KV-cache history
     mov     rdi, r12
     lea     rsi, [rel cmd_clear]
     call    str_eq
@@ -401,11 +511,42 @@ kernel_main:
     lea     rsi, [rel cmd_help]
     call    str_eq
     test    eax, eax
-    jz      .chk_more
+    jz      .chk_status
     mov     dil, VGA_ATTR_GREY
     call    vga_set_color
     mov     edi, 1
     lea     rsi, [rel msg_repl_help]
+    call    write_cstr
+    jmp     .repl_loop
+
+    ; Read-only readiness query for COM1 clients. This dispatch is reachable
+    ; only after model_init has succeeded and the guest is accepting commands.
+.chk_status:
+    mov     rdi, r12
+    lea     rsi, [rel cmd_status]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_more
+    mov     edi, 1
+    lea     rsi, [rel msg_status]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, [rel g_active_cores]
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_used]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, [rel g_chat_pos]
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_capacity]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, [rel g_ctx + CTX_MAX_SEQ]
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_status_end]
     call    write_cstr
     jmp     .repl_loop
 
@@ -415,7 +556,7 @@ kernel_main:
     lea     rsi, [rel cmd_more]
     call    str_eq
     test    eax, eax
-    jz      .run_user_prompt
+    jz      .chk_tokens
     mov     rax, [rel g_chat_pos]
     test    rax, rax
     jz      .more_none
@@ -435,6 +576,42 @@ kernel_main:
     call    vga_set_color
     mov     edi, 1
     lea     rsi, [rel msg_more_none]
+    call    write_cstr
+    jmp     .repl_loop
+
+.chk_tokens:
+    mov     rdi, r12
+    lea     rsi, [rel cmd_tokens]
+    mov     ecx, cmd_tokens_len
+    repe cmpsb
+    jne     .run_user_prompt
+    cmp     byte [rdi], 0
+    je      .tokens_usage
+    cmp     byte [rdi], ' '
+    je      .tokens_skip_space
+    cmp     byte [rdi], 9
+    jne     .run_user_prompt            ; /tokensXYZ is still ordinary input
+.tokens_skip_space:
+    inc     rdi
+    cmp     byte [rdi], ' '
+    je      .tokens_skip_space
+    cmp     byte [rdi], 9
+    je      .tokens_skip_space
+    call    encode_turn_prompt
+    mov     r12, rax
+    mov     edi, 1
+    lea     rsi, [rel msg_token_count]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, r12
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    jmp     .repl_loop
+.tokens_usage:
+    mov     edi, 1
+    lea     rsi, [rel msg_tokens_usage]
     call    write_cstr
     jmp     .repl_loop
 
@@ -533,6 +710,14 @@ close_trunc_turn:
     pop     rbx
     ret
 
+; Encode rdi into the reusable prompt buffer without advancing model state.
+encode_turn_prompt:
+    mov     rsi, [rel g_ctx + CTX_BUF_PROMPT]
+    mov     edx, MAX_PROMPT_TOKENS
+    mov     ecx, [rel opt_raw]
+    mov     r8d, [rel opt_think]
+    jmp     tok_build_chat_prompt
+
 ; ============================================================================
 ; void run_inference(const char *prompt in rdi, int show_boot_ttft in esi)
 ; Exact same Qwen3 BPE + prefill + streaming decode loop as Phase 1!
@@ -560,11 +745,7 @@ run_inference:
     call    close_trunc_turn
 
     ; Build prompt tokens via pure-asm BPE + Qwen3 chat template
-    mov     rsi, [rbp + CTX_BUF_PROMPT]
-    mov     rdx, MAX_PROMPT_TOKENS
-    mov     ecx, [rel opt_raw]
-    mov     r8d, [rel opt_think]
-    call    tok_build_chat_prompt
+    call    encode_turn_prompt
     mov     r12, rax                    ; r12 = n_prompt
     test    r12, r12
     jz      .done
@@ -581,6 +762,38 @@ run_inference:
     lea     rcx, [rax + r12 + 64]
     cmp     rcx, [rbp + CTX_MAX_SEQ]
     jb      .ctx_room_ok
+    cmp     qword [rel opt_shift], 0
+    je      .ctx_reset
+    cmp     dword [rel opt_raw], 0      ; raw mode has no turns
+    jne     .ctx_reset
+    mov     rdi, rax                    ; chat_pos
+    mov     rsi, r12                    ; tokens of the new prompt
+    mov     rdx, [rel opt_shift]
+    call    cs_shift                    ; drop the oldest turns instead of everything
+    test    rax, rax
+    jz      .ctx_reset
+    mov     [rel g_chat_pos], rax
+    mov     r13, rax
+    mov     r14, rdx
+    mov     dil, VGA_ATTR_YELLOW
+    call    vga_set_color
+    mov     edi, 1
+    lea     rsi, [rel msg_shift1]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, r14
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_shift2]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, r13
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_shift3]
+    call    write_cstr
+    jmp     .ctx_room_ok
+.ctx_reset:
     mov     qword [rel g_chat_pos], 0
     mov     dil, VGA_ATTR_YELLOW
     call    vga_set_color
@@ -593,6 +806,11 @@ run_inference:
     jbe     .prompt_len_ok
     mov     r12, rax
 .prompt_len_ok:
+    cmp     dword [rel opt_single_turn], 0
+    jne     .turn_noted
+    mov     rdi, [rel g_chat_pos]
+    call    cs_note_turn                ; for ctx_shift
+.turn_noted:
 
     ; Optional PROMPT_TOKENS output for automated exact verification
     cmp     dword [rel opt_print_toks], 0
@@ -610,21 +828,29 @@ run_inference:
     mov     [rel tm_prefill_start], rax
 
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
-    xor     ebx, ebx                    ; i = 0
     mov     r14, [rbp + CTX_BUF_PROMPT]
+    ; Batched prefill (chunks of g_prefill_batch tokens, bit-identical to the
+    ; per-token path) in slices of PREFILL_SLICE tokens, so Ctrl-R / BREAK
+    ; still works mid-prefill; logits of the last prompt token in CTX_BUF_LOGITS.
+    xor     ebx, ebx                    ; i = 0
 .prefill_lp:
-    call    check_reboot_key            ; Ctrl-R / BREAK works mid-prefill
-    cmp     rbx, r12
-    jae     .prefill_done
-    mov     edi, [r14 + rbx*4]
-    mov     rsi, r13
-    lea     rax, [rbx + 1]
-    xor     edx, edx
-    cmp     rax, r12
-    sete    dl                          ; compute_logits = (i == n_prompt - 1)
-    call    transformer_forward
-    inc     rbx
-    inc     r13
+    call    check_reboot_key
+    mov     rsi, r12
+    sub     rsi, rbx                    ; tokens left
+    jz      .prefill_done
+    cmp     rsi, PREFILL_SLICE
+    jbe     .slice_ok
+    mov     esi, PREFILL_SLICE
+.slice_ok:
+    lea     rdi, [r14 + rbx*4]
+    mov     rdx, r13
+    push    rsi
+    sub     rsp, 8
+    call    transformer_prefill
+    add     rsp, 8
+    pop     rsi
+    add     rbx, rsi
+    add     r13, rsi
     jmp     .prefill_lp
 
 .prefill_done:
@@ -1286,8 +1512,32 @@ print_boot_banner:
     mov     dil, VGA_ATTR_WHITE
     call    vga_set_color
     call    print_model_name
-    mov     edi, 1
+    ; weight type: Q8_0 (v1/v2); v4: Q4_0 / Q4_K (all projections Q4, embedding
+    ; Q8), -mix (some projections Q8), -all (embedding / LM head Q4_0 too)
     lea     rsi, [rel ban_q8]
+%ifndef QWEN35
+    lea     rax, [rel g_ctx]
+    mov     ecx, [rax + CTX_Q4_LAYERS]
+    test    ecx, ecx
+    jz      .quant_str
+    lea     rsi, [rel ban_q4]
+    cmp     dword [rax + CTX_Q4_TYPE], 2
+    jne     .quant_mix
+    lea     rsi, [rel ban_q4k]
+.quant_mix:
+    cmp     ecx, Q4C_ALL
+    je      .quant_emb
+    add     rsi, ban_q4_mix - ban_q4    ; "-mix": some projections kept Q8_0
+.quant_emb:
+    cmp     dword [rax + CTX_Q4_EMBED], 0
+    je      .quant_str
+    lea     rsi, [rel ban_q4_all]       ; embedding / LM head Q4_0 too
+    cmp     dword [rax + CTX_Q4_TYPE], 2
+    jne     .quant_str
+    lea     rsi, [rel ban_q4k_all]
+.quant_str:
+%endif
+    mov     edi, 1
     call    write_cstr
     mov     rax, [rel g_mod_size]
     add     rax, 524288
@@ -1332,9 +1582,9 @@ print_boot_banner:
     ret
 
 ; ----------------------------------------------------------------------------
-; print_model_name — emit "Qwen3-<size>B" from the loaded .asmbin header.
+; print_model_name â€” emit "Qwen3-<size>B" from the loaded .asmbin header.
 ; .asmbin has no GGUF general.name / general.size_label, so the size label is
-; computed from vocab, dim, n_layers, head/KV dims and the Q8_0 Qwen3 layout
+; computed from vocab, dim, n_layers, head/KV dims and the Qwen3 layout
 ; (tied embeddings, QK-Norm, SwiGLU) and rounded to tenths of a billion.
 ; ----------------------------------------------------------------------------
 print_model_name:
@@ -1512,7 +1762,8 @@ read_cpu_brand:
 %ifdef QWEN35
 ;   print_tokens=0|1, taps=0|1, logits=0|1 (qwen35 only: top-5 logits per sampled token, see dbg_logits), temp=F, topp=F, seed=N
 %else
-;   print_tokens=0|1, temp=F, topp=F, seed=N
+;   ctx_shift=0..90, print_tokens=0|1, temp=F, topp=F, seed=N, single_turn=0|1,
+;   selftest=0|1 (UEFI boots: RAM / heap tests above 4 GiB)
 %endif
 ; ============================================================================
 parse_cmdline:
@@ -1667,10 +1918,25 @@ parse_cmdline:
     lea     rsi, [rel key_think]
     call    str_eq
     test    eax, eax
-    jz      .chk_raw
+    jz      .chk_shift
     lea     rdi, [rel cmd_val_buf]
     call    parse_u64
     mov     [rel opt_think], eax
+    jmp     .tok_lp
+
+.chk_shift:
+    lea     rdi, [rel cmd_key_buf]
+    lea     rsi, [rel key_shift]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_raw
+    lea     rdi, [rel cmd_val_buf]
+    call    parse_u64
+    cmp     rax, 90
+    jbe     .shift_ok
+    mov     eax, 90                     ; keep at most 90 percent
+.shift_ok:
+    mov     [rel opt_shift], rax
     jmp     .tok_lp
 
 .chk_raw:
@@ -1689,10 +1955,25 @@ parse_cmdline:
     lea     rsi, [rel key_shutdown]
     call    str_eq
     test    eax, eax
-    jz      .chk_ptoks
+    jz      .chk_batch
     lea     rdi, [rel cmd_val_buf]
     call    parse_u64
     mov     [rel opt_shutdown], eax
+    jmp     .tok_lp
+
+.chk_batch:
+    lea     rdi, [rel cmd_key_buf]
+    lea     rsi, [rel key_batch]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_ptoks
+    lea     rdi, [rel cmd_val_buf]
+    call    parse_u64
+    test    eax, eax
+    jnz     .batch_set
+    inc     eax                         ; batch=0: per token, like batch=1
+.batch_set:
+    mov     [rel g_prefill_batch], eax
     jmp     .tok_lp
 
 .chk_ptoks:
@@ -1776,10 +2057,21 @@ parse_cmdline:
     lea     rsi, [rel key_single_turn]
     call    str_eq
     test    eax, eax
-    jz      .tok_lp
+    jz      .chk_selftest
     lea     rdi, [rel cmd_val_buf]
     call    parse_u64
     mov     [rel opt_single_turn], eax
+    jmp     .tok_lp
+
+.chk_selftest:
+    lea     rdi, [rel cmd_key_buf]
+    lea     rsi, [rel key_selftest]
+    call    str_eq
+    test    eax, eax
+    jz      .tok_lp
+    lea     rdi, [rel cmd_val_buf]
+    call    parse_u64
+    mov     [rel opt_selftest], eax
     jmp     .tok_lp
 
 .done:
@@ -1816,6 +2108,15 @@ ban_boot_lbl:   db " MiB | Boot: ", 0
 ban_model:      db "  Model : ", 0
 ban_qwen3:      db "Qwen3-", 0
 ban_q8:         db " Q8_0 (", 0
+%ifndef QWEN35
+; ban_q4k / ban_q4k_mix must sit at the same distance as ban_q4 / ban_q4_mix
+ban_q4:         db " Q4_0 (", 0
+ban_q4_mix:     db " Q4_0-mix (", 0
+ban_q4_all:     db " Q4_0-all (", 0
+ban_q4k:        db " Q4_K (", 0
+ban_q4k_mix:    db " Q4_K-mix (", 0
+ban_q4k_all:    db " Q4_K-all (", 0
+%endif
 ban_mod_at:     db " MiB @ 0x", 0
 ban_mod_lyr:    db ", ", 0
 ban_mod_ctx:    db "L, ctx=", 0
@@ -1824,17 +2125,26 @@ ban_qwen35:     db "Qwen3.5-2B", 0
 %endif
 
 msg_prompt_lbl: db "Prompt: ", 0
-msg_repl_help:  db "Interactive Bare-Metal Chat (/more, /clear, /think, /nothink, /bench, /halt, /reboot, /help)", 10
+msg_repl_help:  db "Interactive Bare-Metal Chat (/status, /tokens, /more, /clear, /think, /nothink, /bench, /halt, /reboot, /help)", 10
                 db "Ctrl-R or a serial BREAK reboots at any time, even mid-generation", 10, 0
 msg_repl_prompt: db 10, "asm-llm> ", 0
 msg_chat_cleared: db "[chat] history cleared (ctx=0/", 0
 msg_cut_hint:   db "[cut at max_tokens - type /more to continue this reply]", 10, 0
 msg_more_none:  db "[chat] nothing to continue (only a reply cut at max_tokens, as the last turn)", 10, 0
 msg_ctx_full:   db "[chat] context full, resetting KV-cache", 10, 0
+msg_shift1:     db "[chat] context full: dropped the oldest ", 0
+msg_shift2:     db " turn(s), ", 0
+msg_shift3:     db " tokens kept", 10, 0
 msg_think_on:   db "[mode] think=1 (Qwen3 reasoning enabled)", 10, 0
 msg_think_off:  db "[mode] think=0 (direct answer mode)", 10, 0
 msg_poweroff:   db "Powering off bare-metal VM...", 10, 0
 msg_reboot:     db "Rebooting...", 10, 0
+msg_heap_base:    db "HEAP BASE: 0x", 0
+msg_heap_end:     db " | HEAP END: 0x", 0
+msg_highmem_pass: db "HIGHMEM TEST: PASS | Address: 0x", 0
+msg_highmem_fail: db "HIGHMEM TEST: FAIL (no usable/testable RAM above 4 GiB)", 10, 0
+msg_alloc_test_pass: db "ALLOC TEST: PASS | Address: 0x", 0
+msg_alloc_test_fail: db "ALLOC TEST: FAIL (allocation/zero/read-write verification)", 10, 0
 
 msg_nl:         db 10, 0
 msg_comma:      db ","
@@ -1866,6 +2176,15 @@ cmd_reset:      db "/reset", 0
 cmd_think:      db "/think", 0
 cmd_nothink:    db "/nothink", 0
 cmd_bench:      db "/bench", 0
+cmd_tokens:      db "/tokens"
+cmd_tokens_len   equ $ - cmd_tokens
+msg_token_count: db "Prompt tokens: ", 0
+msg_tokens_usage: db "Usage: /tokens <text>", 10, 0
+cmd_status:     db "/status", 0
+msg_status:     db 'LLM_STATUS {"version":1,"ready":true,"cores":', 0
+msg_used:       db ',"context_used":', 0
+msg_capacity:   db ',"context_capacity":', 0
+msg_status_end: db '}', 10, 0
 cmd_help:       db "/help", 0
 cmd_more:       db "/more", 0
 
@@ -1875,7 +2194,9 @@ key_ctx:          db "ctx", 0
 key_threads:      db "threads", 0
 key_think:        db "think", 0
 key_raw:          db "raw", 0
+key_shift:        db "ctx_shift", 0
 key_shutdown:     db "shutdown", 0
+key_batch:        db "batch", 0
 key_print_tokens: db "print_tokens", 0
 %ifdef QWEN35
 key_taps:         db "taps", 0
@@ -1898,6 +2219,7 @@ d_absmask: dq 0x7FFFFFFFFFFFFFFF, 0
 key_temp:         db "temp", 0
 key_topp:         db "topp", 0
 key_seed:         db "seed", 0
+key_selftest:     db "selftest", 0
 key_single_turn:  db "single_turn", 0
 
 %if AVX1
@@ -1930,6 +2252,7 @@ g_mod_size:       resq 1
 g_active_cores:   resq 1
 g_chat_pos:       resq 1
 g_trunc_pos:      resq 1
+opt_shift:        resq 1
 g_continue:       resd 1
 
 opt_max_tok:      resq 1
@@ -1943,6 +2266,7 @@ opt_raw:          resd 1
 opt_single_turn:  resd 1
 opt_shutdown:     resd 1
 opt_print_toks:   resd 1
+opt_selftest:     resd 1
 %ifdef QWEN35
 opt_taps:         resd 1
 opt_logits:       resd 1
