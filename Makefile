@@ -1451,6 +1451,11 @@ test-batch-a64: $(A64_FAST_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/batch_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
 		--run "$(A64_RUN)"
 
+# Worker slots (--slots): requests side by side against one at a time.
+test-slots-a64: $(A64_FAST_TARGET) $(WORKER_DEP)
+	$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
+		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),--q35-models $(GOLDEN_Q35)/models) --run "$(A64_RUN)"
+
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
 test-worker-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
