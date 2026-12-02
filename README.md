@@ -1,21 +1,23 @@
-# llm.asm for ARM64 and x86-64
+# TIE: Trusted Inference Engine
 
-**A trusted inference appliance: an LLM server with almost nothing under it.** It serves an OpenAI-compatible API on AWS, Azure or Google Cloud, CPU only, inside your own network, in two forms:
+**An LLM server with almost nothing under it.** It serves an OpenAI-compatible API on AWS, Azure or Google Cloud, CPU only, inside your own network, in two forms:
 
 - **A container:** the assembly engine behind a small Go server, one multi-arch image for ARM64 and x86-64. Runs anywhere containers run, with TLS and a bearer token built in.
 - **A bare-metal image:** the same engine with no operating system at all. One UEFI image holding the engine, network drivers, TCP/IP and an HTTP server, all in assembly. ARM64 today; x86-64 is in progress.
 
-Site: [trustedinference.ai](https://trustedinference.ai). Working name; the project's name is still open.
+Site: [trustedinference.ai](https://trustedinference.ai).
+
+TIE grew out of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm): Qwen3 inference in x86-64 assembly, its `.asmbin` weight format and exporter, and an experimental bare-metal OS. TIE adds the ARM64 engine, stock GGUF loading, the OpenAI-compatible HTTP server, multi-arch container images, and the bootable cloud image with its own drivers and network stack. The server and the container images run the x86-64 engine as well as the ARM64 one (the x86-64 bare-metal image is in progress), so both architectures ship from one project. The repository keeps its original name.
 
 Either way the engine is one static binary of about 45 KB with no libc and no runtime dependencies, small enough to read end to end.
 
-Why you'd want it in a company:
+**For enterprises**
 
 - **Almost nothing to audit.** The bare-metal image is about 35,000 lines of assembly, comments included, and that's everything between the cloud's firmware and the model. No kernel, no libc, no Python, no ML framework, no GPU stack, no shell, nothing to patch but the image.
 - **Paid for out of compute you already have.** It runs on CPUs: nodes you've already provisioned, or an ordinary instance. No per-token bill.
 - **Stays in your network.** No outside API, so no third-party outage, rate limit, price change or data-retention terms. Works air-gapped.
 
-Why you'd want it if you run models yourself:
+**For builders**
 
 - **You can read all of it.** One codebase, one language, from firmware handoff to the last token on the wire.
 - **Quick on cheap ARM.** Faster than llama.cpp at generating text on Graviton2 to 4 for every model measured ([Performance](#performance)).
