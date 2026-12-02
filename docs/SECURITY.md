@@ -153,8 +153,8 @@ thing to attach.
 
 ## Review record
 
-Review of the branch this file arrived with: the image's network path read
-line by line, the Go server, the loaders by reading and by fuzzing.
+The image's network path read line by line, the Go server, the loaders by
+reading and by fuzzing.
 
 | finding | where | status |
 |---|---|---|

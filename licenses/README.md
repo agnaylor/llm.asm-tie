@@ -13,7 +13,7 @@ FORM OUTDIR` assembles them from this directory for one row of
 | `BSD-3-Clause-Go.txt` | `GO-LICENSE.TXT` | the Go runtime and standard library linked into `/server`: the `LICENSE` file of the Go distribution |
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
 
-What the fragments state, and where it was read (2026-12-01):
+What the fragments state, and where it was read:
 
 - Qwen3 (`Qwen/Qwen3-0.6B`, `-1.7B`, `-4B` on Hugging Face): each
   repository has a `LICENSE` file, the Apache License 2.0 with the

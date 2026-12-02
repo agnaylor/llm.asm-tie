@@ -41,13 +41,13 @@ Binary sizes:
 
 | Binary | Size |
 |---|---:|
-| AArch64, fast | 45,600 B |
-| AArch64, exact | 31,976 B |
-| x86-64 (worker mode, CPU check, quota cap, model checks, Q4 kernels) | 23,440 B |
-| x86-64, Qwen3.5 build | 26,704 B |
-| x86-64, upstream | 15,064 B |
+| AArch64, fast | 78,384 B |
+| AArch64, exact | 65,976 B |
+| x86-64 (worker mode, CPU check, quota cap, model checks, Q4 kernels, pre-tokenizer, scoring) | 37,496 B |
+| x86-64, Qwen3.5 build | 41,392 B |
+| x86-64, upstream | 18,144 B |
 
-Both AArch64 binaries read v1, v2 and both v3 layouts. The sizes are from GNU binutils 2.42 on the development host; with the binutils of Amazon Linux 2023 the fast binary of commit 871f81b is 43,912 B and the exact one 31,976 B.
+Both AArch64 binaries read v1, v2 and both v3 layouts. The sizes are from GNU binutils 2.42 and nasm 2.16 on the development host; other assemblers give slightly different sizes.
 
 ## x86-64 engine
 
@@ -129,7 +129,7 @@ Q4 matrices ([MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k)) have the
 - In exact mode (`A64_EXACT=1`) a Q4 file gives the x86 engine's output byte for byte at any thread count.
 - The NUMA placement and worker mode work with Q4 files.
 
-The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 32 threads on Graviton2-5 (2026-11-30). Decode tok/s, `q4r1` / `q4il`:
+The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 32 threads on Graviton2-5. Decode tok/s, `q4r1` / `q4il`:
 
 | | 1 thread | 8 threads | 32 threads |
 |---|---:|---:|---:|
@@ -142,7 +142,7 @@ The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 
 | Graviton5, Q4_0 | 23.4 / 27.7 | 132.3 / 136.7 | 182.4 / 166.1 |
 | Graviton5, Q4_K | 16.0 / 23.4 | 96.4 / 125.7 | 181.8 / 167.6 |
 
-`q4il` is the faster kernel at 1 and 8 threads on all four chips. At 32 threads the two are level on Graviton2 to Graviton4 and `q4r1` is faster on Graviton5. Nothing was measured between 8 and 32 threads: the Graviton5 threshold is the last measured point where `q4il` is ahead, and the Graviton2 threshold is the Q8 one. The Graviton5 threshold was 4 threads when these runs were made; the table with 8 has not run on hardware.
+`q4il` is the faster kernel at 1 and 8 threads on all four chips. At 32 threads the two are level on Graviton2 to Graviton4 and `q4r1` is faster on Graviton5. Nothing was measured between 8 and 32 threads: the Graviton5 threshold is the last measured point where `q4il` is ahead, and the Graviton2 threshold is the Q8 one. The Graviton5 threshold of 8 has run under qemu only.
 
 ## NUMA
 

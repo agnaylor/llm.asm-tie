@@ -7,8 +7,7 @@ or clang). It serves the same chat-completions API as `server/`, with the
 same engine as the Linux binary and the same output.
 
 It runs on AWS Graviton (c7g: 4 and 64 vCPU), on an Azure ARM64 VM (Hyper-V;
-Standard_D2pls_v5: [Azure](#azure)), on a Google Cloud C4A instance (with
-the model-free engine so far: [Google Cloud](#google-cloud)) and under
+Standard_D2pls_v5: [Azure](#azure)), on a Google Cloud C4A instance ([Google Cloud](#google-cloud)) and under
 QEMU. What was checked where: [Verified on hardware](#verified-on-hardware),
 [Verified under QEMU](#verified-under-qemu),
 [Not tested and limits](#not-tested-and-limits).
@@ -17,10 +16,7 @@ QEMU. What was checked where: [Verified on hardware](#verified-on-hardware),
                 memory, serial console, ACPI, cores (PSCI) and a parallel-for
                 pool, clock, network card interface and drivers (ENA, gVNIC,
                 virtio-net, Hyper-V netvsc on VMBus), ARP/IPv4/ICMP/DHCP,
-                TCP, HTTP server,
-                pool, clock, network card interface and drivers (ENA, gVNIC,
-                virtio-net), ARP/IPv4/ICMP/DHCP, TCP, HTTP server,
-                chat-completions API, console prompt loop
+                TCP, HTTP server, chat-completions API, console prompt loop
     engine/     what answers a request; one engine is linked in
                   asmllm.s + linux_abi.s   the engine of aarch64/*.s
                   echo.s                   no model; platform test
@@ -51,7 +47,7 @@ The disk image is GPT with one FAT32 EFI system partition:
 Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 GGUF file with
 Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
 with generated files, on EC2 with the stock Qwen3-0.6B Q8_0 and a Qwen3-1.7B
-Q4_K_M file, [Load step](#load-step)). Qwen3 with Q8_0, Q4_0 and Q4_K
+Q4_K_M file, [Models on the image](#models-on-the-image)). Qwen3 with Q8_0, Q4_0 and Q4_K
 weights and Qwen3.5 (`.asmbin` v3) run in the same image; the chat template
 ids of a v3 model come from the engine.
 
@@ -222,7 +218,7 @@ functions in `env` exist at this point: no `plat_*` service except
 - `LOAD_DONE`: the engine has taken what it needs of the file. The platform
   does not read it; `engine_init` gets `ENV_PAYLOAD` 0.
 - `LOAD_WHOLE`: the engine has no use for a load step. The platform reads the
-  whole file into memory, as it did before this step existed, and
+  whole file into memory, and
   `engine_init` gets it in `ENV_PAYLOAD`. `echo.s` returns this.
 - negative: the file cannot be used. The platform prints `ENV_ERRMSG` on the
   firmware's console and again on its own after boot, then `engine_load
@@ -453,7 +449,7 @@ first:
   `3-launch.sh` (`--instance-initiated-shutdown-behavior terminate`).
   `6-cleanup.sh --keep-ami` keeps the AMI for another `3-launch.sh`.
 
-Measurements (written; not yet run on AWS):
+Measurements ([Cold start, against Linux](#cold-start-against-linux)):
 
     ./7-coldstart.sh c7g.xlarge 3        # bare-metal AMI: launch, restart, 256-token requests
     ./8-linux-baseline.sh c7g.xlarge 3   # the same for Amazon Linux 2023 + server/ + the same engine and model
@@ -750,7 +746,7 @@ Sources:
    VMs".
 ## Google Cloud
 
-Three boots on Google hardware so far, all with the model-free engine
+Booted on c4a-standard-4 with the model-free engine and with real weights
 ([Google Cloud C4A](#google-cloud-c4a)). This section says what was read in
 which source, what was then seen, and what is still assumed.
 
@@ -766,8 +762,7 @@ which source, what was then seen, and what is still assumed.
 | console | | `gcloud compute instances get-serial-port-output` shows serial port 1 |
 
 Not found in any source; seen on C4A (c4a-standard-4 booting the image,
-c4a-standard-1 running Debian 12 for `8-facts.sh`, us-central1-a,
-2026-11-30):
+c4a-standard-1 running Debian 12 for `8-facts.sh`, us-central1-a):
 
 | | seen |
 |---|---|
@@ -810,10 +805,9 @@ that host and the only one some newer machine types offer, so it is the
 one more likely to stay. Forced with `gvnic=dqo-rda` it comes up on C4A,
 with an address 1 ms after the card (so the MSI-X arrangement below does
 its work on Arm) and 380 ms sooner than GQI-QPL, whose bring-up registers
-page lists. One of five test requests got no answer on its first boot,
-through an IAP tunnel, with nothing on the image's HTTP log; a later boot
-carried 305 requests without loss ([Google Cloud C4A](#google-cloud-c4a)).
-GQI-QPL stays first for now.
+page lists. It has lost one request through an IAP tunnel and none in the
+305 after it ([Google Cloud C4A](#google-cloud-c4a)). GQI-QPL stays first
+for now.
 
 In DQO a transmit buffer is named to the device by a tag made of its number
 and a count of its uses. A buffer whose packet got a "miss" completion and
@@ -910,8 +904,8 @@ Names of what exists are kept in `.state/`, results in `out/`.
   and `./2-make-image.sh` in place of `1-prebuilt.sh`. A Debian helper
   (default Compute Engine service account, given access to the bucket)
   builds natively, runs the driver tests, records `expected.txt` and packs
-  the image. It installs packages and so needs an external address; it was
-  refused by an organisation policy on the first try and has not run.
+  the image. It installs packages and so needs an external address, which
+  an organisation policy refused; it has not run.
 - Each script skips what already exists, so a second run does no harm.
   Every instance is created with `--max-run-duration` (`MAX_RUN`, 2 h):
   Compute Engine deletes it then, whatever the workstation does.
@@ -946,198 +940,75 @@ What the console shows, in order, and what a stop at each point means
 
 ## Verified on hardware
 
-### Google Cloud C4A
-
-us-central1, 2026-11-30, c4a-standard-4 (Axion, 4 vCPU), images made by
-`scripts/baremetal/gcp/1-prebuilt.sh` from disk images of the model-free
-engine (`BM_ENGINE=echo`, `trace=1`), no external address, HTTP through an
-IAP tunnel. One boot per column; the first boot of all, a day's work
-earlier in the same shape as the left column, is the one whose stop went
-unseen for want of a connection to see it.
-
-| | GQI-QPL (the driver's choice) | DQO-RDA (`gvnic=dqo-rda`) |
-|---|---|---|
-| Boot | EL1, 4 cores, 16352 MiB free; PL011 console from the SPCR | same |
-| gVNIC up, ms after the image's entry | 466 | 84 |
-| DHCP answered, listening | 469, 470 | 85, 87 |
-| `5-http-test.sh`: `/healthz`; `/v1/models` 401 without the token, 200 with it; chat completion; streamed completion ending in `[DONE]` | pass | 4 of 5: the authorised `GET /v1/models` got no answer in 20 s and is not in the image's HTTP log; the requests before and after it were answered |
-| Stop request (`7-stop.sh`) | seen: the image answered the waiting connection `"request":"power button","action":"poweroff"`, source the event register at 0x09080000; `TERMINATED` 17 s after the stop request; `/healthz` 26 s after the start request, through the tunnel | not run |
-
-Later the same day, the driver as it is in commit 5b4e6b2 (transmit
-buffers taken back, counters), images built by `1-prebuilt.sh` in a
-container on the workstation, us-central1-b:
-
-| | GQI-QPL, model-free | DQO-RDA, model-free | GQI-QPL, Qwen3-0.6B Q8_0 (643 MB, real weights) |
-|---|---|---|---|
-| Listening, ms after the image's entry | 487 | 103 | 4774 and 4851 (two boots), of which 4.2 s is the firmware reading the model (147 MiB/s) |
-| `5-http-test.sh` | pass | pass | chat completion equal to the Linux binary's answer in 7 of 7 rounds. 3 requests of the 35 got no answer, all in the first round after a tunnel was opened (2 boots), none in rounds 2 to 6; none of the three is in the image's HTTP log |
-| `9-soak.sh`, one connection per request | 300 of 300, none slower than 2 s | 300 of 300, none slower than 2 s | 100 of 100 |
-| Counters after the soak (`nic` in `/v1/internal/boot`) | 310 connections accepted, no frame dropped, no bad checksum, nothing refused | the same; no stale or miss completion, no buffer taken back | 109 accepted, no drop |
-| Stop request | not rerun | seen (power button), `TERMINATED` after 19 s | seen, 18 s |
-| Engine | | | 4 cores, 3 threads; payload 613 MiB + 1066 MiB in use |
-
-Whether the request DQO-RDA lost on its first boot was the driver's or the
-tunnel's is still not known: it has not come back in 305 requests, and the
-requests lost with a model were lost in GQI-QPL as well, each time among
-the first through a new tunnel.
-
-Not run there: a timed cold start (the tunnel's delay is in every figure
-taken from outside) and an instance with an external address.
+Times taken from outside are single requests from a workstation over the
+internet (on Google Cloud, through an IAP tunnel), end to end: rough
+figures, not benchmarks.
 
 ### AWS
-### AWS
 
-AWS, us-west-2, 2026-11-30, real Qwen3-0.6B Q8_0 weights (643 MB), AMI built
-by `scripts/baremetal/` from commit c2b747b (the ENA driver as it is here).
-Timings are single requests from a workstation over the internet, end to
-end: rough figures, not benchmarks.
+us-west-2, real Qwen3-0.6B Q8_0 weights (643 MB), AMI built by
+`scripts/baremetal/`.
 
 | | c7g.xlarge (Graviton3, 4 vCPU) | c7g.16xlarge (Graviton3, 64 vCPU) |
 |---|---|---|
 | Boot to the engine | EL1, 4 cores, 7380 MiB free, 3 engine threads | EL1, 64 cores, 128340 MiB free, 32 engine threads |
 | Console | 16550 at the SPCR's address | same |
-| ENA | low-latency TX queue of 32 entries on the first try; RX queue; DHCP | same |
+| ENA | low-latency TX queue of 32 entries; RX queue; DHCP | same |
 | `5-http-test.sh`: `/healthz`; `/v1/models` 401 without the token, 200 with it; chat completion equal to the Linux binary's answer byte for byte (25 prompt + 48 completion tokens); streamed completion ending in `[DONE]` | pass | pass |
-| One request, end to end | 25 prompt + 63 completion tokens in 0.86 s (2 requests) | 22 prompt + 256 completion tokens in 1.10 s (3 requests) |
+| One request, end to end | 25 prompt + 63 completion tokens in 0.86 s | 22 prompt + 256 completion tokens in 1.10 s |
 
-### Azure: Standard_D2pls_v5
+### Models on the image
 
-Azure, westus2, 2026-11-30, Standard_D2pls_v5 (Ampere Altra, 2 vCPU, 4 GiB,
-SCSI disk controller, generation 2, security type Standard, accelerated
-networking off), model-free engine (`BM_ENGINE=echo`). The image was built
-from the Hyper-V code as it is in commit 2a075ee, before this branch took
-over the reworked `power.s`, and passed to `1-make-vhd.sh` as a ready
-`disk.img`. It booted and served on the first try.
+c7g.xlarge, 3 engine threads, medians of 3, each file the image's only
+model:
 
-| | Standard_D2pls_v5 |
-|---|---|
-| Console | PL011 at 0xeffec000 (SPCR interface type 3) |
-| Hyper-V | host 10.0.26100; hypercalls; SINT2 in polling mode (vector 18); no interrupt taken |
-| VMBus | version 5.3, 12 channels offered; shutdown channel and network channel opened |
-| Boot to the engine | EL1, 2 cores, 4064 MiB free, 2 engine threads; no PCI (no MCFG table) |
-| netvsc | NVSP 6.1; receive buffer 1170 sections of 1792 bytes; 85 send sections of 6144 bytes; MAC read |
-| DHCP | address 10.0.0.4 from 168.63.129.16 after four DISCOVERs: card up 102 ms after entry, address bound at 6115 ms ([Azure](#azure), DHCP) |
-| `azure/5-http-test.sh`: `/healthz`; `/v1/models` 401 without the token, 200 with it; chat completion equal to the prompt in upper case; streamed completion ending in `[DONE]` | pass |
-| `az vm stop`, `start`, `restart` (the earlier `7-stop-test.sh`) | stop returned after 32 s with the VM stopped; start after 11 s and restart after 42 s, `/healthz` answering at once after each. Whether the image was asked over the shutdown channel is **not known**: the serial log kept held one boot only, with no `power:` request line |
-| Scripts | `0-check.sh` to `7-stop-test.sh` and `6-cleanup.sh` ran; the storage and network resource providers had to be registered by hand first, and `NetworkWatcherRG` deleted by hand afterwards (both now handled) |
+| | Qwen3-0.6B Q8_0 `.asmbin` | stock `Qwen3-0.6B-Q8_0.gguf` | stock `Qwen3-1.7B-Q4_K_M.gguf` |
+|---|---|---|---|
+| `5-http-test.sh`: completion equal to the Linux binary's answer on the same file | pass | pass | pass |
+| model file | 613 MiB | 609 MiB | 1056 MiB |
+| loaded | 613 MiB (643538944 bytes) | 614 MiB (643870720) | 1197 MiB (1255772160) |
+| memory in use | 1075 MiB (engine 450 MiB) | 1076 MiB | 1659 MiB |
+| file read / whole load step, one boot | 4876 / 4977 ms | 28763 / 28930 ms | 13594 / 15918 ms |
+| image listening after its entry, the same boot | 6511 ms | 7459 ms | 51759 ms |
+| launch to the first completion (listening) | 22.50 s (17164 ms) | 26.95 s (20979 ms) | 34.17 s (27665 ms) |
+| stop, start to the first completion (listening) | 9.91 s (4081 ms) | 10.07 s (4507 ms) | 16.81 s (10294 ms) |
+| reboot to `/healthz` | 8.84 s | 9.47 s | 15.17 s |
+| 25 prompt + 63 completion tokens, end to end | 0.87 s (100.8 tokens/s) | 0.90 s (103.8 tokens/s) | 2.12 s (40.6 tokens/s) |
+| plain stops / reboots | 3 of 3 / 3 of 3 | 3 of 3 / 3 of 3 | 3 of 3 / 3 of 3 |
 
-Two later runs the same day, commit c50ec69 (the reworked `power.s`, the
-decisive `7-stop-test.sh`), same size:
+- Real Qwen3-0.6B exported as Q4_K (423 MB) also gives the Linux binary's
+  answer: 25 + 63 tokens in 0.74 s (106.6 tokens/s) against 0.92 s for
+  Q8_0, and listening 2.5 s after its entry on a stop and start against
+  4.1 s.
+- The first read on a freshly launched instance varies widely: 4.9 to
+  28.8 s for the 0.6B files, 13.6 to 51.6 s for the 1.7B file. After a stop
+  and start it is steady (listening after 4.1 to 4.5 s, 10.3 s for the 1.7B
+  file). A fresh launch reads a volume just made from a snapshot. Whether
+  the loader's many positioned reads make that first read slower than one
+  read of the whole file is not known. Reading in fewer, larger sequential
+  pieces without keeping the file is possible in the loader and has not
+  been tried.
+- The Q4_K_M file takes 141 MiB more in memory than on disk: its Q6_K
+  tensors become 8-bit at load ([MODELS.md](MODELS.md#q4_k_m-files)), about
+  2.3 s of the load step on one core.
 
-| | model-free engine | Qwen3-0.6B Q8_0 (643 MB, real weights) |
+### What the load step saves
+
+c7g.xlarge, Qwen3-0.6B Q8_0, medians of 3. Before the load step the
+firmware read the whole file and the engine then made its own copy of the
+weights, so both were resident.
+
+| | whole file read | load step |
 |---|---|---|
-| Image built by | this project's build, passed as `disk.img` | `1-make-vhd.sh` in a `debian:bookworm-slim` arm64 container on the workstation |
-| Engine | 2 threads | 1 thread (2 cores), 3450 MiB free |
-| DHCP | first DISCOVER answered; `media connected` at the probe | first DISCOVER answered |
-| Listening after the image's entry | 125 ms | 12.9 s, of which 12.7 s is the firmware reading the model (48 MiB/s) |
-| `azure/5-http-test.sh` | pass | pass; the chat completion equals the answer of the Linux binary on Graviton3 |
-| `az vm stop` | the image answered `Hyper-V shutdown -> poweroff` 1.3 s after the command; `/healthz` gone after 2.3 s; `az` returned after 33.8 s | 1.7 s; 2.9 s; 31.7 s |
-| `az vm restart` | arrives as `Hyper-V shutdown -> poweroff` too (42.6 s after the command); Azure starts the VM again; `az` returned after 72.2 s | 16.1 s; `az` returned after 41.8 s |
-| Memory in use (model run) | | payload 613 MiB + 1068 MiB |
-
-The 6 s wait for DHCP of the first run did not come back in either run. The
-serial log Azure keeps still showed no `power:` request lines; the image's
-answer on `/v1/internal/power/event` is the record.
-
-### Cold start, against Linux
-
-c7g.xlarge, same day, same weights, medians of 3 (`7-coldstart.sh`,
-`8-linux-baseline.sh`; commit b76edbb). Times are from the API call to the
-answer, taken from a workstation over the internet. Linux is Amazon Linux
-2023 with the engine, the Go server and the model in the AMI, started by
-systemd. Both sides run 3 engine threads.
-
-| | bare metal | Linux |
-|---|---|---|
-| launch to `/healthz` | 14.8 s | 25.6 s |
-| launch to the first completion | 15.5 s | 50.0 s |
-| stop, start to `/healthz` | 8.7 s | 10.1 s |
-| stop, start to the first completion | 9.4 s | 15.2 s |
-| 25 prompt + 63 completion tokens, end to end | 0.89 s (98.4 tokens/s) | 0.91 s (97.0 tokens/s) |
-| memory in use | payload 613 MiB + 1066 MiB (engine 1054 MiB) | 971 MiB (`MemTotal - MemAvailable`; engine resident 790 MiB, page cache 733 MiB) |
-
-c7g.16xlarge (64 vCPU, 32 engine threads on both sides), commit 9200b4d,
-same scripts, medians of 3:
-
-| | bare metal | Linux |
-|---|---|---|
-| launch to `/healthz` | 15.4 s | 22.3 s |
-| launch to the first completion | 15.7 s | 32.7 s |
-| stop, start to `/healthz` | 9.0 s | 9.7 s |
-| stop, start to the first completion | 9.3 s | 14.4 s |
-| 25 prompt + 63 completion tokens, end to end | 0.34 s (257.2 tokens/s) | 0.34 s (254.9 tokens/s) |
-| `stop-instances` to `stopped` | 7.3 s | 17.2 s |
-| memory in use | payload 613 MiB + 1068 MiB (engine 1056 MiB) | 2145 MiB (`MemTotal - MemAvailable`; engine resident 790 MiB, page cache 733 MiB) |
-
-These runs are of the image before the load step existed: it read the whole
-file, and the engine then made its own copy of the weights, so both were
-resident. The same measurements with the load step: [Load step](#load-step).
-
-On c7g.xlarge, Linux launches ranged from 33.7 to 55.4 s to the first completion. The
-image listens 9.7 s after its entry on a launch and 4.1 s after a stop and
-start; all but about 0.24 s of that is the firmware reading the model. The
-image holds the model file and the engine's copy of the weights; Linux
-releases the file pages as the copy is made.
-
-### Stop and reboot requests
-
-c7g.xlarge, commit 9200b4d (`7-coldstart.sh`), two images (Q8_0 and Q4_K
-weights), 3 stops and 3 reboots each:
-
-| | result |
-|---|---|
-| source the image finds | PL061 at 0x09030000, power button pin 3, sleep button pin 4 |
-| `stop-instances` without `--force` | 6 of 6 reached `stopped`, in 7.0 to 13.7 s (median 8.1 s); the image reported `power button -> poweroff` each time |
-| `reboot-instances` | 6 of 6 rebooted: the request arrives on the power button, the image powers off 1.6 to 1.9 s later and EC2 starts it again; `/healthz` answers 6.2 to 11.5 s after the request |
-| power off without a request | none seen |
-
-The image's answer on `/v1/internal/power/event` is the record of each
-request. The EC2 console returned the image's `power:` lines for one of the
-twelve requests and nothing for the rest. An earlier round (commit 7657ebe,
-first pin that notifies) stopped 3 of 3 in 8.7 to 15.1 s.
-
-### Q4_K weights
-
-c7g.xlarge, commit 9200b4d, real Qwen3-0.6B weights exported as Q4_K
-(423 MB file), same day and same scripts as the Q8_0 image beside it,
-medians of 3:
-
-| | Q8_0 (643 MB) | Q4_K (423 MB) |
-|---|---|---|
-| `5-http-test.sh`, completion equal to the Linux binary's answer | pass | pass |
-| launch to the first completion | 10.9 s | 7.9 s |
-| stop, start to the first completion | 9.7 s | 7.5 s |
-| image listening after its entry (stop, start) | 4.1 s | 2.5 s |
-| 25 prompt + 63 completion tokens, end to end | 0.92 s (95.9 tokens/s) | 0.74 s (106.6 tokens/s) |
-| memory in use | payload 613 MiB + 1066 MiB | payload 403 MiB + 862 MiB |
-
-A first boot of an earlier commit (61477ab) on c7g.xlarge reached the engine
-and the console prompt without a network: the device refused the TX queue.
-The driver sent placement policy 2 in CREATE_SQ where a queue in device
-memory needs 3.
-
-### Load step
-
-c7g.xlarge, us-west-2, real Qwen3-0.6B Q8_0 weights, commit a6fd4fb (the
-image with the load step), `scripts/baremetal/` 1 to 7, medians of 3:
-
-| | before the load step | with it |
-|---|---|---|
-| `5-http-test.sh` (completion equal to the Linux binary's answer byte for byte) | pass | pass |
 | memory in use | payload 613 MiB + 1066 MiB (engine 1054 MiB) = 1679 MiB | loaded 613 MiB + 462 MiB (engine 450 MiB) = 1075 MiB |
 | model file read inside the firmware / whole load step | | 4757 ms / 4858 ms |
-| image listening after its entry, launch | 9.7 s | 6.7 s |
-| image listening after its entry, stop and start | 4.1 s | 4.1 s |
-| launch to the first completion | 15.5 s | 12.5 s |
-| stop, start to the first completion | 9.4 s | 9.7 s |
 | 25 prompt + 63 completion tokens, end to end | 0.89 s (98.4 tokens/s) | 0.86 s (102.8 tokens/s) |
 
-Console of the run: `memory bytes: payload 0, loaded 643473408, page tables
+Console line: `memory bytes: payload 0, loaded 643473408, page tables
 2105344, engine 472518656, in use besides payload and loaded 484622336`.
-3 of 3 plain stops reached `stopped`. One instance type, one day; the
-launch times include instance provisioning, which varies.
+`python3 memory.py - out/boot-c7g.xlarge.json` prints it.
 
-The commands, for another round:
+The commands:
 
     cd scripts/baremetal
     MODEL_KEY=in/<model>.asmbin ./1-upload-source.sh
@@ -1149,42 +1020,108 @@ The commands, for another round:
     ./7-coldstart.sh c7g.xlarge 3
     ./6-cleanup.sh
 
-`python3 memory.py - out/boot-c7g.xlarge.json` prints the memory line.
+### Cold start, against Linux
 
-A second round, 2026-11-30, commit ae525e5 (GGUF loader, Q4_K_M files,
-pre-tokenizer on, format version 4), c7g.xlarge, 3 engine threads, medians
-of 3, three models, each as the image's only model file:
+Medians of 3 (`7-coldstart.sh`, `8-linux-baseline.sh`), Qwen3-0.6B Q8_0.
+Times are from the API call to the answer, taken from a workstation over
+the internet. Linux is Amazon Linux 2023 with the engine, the Go server and
+the model in the AMI, started by systemd; both sides run the same number of
+engine threads. The image here read the whole file (memory as in the left
+column above); launch times include instance provisioning, which varies.
 
-| | Qwen3-0.6B Q8_0 `.asmbin` | stock `Qwen3-0.6B-Q8_0.gguf` | stock `Qwen3-1.7B-Q4_K_M.gguf` |
+c7g.xlarge, 3 engine threads:
+
+| | bare metal | Linux |
+|---|---|---|
+| launch to `/healthz` | 14.8 s | 25.6 s |
+| launch to the first completion | 15.5 s | 50.0 s (33.7 to 55.4 s) |
+| stop, start to `/healthz` | 8.7 s | 10.1 s |
+| stop, start to the first completion | 9.4 s | 15.2 s |
+| 25 prompt + 63 completion tokens, end to end | 0.89 s (98.4 tokens/s) | 0.91 s (97.0 tokens/s) |
+| memory in use | 1679 MiB | 971 MiB (`MemTotal - MemAvailable`; engine resident 790 MiB, page cache 733 MiB) |
+
+c7g.16xlarge, 32 engine threads:
+
+| | bare metal | Linux |
+|---|---|---|
+| launch to `/healthz` | 15.4 s | 22.3 s |
+| launch to the first completion | 15.7 s | 32.7 s |
+| stop, start to `/healthz` | 9.0 s | 9.7 s |
+| stop, start to the first completion | 9.3 s | 14.4 s |
+| 25 prompt + 63 completion tokens, end to end | 0.34 s (257.2 tokens/s) | 0.34 s (254.9 tokens/s) |
+| `stop-instances` to `stopped` | 7.3 s | 17.2 s |
+| memory in use | 1681 MiB | 2145 MiB (`MemTotal - MemAvailable`; engine resident 790 MiB, page cache 733 MiB) |
+
+The image listens 9.7 s after its entry on a launch and 4.1 s after a stop
+and start; all but about 0.24 s of that is the firmware reading the model.
+
+### Stop and reboot requests
+
+c7g.xlarge (`7-coldstart.sh`), two images (Q8_0 and Q4_K weights), 3 stops
+and 3 reboots each:
+
+| | result |
+|---|---|
+| source the image finds | PL061 at 0x09030000, power button pin 3, sleep button pin 4 |
+| `stop-instances` without `--force` | 6 of 6 reached `stopped`, in 7.0 to 13.7 s (median 8.1 s); the image reported `power button -> poweroff` each time |
+| `reboot-instances` | 6 of 6 rebooted: the request arrives on the power button, the image powers off 1.6 to 1.9 s later and EC2 starts it again; `/healthz` answers 6.2 to 11.5 s after the request |
+| power off without a request | none seen |
+
+The image's answer on `/v1/internal/power/event` is the record of each
+request: the EC2 console returns the image's `power:` lines only now and
+then.
+
+### Google Cloud C4A
+
+us-central1, c4a-standard-4 (Axion, 4 vCPU), images made by
+`scripts/baremetal/gcp/1-prebuilt.sh`, no external address, HTTP through an
+IAP tunnel. The model-free engine is `BM_ENGINE=echo`.
+
+| | GQI-QPL (the driver's choice), model-free | DQO-RDA (`gvnic=dqo-rda`), model-free | GQI-QPL, Qwen3-0.6B Q8_0 (643 MB) |
 |---|---|---|---|
-| `5-http-test.sh`: completion equal to the Linux binary's answer on the same file | pass | pass | pass |
-| model file | 613 MiB | 609 MiB | 1056 MiB |
-| loaded | 613 MiB (643538944 bytes) | 614 MiB (643870720) | 1197 MiB (1255772160) |
-| memory in use | 1075 MiB (engine 450 MiB) | 1076 MiB | 1659 MiB |
-| file read / whole load step, the boot of `4-console.sh` or `memory.py` | 4876 / 4977 ms | 28763 / 28930 ms | 13594 / 15918 ms |
-| image listening after its entry, that boot of `4-console.sh` | 6511 ms | 7459 ms | 51759 ms |
-| launch to the first completion (listening) | 22.50 s (17164 ms) | 26.95 s (20979 ms) | 34.17 s (27665 ms) |
-| stop, start to the first completion (listening) | 9.91 s (4081 ms) | 10.07 s (4507 ms) | 16.81 s (10294 ms) |
-| reboot to `/healthz` | 8.84 s | 9.47 s | 15.17 s |
-| 25 prompt + 63 completion tokens, end to end | 0.87 s (100.8 tokens/s) | 0.90 s (103.8 tokens/s) | 2.12 s (40.6 tokens/s) |
-| plain stops / reboots | 3 of 3 / 3 of 3 | 3 of 3 / 3 of 3 | 3 of 3 / 3 of 3 |
+| Boot | EL1, 4 cores, 16352 MiB free; PL011 console from the SPCR | same | same; 4 cores, 3 engine threads; payload 613 MiB + 1066 MiB in use |
+| Listening, ms after the image's entry | 487 | 103 | 4774 and 4851 (two boots), of which 4.2 s is the firmware reading the model (147 MiB/s) |
+| `5-http-test.sh`: `/healthz`; `/v1/models` 401 without the token, 200 with it; chat completion; streamed completion ending in `[DONE]` | pass | pass | chat completion equal to the Linux binary's answer in 7 of 7 rounds; see below for requests lost |
+| `9-soak.sh`, one connection per request | 300 of 300, none slower than 2 s | 300 of 300, none slower than 2 s | 100 of 100 |
+| Counters after the soak (`nic` in `/v1/internal/boot`) | 310 connections accepted, no frame dropped, no bad checksum, nothing refused | the same; no stale or miss completion, no buffer taken back | 109 accepted, no drop |
+| Stop request (`7-stop.sh`) | seen: the image answered the waiting connection `"request":"power button","action":"poweroff"`, source the event register at 0x09080000; `TERMINATED` 17 s after the request | seen, `TERMINATED` after 19 s | seen, 18 s |
 
-- The read time of a freshly launched instance varied widely in this round:
-  4.9 to 28.8 s for the 0.6B files, 13.6 to 51.6 s for the 1.7B file. After
-  a stop and start it was steady (listening after 4.1 to 4.5 s, and 10.3 s
-  for the 1.7B file). A fresh launch reads a volume just made from a
-  snapshot. Whether the loader's many positioned reads make a first read
-  slower than one read of the whole file is not known: the first round gave
-  6.7 s to listening on a fresh launch, this round 17 to 21 s for the same
-  size, with no comparison of the two ways of reading on the same day.
-  Reading in fewer, larger sequential pieces without keeping the file is
-  possible in the loader and was not tried.
-- The Q4_K_M file takes 141 MiB more in memory than on disk (1197 against
-  1056 MiB): its Q6_K tensors become 8-bit at load
-  ([MODELS.md](MODELS.md#q4_k_m-files)). The conversion took about 2.3 s of
-  the load step, on one core.
-- The API reported the GGUF models under the file name with `.gguf`; the
-  rig now strips that suffix as it strips `.asmbin`.
+Requests lost: with the model, 3 of the 35 test requests got no answer, all
+in the first round through a newly opened tunnel and none of them in the
+image's HTTP log. On DQO-RDA one request of five got no answer before the
+transmit-buffer timeouts went into the driver, and none in 305 since.
+Whether the driver or the tunnel lost them is not known.
+
+Not run there: a timed cold start (the tunnel's delay is in every figure
+taken from outside) and an instance with an external address.
+
+### Azure: Standard_D2pls_v5
+
+westus2, Standard_D2pls_v5 (Ampere Altra, 2 vCPU, 4 GiB, SCSI disk
+controller, generation 2, security type Standard, accelerated networking
+off).
+
+| | |
+|---|---|
+| Console | PL011 at 0xeffec000 (SPCR interface type 3) |
+| Hyper-V | host 10.0.26100; hypercalls; SINT2 in polling mode (vector 18); no interrupt taken |
+| VMBus | version 5.3, 12 channels offered; shutdown channel and network channel opened |
+| Boot to the engine | EL1, 2 cores, 4064 MiB free; no PCI (no MCFG table) |
+| netvsc | NVSP 6.1; receive buffer 1170 sections of 1792 bytes; 85 send sections of 6144 bytes; MAC read |
+| DHCP | address from 168.63.129.16 on the first DISCOVER in two runs; in a third, after four DISCOVERs (bound 6.1 s after entry, [Azure](#azure), DHCP) |
+
+| | model-free engine | Qwen3-0.6B Q8_0 (643 MB, real weights) |
+|---|---|---|
+| Image built by | this project's build, passed to `1-make-vhd.sh` as `disk.img` | `1-make-vhd.sh` in a `debian:bookworm-slim` arm64 container |
+| Engine | 2 threads | 1 thread (2 cores), 3450 MiB free |
+| Listening after the image's entry | 125 ms | 12.9 s, of which 12.7 s is the firmware reading the model (48 MiB/s) |
+| `azure/5-http-test.sh` | pass (the echo engine answers the prompt in upper case) | pass; the chat completion equals the Linux binary's answer on Graviton3 |
+| `az vm stop` (`7-stop-test.sh`) | the image answered `Hyper-V shutdown -> poweroff` 1.3 s after the command; `/healthz` gone after 2.3 s; `az` returned after 33.8 s | 1.7 s; 2.9 s; 31.7 s |
+| `az vm restart` | arrives as `Hyper-V shutdown -> poweroff` too (42.6 s after the command); Azure starts the VM again; `az` returned after 72.2 s | 16.1 s; `az` returned after 41.8 s |
+| Memory in use | | payload 613 MiB + 1068 MiB |
+
+The serial log Azure keeps shows no `power:` request lines; the image's
+answer on `/v1/internal/power/event` is the record.
 
 ## Verified under QEMU
 
@@ -1222,8 +1159,7 @@ measures speed.
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
 | Sources assemble with clang | yes |
 
-The load step (2026-11-30, `make test-baremetal-load-a64` and the runs
-below; the rows above were run again with it):
+The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
 
 | | result |
 |---|---|
@@ -1281,17 +1217,17 @@ below; the rows above were run again with it):
   met. DHCP renewal has not been observed (it comes at half the lease).
 - A model file must be under 4 GiB (FAT32): Qwen3-4B Q8_0 does not fit as
   one file.
-- The load step on hardware: two rounds on c7g.xlarge (commits a6fd4fb and
-  ae525e5; an `.asmbin`, a Q8_0 GGUF and a Q4_K_M GGUF). Not run there:
-  other instance types, `.asmbin` files with Q4 tensors or Qwen3.5 since
-  the loader, later commits. First-read time on a fresh launch is not
-  understood (above).
+- The load step on hardware: c7g.xlarge only, with an `.asmbin`, the stock
+  Q8_0 GGUF and a Q4_K_M GGUF. Not run there: other instance types,
+  `.asmbin` files with Q4 tensors, Qwen3.5. The first-read time on a fresh
+  launch is not understood ([above](#models-on-the-image)).
 - The weights are one allocation, so a model needs that much contiguous
   free memory in the firmware's map (the whole-file read needed the same).
-- Real weights on the image: Qwen3-0.6B, Q8_0 and Q4_K. Q4_0 and Qwen3.5
-  run under QEMU on synthetic models.
+- Real weights on the image: Qwen3-0.6B Q8_0 and Q4_K, Qwen3-1.7B Q4_K_M.
+  Q4_0 and Qwen3.5 run under QEMU on synthetic models.
 - Cold-start and Linux-baseline measurements: two instance types
-  (c7g.xlarge, c7g.16xlarge), one day, 3 runs each.
+  (c7g.xlarge, c7g.16xlarge), 3 runs each, with the image that read the
+  whole file.
 - Azure: one size (Standard_D2pls_v5), three runs, one of them with a real
   model; no Cobalt size, no timing against Linux there.
   The list is in [Azure](#not-tested-on-azure-and-limits).

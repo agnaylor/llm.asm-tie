@@ -90,11 +90,11 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3-0.6b-q4_k` | export, 423 MB | amd64, arm64 | never built | booted on c7g.xlarge, answer equal to the Linux binary's | Graviton2-5 (ARM). x86 Q4 kernels: development host only |
 | `qwen3-1.7b-q4_k` | export, 1.1 GB | amd64, arm64 | never built | not booted | Graviton2-5, M5; perplexity measured ([MODELS.md](MODELS.md#quality)). x86: development host only |
 | `qwen3-4b-q4_k` | export, 2.5 GB | amd64, arm64 | never built | not booted; over GitHub's 2 GiB per asset, uploaded in parts | Graviton2-5. x86: development host only |
-| `qwen3-0.6b-q4_k_m` | gguf | arm64 | never built | no run recorded | no run recorded |
-| `qwen3-1.7b-q4_k_m` | gguf (Unsloth), 1.1 GB | arm64 | never built | the stock file booted on c7g.xlarge, answer equal to the Linux binary's, 40.6 tokens/s | under emulation only (logits against a numpy reference); the Linux binary has not loaded a GGUF natively |
+| `qwen3-0.6b-q4_k_m` | gguf | arm64 | never built | no run recorded | Graviton3: perplexity within 0.2% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)) |
+| `qwen3-1.7b-q4_k_m` | gguf (Unsloth), 1.1 GB | arm64 | never built | the stock file booted on c7g.xlarge, answer equal to the Linux binary's, 40.6 tokens/s | Graviton3: perplexity within 0.4% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)) |
 | `qwen3-4b-q4_k_m` | gguf | arm64 | never built | no run recorded | no run recorded |
 | `qwen3.5-2b-q8_0` | export, 2.0 GB | amd64, arm64 | never built (the amd64 image needs the Qwen3.5 build of the x86 engine, see below) | not booted with real weights (synthetic Qwen3.5 models under QEMU only) | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; not re-run since the pre-tokenizer became the default |
-| `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | no run recorded. A Qwen3.5 file's Q4_K tensors become Q8_0 at load; that path ran on generated files only. Smaller download, Q8_0 memory and speed |
+| `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
 | `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md) |
 
@@ -300,7 +300,7 @@ first prints what it would create:
 | One-time cost | S3 upload, inter-region copy | blob storage during the upload | Cloud Storage during the upload |
 | Who pays for use | whoever launches | whoever deploys | whoever creates instances |
 
-What the clouds' documents say, checked on 2026-12-01:
+What the clouds' documents say:
 
 - **AWS.** An AMI is regional: to offer it in another region it is copied
   there and shared there. An AMI with encrypted volumes cannot be public.
@@ -378,7 +378,7 @@ Unclear, to be decided by the owner before any weights ship:
 1. **This project's own copyright line.** Settled: `Copyright (c) 2026
    Jordan Ritter`, in `LICENSE` beside upstream's line and in
    `COPYRIGHT_NOTICE`.
-2. **The licence texts, compared word for word (2026-12-01).** The
+2. **The licence texts, compared word for word.** The
    `LICENSE` files of Qwen3-0.6B, 1.7B and 4B, Qwen3.5-2B and
    Qwen3.5-4B-Base on Hugging Face and of `jaredpalmer/kev` on GitHub are
    the Apache License 2.0 text from apache.org, word for word, with only
@@ -545,7 +545,7 @@ decided to give a workflow.
 
 ## Tested and not tested
 
-Run on the development host (x86-64), 2026-12-01:
+Run on the development host (x86-64):
 
 | | How |
 |---|---|
@@ -572,14 +572,13 @@ Not run, anywhere:
   particular `cosign attest --type <URI>` with a custom predicate, the
   bundle format of `cosign sign-blob`, and the output format `verify.sh`
   parses need a first real run;
-- the workflow on GitHub; the action versions in it are tags, not commit
-  ids;
+- the workflow on GitHub (its actions are pinned to commit ids);
 - any registry, any release upload, any cloud call;
 - a container of any row other than the three published Qwen3 Q8_0 ones.
 
 ## Decisions for the owner
 
-Settled on 2026-12-01:
+Settled:
 
 1. **Name and account**: the project is TIE (Trusted Inference Engine).
    `PROJECT=tie`, `OWNER=jpr5`; the source stays `github.com/jpr5/llm.asm`,
@@ -587,7 +586,8 @@ Settled on 2026-12-01:
    `SOURCE_URL=https://github.com/jpr5/llm.asm`).
 2. **Registries**: `ghcr.io/jpr5/tie` canonical, one repository with a tag
    per model and kind; ECR Public mirror `public.ecr.aws/l8v8o8l0/tie`
-   (the default alias; a custom alias is pending). No Docker Hub for now.
+   (the default alias; the alias `jpr5` is requested and waits for AWS's
+   approval). No Docker Hub for now.
 3. **Signing identity**: keyless, through the release workflow.
 4. **Licences**: see questions 1 to 3 and 7 above.
 5. **Cloud images**: AWS us-east-1, us-west-2 and eu-west-1, with the
@@ -607,8 +607,6 @@ Still open:
 4. **Kev's training data** (question 4 above) before a Kev image ships.
 
 ## Sources
-
-Read on 2026-12-01.
 
 1. GitHub, billing for GitHub Packages: https://docs.github.com/en/billing/concepts/product-billing/github-packages
 2. Amazon ECR pricing: https://aws.amazon.com/ecr/pricing/ and ECR Public service quotas: https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html

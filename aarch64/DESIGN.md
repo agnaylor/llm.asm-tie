@@ -2,7 +2,7 @@
 
 Port of the x86-64 NASM Qwen3-0.6B inference engine (`shared/*.asm`,
 `01-qwen3-inference/main.asm`) to a static, zero-libc AArch64 Linux ELF in
-pure A64 assembly. Pinned to upstream commit 9389c88. The x86 engine stays
+pure A64 assembly. The x86 engine stays
 the reference: every A64 build is tested against recordings of it, and the
 two share the CLI, the worker protocol, the server and the container images.
 
@@ -139,8 +139,6 @@ References are recorded on x86 only, and every comparison is by bytes:
    references recorded on the EPYC instance match those recorded on the dev
    host (all 246 stdout files, 65 logit dumps and the models; only stderr
    timing lines and three kernel-test vectors with random inputs differ).
-   All four items were run on 2026-11-29 before merging upstream 47808f6 and
-   again after it.
 5. Larger models (see "Model shapes and the larger Qwen3 models"): the
    matrix of item 2 includes models with the Qwen3-1.7B and Qwen3-4B
    structure and the load-time shape errors; `make test-bigfile` runs a model
@@ -148,7 +146,8 @@ References are recorded on x86 only, and every comparison is by bytes:
    real Qwen3-1.7B and Qwen3-4B weights were run on Graviton2-5, the M5 and
    the EPYC: same exact-mode output everywhere, all fast kernels identical.
 6. Q4 weights (see "Q4 weights"): kernel vectors, synthetic v3 models and
-   malformed v3 files are part of items 1-3; emulation only so far.
+   malformed v3 files are part of items 1-3; real Q4 files ran on
+   Graviton2-5 ("Q4 weights", Hardware).
 
 Native test runs: `make golden-pack` (x86) writes `build/golden-a64.tar.gz`
 with `golden/` (kernel vectors), `golden-e2e/` (recordings and synthetic
@@ -1310,7 +1309,7 @@ scales and the Q4_K search, as llama.cpp's importance matrix does). Q4_K
 scales come from a vectorised form of llama.cpp's `make_qkx2_quants` (21
 candidate scales per sub-block), then d = max scale / 63, dmin = max min / 63.
 Merged with this repository's exporter: sharded checkpoints, row-block
-streaming, refusals with exit 2 (now also: Q4 on row lengths that are not
+streaming, refusals with exit 2 (also: Q4 on row lengths that are not
 multiples of 64 / 256, Q4 with fp32 scales, an imatrix of another model, an
 unknown `--q8-keep` group). `make test-export` checks that every option
 gives the same bytes as the `kg/q4` exporter on a fabricated checkpoint.
@@ -1433,7 +1432,7 @@ moves twice the bytes for them. The floor for 4-bit codes with `sdot` is the
 8 x 5 = 40 of the code vectors: mask, shift and two dot products per 16
 bytes, where Q8 needs one dot product. A loop with 16-byte row
 chunks, one accumulator per row and block and an addp tree takes 72 and 84
-(commit 327673a; its M5 numbers are in `docs/BENCHMARKS.md`). Considered and
+(the first version; its M5 numbers are in `docs/BENCHMARKS.md`). Considered and
 not done:
 `usdot` / `smmla` on the packed bytes (the low and high nibbles meet
 different activations, so the cross terms have to be removed again: no
@@ -1492,7 +1491,7 @@ bound above), for Q4 exactly as for Q8. The generated text is the same until
 some step where two logits are closer than that difference moved them (a
 near tie, or a sampled token at a boundary); from there the texts diverge.
 Whether that happens within a given number of tokens depends on the model
-and prompt, not on the format: in the first run on real weights (below) the
+and prompt, not on the format: on real weights (below) the
 64-token outputs of exact and fast mode had the same hash for Q8_0 and Q4_K
 and different hashes for Q4_0. That is within the contract; it is not
 evidence for or against either kernel. The check that separates a near tie
@@ -1627,7 +1626,7 @@ Procedure for hardware and real weights:
 
 The Q4 columns of `q8_sel_tab` are set from such a sweep ("Kernel selection for Q4").
 
-Hardware. Graviton2-5 (c6g / c7g / c8g / c9g `.16xlarge`), commit 871f81b,
+Hardware. Graviton2-5 (c6g / c7g / c8g / c9g `.16xlarge`),
 real Qwen3-0.6B, 1.7B and 4B as Q4_0 and Q4_K: the native suites pass, both
 Q4 kernels give the same bytes with the NUMA copy off and on at 1 and 32
 threads, and every stdout hash is the same on the four chips. Q4_K exact
@@ -1635,9 +1634,7 @@ and fast mode print the same text at 8 threads on all three sizes; Q4_0
 exact and fast differ on all three. Speed against Q8_0 and llama.cpp, load
 time and peak RSS: `docs/BENCHMARKS.md`, "Graviton, Qwen3 with Q4 weights".
 Quality: `docs/MODELS.md`, "Quality". An Apple M5 (Linux VM) ran the real
-Qwen3-1.7B on the Q4 branch before its merge with the Qwen3.5 code, at
-commit 327673a (the 72 / 84-instruction loop) and commit 9b87f36 (the
-current loop): `docs/BENCHMARKS.md`, "Apple M5, Qwen3-1.7B with Q4 weights".
+Qwen3-1.7B with the 72 / 84-instruction loop and with the current one: `docs/BENCHMARKS.md`, "Apple M5, Qwen3-1.7B with Q4 weights".
 
 Not done:
 
@@ -1654,35 +1651,7 @@ Not done:
 
 ## Measured performance
 
-Measured on 2026-11-29, before merging upstream 47808f6. The tables for
-the shipped code are in [docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
-
-Qwen3-0.6B Q8_0, decode tok/s, `-n 64`, greedy, 25-token prompt, default
-fast build with the automatic kernel; llama.cpp built from master the same
-day (`-DGGML_NATIVE=ON -DGGML_OPENMP=OFF`, `llama-bench -ngl 0 -p 0 -n 64`).
-AWS c6g/c7g/c8g/c9g.16xlarge (64 vCPU) and c7a.4xlarge (16 vCPU), Amazon
-Linux 2023, unpinned; median of 3 interleaved rounds. M5: Linux arm64 VM
-under Docker Desktop, 12 CPUs, 5 rounds, other work running on the host.
-
-| machine | 1 thread | 16 threads | best (threads) |
-|---|---|---|---|
-| Graviton2 (Neoverse N1) | 26.8 / 27.6 | 199.5 / 170.7 | 200.5 (32) / 172.9 (32) |
-| Graviton3 (Neoverse V1) | 37.9 / 40.2 | 224.4 / 217.5 | 266.9 (48) / 223.7 (32) |
-| Graviton4 (Neoverse V2) | 43.8 / 43.9 | 301.1 / 263.3 | 346.5 (32) / 280.5 (32) |
-| Graviton5 (Neoverse V3, 2 NUMA nodes) | 49.9 / 50.3 | 321.8 / 193.8 | 321.8 (16) / 193.8 (16) |
-| Apple M5 (Linux VM) | 90.1 / 93.8 | 325.3 / 242.6 at 12 | 325.3 (12) / 253.5 (8) |
-| EPYC 9R14, x86 engine | 40.6 / 32.1 | 103.4 / 104.3 | 113.0 (8) / 104.3 (16) |
-
-(ours / llama.cpp). M5 also: 4 threads 220.9 / 204.1, 8 threads 286.7 /
-253.5. x86 engine by thread count: 1 40.6, 2 78.5, 4 111.4, 8 113.0, 16
-103.4 (llama.cpp 32.1, 50.4, 86.4, 104.0, 104.3).
-
-Where llama.cpp is faster in this run: one thread on every ARM machine (Graviton2
-3%, Graviton3 6%, Graviton4 even, Graviton5 1%, M5 4%), two threads on
-Graviton3 (67.6 against 72.1) and Graviton5 (88.8 against 90.3; Graviton2
-50.1 against 50.3 is within noise), four threads on Graviton3 (117.3 against
-121.9). The x86 engine ties at 16 threads. On every ARM machine this engine
-is ahead from 8 threads up.
+Decode speed against llama.cpp on every machine: [docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
 
 ## Model shapes and the larger Qwen3 models
 
@@ -1796,7 +1765,7 @@ is `.asmbin` v3 (`scripts/ASMBIN_V3.md`): the v1 / v2 header fields, then a
 v3 extension up to byte 256, and a table with one descriptor per layer (type
 and up to 16 file offsets) instead of a uniform layer stride. The format, the
 exporter and the x86 kernel are the work of an upstream pull request (author
-tcsenpai); their commits are in this branch unchanged apart from merges. The
+tcsenpai); their commits are in this repository unchanged apart from merges. The
 x86 code is under `%ifdef QWEN35` in `shared/*.asm`.
 
 Files: `aarch64/transformer.s` (layer table, `deltanet_layer`,
@@ -1831,7 +1800,7 @@ Files: `aarch64/transformer.s` (layer table, `deltanet_layer`,
   the table. A v1 / v2 file is a model whose layers are all type 0,
   rotary dims = head_dim, no output gate, sampling limit = vocabulary, the
   Qwen3 token ids. The Qwen3 output is unchanged (every Qwen3 suite passes
-  on the new code, see "Verified").
+  on this code, see "Verified").
 - **Arithmetic = upstream's x86 code, operation for operation**, so exact
   mode is byte-identical with `build/asm-llm-qwen35`. Where upstream's code
   and the Hugging Face definition could differ, upstream's code wins; the
@@ -2034,9 +2003,9 @@ embedding rows from the sampling limit on have their scales multiplied by
    single file == shards, header fields as expected, untied LM head and a
    DeltaNet head dim of 64 refused; the x86 Qwen3.5 engine and ARM exact
    print the same bytes on the exported files.
-6. **Qwen3 unchanged**: the Qwen3 suites pass on the new ARM code (records
+6. **Qwen3 unchanged**: the Qwen3 suites pass on the ARM code with Qwen3.5 (records
    in [docs/VERIFICATION.md](../docs/VERIFICATION.md)), and the default x86 binaries are byte-identical
-   to those of the commit before.
+   to those built without the Qwen3.5 code.
 7. **Kernel golden vectors** (`make test-kernels-a64`): `sigmoid_mul_avx2`,
    `scale_f32_avx2`, `conv4_step_avx2` and `deltanet_head_avx2` run in the
    x86 driver (its `math.asm` is assembled with `-DQWEN35=1`) and in the
@@ -2050,7 +2019,7 @@ On the development host `scripts/verify_qwen35_real.sh` ran on synthetic
 models, with a golden file written by the numpy reference (`ref_asmbin.py
 --golden-out`).
 
-### Real weights on hardware (2026-11-29, commit fcaed45)
+### Real weights on hardware
 
 Qwen3.5-2B exported from the Hugging Face files: 2,015,746,176 bytes, sha256
 `9cc4697b605aa5dcea5bb2a9cf1be22eee13eccfc12f87c00d897589e8b44e94`.
@@ -2449,7 +2418,7 @@ Not checked by the loader: the contents of the tokenizer tables (token ids
 in the byte table and the merge table are used as they are, as with the
 mapped file).
 
-Verified under emulation (2026-11-30): the exact build gives the bytes, exit
+Verified under emulation: the exact build gives the bytes, exit
 codes and error lines of the build before the loader on all 87 model files
 of the Qwen3 and Qwen3.5 fixture sets (39 of them files the engine refuses);
 the fast build likewise on the 24 loadable models with every Q8 kernel and

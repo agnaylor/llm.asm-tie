@@ -170,10 +170,8 @@ least 1; upstream's automatic rule): the affinity mask, capped by the cgroup
 CPU quota (`docker run --cpus=N` sets one, rounded up); at most 32
 threads. So `--cpus=4` gives 3 threads, and `--cpuset-cpus` limits the
 count through the affinity mask. The server image passes the same count as
-`-t` when `THREADS=0`. Measured on 2026-11-29 before merging upstream
-47808f6, when the default was all usable CPUs: the arm64 eval image
-with `--cpus=4` picked 4 threads; the amd64 server image with `--cpus=4`
-passed `-t 4`.
+`-t` when `THREADS=0`. The amd64 eval image with `--cpus=1` runs 1
+thread; the engine under a 400% quota runs 3 ([docs/VERIFICATION.md](../docs/VERIFICATION.md#threads-cpu-quotas-numa)).
 
 More threads than CPUs costs a lot, so do not set `-t` or `THREADS` above
 the CPUs the container may use. With the engine confined to 8 cores

@@ -9,7 +9,7 @@ Site: [trustedinference.ai](https://trustedinference.ai).
 
 TIE grew out of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm): Qwen3 inference in x86-64 assembly, its `.asmbin` weight format and exporter, and an experimental bare-metal OS. TIE adds the ARM64 engine, stock GGUF loading, the OpenAI-compatible HTTP server, multi-arch container images, and the bootable cloud image with its own drivers and network stack. The server and the container images run the x86-64 engine as well as the ARM64 one (the x86-64 bare-metal image is in progress), so both architectures ship from one project. The repository keeps its original name.
 
-Either way the engine is one static binary of about 45 KB with no libc and no runtime dependencies, small enough to read end to end.
+Either way the engine is one static binary of about 80 KB with no libc and no runtime dependencies, small enough to read end to end.
 
 **For enterprises**
 
@@ -21,7 +21,7 @@ Either way the engine is one static binary of about 45 KB with no libc and no ru
 
 - **You can read all of it.** One codebase, one language, from firmware handoff to the last token on the wire.
 - **Quick on cheap ARM.** Faster than llama.cpp at generating text on Graviton2 to 4 for every model measured ([Performance](#performance)).
-- **Boots fast.** On a c7g.xlarge, launch to first completion took [15.5 s](docs/BAREMETAL.md), against 50.0 s for the same engine on Linux, at the same speed once running (98.4 tokens/s against 97.0).
+- **Boots fast.** On a c7g.xlarge, launch to first completion took [15.5 to 22.5 s](docs/BAREMETAL.md#cold-start-against-linux) (medians of two sets of three launches), against 50.0 s for the same engine on Linux, at the same speed once running (98.4 tokens/s against 97.0).
 - **Same output as llama.cpp, and the same bytes everywhere.** Perplexity within 0.5% of llama.cpp on the same GGUF file across nine Qwen3 and Qwen3.5 files; exact mode is byte-identical on ARM64 and x86-64.
 
 What's in the repo:
@@ -70,9 +70,9 @@ Lead over llama.cpp in decode tok/s with 8-bit weights (Q8_0), each engine at it
 | Graviton4 | 22% | 11% | 6% | 21% |
 | Graviton5 | 14% | 7% | -7% | - |
 
-Method: median of 3 interleaved rounds on `.16xlarge` instances; one day, one instance per type. At one thread the two engines are level.
+Method: median of 3 interleaved rounds on `.16xlarge` instances, one instance per type. At one thread the two engines are level.
 
-Graviton5 has two NUMA nodes. Its row is against llama.cpp under `numactl --interleave=all`, from a later round than the rows above; Qwen3.5-2B has no such run. Without interleaving llama.cpp is further behind on every model.
+Graviton5 has two NUMA nodes. Its row is against llama.cpp under `numactl --interleave=all`, from a separate run; Qwen3.5-2B has no such run. Without interleaving llama.cpp is further behind on every model.
 
 4-bit weights on Graviton2 to Graviton5, best thread counts: Q4_0 is 2% to 22% ahead of llama.cpp Q4_0 (the better of its builds with and without KleidiAI), Q4_K 3% to 29% ahead of Q4_K_M. At one thread Q4_0 is between 8% behind and 10% ahead. Full tables for every thread count, the Apple M5 and x86 numbers, the method and the caveats: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -94,9 +94,9 @@ The ARM64 engine also loads a stock GGUF file as it is (`-m model.gguf`): Qwen3 
 
 - **ARM64 engine** (`aarch64/`): Q8_0 inference for AArch64 Linux in pure A64 assembly, with an exact mode that is byte-identical to the x86 engine and a fast mode that picks one of five int8 matmul kernels at startup. Design: [aarch64/DESIGN.md](aarch64/DESIGN.md).
 - **x86-64 engine** (`01-qwen3-inference/`, `shared/`): upstream's engine, with a CPU feature check, a thread count that respects cgroup CPU quotas, load-time model checks and a Qwen3.5 build. See [docs/USAGE.md](docs/USAGE.md#x86-64-engine).
-- **Server** (`server/`): a Go HTTP front end for either engine, driving it through `--worker` mode: OpenAI-compatible chat completions with SSE streaming, `logprobs` and `logit_bias`; `/v1/decide`, which answers yes/no and multiple-choice questions from one forward pass over the prompt instead of generating text ([how, and what it is not](server/README.md#decisions-v1decide)); `/healthz`, `/readyz`, `/metrics`. See [server/README.md](server/README.md). With a [Kev](https://github.com/jaredpalmer/kev) decision model (Kev-0.8B: a LoRA and a trained pointer head on Qwen3.5-0.8B-Base, exported with `--kev`) it also serves `POST /v1/systemone` in the shape of Kev's own server: [server/README.md](server/README.md#kev-decision-models-v1systemone). Run on the development host only (x86-64 natively, ARM64 under qemu), not on ARM or server hardware.
+- **Server** (`server/`): a Go HTTP front end for either engine, driving it through `--worker` mode: OpenAI-compatible chat completions with SSE streaming, `logprobs` and `logit_bias`; `/v1/decide`, which answers yes/no and multiple-choice questions from one forward pass over the prompt instead of generating text ([how, and what it is not](server/README.md#decisions-v1decide)); `/healthz`, `/readyz`, `/metrics`. See [server/README.md](server/README.md). With a [Kev](https://github.com/jaredpalmer/kev) decision model (Kev-0.8B: a LoRA and a trained pointer head on Qwen3.5-0.8B-Base, exported with `--kev`) it also serves `POST /v1/systemone` in the shape of Kev's own server: [server/README.md](server/README.md#kev-decision-models-v1systemone). Kev-0.8B ran on the development host (x86-64 natively, ARM64 under qemu), Kev-4B on Graviton3.
 - **Images** (`Dockerfile`, `docker/`, `deploy/aws/`): one `Dockerfile` builds an `eval` image and a `server` image for linux/amd64 and linux/arm64, also as a single multi-arch tag; ECS task and service files are untested templates. See [docker/README.md](docker/README.md) and [deploy/aws/README.md](deploy/aws/README.md). The plan and the scripts for publishing images, mirrors, signatures and cloud images, none of it run yet: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
-- **Bare-metal image** (`aarch64/baremetal/`, `scripts/baremetal/`): a UEFI application of about 100 KB that boots an ARM64 machine straight into the same engine and serves the same API with no operating system; runs on AWS Graviton (ENA network driver) and under QEMU. See [docs/BAREMETAL.md](docs/BAREMETAL.md).
+- **Bare-metal image** (`aarch64/baremetal/`, `scripts/baremetal/`): a UEFI application of about 100 KB that boots an ARM64 machine straight into the same engine and serves the same API with no operating system; runs on AWS Graviton (ENA), Azure (Hyper-V netvsc), Google Cloud C4A (gVNIC) and under QEMU. See [docs/BAREMETAL.md](docs/BAREMETAL.md).
 
 The exporter (`scripts/export_weights.py`) is upstream's, extended for sharded checkpoints, streaming and Qwen3.5: [docs/MODELS.md](docs/MODELS.md#exporter).
 
@@ -115,7 +115,7 @@ On ARMv8.0 boards without dotprod/LSE (Cortex-A72: Radxa ROCK 4D, Raspberry Pi 4
 
 ## Verified and not verified
 
-Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as the x86 engine on an EPYC 9R14 for the real Qwen3-0.6B, 1.7B and 4B weights, and all fast kernels give the same bytes as each other on each Graviton. The native test suites pass on Graviton2 to Graviton5, with the Q4 and Qwen3.5 suites. The real Qwen3.5-2B weights reproduce the golden token ids of the Hugging Face reference on the same machines. Not tested, among others: the ECS deployment, real pre-AVX2 x86 hardware, cgroup v1 hosts, machines with more than two NUMA nodes, and benchmark repeatability across days. The dated records and the full not-tested list: [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as the x86 engine on an EPYC 9R14 for the real Qwen3-0.6B, 1.7B and 4B weights, and all fast kernels give the same bytes as each other on each Graviton. The native test suites pass on Graviton2 to Graviton5, with the Q4 and Qwen3.5 suites. The real Qwen3.5-2B weights reproduce the golden token ids of the Hugging Face reference on the same machines. Not tested, among others: the ECS deployment, real pre-AVX2 x86 hardware, cgroup v1 hosts, machines with more than two NUMA nodes, and benchmark repeatability across days. The records and the full not-tested list: [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## What's coming
 
@@ -123,7 +123,7 @@ In rough order:
 
 - **More than one request at a time.** Today each engine serves one request and queues a few more (then 503 with Retry-After). Next: a worker pool in the server, then batched decoding and batched prompt processing, which also closes the prompt-speed gap with llama.cpp.
 - **The x86-64 bare-metal image.** GGUF loading in the x86 engine, then the UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code.
-- **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills, Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. Kev-4B is next on the decision side.
+- **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills, Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs; its image is next.
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.
 - **Prebuilt images** of the common models, for the container and the bare-metal image.
 
