@@ -321,6 +321,13 @@
 %define CTX_SIZE            456
 %endif
 
+; --- Attention over long contexts ---
+; Positions are split into chunks of 2^ATT_CHUNK_SHIFT; with more than one
+; chunk each (head, chunk) is its own work item and the per-chunk results are
+; merged in a fixed order (ga_combine), so the bits do not depend on threads.
+%define ATT_CHUNK_SHIFT     9
+%define ATT_CHUNK           (1 << ATT_CHUNK_SHIFT)
+
 ; --- Batched prefill ---
 %define PREFILL_BATCH_MAX   32          ; max tokens per transformer_forward_batch
 %define PREFILL_MAX_K       MODEL_MAX_K ; max matmul K of the batched path: any model that loads

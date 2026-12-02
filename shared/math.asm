@@ -69,6 +69,9 @@ global compute_rope_cs
 global rope_apply_avx2
 global rmsnorm_avx2
 global softmax_avx2
+%if SSE2 == 0
+global softmax_ml_avx2
+%endif
 global silu_mul_avx2
 global vec_add_avx2
 %ifdef QWEN35
@@ -756,6 +759,17 @@ softmax_avx2:
 softmax_avx2:
     push    rbx
     push    r12
+    push    r13
+    xor     r13d, r13d
+    jmp     softmax_body
+; void softmax_ml_avx2(float *x, uint64 n, float ml[2]): softmax_avx2, and
+; ml[0] = max(x), ml[1] = the sum of exp(x - max) that it divides by
+softmax_ml_avx2:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r13, rdx
+softmax_body:
     mov     r12, rdi                    ; x
     mov     rbx, rsi                    ; n
 
@@ -807,6 +821,11 @@ softmax_avx2:
 
     ; Pass 3: divide by sum
 .norm:
+    test    r13, r13
+    jz      .norm_go
+    vmovss  [r13], xmm6
+    vmovss  [r13 + 4], xmm7
+.norm_go:
     vmovss  xmm0, [rel f_one]
     vdivss  xmm7, xmm0, xmm7            ; inv_sum
     VBROADCASTSS_R ymm7, xmm7
@@ -829,6 +848,7 @@ softmax_avx2:
     inc     rcx
     jmp     .norm1_lp
 .done:
+    pop     r13
     pop     r12
     pop     rbx
     ret

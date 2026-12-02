@@ -62,6 +62,10 @@ extern compute_rope_cs
 extern rope_apply_avx2
 extern rmsnorm_avx2
 extern softmax_avx2
+%if SSE2 == 0
+extern softmax_ml_avx2
+extern fast_expf_scalar
+%endif
 extern silu_mul_avx2
 extern vec_add_avx2
 %ifdef QWEN35
@@ -725,6 +729,17 @@ model_init:
     mov     rax, [rbx + CTX_N_HEADS]
     imul    rax, [rbx + CTX_MAX_SEQ]
     shl     rax, 2                      ; n_heads * max_seq * 4 (private per-head scores)
+%if SSE2 == 0
+    ; then per (head, chunk) of positions: head_dim floats, max and sum (ga_merge)
+    mov     rcx, [rbx + CTX_MAX_SEQ]
+    shr     rcx, ATT_CHUNK_SHIFT
+    inc     rcx
+    imul    rcx, [rbx + CTX_N_HEADS]
+    mov     rdx, [rbx + CTX_HEAD_DIM]
+    lea     rdx, [rdx * 4 + 64]
+    imul    rcx, rdx
+    add     rax, rcx
+%endif
     ALLOC_BUF CTX_BUF_ATT_SCR, rax
 
     ; Place buf_gate and buf_up CONTIGUOUSLY so gate+up execute in ONE fused matmul!
@@ -2013,10 +2028,10 @@ transformer_forward:
     jz      .ga_single
     shr     rcx, 1
 .ga_single:
-%endif
-    call    tp_gqa_attn
-%if SSE2 == 0
+    call    ga_attend
     mov     qword [rel ga_pair], 0
+%else
+    call    tp_gqa_attn
 %endif
 %else
     ; Legacy layout: cache[l, pos, kv_h, head_dim]
@@ -2746,7 +2761,11 @@ transformer_forward_batch:
     mov     eax, [rsp + 112]
     or      rdx, rax
     mov     rcx, [rbx + CTX_N_HEADS]
+%if SSE2 == 0
+    call    ga_attend
+%else
     call    tp_gqa_attn
+%endif
 
     inc     qword [rsp + 144]
     jmp     .att_tok_lp
@@ -3161,6 +3180,53 @@ deltanet_heads_range:
 
 %endif
 %if FAST_Q8
+%if SSE2 == 0
+; GA_OUT head, reg: reg = where gqa_attn_range writes head's output for the
+; item's chunk ([rsp + 64] = t0): buf_att_out + head * head_bytes with one
+; chunk, else the head's (head_dim floats, max, sum) slot after the scores.
+; rbx = g_ctx, rbp = head_bytes. Clobbers rax, rdx.
+%macro GA_OUT 2
+    cmp     qword [rel ga_nchunk], 1
+    jne     %%part
+    mov     %2, %1
+    imul    %2, rbp
+    add     %2, [rbx + CTX_BUF_ATT_OUT]
+    jmp     %%done
+%%part:
+    mov     rdx, [rbx + CTX_MAX_SEQ]
+    shr     rdx, ATT_CHUNK_SHIFT
+    inc     rdx
+    imul    rdx, %1
+    mov     rax, [rsp + 64]
+    shr     rax, ATT_CHUNK_SHIFT
+    add     rdx, rax                    ; head * n_chunk_max + chunk
+    lea     rax, [rbp + 64]
+    imul    rdx, rax
+    mov     %2, [rbx + CTX_N_HEADS]
+    imul    %2, [rbx + CTX_MAX_SEQ]
+    lea     %2, [rdx + %2 * 4]
+    add     %2, [rbx + CTX_BUF_ATT_SCR]
+%%done:
+%endmacro
+
+; ----------------------------------------------------------------------------
+; GA_DONE head: called by a gqa_attn_range item after it has written head's
+; result for its chunk; the item that brings the head's count to 0 merges it.
+; ----------------------------------------------------------------------------
+%macro GA_DONE 1
+    cmp     qword [rel ga_nchunk], 1
+    je      %%skip
+    lea     rdx, [rel ga_left]
+    mov     eax, -1
+    lock xadd [rdx + %1 * 4], eax
+    cmp     eax, 1
+    jne     %%skip
+    mov     rdi, %1
+    call    ga_merge
+%%skip:
+%endmacro
+%endif
+
 ; ----------------------------------------------------------------------------
 ; void gqa_attn_range(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
 ;                     uint64 h0, uint64 h1)
@@ -3178,7 +3244,7 @@ gqa_attn_range:
 %if SSE2
     sub     rsp, 40                     ; 6 pushes(48) + 40 + ret(8) = 96 (16B aligned)
 %else
-    sub     rsp, 72                     ; 6 pushes(48) + 72 + ret(8) = 128 (16B aligned)
+    sub     rsp, 104                    ; 6 pushes(48) + 104 + ret(8) = 160 (16B aligned)
 %endif
     ; [rsp + 0]  = layer_kv_base
     ; [rsp + 8]  = pos
@@ -3187,6 +3253,9 @@ gqa_attn_range:
     ; [rsp + 24] = h1
     ; [rsp + 32] = kv_head_stride (max_seq * head_dim * 4)
     ; [rsp + 40] = head (pair items), [rsp + 48] / [rsp + 56] = scores of h + 1 / h
+    ; Not SSE2: items are (head unit, chunk of ATT_CHUNK positions); [rsp + 8]
+    ; is the item's last position t1, [rsp + 64] its first t0, [rsp + 72] pos,
+    ; [rsp + 80] the output of h + 1 (pair items), [rsp + 88] the item index.
 
     mov     [rsp + 0], rdi
     mov     [rsp + 8], rsi
@@ -3194,6 +3263,9 @@ gqa_attn_range:
     shr     rdx, 32
     mov     [rsp + 20], edx             ; gqa_ratio
     mov     [rsp + 24], r8              ; h1
+%if SSE2 == 0
+    mov     [rsp + 72], rsi
+%endif
 
     lea     rbx, [rel g_ctx]
     mov     rbp, [rbx + CTX_HEAD_DIM]
@@ -3207,6 +3279,19 @@ gqa_attn_range:
     cmp     r12, [rsp + 24]
     jae     .h_done
 %if SSE2 == 0
+    mov     [rsp + 88], r12
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rel ga_nchunk]
+    mov     r12, rax                    ; head unit
+    shl     rdx, ATT_CHUNK_SHIFT
+    mov     [rsp + 64], rdx             ; t0
+    add     rdx, ATT_CHUNK - 1
+    cmp     rdx, [rsp + 72]
+    jbe     .t1_ok
+    mov     rdx, [rsp + 72]
+.t1_ok:
+    mov     [rsp + 8], rdx              ; t1
     cmp     qword [rel ga_pair], 0
     jne     .p_item
 %endif
@@ -3231,10 +3316,17 @@ gqa_attn_range:
     shl     r11, 2
     add     r11, [rbx + CTX_BUF_ATT_SCR]
 
-    ; Scores[0..pos]: dot(q_head, k_cache[l, kv_h, t]) * att_scale
+    ; Scores[t0..t1]: dot(q_head, k_cache[l, kv_h, t]) * att_scale
     mov     r15, [rbx + CTX_BUF_K_CACHE]
     add     r15, r13
+%if SSE2
     xor     ecx, ecx
+%else
+    mov     rcx, [rsp + 64]
+    mov     rax, rcx
+    imul    rax, rbp
+    add     r15, rax
+%endif
 .sc_lp:
     cmp     rcx, [rsp + 8]
     ja      .sc_done
@@ -3253,6 +3345,7 @@ gqa_attn_range:
     jmp     .sc_lp
 
 .sc_done:
+%if SSE2
     push    r11
     sub     rsp, 8                      ; 16B align
     mov     rdi, r11
@@ -3267,6 +3360,24 @@ gqa_attn_range:
     imul    rax, rbp
     mov     r14, [rbx + CTX_BUF_ATT_OUT]
     add     r14, rax
+%else
+    GA_OUT  r12, r14                    ; r14 = this item's output
+    push    r11
+    sub     rsp, 8
+    mov     rax, [rsp + 80]             ; t0 (rsp + 64 + 16)
+    lea     rdi, [r11 + rax*4]
+    mov     rsi, [rsp + 24]             ; t1
+    sub     rsi, rax
+    inc     rsi
+    xor     edx, edx
+    cmp     qword [rel ga_nchunk], 1
+    je      .sm1
+    lea     rdx, [r14 + rbp]            ; max, sum after the outputs
+.sm1:
+    call    softmax_ml_avx2
+    add     rsp, 8
+    pop     r11
+%endif
 %if SSE2
     xorps   xmm0, xmm0
 %else
@@ -3288,10 +3399,17 @@ gqa_attn_range:
 .v_acc:
     mov     r15, [rbx + CTX_BUF_V_CACHE]
     add     r15, r13
+%if SSE2
     xor     ecx, ecx
+%else
+    mov     rcx, [rsp + 64]
+    mov     rax, rcx
+    imul    rax, rbp
+    add     r15, rax
+%endif
 .v_lp:
     cmp     rcx, [rsp + 8]
-    ja      .h_next
+    ja      .s_done
     vmovss  xmm0, [r11 + rcx*4]
     push    rcx
     push    r11
@@ -3305,7 +3423,14 @@ gqa_attn_range:
     inc     rcx
     jmp     .v_lp
 
+.s_done:
+%if SSE2 == 0
+    GA_DONE r12
+%endif
 .h_next:
+%if SSE2 == 0
+    mov     r12, [rsp + 88]
+%endif
     inc     r12
     jmp     .h_lp
 
@@ -3338,7 +3463,10 @@ gqa_attn_range:
     lea     r10, [r14 + rbp]            ; q of h + 1
     mov     r15, [rbx + CTX_BUF_K_CACHE]
     add     r15, r13
-    xor     ecx, ecx
+    mov     rcx, [rsp + 64]
+    mov     rax, rcx
+    imul    rax, rbp
+    add     r15, rax
 .p_sc:
     cmp     rcx, [rsp + 8]
     ja      .p_soft
@@ -3390,21 +3518,43 @@ gqa_attn_range:
     inc     rcx
     jmp     .p_sc
 .p_soft:
-    mov     rdi, [rsp + 56]
-    mov     rsi, [rsp + 8]
-    inc     rsi
-    call    softmax_avx2
-    mov     rdi, [rsp + 48]
-    mov     rsi, [rsp + 8]
-    inc     rsi
-    call    softmax_avx2
     mov     rax, [rsp + 40]
-    imul    rax, rbp
-    mov     r14, [rbx + CTX_BUF_ATT_OUT]
-    add     r14, rax                    ; out of h; out of h + 1 = r14 + rbp
+    GA_OUT  rax, r14                    ; out of h
+    mov     rax, [rsp + 40]
+    inc     rax
+    GA_OUT  rax, r15
+    mov     [rsp + 80], r15             ; out of h + 1
+    mov     rax, [rsp + 64]
+    mov     rdi, [rsp + 56]
+    lea     rdi, [rdi + rax*4]
+    mov     rsi, [rsp + 8]
+    sub     rsi, rax
+    inc     rsi
+    xor     edx, edx
+    cmp     qword [rel ga_nchunk], 1
+    je      .psm1
+    lea     rdx, [r14 + rbp]
+.psm1:
+    call    softmax_ml_avx2
+    mov     rax, [rsp + 64]
+    mov     rdi, [rsp + 48]
+    lea     rdi, [rdi + rax*4]
+    mov     rsi, [rsp + 8]
+    sub     rsi, rax
+    inc     rsi
+    xor     edx, edx
+    cmp     qword [rel ga_nchunk], 1
+    je      .psm2
+    mov     rdx, [rsp + 80]
+    add     rdx, rbp
+.psm2:
+    call    softmax_ml_avx2
     mov     r11, [rsp + 56]
     mov     r10, [rsp + 48]
     add     r13, [rbx + CTX_BUF_V_CACHE]
+    mov     rax, [rsp + 64]
+    imul    rax, rbp
+    add     r13, rax                    ; V of t0
     xor     r8d, r8d                    ; column byte offset
 .p_vc:
     vxorps  ymm0, ymm0, ymm0
@@ -3416,7 +3566,7 @@ gqa_attn_range:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     lea     r9, [r13 + r8]
-    xor     ecx, ecx
+    mov     rcx, [rsp + 64]
 .p_vt:
     vbroadcastss ymm8, [r11 + rcx*4]
     vbroadcastss ymm9, [r10 + rcx*4]
@@ -3436,7 +3586,7 @@ gqa_attn_range:
     vmovups [r14 + r8 + 32], ymm1
     vmovups [r14 + r8 + 64], ymm2
     vmovups [r14 + r8 + 96], ymm3
-    lea     rdx, [r14 + rbp]
+    mov     rdx, [rsp + 80]
     vmovups [rdx + r8], ymm4
     vmovups [rdx + r8 + 32], ymm5
     vmovups [rdx + r8 + 64], ymm6
@@ -3444,15 +3594,19 @@ gqa_attn_range:
     add     r8, 128
     cmp     r8, rbp
     jb      .p_vc
-    inc     r12
-    jmp     .h_lp
+    mov     r8, [rsp + 40]
+    GA_DONE r8
+    mov     r8, [rsp + 40]
+    inc     r8
+    GA_DONE r8
+    jmp     .h_next
 %endif
 
 .h_done:
 %if SSE2
     add     rsp, 40
 %else
-    add     rsp, 72
+    add     rsp, 104
 %endif
     pop     r15
     pop     r14
@@ -3461,6 +3615,144 @@ gqa_attn_range:
     pop     rbp
     pop     rbx
     ret
+%if SSE2 == 0
+; ----------------------------------------------------------------------------
+; void ga_attend(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
+;                uint64 units)
+; Attention of every head over positions 0..pos on the thread pool: units
+; (heads, or pairs of heads when ga_pair) times the ATT_CHUNK chunks of
+; 0..pos are the items; with more than one chunk, ga_merge merges each head.
+; ----------------------------------------------------------------------------
+ga_attend:
+    push    rbx
+    mov     rax, rsi
+    shr     rax, ATT_CHUNK_SHIFT
+    inc     rax
+    mov     [rel ga_nchunk], rax
+    imul    rcx, rax
+    cmp     rax, 1
+    je      .run
+    ; chunks still to finish, per head: the item that finishes a head's last
+    ; chunk merges that head (ga_merge)
+    lea     rbx, [rel g_ctx]
+    mov     r8, [rbx + CTX_N_HEADS]
+    lea     r9, [rel ga_left]
+.init:
+    dec     r8
+    mov     [r9 + r8 * 4], eax
+    jnz     .init
+.run:
+    call    tp_gqa_attn
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; void ga_merge(uint64 h): buf_att_out[h] from the ga_nchunk chunk results of
+; head h, in this order: M = max_c m_c (c ascending); w_c = expf(m_c - M) *
+; l_c; L = sum_c w_c (c ascending, from 0); a_c = w_c / L; out = sum_c a_c *
+; o_c by fused multiply-adds, c ascending, from 0. m_c, l_c: chunk c's max
+; score and sum of exp(score - m_c); o_c: its softmax-weighted sum of V.
+; The result does not depend on which thread runs it.
+; ----------------------------------------------------------------------------
+ga_merge:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rdi
+    lea     rbx, [rel g_ctx]
+    mov     rbp, [rbx + CTX_HEAD_DIM]
+    shl     rbp, 2                      ; head_bytes
+    lea     r14, [rbp + 64]             ; slot stride
+    mov     r15, [rbx + CTX_MAX_SEQ]
+    shr     r15, ATT_CHUNK_SHIFT
+    inc     r15
+    imul    r15, r14                    ; head stride
+    mov     r13, [rbx + CTX_N_HEADS]
+    imul    r13, [rbx + CTX_MAX_SEQ]
+    shl     r13, 2
+    add     r13, [rbx + CTX_BUF_ATT_SCR] ; slots of head 0
+    mov     rax, r15
+    imul    rax, r12
+    add     r13, rax                    ; slots of head h
+    ; M
+    vmovss  xmm9, [r13 + rbp]
+    mov     rcx, 1
+    lea     rdx, [r13 + r14]
+.m_lp:
+    cmp     rcx, [rel ga_nchunk]
+    jae     .m_done
+    vmaxss  xmm9, xmm9, [rdx + rbp]
+    add     rdx, r14
+    inc     rcx
+    jmp     .m_lp
+.m_done:
+    ; w_c (into the max slot), L
+    vxorps  xmm8, xmm8, xmm8
+    xor     ecx, ecx
+    mov     rdx, r13
+.w_lp:
+    cmp     rcx, [rel ga_nchunk]
+    jae     .w_done
+    vmovss  xmm0, [rdx + rbp]
+    vsubss  xmm0, xmm0, xmm9
+    push    rcx
+    push    rdx
+    call    fast_expf_scalar            ; clobbers ymm0..ymm5
+    pop     rdx
+    pop     rcx
+    vmulss  xmm0, xmm0, [rdx + rbp + 4]
+    vmovss  [rdx + rbp], xmm0
+    vaddss  xmm8, xmm8, xmm0
+    add     rdx, r14
+    inc     rcx
+    jmp     .w_lp
+.w_done:
+    ; a_c = w_c / L (into the max slot)
+    xor     ecx, ecx
+    mov     rdx, r13
+.a_lp:
+    cmp     rcx, [rel ga_nchunk]
+    jae     .a_done
+    vmovss  xmm0, [rdx + rbp]
+    vdivss  xmm0, xmm0, xmm8
+    vmovss  [rdx + rbp], xmm0
+    add     rdx, r14
+    inc     rcx
+    jmp     .a_lp
+.a_done:
+    ; out = sum_c a_c * o_c
+    mov     rdi, r12
+    imul    rdi, rbp
+    add     rdi, [rbx + CTX_BUF_ATT_OUT]
+    xor     eax, eax                    ; column byte offset
+.o_col:
+    vxorps  ymm6, ymm6, ymm6
+    xor     ecx, ecx
+    mov     rdx, r13
+.o_c:
+    vbroadcastss ymm7, [rdx + rbp]
+    VFMADD231PS ymm6, ymm7, [rdx + rax], ymm8
+    add     rdx, r14
+    inc     rcx
+    cmp     rcx, [rel ga_nchunk]
+    jb      .o_c
+    vmovups [rdi + rax], ymm6
+    add     rax, 32
+    cmp     rax, rbp
+    jb      .o_col
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
 %endif
 
 section .rodata
@@ -3541,6 +3833,8 @@ alignb 8
 g_model_err: resq 1                    ; message of the last model_init -5
 %if SSE2 == 0
 ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads
+ga_nchunk: resq 1                      ; chunks of ATT_CHUNK positions per head (ga_attend)
+ga_left: resd 256                      ; per head: chunks not yet finished (ga_merge)
 %endif
 bb_n:  resq 1                           ; tokens in the current batched forward
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
