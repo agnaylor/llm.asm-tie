@@ -5,11 +5,11 @@
 #
 #   WORK=, MODEL=, ENGINE=   as in run.sh (ENGINE: the fast build)
 #   DEPTHS=      "D ..." (default "0 512 2048 3072")
-#   THREADS=     "T ..." (default "16")
+#   THREADS=     "T ..." (default: the CPU count less one, and the CPU count)
 #   NGEN=        tokens generated (default 64)
 #   ROUNDS=      runs per point, the median is reported (default 3)
 set -uo pipefail
-: "${WORK:=/var/tmp/load}" "${DEPTHS:=0 512 2048 3072}" "${THREADS:=16}" "${NGEN:=64}" "${ROUNDS:=3}"
+: "${WORK:=/var/tmp/load}" "${DEPTHS:=0 512 2048 3072}" "${THREADS:=$(( $(nproc) - 1 )) $(nproc)}" "${NGEN:=64}" "${ROUNDS:=3}"
 : "${MODEL:?}" "${ENGINE:?}"
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 . "$SRC/scripts/quality/defaults.sh"
