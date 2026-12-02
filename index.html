@@ -143,7 +143,7 @@
 <div class="group-head"><p class="kicker">For builders</p><p class="group-lede">Small enough to understand end to end, quick on cheap hardware, and reproducible down to the byte.</p></div>
 <div class="tiles">
   <div class="tile"><h3>You can read all of it</h3><p>From the moment the firmware hands over to the last token on the wire, it's one codebase in one language. If you've wanted to know exactly what happens when a model answers, this is the shortest path there is.</p></div>
-  <div class="tile"><h3>Quick on cheap ARM</h3><p>Faster than llama.cpp at generating text on AWS Graviton, every model measured. Qwen3-0.6B does about 103 tokens a second on a 4-vCPU box that costs about $0.15 an hour.</p></div>
+  <div class="tile"><h3>Quick on cheap ARM</h3><p>Faster than llama.cpp at generating text on AWS Graviton, every model measured. Qwen3-0.6B does about 129 tokens a second on a 4-vCPU box that costs about $0.15 an hour.</p></div>
   <div class="tile"><h3>Boots in seconds</h3><p>The bare-metal image answers its first request about 15 seconds after a fresh cloud instance launches. Spin up a private endpoint, use it, throw it away.</p></div>
   <div class="tile"><h3>Drop-in API</h3><p>OpenAI-compatible chat completions with streaming, logprobs and logit bias. Your existing clients and SDKs just work.</p></div>
   <div class="tile"><h3>Decisions without parsing</h3><p>The decision endpoint scores a fixed set of answers in one pass and returns a probability for each. No coaxing JSON out of a model and hoping it parses.</p></div>
@@ -157,7 +157,7 @@
   <div class="wrap">
     <p class="kicker">By the numbers</p>
     <div class="stats">
-      <div class="stat"><strong>103<small> tok/s</small></strong><p>Qwen3-0.6B on a 4-vCPU Graviton3 (c7g.xlarge, about $0.15 an hour)</p></div>
+      <div class="stat"><strong>129<small> tok/s</small></strong><p>Qwen3-0.6B on a 4-vCPU Graviton3 (c7g.xlarge, about $0.15 an hour)</p></div>
       <div class="stat"><strong>4–22<small>%</small></strong><p>faster than llama.cpp at generating text, 8-bit weights, Graviton2 to 4, every model measured</p></div>
       <div class="stat"><strong>2<small>×</small></strong><p>llama.cpp's speed at reading the prompt, 512 to 3,000 tokens (Graviton3, Qwen3-0.6B)</p></div>
       <div class="stat"><strong>11–27<small>%</small></strong><p>faster than llama.cpp at generating text with 512 to 3,000 tokens already in context</p></div>
