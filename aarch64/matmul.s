@@ -1603,7 +1603,7 @@ q8b_quant:
         .bss
         .balign 8
 q8b_n:   .skip   8
-q8b_out: .skip   16 * 8
+q8b_out: .skip   32 * 8                  // = Q8B_MAX in q8il.inc
         .global q8_prefer_mmla
 q8_prefer_mmla: .skip 8
         .text

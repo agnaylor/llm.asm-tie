@@ -159,6 +159,9 @@
 .equ TOK_HEADER_BYTES,      64          // tokenizer section header
 .equ TOK_B2T_BYTES,         1024        // u32 byte_to_tok[256]
 
+// --- Prompt chunks (tfb_prefill in transformer.s) ---
+.equ TFB_PF_MAX,            32          // tokens per chunk = Q8B_MAX in q8il.inc (x86: PREFILL_BATCH_MAX)
+
 // --- Streaming loader (loader.s). The platform's side is three functions:
 // read a byte range of the model file, allocate memory, give it back ---
 .equ LD_OPS_READ,           0           // int64 read(x0 offset, x1 length, x2 dst): 0, or nonzero

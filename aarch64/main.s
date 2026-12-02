@@ -507,11 +507,16 @@ _start:
         LDQ     x10, opt_batch
         cmp     x10, #1
         b.hi    batch_bench
-        // prompts read up to 16 tokens at a time where the model allows it
+        // prompts read up to TFB_PF_MAX tokens at a time where the model
+        // allows it; no memory for the buffers: say so, one at a time
         LDQ     w10, opt_nopfb
         cbnz    w10, 1f
-        mov     x0, #16
+        mov     x0, #TFB_PF_MAX
         bl      tfb_prefill_init
+        cmn     x0, #4
+        b.ne    3f
+        PUTS    2, msg_pfb_nomem
+3:
         ADDR    x23, g_ctx
 1:
         LDQ     w10, opt_worker
@@ -1989,7 +1994,7 @@ worker_main:
 // Worker slots (--slots N, 2..16): N requests side by side, each slot a
 // sequence of its own (tfb_init: buffers, KV cache, prompt buffer). Frames
 // carry the slot in the header's reserved field. Prompts are read slot by
-// slot (16 tokens at a time where tfb_prefill can); every slot that is
+// slot (32 tokens at a time where tfb_prefill can); every slot that is
 // generating advances one token per step, the slots together in one batched
 // step (tfb_step: each weight matrix read once for all of them). Every
 // GENERATE starts at KV position 0. The slots' sampling state (temperature,
@@ -3604,6 +3609,7 @@ msg_bb_a:       .asciz "[asm-llm] batch "
 msg_bb_b:       .asciz ": decode "
 msg_bb_c:       .asciz " steps in "
 msg_bb_d:       .asciz " ms ("
+msg_pfb_nomem:  .asciz "[asm-llm] prompt chunks: no memory for their buffers, reading prompts one token at a time\n"
 msg_bb_err:     .asciz "error: --batch needs 2 to 16 sequences, a Qwen3 Q8_0 model and the il8mmla kernel (--kernel il8mmla)\n"
 msg_in:         .asciz " tok in "
 msg_ms_open:    .asciz " ms ("

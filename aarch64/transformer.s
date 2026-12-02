@@ -256,12 +256,17 @@ ctx_alloc_arena:
         ALLOC_BUF CTX_BUF_GEN, x9
 
         // KV-cache (full-attention layers only): n_full * max_seq * kv_dim * 4 bytes each
+        // (none while ca_nokv is set: tfb_setup's prompt-chunk slots)
         ldr     x9, [x19, #CTX_N_FULL]
         ldr     x10, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x10
         ldr     x10, [x19, #CTX_KV_DIM]
         mul     x9, x9, x10
         lsl     x9, x9, #2
+        ADDR    x10, ca_nokv
+        ldr     x10, [x10]
+        cmp     x10, #0
+        csel    x9, x9, xzr, eq
         ALLOC_BUF CTX_BUF_K_CACHE, x9
         ALLOC_BUF CTX_BUF_V_CACHE, x9
 
@@ -1380,8 +1385,13 @@ transformer_forward:
 //   transformer_forward_batch(x0 const uint32 *tokens, x1 const uint64 *pos)
 //                    logits of every sequence in its own buffer; ends with
 //                    slot 0 in g_ctx
+// Prompt chunks (tfb_prefill_init) use up to TFB_PF_MAX slots; the ones from
+// TFB_MAX on are only ever lent to tfb_prefill and get no KV cache.
 // ============================================================================
-        .equ    TFB_MAX, 16
+        .equ    TFB_MAX, 16                     // --batch, --slots
+        .if     TFB_PF_MAX < TFB_MAX
+        .error  "TFB_PF_MAX < TFB_MAX"
+        .endif
         .equ    TFB_LO, CTX_BUF_X               // 208 .. 416: the CTX_BUF_* pointers
         .equ    TFB_HI, CTX_LAYER_TAB
         .equ    TFB_SZ, (TFB_HI - TFB_LO)
@@ -1424,16 +1434,31 @@ tfb_save:
 
         .type tfb_init, %function
 tfb_init:
-        stp     x29, x30, [sp, #-64]!
+        cmp     x0, #TFB_MAX
+        b.hi    1f
+        mov     x1, x0                          // every slot with its own KV cache
+        b       tfb_setup
+1:
+        mov     x0, #-1
+        ret
+        .size tfb_init, . - tfb_init
+
+// tfb_setup(x0 B (2..TFB_PF_MAX), x1 n_kv): as tfb_init; slots n_kv .. B-1
+// get arenas without a KV cache (tfb_prefill points them at the sequence's)
+        .type tfb_setup, %function
+tfb_setup:
+        stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
         mov     x20, x0                         // B
+        mov     x25, x1                         // n_kv
         ADDR    x19, g_ctx
         cmp     x20, #2
         b.lo    8f
-        cmp     x20, #TFB_MAX
+        cmp     x20, #TFB_PF_MAX
         b.hi    8f
         bl      q8b_supported
         cbz     x0, 8f
@@ -1466,6 +1491,10 @@ tfb_init:
 2:
         cmp     x21, x20
         b.hs    3f
+        cmp     x21, x25
+        cset    x9, hs
+        ADDR    x10, ca_nokv
+        str     x9, [x10]
         bl      ctx_alloc_arena
         cbnz    x0, 9f
         mov     x0, x21
@@ -1490,12 +1519,15 @@ tfb_init:
         stp     x23, x24, [x19, #CTX_ARENA_BASE]
         mov     x0, x22
 10:
+        ADDR    x10, ca_nokv
+        str     xzr, [x10]
+        ldr     x25, [sp, #64]
         ldp     x23, x24, [sp, #48]
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #64
+        ldp     x29, x30, [sp], #80
         ret
-        .size tfb_init, . - tfb_init
+        .size tfb_setup, . - tfb_setup
 
 // The per-sequence work between the matmuls runs as pool jobs over the
 // sequences (tfb_mode = TFB_MODE_PHASE: gqa_attn_range hands items to
@@ -1815,11 +1847,12 @@ tfb_embed:
         .equ    TB_FRAME,  128
 
 // ----------------------------------------------------------------------------
-// int64 tfb_prefill_init(x0 P): set up P sequences' worth of activation
-// buffers for reading prompts P tokens at a time (tfb_prefill). 0, or
-// negative (not supported for this model / no memory: prompts are read one
-// token at a time). Only the activation buffers of the extra arenas are ever
-// touched; their KV caches stay unmapped pages.
+// int64 tfb_prefill_init(x0 P, 2..TFB_PF_MAX): set up P sequences' worth of
+// activation buffers for reading prompts P tokens at a time (tfb_prefill).
+// 0, or negative (not supported for this model / no memory: prompts are read
+// one token at a time). Only the activation buffers of the extra arenas are
+// ever touched; slots below TFB_MAX (a worker's --slots may own them) get a
+// KV cache that stays unmapped pages until then, the others none.
 // ----------------------------------------------------------------------------
         .global tfb_prefill_init
         .type tfb_prefill_init, %function
@@ -1828,7 +1861,8 @@ tfb_prefill_init:
         mov     x29, sp
         str     x19, [sp, #16]
         mov     x19, x0
-        bl      tfb_init
+        mov     x1, #TFB_MAX                    // slots a worker can own: KV caches
+        bl      tfb_setup
         cbnz    x0, 1f
         ADDR    x9, tfb_pf_max
         str     x19, [x9]
@@ -1943,8 +1977,10 @@ tfb_copy:
 // ----------------------------------------------------------------------------
         .global tfb_prefill
         .type tfb_prefill, %function
+        .equ    TP_POS, 48                      // u64[TFB_PF_MAX] positions
+        .equ    TP_FRAME, (TP_POS + 8 * TFB_PF_MAX)
 tfb_prefill:
-        stp     x29, x30, [sp, #-176]!
+        stp     x29, x30, [sp, #-TP_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -1971,7 +2007,7 @@ tfb_prefill:
 1:
         str     x10, [x12, #(CTX_BUF_K_CACHE - TFB_LO)]
         str     x11, [x12, #(CTX_BUF_V_CACHE - TFB_LO)]
-        add     x14, sp, #48
+        add     x14, sp, #TP_POS
         add     x15, x21, x13
         str     x15, [x14, x13, lsl #3]         // positions
         add     x12, x12, #TFB_SZ
@@ -1985,7 +2021,7 @@ tfb_prefill:
         mov     x10, #1
         str     x10, [x9]
         mov     x0, x19
-        add     x1, sp, #48
+        add     x1, sp, #TP_POS
         bl      transformer_forward_batch
         ADDR    x9, tfb_nolm
         str     xzr, [x9]
@@ -2003,7 +2039,7 @@ tfb_prefill:
         bl      tfb_copy
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #176
+        ldp     x29, x30, [sp], #TP_FRAME
         ret
         .size tfb_prefill, . - tfb_prefill
 
@@ -2208,8 +2244,8 @@ transformer_forward_batch:
 
         .bss
         .balign 16
-tfb_slots: .skip  TFB_MAX * TFB_SZ
-tfb_bak:   .skip  TFB_MAX * TFB_SZ          // tfb_prefill: the slots it borrows
+tfb_slots: .skip  TFB_PF_MAX * TFB_SZ
+tfb_bak:   .skip  TFB_PF_MAX * TFB_SZ       // tfb_prefill: the slots it borrows
 tfb_cur:   .skip  TFB_SZ                    // tfb_prefill: g_ctx's sequence
 tfb_n:     .skip  8
 tfb_mode:  .skip  8
@@ -2218,6 +2254,7 @@ tfb_lt:    .skip  8
 tfb_kvb:   .skip  8
 ga_pair:  .skip  8
 tfb_nolm: .skip  8
+ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
         .global tfb_pf_max
 tfb_pf_max: .skip 8
         .ifdef  TFB_PROF
