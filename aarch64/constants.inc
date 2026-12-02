@@ -12,6 +12,8 @@
 .equ SYS_fstat,             80
 .equ SYS_mmap,              222
 .equ SYS_munmap,            215
+.equ SYS_madvise,           233
+.equ MADV_DONTNEED,         4
 .equ SYS_clone,             220     // (flags, stack, parent_tid, tls, child_tid)
 .equ SYS_exit,              93
 .equ SYS_futex,             98

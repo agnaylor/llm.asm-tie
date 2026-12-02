@@ -106,6 +106,7 @@
         .equ    WE_PROTOCOL,    10
         .equ    WE_TRUNCATED,   11
         .equ    WE_NOMEM,       12
+        .equ    WE_BUSY,        13              // --slots: the slot is in use
         .equ    EXIT_WORKER,    5               // exit code after a fatal protocol error
 
         .text
@@ -202,6 +203,7 @@ _start:
         STQ     xzr, opt_kernel
         STQ     xzr, opt_batch
         STQ     wzr, opt_nopfb
+        STQ     xzr, opt_slots
         STQ     xzr, opt_midr
         STQ     xzr, opt_numa_online
         STQ     xzr, opt_cpus
@@ -323,6 +325,12 @@ _start:
         STQ     x0, opt_batch
         b       .Larg_next
 .Lchk_kernel2:
+        FLAG    flg_slots, .Lchk_slots
+        NEXTARG
+        bl      parse_u64
+        STQ     x0, opt_slots
+        b       .Larg_next
+.Lchk_slots:
         FLAG    flg_nopfb, .Lchk_kernel3
         mov     w10, #1
         STQ     w10, opt_nopfb
@@ -425,7 +433,22 @@ _start:
         b.eq    .Lerr_kernel_build
         tbnz    x0, #63, .Lerr_kernel_name
         mov     x24, x0
+        b       2f
 1:
+        // worker slots: il8mmla throughout where the CPU has it, so that a
+        // request gives the same tokens whether its steps run batched or alone
+        LDQ     w10, opt_worker
+        cbz     w10, 2f
+        LDQ     x10, opt_slots
+        cmp     x10, #2
+        b.lo    2f
+        LDQ     x10, g_hwcap2
+        tbz     x10, #13, 2f                    // HWCAP2_I8MM
+        ADDR    x0, kname_il8mmla
+        bl      q8_kernel_lookup
+        tbnz    x0, #63, 2f                     // not the fast build
+        mov     x24, x0
+2:
         mov     x0, #-1                         // Q4 kernel: forced (--q4-kernel) or from the table
         STQ     x0, opt_q4_id
         LDQ     x0, opt_q4_kernel
@@ -492,7 +515,10 @@ _start:
         ADDR    x23, g_ctx
 1:
         LDQ     w10, opt_worker
-        cbnz    w10, worker_main
+        cbz     w10, 2f
+        bl      ws_init                         // --slots: requests side by side
+        b       worker_main
+2:
         LDQ     w10, opt_chat
         cbnz    w10, .Lenter_chat
 
@@ -1514,16 +1540,30 @@ worker_main:
         str     w10, [x24, #80]
         mov     x1, #76
 2:
+        LDQ     x10, opt_slots                  // --slots: one more u32, the slots
+        cbz     x10, 3f
+        add     x11, x24, #8
+        LDQ     w10, w_nslots
+        str     w10, [x11, x1]
+        add     x1, x1, #4
+3:
         mov     w0, #WT_READY
         bl      w_send_tx
 
 .Lw_loop:
+        LDQ     w10, w_active                   // slots at work: step them until
+        cbz     w10, 20f                        // a frame comes in
+        bl      ws_pending
+        cbnz    x0, 20f
+        bl      ws_step
+        b       .Lw_loop
+20:
         ADDR    x0, w_rx_hdr
         mov     x1, #8
         bl      w_read_exact
         cbz     x0, 1f
         cmp     x0, #1
-        b.eq    .Lshutdown                      // EOF at a frame boundary
+        b.eq    .Lw_eof                         // EOF at a frame boundary
         mov     w0, #WE_TRUNCATED
         b       .Lw_fatal
 1:
@@ -1551,12 +1591,28 @@ worker_main:
         mov     w0, #WE_TRUNCATED
         b       .Lw_fatal
 4:
+        STQ     wzr, w_tag
         mov     w0, #WE_FRAME
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.hi    41f
         cbnz    w22, .Lw_err
+        b       42f
+41:
+        cmp     w22, w10                        // slots: the reserved field is the slot
+        b.hs    .Lw_err
+        STQ     w22, w_tag
+        STQ     w22, w_slot
+42:
         cmp     w21, #WT_CANCEL
         b.ne    5f
         cbnz    w19, .Lw_err                    // CANCEL carries no payload
-        b       .Lw_loop                        // idle: nothing to cancel
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.ls    .Lw_loop                        // idle: nothing to cancel
+        LDQ     w0, w_slot
+        bl      ws_cancel
+        b       .Lw_loop
 5:
         cmp     w21, #WT_SCORE
         b.eq    .Lw_score
@@ -1567,6 +1623,17 @@ worker_main:
         b.ne    .Lw_err
         STQ     wzr, w_mode
         STQ     wzr, w_nbias
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.ls    19f
+        LDQ     w0, w_slot                      // slots: a free slot, its buffers
+        bl      ws_slot_ptr
+        ldr     w10, [x0, #SL_STATE]
+        mov     w0, #WE_BUSY
+        cbnz    w10, .Lw_err
+        LDQ     w0, w_slot
+        bl      ws_swap_in
+19:
 
         // ---- GENERATE: validate the fixed part ----
         mov     w0, #WE_FIELD
@@ -1779,6 +1846,14 @@ worker_main:
         ldr     x10, [x23, #CTX_MAX_SEQ]
         cmp     x26, x10
         b.hi    .Lw_err
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.ls    21f
+        LDQ     w0, w_slot                      // slots: start it, back to the loop
+        mov     x1, x26
+        bl      ws_begin
+        b       .Lw_loop
+21:
 
         // ---- apply the request and run it ----
         ldr     w20, [x24, #0]                  // flags
@@ -1849,6 +1924,9 @@ worker_main:
         // group's own prompt tokens, and per candidate a CAND marker and its
         // tokens ----
 .Lw_score:
+        mov     w0, #WE_BUSY                    // slots: only when all are free
+        LDQ     w10, w_active
+        cbnz    w10, .Lw_err
         mov     w0, #WE_FIELD
         cmp     x19, #W_SCORE_FIXED
         b.lo    .Lw_err
@@ -1889,12 +1967,622 @@ worker_main:
         // fall through: request rejected
 
 .Lw_err:                                        // w0 = code; request rejected
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.ls    22f
+        mov     w20, w0                         // slots: slot 0's buffers back
+        mov     x0, #0
+        bl      tfb_swap
+        mov     w0, w20
+22:
         bl      w_send_error
         b       .Lw_loop
+.Lw_eof:                                        // stdin closed: running slots end
+        bl      ws_cancel_all
+        b       .Lshutdown
 .Lw_fatal:                                      // w0 = code; cannot resync
         bl      w_send_error
         mov     x0, #EXIT_WORKER
         bl      sys_exit_group
+
+// ----------------------------------------------------------------------------
+// Worker slots (--slots N, 2..16): N requests side by side, each slot a
+// sequence of its own (tfb_init: buffers, KV cache, prompt buffer). Frames
+// carry the slot in the header's reserved field. Prompts are read slot by
+// slot (16 tokens at a time where tfb_prefill can); every slot that is
+// generating advances one token per step, the slots together in one batched
+// step (tfb_step: each weight matrix read once for all of them). Every
+// GENERATE starts at KV position 0. The slots' sampling state (temperature,
+// top_p, generator, bias, logprobs) is put into the globals that
+// pick_next_token and w_emit_logprobs read, around each call.
+// ----------------------------------------------------------------------------
+        .equ    SL_STATE,   0                   // u32 0 free, 1 prompt, 2 generating
+        .equ    SL_DESC,    4                   // u32 its tfb slot (moves)
+        .equ    SL_FLAGS,   8                   // u32 DONE flags
+        .equ    SL_POS,     16
+        .equ    SL_NPROMPT, 24
+        .equ    SL_DONEP,   32                  // prompt tokens read
+        .equ    SL_NGEN,    40
+        .equ    SL_MAXTOK,  48
+        .equ    SL_TOK,     56                  // token to feed next
+        .equ    SL_RNG,     64
+        .equ    SL_TEMP,    72
+        .equ    SL_TOPP,    76
+        .equ    SL_LP,      80                  // 0, or top_n + 1
+        .equ    SL_NBIAS,   84
+        .equ    SL_T0,      88                  // request accepted
+        .equ    SL_T1,      96                  // prompt read, first token picked
+        .equ    SL_SZ,      128
+        .equ    WS_MAX,     16
+        .equ    WS_BIAS_SZ, W_MAX_BIAS * 8
+
+// void ws_init(void): w_nslots = 1, or the slots --slots asked for, as far as
+// tfb_init allows (Qwen3 Q8_0 and the il8mmla kernel; otherwise one slot).
+        .type ws_init, %function
+ws_init:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     w10, #1
+        STQ     w10, w_nslots
+        LDQ     x19, opt_slots
+        cmp     x19, #2
+        b.lo    9f
+        mov     x10, #WS_MAX
+        cmp     x19, x10
+        csel    x19, x10, x19, hi
+        bl      tfb_count
+        cbnz    x0, 1f
+        mov     x0, x19                         // --no-batch-prompt: no buffers yet
+        bl      tfb_init
+        cbnz    x0, 9f
+        bl      tfb_count
+1:
+        cmp     x0, #2
+        b.lo    9f
+        cmp     x19, x0
+        csel    x19, x0, x19, hi
+        STQ     w19, w_nslots
+        ADDR    x10, ws_owner
+        ADDR    x11, sl_tab
+        LDQ     x12, opt_rng
+        mov     x13, #0
+2:
+        cmp     x13, x19
+        csinv   x14, x13, xzr, lo               // tfb slot i: slot i, or -1
+        str     x14, [x10, x13, lsl #3]
+        b.hs    3f
+        str     wzr, [x11, #SL_STATE]
+        str     w13, [x11, #SL_DESC]
+        str     x12, [x11, #SL_RNG]
+        add     x11, x11, #SL_SZ
+3:
+        add     x13, x13, #1
+        cmp     x13, #WS_MAX
+        b.lo    2b
+9:
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size ws_init, . - ws_init
+
+// x0 = &sl_tab[x0] (leaf, x9 x10)
+        .type ws_slot_ptr, %function
+ws_slot_ptr:
+        ADDR    x9, sl_tab
+        mov     x10, #SL_SZ
+        madd    x0, x0, x10, x9
+        ret
+        .size ws_slot_ptr, . - ws_slot_ptr
+
+// slot x0's buffers into g_ctx (leaf)
+        .type ws_swap_in, %function
+ws_swap_in:
+        ADDR    x9, sl_tab
+        mov     x10, #SL_SZ
+        madd    x9, x0, x10, x9
+        ldr     w0, [x9, #SL_DESC]
+        b       tfb_swap
+        .size ws_swap_in, . - ws_swap_in
+
+// void ws_place(x0 slot, x1 tfb slot i): give slot x0 the buffers of tfb
+// slot i (exchanging with whoever has them)
+        .type ws_place, %function
+ws_place:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x21, x1
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ldr     w22, [x20, #SL_DESC]
+        cmp     x22, x21
+        b.eq    9f
+        mov     x0, x22
+        mov     x1, x21
+        bl      tfb_desc_swap
+        ADDR    x10, ws_owner
+        ldr     x11, [x10, x21, lsl #3]         // the slot that had tfb slot i
+        str     x19, [x10, x21, lsl #3]
+        str     x11, [x10, x22, lsl #3]
+        str     w21, [x20, #SL_DESC]
+        tbnz    x11, #63, 9f
+        mov     x0, x11
+        bl      ws_slot_ptr
+        str     w22, [x0, #SL_DESC]
+9:
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ws_place, . - ws_place
+
+// x0 = 1 if stdin has a frame (or EOF) waiting (ppoll, zero timeout)
+        .type ws_pending, %function
+ws_pending:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     xzr, xzr, [sp, #16]
+        mov     x10, #1
+        lsl     x10, x10, #32                   // fd = 0, events = POLLIN
+        str     x10, [sp, #32]
+        add     x0, sp, #32
+        mov     x1, #1
+        add     x2, sp, #16
+        mov     x3, #0
+        mov     x4, #0
+        mov     x8, #SYS_ppoll
+        svc     #0
+        cmp     x0, #0
+        cset    x0, gt
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ws_pending, . - ws_pending
+
+// void ws_begin(x0 slot, x1 prompt tokens): the GENERATE in w_rx (validated,
+// its prompt in the slot's buffer) becomes the slot's request.
+        .type ws_begin, %function
+ws_begin:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x21, x1
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ADDR    x9, w_rx
+        ldr     w10, [x9, #4]
+        str     x10, [x20, #SL_MAXTOK]
+        ldr     w10, [x9, #8]
+        str     w10, [x20, #SL_TEMP]
+        ldr     w10, [x9, #12]
+        str     w10, [x20, #SL_TOPP]
+        ldr     w11, [x9, #0]                   // flags
+        mov     w10, #0
+        tbz     w11, #3, 1f                     // LOGPROBS: top_n + 1
+        ldr     w10, [x9, #28]
+        add     w10, w10, #1
+1:
+        str     w10, [x20, #SL_LP]
+        tbz     w11, #2, 2f                     // SEED (0 -> 1, as --seed)
+        ldr     x10, [x9, #16]
+        cbnz    x10, 3f
+        mov     x10, #1
+3:
+        str     x10, [x20, #SL_RNG]
+2:
+        LDQ     w12, w_nbias                    // the bias entries, out of w_rx
+        str     w12, [x20, #SL_NBIAS]
+        cbz     w12, 5f
+        LDQ     x13, w_bias_ptr
+        ADDR    x14, sl_bias
+        mov     x15, #WS_BIAS_SZ
+        madd    x14, x19, x15, x14
+4:
+        ldr     x15, [x13], #8
+        str     x15, [x14], #8
+        subs    w12, w12, #1
+        b.ne    4b
+5:
+        str     x21, [x20, #SL_NPROMPT]
+        str     xzr, [x20, #SL_DONEP]
+        str     xzr, [x20, #SL_POS]
+        str     xzr, [x20, #SL_NGEN]
+        str     wzr, [x20, #SL_FLAGS]
+        bl      sys_clock_ns
+        str     x0, [x20, #SL_T0]
+        str     x0, [x20, #SL_T1]
+        mov     w10, #1
+        str     w10, [x20, #SL_STATE]
+        LDQ     w10, w_active
+        add     w10, w10, #1
+        STQ     w10, w_active
+        mov     x0, #0
+        bl      tfb_swap
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ws_begin, . - ws_begin
+
+// x0 = the next token of slot x0 from the logits in g_ctx (its buffers),
+// with the slot's sampling settings and generator
+        .type ws_pick, %function
+ws_pick:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ldr     w10, [x20, #SL_TEMP]
+        STQ     w10, opt_temp
+        ldr     w10, [x20, #SL_TOPP]
+        STQ     w10, opt_topp
+        ldr     x10, [x20, #SL_RNG]
+        STQ     x10, opt_rng
+        ldr     w10, [x20, #SL_NBIAS]
+        STQ     w10, w_nbias
+        ADDR    x10, sl_bias
+        mov     x11, #WS_BIAS_SZ
+        madd    x10, x19, x11, x10
+        STQ     x10, w_bias_ptr
+        bl      pick_next_token
+        LDQ     x10, opt_rng
+        str     x10, [x20, #SL_RNG]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size ws_pick, . - ws_pick
+
+// void ws_after(x0 slot, x1 token just picked; the slot's buffers in g_ctx):
+// what run_tokens does with a picked token: stop (max_tokens, EOS), or send
+// it (LOGPROBS, TOKEN) and stop at max_tokens or a full context, or keep it
+// to feed at the next step.
+        .type ws_after, %function
+ws_after:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x21, x1
+        bl      ws_slot_ptr
+        mov     x20, x0
+        STQ     w19, w_tag
+        str     x21, [x20, #SL_TOK]
+        ldr     x10, [x20, #SL_NGEN]
+        ldr     x11, [x20, #SL_MAXTOK]
+        mov     w1, #WS_MAX_TOKENS
+        cmp     x10, x11
+        b.hs    8f
+        ADDR    x12, g_ctx
+        mov     w1, #WS_EOS
+        ldr     x13, [x12, #CTX_EOS_1]
+        cmp     x21, x13
+        b.eq    8f
+        ldr     x13, [x12, #CTX_EOS_2]
+        cmp     x21, x13
+        b.eq    8f
+        ldr     w10, [x20, #SL_LP]
+        STQ     w10, w_lp_on
+        cbz     w10, 1f
+        mov     x0, x21
+        bl      w_emit_logprobs
+1:
+        mov     x0, x21
+        bl      w_emit_token
+        ldr     x10, [x20, #SL_NGEN]
+        add     x10, x10, #1
+        str     x10, [x20, #SL_NGEN]
+        ldr     x11, [x20, #SL_MAXTOK]
+        mov     w1, #WS_MAX_TOKENS
+        cmp     x10, x11
+        b.hs    8f
+        ADDR    x12, g_ctx
+        ldr     x10, [x20, #SL_POS]
+        ldr     x11, [x12, #CTX_MAX_SEQ]
+        mov     w1, #WS_CTX_FULL
+        cmp     x10, x11
+        b.hs    8f
+        mov     w10, #2
+        str     w10, [x20, #SL_STATE]
+        b       9f
+8:
+        mov     x0, x19
+        bl      ws_finish
+9:
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ws_after, . - ws_after
+
+// void ws_finish(x0 slot, w1 stop reason; the slot's buffers in g_ctx):
+// DONE for the slot, its KV pages given back, the slot free.
+        .type ws_finish, %function
+ws_finish:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     w22, w1
+        bl      ws_slot_ptr
+        mov     x20, x0
+        STQ     w19, w_tag
+        bl      sys_clock_ns
+        mov     x21, x0
+        ADDR    x9, w_tx
+        str     w22, [x9, #8]
+        ldr     w10, [x20, #SL_FLAGS]
+        str     w10, [x9, #12]
+        ldr     x10, [x20, #SL_DONEP]
+        str     w10, [x9, #16]
+        ldr     x10, [x20, #SL_NGEN]
+        str     w10, [x9, #20]
+        ldr     x10, [x20, #SL_T1]
+        ldr     x11, [x20, #SL_T0]
+        sub     x11, x10, x11
+        str     x11, [x9, #24]
+        sub     x10, x21, x10
+        str     x10, [x9, #32]
+        ldr     x10, [x20, #SL_POS]
+        str     w10, [x9, #40]
+        ADDR    x12, g_ctx
+        ldr     x10, [x12, #CTX_MAX_SEQ]
+        str     w10, [x9, #44]
+        mov     w0, #WT_DONE
+        mov     x1, #40
+        bl      w_send_tx
+        bl      tfb_kv_release
+        str     wzr, [x20, #SL_STATE]
+        LDQ     w10, w_active
+        sub     w10, w10, #1
+        STQ     w10, w_active
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ws_finish, . - ws_finish
+
+// void ws_cancel(x0 slot): CANCEL; during the prompt its KV cache is
+// discarded (DONE flag bit 1, position 0), as in run_tokens. A free slot:
+// nothing to do.
+        .type ws_cancel, %function
+ws_cancel:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ldr     w10, [x20, #SL_STATE]
+        cbz     w10, 9f
+        cmp     w10, #1
+        b.ne    1f
+        ldr     w10, [x20, #SL_FLAGS]
+        orr     w10, w10, #WD_KV_DISCARDED
+        str     w10, [x20, #SL_FLAGS]
+        str     xzr, [x20, #SL_POS]
+        bl      sys_clock_ns
+        str     x0, [x20, #SL_T1]
+1:
+        mov     x0, x19
+        bl      ws_swap_in
+        mov     x0, x19
+        mov     w1, #WS_CANCELLED
+        bl      ws_finish
+        mov     x0, #0
+        bl      tfb_swap
+9:
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size ws_cancel, . - ws_cancel
+
+        .type ws_cancel_all, %function
+ws_cancel_all:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, #0
+1:
+        LDQ     w10, w_nslots
+        cmp     x19, x10
+        b.hs    2f
+        mov     x0, x19
+        bl      ws_cancel
+        add     x19, x19, #1
+        b       1b
+2:
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size ws_cancel_all, . - ws_cancel_all
+
+// void ws_step(void): every slot reading its prompt reads one chunk of it
+// (or its last tokens, then picks its first token); then every generating
+// slot advances one token, all of them in one batched step.
+// x19 slot / index, x20 slot entry, x21 n_prompt / index, x22 tokens read,
+// x23 g_ctx, x24 chunk, x25 generating slots
+        .type ws_step, %function
+ws_step:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        ADDR    x23, g_ctx
+        mov     x19, #0
+.Lws_pf:
+        LDQ     w10, w_nslots
+        cmp     x19, x10
+        b.hs    .Lws_dec
+        mov     x0, x19
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ldr     w10, [x20, #SL_STATE]
+        cmp     w10, #1
+        b.ne    .Lws_pf_next
+        mov     x0, x19                         // tfb_prefill takes the sequence
+        mov     x1, #0                          // in g_ctx as its slot 0 and lends
+        bl      ws_place                        // slots 1.. (not this one twice)
+        mov     x0, x19
+        bl      ws_swap_in
+.Lws_pf_tok:
+        ldr     x21, [x20, #SL_NPROMPT]
+        ldr     x22, [x20, #SL_DONEP]
+        ADDR    x10, tfb_pf_max                 // as run_tokens: chunks of all but
+        ldr     x10, [x10]                      // the last prompt token
+        cbz     x10, .Lws_pf_one
+        sub     x12, x21, x22
+        sub     x12, x12, #1
+        cmp     x12, #2
+        b.lo    .Lws_pf_one
+        cmp     x12, x10
+        csel    x24, x10, x12, hi
+        ldr     x0, [x23, #CTX_BUF_PROMPT]
+        add     x0, x0, x22, lsl #2
+        mov     x1, x24
+        ldr     x2, [x20, #SL_POS]
+        bl      tfb_prefill
+        add     x22, x22, x24
+        str     x22, [x20, #SL_DONEP]
+        ldr     x10, [x20, #SL_POS]
+        add     x10, x10, x24
+        str     x10, [x20, #SL_POS]
+        b       .Lws_pf_swap                    // one chunk per step
+.Lws_pf_one:
+        ldr     x10, [x23, #CTX_BUF_PROMPT]
+        ldr     w0, [x10, x22, lsl #2]
+        ldr     x1, [x20, #SL_POS]
+        add     x10, x22, #1
+        cmp     x10, x21
+        cset    x2, eq                          // logits at the last prompt token
+        bl      transformer_forward
+        add     x22, x22, #1
+        str     x22, [x20, #SL_DONEP]
+        ldr     x10, [x20, #SL_POS]
+        add     x10, x10, #1
+        str     x10, [x20, #SL_POS]
+        cmp     x22, x21
+        b.lo    .Lws_pf_tok
+        bl      sys_clock_ns                    // prompt read: the first token
+        str     x0, [x20, #SL_T1]
+        mov     x0, x19
+        bl      ws_pick
+        mov     x1, x0
+        mov     x0, x19
+        bl      ws_after
+.Lws_pf_swap:
+        mov     x0, #0
+        bl      tfb_swap
+.Lws_pf_next:
+        add     x19, x19, #1
+        b       .Lws_pf
+
+.Lws_dec:
+        mov     x19, #0
+        mov     x25, #0
+        ADDR    x26, ws_order
+1:
+        LDQ     w10, w_nslots
+        cmp     x19, x10
+        b.hs    2f
+        mov     x0, x19
+        bl      ws_slot_ptr
+        ldr     w10, [x0, #SL_STATE]
+        cmp     w10, #2
+        b.ne    3f
+        str     x19, [x26, x25, lsl #3]
+        add     x25, x25, #1
+3:
+        add     x19, x19, #1
+        b       1b
+2:
+        cbz     x25, .Lws_ret
+        cmp     x25, #1
+        b.ne    .Lws_batch
+        ldr     x19, [x26]                      // one: the single-sequence pass
+        mov     x0, x19
+        bl      ws_slot_ptr
+        mov     x20, x0
+        mov     x0, x19
+        bl      ws_swap_in
+        ldr     x0, [x20, #SL_TOK]
+        ldr     x1, [x20, #SL_POS]
+        mov     x2, #1
+        bl      transformer_forward
+        ldr     x10, [x20, #SL_POS]
+        add     x10, x10, #1
+        str     x10, [x20, #SL_POS]
+        mov     x0, x19
+        bl      ws_pick
+        mov     x1, x0
+        mov     x0, x19
+        bl      ws_after
+        b       .Lws_swap0
+.Lws_batch:
+        // generating slots to the front: tfb slot i <- the i-th of them
+        mov     x21, #0
+4:
+        cmp     x21, x25
+        b.hs    6f
+        ldr     x19, [x26, x21, lsl #3]
+        mov     x0, x19
+        bl      ws_slot_ptr
+        mov     x20, x0
+        mov     x0, x19
+        mov     x1, x21
+        bl      ws_place
+        ldr     x10, [x20, #SL_TOK]
+        ADDR    x11, ws_tok
+        str     w10, [x11, x21, lsl #2]
+        ldr     x10, [x20, #SL_POS]
+        ADDR    x11, ws_pos
+        str     x10, [x11, x21, lsl #3]
+        add     x21, x21, #1
+        b       4b
+6:
+        ADDR    x0, ws_tok
+        ADDR    x1, ws_pos
+        mov     x2, x25
+        bl      tfb_step
+        mov     x21, #0
+8:
+        cmp     x21, x25
+        b.hs    .Lws_swap0
+        ldr     x19, [x26, x21, lsl #3]
+        mov     x0, x19
+        bl      ws_slot_ptr
+        ldr     x10, [x0, #SL_POS]
+        add     x10, x10, #1
+        str     x10, [x0, #SL_POS]
+        mov     x0, x21
+        bl      tfb_swap
+        mov     x0, x19
+        bl      ws_pick
+        mov     x1, x0
+        mov     x0, x19
+        bl      ws_after
+        add     x21, x21, #1
+        b       8b
+.Lws_swap0:
+        mov     x0, #0
+        bl      tfb_swap
+.Lws_ret:
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #96
+        ret
+        .size ws_step, . - ws_step
 
 // ----------------------------------------------------------------------------
 // int64 w_read_exact(void *buf in x0, uint64 n in x1) -> x0
@@ -1939,10 +2627,12 @@ w_read_exact:
 w_send_tx:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
+        LDQ     w10, w_tag
         ADDR    x9, w_tx
         str     w1, [x9]
         lsl     w0, w0, #8
-        orr     w0, w0, #W_VERSION              // u8 version, u8 type, u16 0
+        orr     w0, w0, #W_VERSION              // u8 version, u8 type, u16 slot
+        orr     w0, w0, w10, lsl #16
         str     w0, [x9, #4]
         add     x2, x1, #8
         mov     x1, x9
@@ -2020,6 +2710,8 @@ w_emit_token:
         add     w10, w21, #8
         str     w10, [x1]
         mov     w10, #(W_VERSION | (WT_TOKEN << 8))
+        LDQ     w11, w_tag
+        orr     w10, w10, w11, lsl #16
         str     w10, [x1, #4]
         str     w19, [x1, #8]
         str     w21, [x1, #12]
@@ -2036,7 +2728,12 @@ w_emit_token:
         bl      sys_write_all
         cbnz    x0, w_write_failed
 2:
+        mov     x0, #0
+        LDQ     w10, w_nslots                   // slots: the scheduler reads stdin
+        cmp     w10, #1
+        b.hi    3f
         bl      w_poll_cancel
+3:
         ldp     x19, x20, [sp, #16]
         ldr     x21, [sp, #32]
         ldp     x29, x30, [sp], #48
@@ -2558,6 +3255,8 @@ run_point:
         add     w10, w13, #16
         str     w10, [x12]
         mov     w10, #(W_VERSION | (WT_HIDDEN << 8))
+        LDQ     w14, w_tag
+        orr     w10, w10, w14, lsl #16
         str     w10, [x12, #4]
         LDQ     w10, rs_gidx
         str     w10, [x12, #8]
@@ -2780,6 +3479,8 @@ w_emit_logprobs:
         sub     x10, x23, #8
         str     w10, [x21]
         mov     w10, #(W_VERSION | (WT_LOGPROBS << 8))
+        LDQ     w11, w_tag
+        orr     w10, w10, w11, lsl #16
         str     w10, [x21, #4]
         mov     x0, #1
         mov     x1, x21
@@ -2832,7 +3533,7 @@ w_fconsts:
         .word   0x42C80000                      // 100.0f, max temperature
         .balign 8
 w_err_tab:
-        .quad   w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12
+        .quad   w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
 w_e0:           .asciz "ok"
 w_e1:           .asciz "bad frame header"
 w_e2:           .asciz "unsupported protocol version"
@@ -2846,6 +3547,7 @@ w_e9:           .asciz "empty prompt"
 w_e10:          .asciz "unexpected frame during generation"
 w_e11:          .asciz "truncated frame"
 w_e12:          .asciz "out of memory"
+w_e13:          .asciz "slot busy"
 
 flg_m:          .asciz "-m"
 flg_p:          .asciz "-p"
@@ -2865,6 +3567,8 @@ flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
 flg_batch:      .asciz "--batch"
 flg_nopfb:      .asciz "--no-batch-prompt"
+flg_slots:      .asciz "--slots"
+kname_il8mmla:  .asciz "il8mmla"
 flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
 flg_midr:       .asciz "--midr"
@@ -2961,6 +3665,7 @@ opt_dump_logits:  .skip 8
 opt_kernel:       .skip 8
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8
+opt_slots:        .skip 8
 opt_q4_kernel:    .skip 8
 opt_q4_id:        .skip 8
 opt_dump_all:     .skip 8
@@ -3003,6 +3708,16 @@ rs_cidx:          .skip 4
 rs_lmax:          .skip 4
                   .balign 8
 w_bias_ptr:       .skip 8
+w_nslots:         .skip 4                       // --slots: slots in use (1: none)
+w_active:         .skip 4                       // slots with a request
+w_slot:           .skip 4                       // slot of the frame being handled
+w_tag:            .skip 4                       // slot in the header of frames sent
+ws_owner:         .skip WS_MAX * 8              // tfb slot -> worker slot, or -1
+ws_order:         .skip WS_MAX * 8              // generating slots of a step
+ws_pos:           .skip WS_MAX * 8
+ws_tok:           .skip WS_MAX * 4
+sl_tab:           .skip WS_MAX * SL_SZ
+sl_bias:          .skip WS_MAX * WS_BIAS_SZ
 w_lpb:            .skip 8192                    // LOGPROBS frame
 w_snap:           .skip 8                       // 2 x CTX_DN_ZERO_BYTES, mapped at the first SCORE
 rs_gpos:          .skip 8

@@ -1839,10 +1839,107 @@ tfb_prefill_init:
         .size tfb_prefill_init, . - tfb_prefill_init
 
 // ----------------------------------------------------------------------------
+// For a worker with several slots (main.s): each slot owns one of the
+// sequences set up by tfb_init; the decoding ones are moved to the front
+// before a batched step.
+//   tfb_count() -> x0       sequences set up (0: tfb_init not run or refused)
+//   tfb_desc_swap(x0, x1)   exchange the buffer pointers of two slots (leaf)
+//   tfb_step(x0 tokens, x1 pos, x2 n)  transformer_forward_batch over
+//                           slots 0..n-1 (2..tfb_count)
+//   tfb_kv_release()        give the pages of g_ctx's KV cache back
+//                           (madvise DONTNEED, whole 64 KiB blocks)
+// ----------------------------------------------------------------------------
+        .global tfb_count
+        .global tfb_desc_swap
+        .global tfb_step
+        .global tfb_kv_release
+        .type tfb_count, %function
+tfb_count:
+        ADDR    x9, tfb_n
+        ldr     x0, [x9]
+        ret
+        .size tfb_count, . - tfb_count
+
+        .type tfb_desc_swap, %function
+tfb_desc_swap:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x11, x0, x10, x9
+        madd    x12, x1, x10, x9
+        mov     x13, #(TFB_SZ / 16)
+1:
+        ldr     q0, [x11]
+        ldr     q1, [x12]
+        str     q1, [x11], #16
+        str     q0, [x12], #16
+        subs    x13, x13, #1
+        b.ne    1b
+        ret
+        .size tfb_desc_swap, . - tfb_desc_swap
+
+        .type tfb_step, %function
+tfb_step:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADDR    x9, tfb_n
+        ldr     x19, [x9]
+        str     x2, [x9]
+        bl      transformer_forward_batch
+        ADDR    x9, tfb_n
+        str     x19, [x9]
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size tfb_step, . - tfb_step
+
+        .type tfb_kv_release, %function
+tfb_kv_release:
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_N_FULL]
+        ldr     x11, [x9, #CTX_MAX_SEQ]
+        mul     x10, x10, x11
+        ldr     x11, [x9, #CTX_KV_DIM]
+        mul     x10, x10, x11
+        lsl     x10, x10, #2                    // bytes of one cache
+        ldr     x12, [x9, #CTX_BUF_K_CACHE]
+        ldr     x13, [x9, #CTX_BUF_V_CACHE]
+        mov     x14, #2
+1:
+        add     x15, x12, x10                   // end
+        mov     x0, #0xFFFF
+        add     x0, x12, x0
+        and     x0, x0, #~0xFFFF
+        and     x15, x15, #~0xFFFF
+        subs    x1, x15, x0
+        b.ls    2f
+        mov     x2, #MADV_DONTNEED
+        mov     x8, #SYS_madvise
+        svc     #0
+2:
+        mov     x12, x13
+        subs    x14, x14, #1
+        b.ne    1b
+        ret
+        .size tfb_kv_release, . - tfb_kv_release
+
+// copy x2 bytes (a multiple of 16) from x1 to x0 (leaf)
+        .type tfb_copy, %function
+tfb_copy:
+        ldr     q0, [x1], #16
+        str     q0, [x0], #16
+        subs    x2, x2, #16
+        b.ne    tfb_copy
+        ret
+        .size tfb_copy, . - tfb_copy
+
+// ----------------------------------------------------------------------------
 // void tfb_prefill(x0 const u32 *tokens, x1 n (1..tfb_pf_max), x2 pos):
 // tokens[0..n) of the current sequence at positions pos.. through the batched
 // path, writing their K and V into the sequence's cache; no logits. Each
-// token's arithmetic is the same as transformer_forward's.
+// token's arithmetic is the same as transformer_forward's. Slots 0..n-1 lend
+// their activation buffers and are put back as they were (other sequences
+// of a worker with several slots live in them), and so is g_ctx.
 // ----------------------------------------------------------------------------
         .global tfb_prefill
         .type tfb_prefill, %function
@@ -1854,6 +1951,16 @@ tfb_prefill:
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
+        ADDR    x0, tfb_bak
+        ADDR    x1, tfb_slots
+        mov     x2, #TFB_SZ
+        mul     x2, x2, x20
+        bl      tfb_copy
+        ADDR    x0, tfb_cur
+        ADDR    x1, g_ctx
+        add     x1, x1, #TFB_LO
+        mov     x2, #TFB_SZ
+        bl      tfb_copy
         mov     x0, #0
         bl      tfb_save                        // slot 0 = the sequence as it is
         ADDR    x9, g_ctx
@@ -1884,8 +1991,16 @@ tfb_prefill:
         str     xzr, [x9]
         ADDR    x9, tfb_n
         str     x22, [x9]
-        mov     x0, #0
-        bl      tfb_swap
+        ADDR    x0, tfb_slots
+        ADDR    x1, tfb_bak
+        mov     x2, #TFB_SZ
+        mul     x2, x2, x20
+        bl      tfb_copy
+        ADDR    x0, g_ctx
+        add     x0, x0, #TFB_LO
+        ADDR    x1, tfb_cur
+        mov     x2, #TFB_SZ
+        bl      tfb_copy
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #176
@@ -2094,6 +2209,8 @@ transformer_forward_batch:
         .bss
         .balign 16
 tfb_slots: .skip  TFB_MAX * TFB_SZ
+tfb_bak:   .skip  TFB_MAX * TFB_SZ          // tfb_prefill: the slots it borrows
+tfb_cur:   .skip  TFB_SZ                    // tfb_prefill: g_ctx's sequence
 tfb_n:     .skip  8
 tfb_mode:  .skip  8
 tfb_phase: .skip  8

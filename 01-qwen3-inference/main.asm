@@ -408,8 +408,22 @@ _start:
     lea     rsi, [rel flg_worker]
     call    str_eq
     test    eax, eax
-    jz      .chk_cpus
+    jz      .chk_slots
     mov     dword [rel opt_worker], 1
+    jmp     .arg_next
+
+.chk_slots:
+    ; --slots N: the ARM engine's worker slots; this engine has one, which
+    ; READY reports
+    mov     rdi, r14
+    lea     rsi, [rel flg_slots]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_cpus
+    inc     rbx
+    cmp     rbx, r12
+    jae     .usage
+    mov     dword [rel opt_slots], 1
     jmp     .arg_next
 
 .chk_cpus:
@@ -795,6 +809,11 @@ worker_main:
 %else
     mov     esi, 36
 %endif
+    cmp     dword [rel opt_slots], 0        ; --slots: one more u32, 1 slot
+    je      .ready_send
+    mov     dword [rbx + 8 + rsi], 1
+    add     esi, 4
+.ready_send:
     call    w_send_tx
 
 .loop:
@@ -2643,6 +2662,7 @@ flg_dump_all:   db "--dump-all-logits", 0
 flg_ptoks:      db "--print-tokens", 0
 flg_chat:       db "--chat", 0
 flg_worker:     db "--worker", 0
+flg_slots:      db "--slots", 0
 flg_pretok:     db "--pretok", 0
 flg_nopretok:   db "--no-pretok", 0
 flg_h:          db "-h", 0
@@ -2730,6 +2750,7 @@ opt_chat:         resd 1
 opt_has_prompt:   resd 1
 opt_print_toks:   resd 1
 opt_worker:       resd 1
+opt_slots:        resd 1
 alignb 8
 tm_prefill_start: resq 1
 tm_prefill_end:   resq 1
