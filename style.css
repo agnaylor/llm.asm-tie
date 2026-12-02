@@ -102,7 +102,7 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
 .util-grid i { width: 18px; height: 18px; border-radius: 2px; background: #2a2433; }
 .util-grid i.on { background: var(--gold); }
 .util-nums { display: grid; gap: 28px; }
-.util-num strong { display: block; font-size: 64px; font-weight: 450; letter-spacing: -3px; color: #f8f3e8; line-height: 1; }
+.util-num strong { display: block; font-variant-numeric: tabular-nums; font-size: 64px; font-weight: 450; letter-spacing: -3px; color: #f8f3e8; line-height: 1; }
 .util-num span { display: block; color: var(--muted); font-size: 13.5px; margin-top: 8px; max-width: 24ch; line-height: 1.45; }
 .figure-src { font-size: 11px; color: var(--quiet); padding: 0 40px 18px; margin-top: -10px; text-align: center; }
 .figure-src a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }

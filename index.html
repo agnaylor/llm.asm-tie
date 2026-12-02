@@ -25,7 +25,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -103,8 +103,8 @@
     <div class="util">
       <div class="util-grid" id="util-grid"></div>
       <div class="util-nums">
-        <div class="util-num"><strong>8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
-        <div class="util-num"><strong>69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
+        <div class="util-num"><strong data-count-from="100">8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
+        <div class="util-num"><strong data-count-from="0">69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
       </div>
     </div>
     <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
@@ -238,5 +238,6 @@
 </footer>
 <script type="module" src="hero.js?v=3"></script>
 <script src="aurora.js?v=3" defer></script>
+<script src="counters.js?v=1" defer></script>
 </body>
 </html>
