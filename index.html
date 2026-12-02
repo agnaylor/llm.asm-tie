@@ -10,14 +10,14 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/">
-<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="TIE, Trusted Inference Engine: LLM inference with nothing in the way.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="TIE · Trusted Inference Engine">
 <meta name="twitter:description" content="LLM inference with nothing in the way. OpenAI-compatible, pure assembly, CPU only, no OS required.">
-<meta name="twitter:image" content="https://trustedinference.ai/brand/og-image.png">
+<meta name="twitter:image" content="https://trustedinference.ai/brand/og-image.png?v=2">
 <meta name="theme-color" content="#13131c">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -25,13 +25,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 <main id="main">
 <section class="hero" id="top">
-  <div class="hero-aurora" aria-hidden="true"><canvas class="aurora-canvas" data-horizon="none"></canvas></div>
+  <div class="hero-bg" aria-hidden="true"><canvas></canvas></div>
   <header class="site-header wrap">
     <a class="brand" href="#top" aria-label="TIE, Trusted Inference Engine, home">
       <svg class="mark" viewBox="18 10 76 92" aria-hidden="true"><path d="M56 14 L90 25 L90 54 C90 75 75 89 56 98 C37 89 22 75 22 54 L22 25 Z" fill="#1c1723" stroke="#f8f3e8" stroke-width="2"/><clipPath id="hdrtie"><path d="M51.2 37.8 L60.8 37.8 L68.0 75.6 L56.0 88.0 L44.0 75.6 Z"/></clipPath><path d="M48.6 26.0 L63.4 26.0 L60.8 36.5 L51.2 36.5 Z" fill="#f2c14e"/><g clip-path="url(#hdrtie)"><path d="M32.0 13.8 L80.0 30.6 L80.0 40.4 L32.0 23.6 Z" fill="#f2c14e"/><path d="M32.0 23.6 L80.0 40.4 L80.0 50.2 L32.0 33.4 Z" fill="#ef933f"/><path d="M32.0 33.4 L80.0 50.2 L80.0 60.0 L32.0 43.2 Z" fill="#e66847"/><path d="M32.0 43.2 L80.0 60.0 L80.0 69.8 L32.0 53.0 Z" fill="#cb5a7a"/><path d="M32.0 53.0 L80.0 69.8 L80.0 79.7 L32.0 62.9 Z" fill="#a664bb"/><path d="M32.0 62.9 L80.0 79.7 L80.0 89.5 L32.0 72.7 Z" fill="#8274e2"/><path d="M32.0 72.7 L80.0 89.5 L80.0 99.3 L32.0 82.5 Z" fill="#5b8def"/><path d="M32.0 82.5 L80.0 99.3 L80.0 109.1 L32.0 92.3 Z" fill="#5b8def"/></g></svg>
@@ -157,7 +157,7 @@
   <div class="wrap">
     <p class="kicker">By the numbers</p>
     <div class="stats">
-      <div class="stat"><strong>129<small> tok/s</small></strong><p>Qwen3-0.6B on a 4-vCPU Graviton3 (c7g.xlarge, about $0.15 an hour)</p></div>
+      <div class="stat"><strong>398<small> tok/s</small></strong><p>Qwen3-0.6B with 4-bit weights on Graviton5 (c9g.16xlarge, 16 threads), against 338 for llama.cpp on the same machine</p></div>
       <div class="stat"><strong>4–22<small>%</small></strong><p>faster than llama.cpp at generating text, 8-bit weights, Graviton2 to 4, every model measured</p></div>
       <div class="stat"><strong>2<small>×</small></strong><p>llama.cpp's speed at reading the prompt, 512 to 3,000 tokens (Graviton3, Qwen3-0.6B)</p></div>
       <div class="stat"><strong>11–27<small>%</small></strong><p>faster than llama.cpp at generating text with 512 to 3,000 tokens already in context</p></div>
@@ -207,12 +207,12 @@
 <section id="llamacpp">
   <div class="section-copy">
     <p class="kicker">06 · vs llama.cpp</p>
-    <h2>llama.cpp or TIE?</h2>
+    <h2>llama.cpp vs. TIE</h2>
     <p>We read its GGUF files and measure our output against it. It runs almost every open model on almost any hardware, and for most people running models themselves it's the right answer.</p>
   </div>
   <div class="compare">
     <div class="col"><h3>Use llama.cpp when</h3><ul><li>You have GPUs, a Mac's included</li><li>You need a big model</li><li>You need a model family we don't run yet</li><li>You want the biggest community and tooling</li></ul></div>
-    <div class="col"><h3>Use this when</h3><ul><li>The whole stack has to pass a security review</li><li>The work is fixed, high-volume, and runs on CPUs you already pay for</li><li>You want an appliance: nothing to log into, nothing to patch but the image</li><li>You want faster CPU inference, from cloud ARM to an M5 laptop</li></ul></div>
+    <div class="col"><h3>Use TIE when</h3><ul><li>The whole stack has to pass a security review</li><li>The work is fixed, high-volume, and runs on CPUs you already pay for</li><li>You want an appliance: nothing to log into, nothing to patch but the image</li><li>You want faster CPU inference, from cloud ARM to an M5 laptop</li></ul></div>
   </div>
 </section>
 
@@ -238,9 +238,8 @@
     <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
   </div>
 </footer>
-<script type="module" src="hero.js?v=3"></script>
-<script src="aurora.js?v=3" defer></script>
-<script src="counters.js?v=2" defer></script>
+<script src="field.js?v=6" defer></script>
+<script src="counters.js?v=3" defer></script>
 <script src="terminal.js?v=2" defer></script>
 </body>
 </html>

@@ -60,18 +60,30 @@ p { line-height: 1.7; }
 .text-link svg { width: 17px; height: 17px; }
 .text-link:hover { color: var(--violet); }
 
-/* aurora */
-.hero-aurora { --pitch: 5px; --aurora-pitch: 5px; position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
-.aurora-canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
-.hero-aurora::after {
-  content: ""; position: absolute; inset: 0;
+/* hero background: compute field (field.js) */
+.hero-bg { --pitch: 5px; --fade-top: 20%; --fade-bottom: 100%; --scrim: .42; position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; contain: strict; }
+.hero-bg canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 0; will-change: transform; }
+.hero-bg::before { content: ""; position: absolute; inset: 0; z-index: 1;
+  background: radial-gradient(ellipse 46% 34% at 50% 44%, rgb(19 19 28 / var(--scrim)), rgb(19 19 28 / calc(var(--scrim) * .55)) 55%, transparent 100%); }
+.hero-bg::after { content: ""; position: absolute; inset: 0; z-index: 2;
   background:
-    repeating-linear-gradient(to right, transparent 0 calc(var(--pitch) - 1px), var(--bg) calc(var(--pitch) - 1px) var(--pitch)),
-    repeating-linear-gradient(to bottom, transparent 0 calc(var(--pitch) - 1px), var(--bg) calc(var(--pitch) - 1px) var(--pitch)),
-    linear-gradient(to bottom, var(--bg) 0, transparent 22%, transparent 80%, var(--bg) 100%);
+    repeating-linear-gradient(to right, transparent 0 calc(var(--pitch) - 1px), rgb(19 19 28 / .5) calc(var(--pitch) - 1px) var(--pitch)),
+    repeating-linear-gradient(to bottom, transparent 0 calc(var(--pitch) - 1px), rgb(19 19 28 / .5) calc(var(--pitch) - 1px) var(--pitch)),
+    linear-gradient(to bottom, var(--bg) 0, transparent var(--fade-top), transparent var(--fade-bottom), var(--bg) 100%); }
+.hero-bg.fallback { background:
+  linear-gradient(to bottom, var(--bg) 42%, transparent 80%),
+  repeating-linear-gradient(60deg, transparent 0 46px, #8a6fe01c 46px 48px),
+  repeating-linear-gradient(-60deg, transparent 0 46px, #f2c14e18 46px 48px), var(--bg); }
+@media (max-width: 960px) {
+  .hero-bg::before { background: radial-gradient(ellipse 70% 30% at 50% 42%, rgb(19 19 28 / var(--scrim)), rgb(19 19 28 / calc(var(--scrim) * .5)) 60%, transparent 100%); }
 }
-.hero-aurora:has(.aurora-canvas[data-render=watercolor])::after { background: linear-gradient(to bottom, var(--bg) 0, transparent 18%, transparent 85%, var(--bg) 100%); }
-.hero-aurora.fallback { background: radial-gradient(120% 60% at 30% 95%, #f2c14e55, transparent 60%), radial-gradient(90% 55% at 70% 100%, #8a6fe055, transparent 60%), var(--bg); }
+/* the header overflowed a 390px screen by ~25px */
+@media (max-width: 440px) {
+  .site-header { gap: 12px; }
+  .brand { gap: 9px; font-size: 14.5px; }
+  .brand b { margin-right: 3px; }
+  .nav-cta { padding: 9px 11px; gap: 8px; }
+}
 
 /* sections */
 section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center; gap: 80px; padding: 110px 0 40px; }

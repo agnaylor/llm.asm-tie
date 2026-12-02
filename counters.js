@@ -1,3 +1,15 @@
+// The utilization grid in the budget section: 100 cells, 8 of them lit.
+(function () {
+  var grid = document.getElementById('util-grid');
+  if (!grid || grid.children.length) return;
+  var on = [12, 27, 33, 48, 56, 71, 84, 95];
+  for (var i = 0; i < 100; i++) {
+    var c = document.createElement('i');
+    if (on.indexOf(i) >= 0) c.className = 'on';
+    grid.appendChild(c);
+  }
+})();
+
 // Counts each [data-count-from] number from its start value to the value in
 // its text when it scrolls into view, slowing as it nears the end.
 (function () {
