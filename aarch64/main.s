@@ -331,7 +331,11 @@ _start:
         STQ     x0, opt_slots
         b       .Larg_next
 .Lchk_slots:
+        FLAG    flg_nobatch, .Lchk_nopfb        // --no-batch: x86's name
+        b       .Lnopfb
+.Lchk_nopfb:
         FLAG    flg_nopfb, .Lchk_kernel3
+.Lnopfb:
         mov     w10, #1
         STQ     w10, opt_nopfb
         b       .Larg_next
@@ -3572,6 +3576,7 @@ flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
 flg_batch:      .asciz "--batch"
 flg_nopfb:      .asciz "--no-batch-prompt"
+flg_nobatch:    .asciz "--no-batch"
 flg_slots:      .asciz "--slots"
 kname_il8mmla:  .asciz "il8mmla"
 flg_q4kernel:   .asciz "--q4-kernel"

@@ -216,6 +216,9 @@ def cmd_sel(a):
         dexp = "il8mmla" if (exp == "il16sdot" and i8mm) else exp
         rc, k, err = chosen(a.run, a.rt, model, ["--midr", midr, "-t", str(t)] + auto)
         check(f"MIDR {midr} -t {t} {' '.join(auto)}, default -> {dexp} (got {k}, rc {rc})", rc == 0 and k == dexp, err if rc else b"")
+    # --no-batch (the x86 engine's name for --no-batch-prompt) keeps the table's choice too
+    rc, k, err = chosen(a.run, a.rt, model, ["--midr", "0x413fd0c1", "-t", "1", "--no-batch"])
+    check(f"MIDR 0x413fd0c1 -t 1 --no-batch -> il16sdot (got {k}, rc {rc})", rc == 0 and k == "il16sdot", err if rc else b"")
     # automatic count on a large machine: 64 usable CPUs -> 32 threads
     rc, k, err = chosen(a.run, a.rt, model, ["--midr", "0x410fd840", "-t", "0", "--cpus", "64"])
     check(f"MIDR 0x410fd840 -t 0 --cpus 64 -> r1none (got {k}, rc {rc})", rc == 0 and k == "r1none", err if rc else b"")
