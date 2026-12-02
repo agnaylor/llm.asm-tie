@@ -57,6 +57,41 @@ That is 4-22% on Graviton2-4 and 60-78% on Graviton5. The Graviton5 figures are 
 
 - On Graviton5 most of the gap is memory placement across the two NUMA nodes: llama.cpp started under `numactl --interleave=all` reached 284 tok/s at 16 threads on Qwen3-0.6B, against which the lead is 22% (345.5 against 284). The Q4 sweep ran all three models with llama.cpp interleaved, with another prompt and llama.cpp version: 14% on Qwen3-0.6B (328.7 against 289.2), 7% on Qwen3-1.7B (136.8 against 128.4), and 7% behind on Qwen3-4B (53.4 against 57.3). Tables: [Graviton5 with llama.cpp interleaved](#graviton5-with-llamacpp-interleaved). The engine's own NUMA copy is described in [USAGE.md](USAGE.md#numa).
 
+## Graviton3, several sequences, long contexts and prompts
+
+c7g.4xlarge (Graviton3, 16 vCPU), 16 threads, Qwen3-0.6B Q8_0, the same GGUF file on both sides, llama.cpp b12855. This engine: fast build, `--kernel il8mmla`. Median of 3 runs. Scripts: `scripts/load/bbatch.sh`, `scripts/load/ctxbench.sh` (run on an instance by `scripts/load/1-run.sh` with `SCRIPT=speed.sh`).
+
+Batched decode, all sequences together, tok/s (64 tokens per sequence; this engine `--batch B`, llama.cpp `llama-batched-bench`, S_TG column):
+
+| sequences | this engine | llama.cpp | lead |
+|---:|---:|---:|---:|
+| 1 | 237 | 189 | 26% |
+| 2 | 445 | 280 | 59% |
+| 4 | 790 | 601 | 31% |
+| 8 | 1,049 | 718 | 46% |
+| 16 | 1,220 | 987 | 24% |
+
+One request's decode speed with context already in the cache, tok/s (64 tokens generated; this engine after a raw prompt of about that length, llama.cpp `llama-bench -p 0 -n 64 -d N`, the faster of flash attention off and on):
+
+| context, tokens | this engine | llama.cpp | lead |
+|---:|---:|---:|---:|
+| 0 | 225 | 199 | 13% |
+| 512 (ours: 551) | 166 | 142 | 18% |
+| 2048 (ours: 2,151) | 100 | 79 | 27% |
+| 3072 (ours: 3,226) | 79 | 71 | 11% |
+
+Reading the prompt, tok/s (this engine: its prefill line, prompt read 16 tokens at a time; llama.cpp `llama-bench -p N -n 0`, the faster of flash attention off and on):
+
+| prompt, tokens | this engine | llama.cpp | lead |
+|---:|---:|---:|---:|
+| 512 (ours: 551) | 1,154 | 565 | 2.0x |
+| 2048 (ours: 2,151) | 582 | 265 | 2.2x |
+| 3072 (ours: 3,226) | 435 | 196 | 2.2x |
+
+- The batched path needs the `il8mmla` kernel (i8mm). The default table picks `il16sdot` on Graviton3; with prompts read in chunks (the default) the engine takes `il8mmla` instead wherever the CPU has i8mm ([USAGE.md](USAGE.md#kernel-selection)). On one sequence the two kernels decode within 3% of each other on Graviton3, except Qwen3-1.7B at 8 threads (80 against 71 tok/s, [DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection").
+- The server does not batch requests yet; the first table is the engine's `--batch` benchmark.
+- One instance, one model, one thread count.
+
 ## Graviton and Apple M5, Qwen3.5-2B
 
 Real weights on c6g / c7g / c8g / c9g `.16xlarge`. Fast mode with the existing kernel table (not retuned for this model) against llama.cpp (unsloth `Qwen3.5-2B-Q8_0.gguf`, `llama-bench`, median of 3). Ours / llama.cpp at 1 thread, 8 threads, and each side's best thread count:

@@ -113,6 +113,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 
 - `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`.
 - `il8mmla` needs i8mm. Without it `--kernel il8mmla` exits with status 4, and a table row that picks it gets `il16sdot`.
+- Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks ([below](#prompts-in-chunks-batched-decode)); `--no-batch-prompt` or `--kernel il16sdot` keeps the table's choice.
 - `il16sdot` and `il8mmla` work on an interleaved layout of the weights, written as the model is loaded (the only copy in memory).
 
 The measurements behind each row are in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection".
@@ -170,6 +171,20 @@ Below 3 threads no copy is made by default: it costs 7% at one thread and 6% at 
 - `-t N` is clamped to [1, 64] on both engines, and the decode statistics line reports the pool size.
 
 Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: [server/README.md](../server/README.md#thread-count).
+
+## Prompts in chunks, batched decode
+
+The fast build reads a prompt up to 16 tokens at a time through a batched
+matmul (all but the prompt's last token), with the same arithmetic per token
+as one at a time; `--no-batch-prompt` turns it off. It applies to Qwen3
+models with Q8_0 weights when the `il8mmla` kernel runs (CPUs with i8mm);
+Qwen3.5, Q4 matrices and the other kernels read one token at a time.
+
+`--batch B` (2 to 16) benchmarks batched decode: B copies of the `-p` prompt,
+sequence s starting from prompt token s, decoded together for `-n` tokens,
+then one `GEN_TOKENS` line per sequence and the total speed. Each sequence's
+tokens are those of a single run of the same token list. The server does not
+batch requests yet.
 
 ## Worker mode and server
 

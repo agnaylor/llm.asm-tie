@@ -207,6 +207,16 @@ Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
 | QEMU: console and HTTP against the Linux binary, Qwen3 Q8 / Q4 and Qwen3.5 synthetic models, 1 and 4 cores, EL1 and EL2; ENA, gVNIC and Hyper-V code against device models | development host | pass ([BAREMETAL.md](BAREMETAL.md#verified-under-qemu)) |
 | Linux binaries with the bare-metal sources in the tree | development host | identical to a build without them |
 
+## Batched decode, prompt chunks, paired attention
+
+| Check | Where | Result |
+|---|---|---|
+| `test-e2e-a64` (390 cases) and `test-fast-e2e-a64` with prompts read in chunks and paired attention | development host | byte-identical with the x86 recordings; fast mode 0 failures |
+| `test-batch-a64`: `--batch B` against single runs of each sequence, B = 2 to 16, 1 to 4 threads, six synthetic models; chunked prompts against `--no-batch-prompt` | development host | the same tokens, up to where a single run stops at end of text (the batch keeps going) |
+| The same comparison on real Qwen3-0.6B Q8_0 (GGUF and `.asmbin`), B = 4 to 9, 1 to 3 threads | development host | the same tokens |
+| Prompt speed, decode speed with 512 to 3,000 tokens of context, batched decode against llama.cpp | Graviton3 (c7g.4xlarge) | [BENCHMARKS.md](BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts) |
+| Kernel choice with and without the `il8mmla` preference, through the `--midr` hook (`test-rt-sel-a64`) | development host | the table's kernel with `--no-batch-prompt`; `il8mmla` in place of `il16sdot` by default where i8mm is there |
+
 ## Not tested
 
 Deployment and platforms:
@@ -219,6 +229,7 @@ Deployment and platforms:
 
 Server:
 
+- Batching of concurrent requests: the server does not do it yet; batched decode ran as the engine's `--batch` benchmark only.
 - Several engines (`WORKERS`) on anything but Graviton3 with Qwen3-0.6B; with Qwen3.5 models; the memory cap with a model close to the machine's memory.
 - Load on x86 hardware, with Qwen3.5, Q4 or GGUF models other than Qwen3-0.6B Q8_0, through TLS, behind a load balancer.
 - `/v1/decide`: how good or how well calibrated its answers are beyond the fourteen prompts; real Qwen3.5 weights.
@@ -234,6 +245,7 @@ Engines:
 - cgroup v1 hosts, and machines with more than two NUMA nodes: tests with fake directory trees only.
 - The actual page placement of the NUMA copy (Q8 or Q4): only the `set_mempolicy` calls were observed.
 - Kernel choice above 32 threads with the shipped table: the automatic choice was confirmed at up to 32 threads; 64 threads rest on the forced-kernel sweeps. The Q4 Graviton5 threshold (`q4il` up to 8 threads) has run under qemu only, and forced Q4 kernels were measured at 1, 8 and 32 threads, nothing between.
+- Batched decode, chunked prompts and paired attention on Graviton2, 4 and 5, Apple M5 and with Qwen3-1.7B and 4B: measured on Graviton3 with Qwen3-0.6B only. Decode with `il8mmla` in place of `il16sdot` rests on the kernel sweeps in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection".
 - More than 64 CPUs in one process (the pool caps at 64 threads; the affinity buffer holds 8192 CPUs).
 - x86 hardware with Q4 weights: the x86 engine's Q4 kernels ran on the development host only.
 - Q4 weights for Qwen3.5 from the exporter (it refuses them; Q4_K Qwen3.5 GGUF files load).

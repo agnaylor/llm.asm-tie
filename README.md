@@ -76,6 +76,8 @@ Method: median of 3 interleaved rounds on `.16xlarge` instances, one instance pe
 
 Graviton5 has two NUMA nodes. Its row is against llama.cpp under `numactl --interleave=all`, from a separate run; Qwen3.5-2B has no such run. Without interleaving llama.cpp is further behind on every model.
 
+Prompts are read 16 tokens at a time: on a Graviton3 (16 threads, Qwen3-0.6B) about twice llama.cpp's prompt speed at 512 to 3,000 tokens, and decode 11% to 27% ahead with 512 to 3,000 tokens already in the cache. Decoding 16 sequences together: 1,220 tok/s against llama.cpp's 987 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)).
+
 4-bit weights on Graviton2 to Graviton5, best thread counts: Q4_0 is 2% to 22% ahead of llama.cpp Q4_0 (the better of its builds with and without KleidiAI), Q4_K 3% to 29% ahead of Q4_K_M. At one thread Q4_0 is between 8% behind and 10% ahead. Full tables for every thread count, the Apple M5 and x86 numbers, the method and the caveats: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Models
@@ -123,7 +125,7 @@ Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as th
 
 In rough order:
 
-- **More than one request at a time.** Each engine serves one request and queues a few more (then 503 with Retry-After); `WORKERS` runs several engines behind one server, for up to 41% more throughput at a cost in latency ([server/README.md](server/README.md#workers)). Next: batched decoding and batched prompt processing, which also closes the prompt-speed gap with llama.cpp.
+- **More than one request at a time.** The engine decodes up to 16 sequences in one batch, ahead of llama.cpp at every batch size measured ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)); next is continuous batching in the worker protocol and the server, so concurrent requests share one engine. Until then each engine serves one request and queues a few more (then 503 with Retry-After), and `WORKERS` runs several engines behind one server ([server/README.md](server/README.md#workers)).
 - **The x86-64 bare-metal image.** GGUF loading in the x86 engine, then the UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code.
 - **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills, Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs; its image is next.
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.

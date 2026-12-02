@@ -938,6 +938,11 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Apple 0x61 / any | - | `il16sdot` |
 | anything else, unreadable MIDR | - | `r2pf512` |
 
+With prompts read in chunks (the default; `q8_prefer_mmla`, cleared by
+`--no-batch-prompt`), a row's `il16sdot` becomes `il8mmla` on a CPU with
+i8mm, because the batched path works on `il8mmla`'s layout. A forced
+`--kernel` still wins.
+
 The rows come from native sweeps of the forced kernels with the inline-scale
 copy (decode tok/s, 64-vCPU instances, median of 3 interleaved rounds; the
 last column is the table's choice):
@@ -1648,6 +1653,88 @@ Not done:
 - The bare-metal OS loads v3 files through the shared loader but its banner
   still says Q8_0 (the `kg/q4` banner change was not taken); not booted with
   a Q4 file here.
+
+## Batched decode, prompt chunks and paired attention
+
+Fast build, `Q8_RTSEL` (the run-time selection build) only. Code:
+`aarch64/q8il.inc` (the batched kernel), `aarch64/transformer.s` (the
+`tfb_*` routines, `gqa_attn_range`).
+
+### Sequences in slots
+
+Up to `TFB_MAX` (16) sequences advance together. Each has its own activation
+buffers and KV cache: `tfb_init(B)` keeps the bytes `CTX_BUF_X` to
+`CTX_LAYER_TAB` of `g_ctx` for each sequence in a slot (`TFB_SZ` bytes),
+slot 0 being the model's own arena and slots 1.. arenas of their own from
+`ctx_alloc_arena`. `tfb_swap(s)` puts slot s into `g_ctx`, so single-sequence
+code runs on that sequence unchanged. Supported: Qwen3 layers (type 0),
+Q8_0 weights, the fused `W_proj`, the `il8mmla` kernel; anything else makes
+`tfb_init` fail and the caller falls back to one sequence at a time.
+
+### One step (`transformer_forward_batch`)
+
+Per layer: four batched matmuls (`W_proj`, `o_proj`, gate|up, down) and,
+between them, the per-sequence work as pool jobs over the sequences
+(`tfb_mode = TFB_MODE_PHASE`: `gqa_attn_range` hands the items to
+`tfb_phase_one`): RMSNorm, QK-norm, RoPE, the KV store, residuals, SwiGLU.
+Each phase ends by quantizing that sequence's input to the next matmul into
+its half of a pair (`q8b_quant`, `quantize_x_q8_0`'s arithmetic), so the
+matmul needs no serial quantize step. Attention is one pool job over
+sequences x heads (`TFB_MODE_ATTN`). The embeddings and the RoPE tables are
+the only serial part.
+
+### The batched matmul (`q8b_range`)
+
+While `q8b_n` is not 0, `matmul_q8_0_range` runs `q8b_range` instead of the
+single-vector kernel for each row range. Activations are interleaved in
+pairs: per 32-column block, `[b0 c0|b1 c0][b0 c1|b1 c1][b0 c2|b1 c2][b0
+c3|b1 c3]` (64 bytes), scales `[xs_b0, xs_b1]`. Two pairs at a time form a
+4 x 4 tile (4 rows x 4 vectors): per block, 16 `smmla`, each weight load used
+for four vectors (`Q8BQ`). An odd pair count ends with one 4 x 2 tile
+(`Q8BP`), and a row length with tail blocks (K not a multiple of 128) uses
+the 4 x 2 tiles throughout. Per vector the arithmetic is the single-vector
+`il8mmla` kernel's: `scvtf`, `fmul`(row scales, x scale), `fmla` into
+`F[block % 4]`, `((F0+F1)+(F2+F3))+t`, the NaN mapping. Each vector's output
+therefore has the bytes of that kernel, and a batched sequence produces the
+same tokens as the same sequence run alone.
+
+### Prompt chunks (`tfb_prefill`)
+
+A prompt is read up to 16 tokens at a time through the same path: the
+tokens of one sequence occupy the slots, every slot's KV pointers are set to
+the sequence's own cache, and slot s takes position `pos + s`. The QK phase
+writes all the chunk's K and V before the attention job reads any, and
+token s reads positions up to its own only, so the causal result is the
+one-token-at-a-time result. `tfb_nolm` skips the final norm and the LM head:
+the prompt's last token always goes through `transformer_forward` for its
+logits. `tfb_prefill_init(16)` runs at startup (not with `--batch`, not with
+`--no-batch-prompt`); the extra arenas' KV caches are never touched, so they
+cost address space, not memory. `--dump-all-logits` reads one token at a
+time.
+
+### Paired attention
+
+With an even GQA ratio, `gqa_attn_range` takes items of two query heads of
+one KV head (`ga_pair`, set by the caller, which halves the item count). One
+pass over the cached K computes both heads' scores and one pass over V
+accumulates both outputs, 32 columns at a time in registers, instead of a
+`dot_f32_avx2` and a `saxpy_f32_avx2` call per position per head. Per head
+the operations and their order are those of `dot_f32_avx2`,
+`softmax_avx2` and `saxpy_f32_avx2`, so exact mode stays byte-identical to
+the x86 engine.
+
+### Profiling build
+
+`--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per
+category (matmuls, phases, attention, embeddings, sampling) to `--batch`,
+printed as `[prof] ...` with the timer frequency.
+
+### Tests
+
+Batched against single runs: `--batch B` output against single runs of the
+same token lists, on synthetic models and real Qwen3-0.6B Q8_0, B = 2 to 16,
+1 to 4 threads, under qemu. Prompt chunks and paired attention: every e2e
+suite, since they change no bytes.
 
 ## Measured performance
 

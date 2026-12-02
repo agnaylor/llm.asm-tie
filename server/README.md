@@ -493,8 +493,10 @@ Decode is bound by memory bandwidth, so engines share it rather than add to
 it: up to 41% more in total, at the price of each request taking two to six
 times as long. One engine is the default for that reason. More engines pay
 when many clients wait and the answer time of each matters less than the
-total; batching several requests in one engine is the way to more of both,
-and is not done yet.
+total. Batching several requests in one engine is the way to more of both:
+the engine decodes up to 16 sequences together (`--batch`,
+[BENCHMARKS.md](../docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)),
+and the server does not use it yet.
 
 ## Configuration
 
