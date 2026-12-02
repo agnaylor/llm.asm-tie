@@ -48,6 +48,8 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 
 Larger models: put `qwen3-1.7b` (1.8 GB of weights) or `qwen3-4b` (4.3 GB) in the tag in place of `qwen3-0.6b`.
 
+The server answers one request at a time and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
+
 Build it natively on an ARM64 Linux host (GNU `as` and `ld` only):
 
 ```bash

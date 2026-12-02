@@ -443,6 +443,28 @@ requests finish for `SHUTDOWN_TIMEOUT`, then cancels them, then stops the
 worker (EOF on its stdin, then SIGTERM, then SIGKILL). As PID 1 it also reaps
 orphaned processes.
 
+### Queue size: behind a load balancer, or on its own
+
+`QUEUE_SIZE` decides what happens when requests arrive faster than the
+engine answers them. A longer queue does not make the engine faster: on a
+c7g.2xlarge the server answered about 77 tok/s with a queue of 4 and with
+one of 64, but with 64 clients and a queue of 64 a request waited up to
+38 s before it started ([Under load](#under-load)). So the choice is
+between a quick 503 and a long wait.
+
+- **Several instances behind a load balancer: keep it short** (the default,
+  4). A full instance answers 503 `queue_full` with `Retry-After` at once,
+  the client or balancer tries another instance, and nothing piles up
+  behind a busy one. Scale on queue depth ([deploy/aws/README.md](../deploy/aws/README.md#scaling)).
+- **One instance, nothing in front of it: make it long** (for example 32 or
+  64). Clients wait instead of failing and retrying. Set `REQUEST_TIMEOUT`
+  (which covers the wait in the queue) and the clients' own timeouts above
+  the longest wait you expect: about the queue length times one request's
+  time. A request still waiting when `REQUEST_TIMEOUT` ends gets 504.
+
+The waiting requests cost the server next to nothing: a goroutine and the
+request body each.
+
 ## Workers
 
 `WORKERS=N` runs N engine processes behind the one queue, each pinned to

@@ -226,7 +226,9 @@ The server listens on port 8080 (`LISTEN`, default `:8080`). Every setting
 is a flag or an environment variable; the ones most often changed are
 `THREADS` (0 = automatic), `CTX_LEN` (2048), `QUEUE_SIZE` (4),
 `REQUEST_TIMEOUT` (5m), `DEFAULT_MAX_TOKENS` (512), `MODEL_NAME`
-(`qwen3-0.6b`) and `LOG_FORMAT` (`text` or `json`). The image sets
+(`qwen3-0.6b`) and `LOG_FORMAT` (`text` or `json`). Keep `QUEUE_SIZE` short
+behind a load balancer and make it long for a single instance:
+[server/README.md](../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The image sets
 `ENGINE_PATH=/asm-llm` and `MODEL_PATH=/model/model.asmbin`. Full table:
 [server/README.md](../server/README.md#configuration).
 
