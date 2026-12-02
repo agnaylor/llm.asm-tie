@@ -76,6 +76,7 @@ p { line-height: 1.7; }
 /* sections */
 section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center; gap: 80px; padding: 110px 0 40px; }
 .kicker { font-size: 12px; color: var(--quiet); letter-spacing: 0.4px; margin-bottom: 18px; font-family: var(--mono); }
+.section-copy a { color: var(--violet); }
 .section-copy > p:not(.kicker) { max-width: 380px; color: var(--muted); margin-top: 22px; font-size: 15px; }
 .demo-window { background: #1c1723; border: 1px solid #4c3b5b; border-radius: 10px; position: relative; overflow: hidden; box-shadow: 0 24px 70px #0003; min-height: 390px; }
 .demo-chrome { border-bottom: 1px solid var(--line); height: 40px; color: var(--muted); background: #211a29; display: flex; align-items: center; gap: 18px; padding: 0 15px; font-size: 11px; font-family: var(--mono); }
