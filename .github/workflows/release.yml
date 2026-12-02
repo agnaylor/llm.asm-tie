@@ -17,7 +17,7 @@ name: Release images
 # other than ghcr.io), DOCKERHUB_USERNAME / DOCKERHUB_TOKEN, HF_TOKEN.
 #
 # A fork has none of the variables, so every job is skipped there.
-# The action versions below are tags; pin them to commit ids before first use.
+# The actions are pinned to commit ids; the comment beside each is its tag.
 
 on:
   workflow_dispatch:
@@ -65,7 +65,7 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       version: ${{ steps.matrix.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: No built binaries or large files in the tree
         run: sh scripts/check_tree.sh
       - name: Rows and kinds to build
@@ -117,20 +117,20 @@ jobs:
       ROW: ${{ matrix.row }}
       KIND: ${{ matrix.kind }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Free disk space for the weights
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
 
-      - uses: docker/setup-buildx-action@v3
-      - uses: sigstore/cosign-installer@v3
-      - uses: imjasonh/setup-crane@v0.4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
 
       - name: Log in to ghcr.io
         if: vars.DIST_REGISTRY == 'ghcr.io'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -138,7 +138,7 @@ jobs:
 
       - name: Log in to the canonical registry
         if: vars.DIST_REGISTRY != 'ghcr.io'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ vars.DIST_REGISTRY }}
           username: ${{ secrets.REGISTRY_USERNAME }}
@@ -157,14 +157,14 @@ jobs:
 
       - name: Log in to Docker Hub
         if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'docker.io/')
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: AWS credentials for ECR Public
         if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AWS_ROLE_ARN }}
           aws-region: us-east-1

@@ -375,21 +375,20 @@ file it is.
 
 Unclear, to be decided by the owner before any weights ship:
 
-1. **This project's own copyright line.** The repository's `LICENSE` names
-   only the upstream author. `licenses.sh` refuses to run without
+1. **This project's own copyright line.** Settled: `Copyright (c) 2026
+   Jordan Ritter`, in `LICENSE` beside upstream's line and in
    `COPYRIGHT_NOTICE`.
-2. **The licence texts were not compared byte for byte.** The Qwen and Kev
-   `LICENSE` files were read through a summarising fetch that reported
-   "Apache License 2.0 with the copyright line filled in". The text in
-   `licenses/Apache-2.0.txt` is Debian's copy of the licence. Somebody
-   should diff them once.
-3. **Unsloth's conversions carry no licence of their own.** The cards
-   state Apache-2.0 for the model and say nothing about the conversion,
-   and the repositories have no licence file. Shipping the file with the
-   Qwen notice and a line naming Unsloth as the publisher is the script's
-   choice; whether that is enough, or whether the project should ship only
-   its own conversions, is the owner's call. The GGUF repositories also
-   hold an `imatrix_unsloth.dat`; the data behind it is not described.
+2. **The licence texts, compared word for word (2026-12-01).** The
+   `LICENSE` files of Qwen3-0.6B, 1.7B and 4B, Qwen3.5-2B and
+   Qwen3.5-4B-Base on Hugging Face and of `jaredpalmer/kev` on GitHub are
+   the Apache License 2.0 text from apache.org, word for word, with only
+   the appendix's copyright line filled in: "2024 Alibaba Cloud" (Qwen3),
+   "2026 Alibaba Cloud" (Qwen3.5), "2026 Jared Palmer" (Kev). The notices
+   in `licenses/notices/` carry those lines.
+3. **Unsloth's conversions carry no licence of their own.** Settled: the
+   project ships only its own conversions, made from Qwen's weights; stock
+   GGUF files from other publishers stay something a user loads, not
+   something we ship.
 4. **Kev's training data.** The card lists thirteen public datasets
    (reviews, news, banking intents, consumer complaints and others) and
    says the licence of each source is recorded in suite manifests. Those
@@ -405,9 +404,9 @@ Unclear, to be decided by the owner before any weights ship:
 6. **Upstream pull request #64 (the Q4 format and x86 kernels)** was not
    merged upstream when its code was taken. It was offered to an MIT
    project; its author has not stated a licence beyond that.
-7. **Trademarks.** "Qwen" and "Kev" appear in model names and tags. Using
-   a model's name to say what is inside is ordinary; a project name or
-   image title that leans on them is a question for the owner.
+7. **Trademarks.** Settled: the project's name, TIE, does not use "Qwen"
+   or "Kev"; they appear only in tags and labels that say which model is
+   inside.
 8. **Usage terms beyond the licence.** The Qwen cards were not read for
    acceptable-use text; Apache-2.0 has none.
 
@@ -580,28 +579,32 @@ Not run, anywhere:
 
 ## Decisions for the owner
 
-1. **Name and account**: `PROJECT`, `OWNER`, the repository that becomes
-   `SOURCE_URL`. The signer identity users verify is derived from it.
-2. **Registries**: GHCR canonical as proposed? Which mirrors, under which
-   ECR Public alias and Docker Hub account? One repository, or one per
-   kind or model?
-3. **Signing identity**: keyless through the release workflow, or a key
-   (who holds it, where its public half is published)?
-4. **Which rows ship**: only the three verified Q8_0 rows at first? Q4 as
-   the project's Q4_K exports (both platforms) or as stock Q4_K_M GGUF
-   files (arm64 only), or both? Qwen3.5-2B and Kev-0.8B after a first
-   container build and a run on hardware?
-5. **Licence questions** 1 to 8 [above](#licences-of-what-is-shipped), the
-   copyright line first.
-6. **Cloud images**: which regions on each cloud, which Google project and
-   Azure subscription hold them, the public contact address and legal
-   agreement URL Azure shows, and whether the AWS account's block on
-   public AMIs is to be lifted.
-7. **The token for public raw images**: ship them unauthenticated with the
-   warning, or hold the public cloud images until the image can read a
-   token at boot?
-8. **Versioning**: the first version number, and whether a re-export of
-   weights bumps the patch version.
+Settled on 2026-12-01:
+
+1. **Name and account**: the project is TIE (Trusted Inference Engine).
+   `PROJECT=tie`, `OWNER=jpr5`; the source stays `github.com/jpr5/llm.asm`,
+   so signatures name that repository's release workflow (`verify.sh` with
+   `SOURCE_URL=https://github.com/jpr5/llm.asm`).
+2. **Registries**: `ghcr.io/jpr5/tie` canonical, one repository with a tag
+   per model and kind; ECR Public mirror `public.ecr.aws/l8v8o8l0/tie`
+   (the default alias; a custom alias is pending). No Docker Hub for now.
+3. **Signing identity**: keyless, through the release workflow.
+4. **Licences**: see questions 1 to 3 and 7 above.
+5. **Cloud images**: AWS us-east-1, us-west-2 and eu-west-1, with the
+   account's block on public AMIs lifted in those regions; the Darkridge
+   Google project and Azure subscription.
+6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
+   the patch version.
+
+Still open:
+
+1. **Which rows ship first**: the release workflow builds only rows it can
+   fetch from pinned sources (Qwen3-0.6B and 1.7B Q8_0 today).
+2. **The token for public raw images**: hold the public cloud images until
+   the image can read a token at boot, or publish them open with the
+   warning.
+3. **The licence of upstream pull request #64's code** (question 6 above).
+4. **Kev's training data** (question 4 above) before a Kev image ships.
 
 ## Sources
 
