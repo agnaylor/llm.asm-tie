@@ -16,6 +16,8 @@
 ;
 ; API (no I/O, so any phase can use it):
 ;   void   cs_note_turn(uint64 pos)          a user turn starts at KV position pos
+;   void   cs_state_save(void *dst)          copy the turn list out (CS_STATE_SIZE bytes)
+;   void   cs_state_restore(const void *src) copy a saved turn list back in
 ;   uint64 cs_shift(uint64 chat_pos, uint64 need, uint64 pct)
 ;          -> rax = new chat_pos (0 = could not shift, nothing was changed),
 ;             rdx = number of turns dropped
@@ -28,12 +30,6 @@ default rel
 
 %include "constants.inc"
 
-%ifndef FAST_Q8
-%define FAST_Q8 1
-%endif
-
-%define CS_KEEP     4                   ; leading tokens that always stay (attention sink)
-%define CS_TURN_CAP 2048                ; turns remembered
 
 extern g_ctx
 extern compute_rope_cs
@@ -41,8 +37,27 @@ extern rope_apply_avx2
 
 global cs_note_turn
 global cs_shift
+global cs_state_save
+global cs_state_restore
 
 section .text
+
+; ----------------------------------------------------------------------------
+; void cs_state_save(void *dst in rdi) / void cs_state_restore(const void *src in rdi)
+; The turn list belongs to one chat, so a host that switches between several
+; chats (sessions) saves it on switch-out and restores it on switch-in.
+; ----------------------------------------------------------------------------
+cs_state_save:
+    lea     rsi, [rel g_cs_n]
+    jmp     cs_state_copy
+cs_state_restore:
+    mov     rsi, rdi
+    lea     rdi, [rel g_cs_n]
+cs_state_copy:
+    mov     ecx, CS_STATE_SIZE / 8
+    cld
+    rep movsq
+    ret
 
 ; ----------------------------------------------------------------------------
 ; void cs_note_turn(uint64 pos in rdi)
@@ -66,12 +81,14 @@ cs_note_turn:
 ; ----------------------------------------------------------------------------
 ; int cs_kv_shift(uint64 drop in rdi, uint64 kept in rsi)
 ; Positions [CS_KEEP + drop, CS_KEEP + drop + kept) move to [CS_KEEP, CS_KEEP + kept)
-; in every K and V strip; the moved keys are rotated back by `drop` positions.
-; Needs the head-major layout (FAST_Q8=1). Returns 1 on success, 0 if unsupported.
+; in every K and V strip of the paged KV-cache; the moved keys are rotated back
+; by `drop` positions. A strip is one (layer, kv_head) run of KV_BLOCK_TOKENS
+; positions inside a block (see KV_BLOCK_* in constants.inc); positions are
+; copied one by one through the block table, so a strip may cross blocks.
+; Every position below the old chat_pos must be mapped. Returns 1.
 ; Uses the RoPE cos/sin buffers as scratch. Preserves rbx, rbp, r12-r15.
 ; ----------------------------------------------------------------------------
 cs_kv_shift:
-%if FAST_Q8
     push    rbx
     push    rbp
     push    r12
@@ -100,52 +117,77 @@ cs_kv_shift:
     jnz     .neg
     mov     r14, [rbx + CTX_HEAD_DIM]
     shl     r14, 2                      ; head_bytes
-    mov     r15, [rbx + CTX_MAX_SEQ]
-    imul    r15, r14                    ; strip stride = max_seq * head_bytes
-    mov     rax, r14
-    imul    rax, CS_KEEP
-    mov     [rsp + 16], rax             ; byte offset of the first moved position
-    mov     rax, [rbx + CTX_N_LAYERS]
-    imul    rax, [rbx + CTX_N_KV_HEADS]
-    mov     [rsp], rax                  ; number of (layer, kv_head) strips
-    xor     ebp, ebp
+    mov     r15, [rbx + CTX_KV_TABLE]
+    xor     ebp, ebp                    ; strip offset inside a block
 .strip:
-    cmp     rbp, [rsp]
+    cmp     rbp, [rbx + CTX_KV_V_OFF]   ; strips fill the K half
     jae     .done
-    mov     rax, rbp
-    imul    rax, r15
-    mov     [rsp + 8], rax              ; strip byte offset
+    ; slide the K strip (r11 = 0), then the V strip (r11 = V_OFF)
+    xor     r11d, r11d
+.half:
+    xor     r10d, r10d                  ; i = 0 .. kept-1
+.cp:
+    cmp     r10, r13
+    jae     .cp_done
+    lea     rax, [r10 + CS_KEEP]        ; dst pos
+    mov     rdx, rax
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rdi, [r15 + rdx*8]
+    and     eax, KV_BLOCK_MASK
+    imul    rax, r14
+    add     rdi, rax
+    add     rdi, rbp
+    add     rdi, r11
+    lea     rax, [r10 + r12 + CS_KEEP]  ; src pos = dst + drop (> dst: forward copy is safe)
+    mov     rdx, rax
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rsi, [r15 + rdx*8]
+    and     eax, KV_BLOCK_MASK
+    imul    rax, r14
+    add     rsi, rax
+    add     rsi, rbp
+    add     rsi, r11
+    mov     rcx, r14
+    shr     rcx, 3
     cld
-    mov     rdi, [rbx + CTX_BUF_K_CACHE]
-    add     rdi, rax
-    add     rdi, [rsp + 16]
-    mov     rsi, r12
-    imul    rsi, r14
-    add     rsi, rdi                    ; src = dst + drop * head_bytes
-    mov     rcx, r13
-    imul    rcx, r14
-    shr     rcx, 3
     rep movsq
-    mov     rax, [rsp + 8]
-    mov     rdi, [rbx + CTX_BUF_V_CACHE]
-    add     rdi, rax
-    add     rdi, [rsp + 16]
-    mov     rsi, r12
-    imul    rsi, r14
-    add     rsi, rdi
-    mov     rcx, r13
-    imul    rcx, r14
-    shr     rcx, 3
-    rep movsq
-    mov     rdi, [rbx + CTX_BUF_K_CACHE]
-    add     rdi, [rsp + 8]
-    add     rdi, [rsp + 16]
+    inc     r10
+    jmp     .cp
+.cp_done:
+    test    r11, r11
+    jnz     .rotate
+    mov     r11, [rbx + CTX_KV_V_OFF]
+    jmp     .half
+.rotate:
+    ; rotate the moved keys, one contiguous in-block run at a time
+    mov     qword [rsp], CS_KEEP        ; p
+.rot:
+    mov     rax, [rsp]
+    lea     rcx, [r13 + CS_KEEP]        ; end
+    cmp     rax, rcx
+    jae     .strip_next
+    sub     rcx, rax                    ; positions left
+    mov     rdx, rax
+    and     edx, KV_BLOCK_MASK
+    mov     r8d, KV_BLOCK_TOKENS
+    sub     r8, rdx                     ; positions left in this block
+    cmp     r8, rcx
+    cmova   r8, rcx                     ; run = min(left in block, left)
+    add     [rsp], r8
+    mov     rcx, rax
+    shr     rcx, KV_BLOCK_SHIFT
+    mov     rdi, [r15 + rcx*8]
+    imul    rdx, r14
+    add     rdi, rdx
+    add     rdi, rbp
     mov     rsi, [rbx + CTX_BUF_COS]
     mov     rdx, [rbx + CTX_BUF_SIN]
-    mov     rcx, r13                    ; one "head" per kept position
+    mov     rcx, r8                     ; one "head" per position in the run
     mov     r8, [rbx + CTX_HEAD_DIM]
     call    rope_apply_avx2
-    inc     rbp
+    jmp     .rot
+.strip_next:
+    add     rbp, [rbx + CTX_KV_HEAD_BYTES]
     jmp     .strip
 .done:
     mov     eax, 1
@@ -157,10 +199,6 @@ cs_kv_shift:
     pop     rbp
     pop     rbx
     ret
-%else
-    xor     eax, eax
-    ret
-%endif
 
 ; ----------------------------------------------------------------------------
 ; uint64 cs_shift(uint64 chat_pos in rdi, uint64 need in rsi, uint64 pct in rdx)
@@ -263,5 +301,5 @@ cs_shift:
 
 section .bss
 alignb 8
-g_cs_n:         resq 1
-g_cs_starts:    resq CS_TURN_CAP
+g_cs_n:         resq 1                  ; g_cs_n and g_cs_starts are one block
+g_cs_starts:    resq CS_TURN_CAP        ; of CS_STATE_SIZE bytes (cs_state_*)

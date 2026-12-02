@@ -39,6 +39,13 @@ make os FAST_Q8=1
 make os-check
 ```
 
+The session limit defaults to one. This single-session build compiles out the
+session manager, slot storage, and session commands. Set
+`CHAT_SESSIONS=2` through `CHAT_SESSIONS=4` at build time to enable switching,
+for example, `make os-run CHAT_SESSIONS=2`. Each session gets about 2 MiB of
+private scratch space; KV-cache memory comes from a shared paged pool (see
+below), so sessions only use memory for the tokens they actually hold.
+
 Expected output (`FAST_Q8=1`):
 
 ```text
@@ -139,7 +146,7 @@ qm start 250
 qm terminal 250
 ```
 
-*(Note: `--cpu host` is required so the VM exposes AVX2 + FMA, and `--balloon 0` ensures 2 GiB of contiguous guest RAM for the 649 MiB model + 449 MiB KV-cache arena.)*
+*(Note: `--cpu host` is required so the VM exposes AVX2 + FMA, and `--balloon 0` ensures 2 GiB of contiguous guest RAM for the 649 MiB model plus the KV-cache pool, which grows on demand.)*
 
 ---
 
@@ -147,13 +154,20 @@ qm terminal 250
 
 ### Interactive Console (`asm-llm>`)
 
-By default, the bare-metal console runs in **multi-turn chat mode with persistent KV-cache**: each new user turn prefills only the new Qwen3 chat tokens starting at `g_chat_pos` without recomputing earlier turns, closes every assistant turn in the KV-cache with `<|im_end|>\n`, and displays live context usage (`ctx=X/2048`) in the decode stats line. When the KV-cache approaches `max_seq` (`pos + n_prompt + 64 >= max_seq`), it prints `[chat] context full, resetting KV-cache` and resets cleanly. If booted with `prompt="..."` and `shutdown=0`, the initial batch turn stays in the KV-cache so you can continue the same conversation in the REPL.
+By default, the bare-metal console runs in **multi-turn chat mode with persistent KV-cache**: each new user turn prefills only the new Qwen3 chat tokens starting at `g_chat_pos` without recomputing earlier turns, closes every assistant turn in the KV-cache with `<|im_end|>\n`, and displays live context usage (`ctx=X/2048`) in the decode stats line. When the KV-cache approaches `max_seq` (`pos + n_prompt + 64 >= max_seq`), it prints `[chat] context full, resetting KV-cache` and resets cleanly. If booted with `prompt="..."` and `shutdown=0`, the initial batch turn stays in the first session's KV-cache so you can continue that conversation in the REPL.
+
+When built with `CHAT_SESSIONS > 1`, the console supports up to that many switchable chat sessions. Each session has a private block table and inference workspace; all sessions point to the same zero-copy model weights. Inference is serialized on the single console. This is session separation, not user authentication or simultaneous network access.
+
+**Paged KV-cache.** The KV-cache is split into blocks of 32 token positions (about 7 MiB each for Qwen3-0.6B). Each session maps logical blocks to physical blocks through its own block table, and all sessions draw from one shared pool. Blocks are mapped on demand as a conversation grows, returned to the pool by `/clear`, `/bench`, a context-full reset, or a `ctx_shift` that drops old turns, and zeroed before another session reuses them. `ctx=N` therefore sets the maximum length of a conversation, not memory reserved up front. If the pool runs out, generation stops with `[kv] out of KV-cache memory` and the session keeps its history; `/clear` a session to free its blocks. `/sessions` shows each session's position and mapped blocks, plus the pool size and free count.
 
 Both PS/2 keyboard (VGA) and COM1 serial (`115200 8N1`) are polled simultaneously. Type any message and press Enter, or use a built-in command:
 
+`/sessions` and `/use N` are included only in builds with `CHAT_SESSIONS`
+greater than one. In single-session builds `/new` is an alias for `/clear`.
+
 | Command | Action |
 |---|---|
-| `/clear`, `/new`, `/reset` | Clear conversation history (`g_chat_pos = 0`, prints `ctx=0/2048`) |
+| `/clear`, `/reset` | Clear the current session's conversation history and return its KV blocks to the pool |
 | `/more` | Continue a reply that was cut at `max_tokens` (the cut leaves the assistant turn open; any other input closes it first). Prints a hint when a reply is cut; "nothing to continue" otherwise |
 | `/think` | Enable Qwen3 `<think>...</think>` reasoning mode |
 | `/nothink` | Disable reasoning mode (direct answers, default) |
@@ -162,6 +176,9 @@ Both PS/2 keyboard (VGA) and COM1 serial (`115200 8N1`) are polled simultaneousl
 | `/bench` | Reset KV-cache and run built-in latency/throughput benchmark prompt |
 | `/clock` | Print TSC MHz vs effective frequency from APERF/MPERF (`0` / `n/a` when APERF does not increment, e.g. QEMU TCG) |
 | `/turbo on`, `/turbo off` | Apply or park the performance policy (EIST/HWP or `PERF_CTL`). Turbo is on at boot. Bare `/turbo` prints the current clock. |
+| `/new` | Multi-session builds: allocate a fresh isolated session and switch to it. Single-session builds: same as `/clear` |
+| `/sessions` | List active sessions with their position and KV blocks, plus pool usage (multi-session builds only) |
+| `/use N` | Switch to active session `N` (multi-session builds only) |
 | `/halt` or `/quit` | Trigger clean ACPI S5 poweroff |
 | `/reboot` | Hard reset: `0xCF9 <- 0x02, 0x06, 0x0E` first, then 8042 pulse if present (skipped if port `0x64` reads `0xFF` or stays full), then triple fault. Serial markers: `rst:cf9`, `rst:kbc`, `rst:tf`. |
 | `Ctrl-R` or serial BREAK | Same hard reset, works at any time over COM1, including mid-prefill/mid-generation (polled once per token) |
@@ -198,7 +215,7 @@ Pass via QEMU `-append "..."`, `make os-run CMDLINE='...'`, or `make os-iso CMDL
 Phase 2 compiles the exact same `shared/math.asm`, `shared/matmul.asm`, `shared/tokenizer.asm`, and `shared/transformer.asm` with `-DBARE_METAL -DFAST_Q8=$(FAST_Q8)` and pairs them with 4,167 lines of bare-metal OS code:
 
 - **Boot & Long Mode (`boot.asm`, `linker.ld`):** verifies Multiboot 1 magic (`0x2BADB002`), zeroes `.bss`, builds 4-level 2 MiB huge-page identity tables covering `0..4 GiB` (with `0xFE000000..0xFFFFFFFF` marked Strong Uncacheable for Local APIC MMIO), enters 64-bit Long Mode, installs a 32-entry exception IDT, verifies `XSAVE + AVX + AVX2 + FMA + F16C` via CPUID, and initializes `CR0`/`CR4`/`XCR0=7`/`MXCSR`.
-- **Zero-Copy Weights & Physical Arena (`runtime.asm`):** binds the `.asmbin` (v2 FP16 scales or v1 FP32 scales) Multiboot module directly at its physical address (validating `"ASML"` magic) and carves the 449 MiB KV-cache + scratch arena from the largest usable Multiboot memory-map region, zeroing it with AVX2.
+- **Zero-Copy Weights & Physical Arena (`runtime.asm`):** binds the `.asmbin` (v2 FP16 scales or v1 FP32 scales) Multiboot module directly at its physical address (validating `"ASML"` magic) and carves the scratch arena and paged KV-cache blocks (allocated on demand) from the largest usable Multiboot memory-map region, zeroing them with AVX2.
 - **Bare-Metal SMP (`smp.asm`):** parses ACPI RSDP -> RSDT/XSDT -> MADT (`"APIC"`) with a Local APIC broadcast fallback, installs a position-independent 16->32->64-bit trampoline at `0x8000`, wakes all AP cores via Local APIC `INIT-SIPI-SIPI`, enables AVX2/FMA/MXCSR identically on every core, and dispatches both `matmul_q8_0` and `gqa_attn_range` (`FAST_Q8=1`) with a lock-free cache-line-isolated spin-barrier.
 - **Hardware Drivers (`drivers.asm`):**
   - **COM1 Serial (`0x3F8`, 115200 8N1):** raw UTF-8 TX and RX.

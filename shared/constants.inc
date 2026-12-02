@@ -262,8 +262,8 @@
 %define CTX_BUF_INV_FREQ    304
 %define CTX_BUF_COS         312
 %define CTX_BUF_SIN         320
-%define CTX_BUF_K_CACHE     328
-%define CTX_BUF_V_CACHE     336
+%define CTX_KV_TABLE        328         ; ptr: uint64[max_blocks] block table (logical -> physical)
+%define CTX_KV_NBLK         336         ; uint64: blocks currently mapped in the table (NOT relocated)
 %define CTX_BUF_PROMPT      344
 %define CTX_BUF_GEN         352
 %define CTX_BUF_PROBS       360
@@ -300,6 +300,12 @@
 %define CTX_TPL_THINK_NL    576         ; 1: think=1 appends "<think>\n" (Qwen3.5 template); 0: nothing (Qwen3)
 %define CTX_KEY_DIM         584         ; Hk*Dk: the q and k widths of a DeltaNet layer
 %define CTX_LIN_GROUP       592         ; Hv / Hk: value heads per key head (value head h reads key head h / group)
+; Paged KV-cache geometry (see KV_BLOCK_* below)
+%define CTX_KV_MAX_BLOCKS   600         ; uint64: ceil(max_seq / KV_BLOCK_TOKENS)
+%define CTX_KV_LAYER_BYTES  608         ; uint64: bytes per layer inside one K (or V) half of a block
+%define CTX_KV_HEAD_BYTES   616         ; uint64: bytes per kv head inside one layer of a block
+%define CTX_KV_V_OFF        624         ; uint64: byte offset of the V half inside a block
+%define CTX_KV_BLOCK_BYTES  632         ; uint64: total bytes per block (K half + V half)
 %define CTX_SIZE            640
 %else
 ; Q4_0 / Q4_K (v3 and v4): row_stride(K) = (K >> q4) + (K >> scale_shift), q4 = 1 for Q4, 0 for Q8_0
@@ -319,7 +325,13 @@
 %define CTX_BB_GU           432         ; [B][2*hidden]      fused gate|up
 %define CTX_BB_COS          440         ; [B][head_dim/2]    RoPE cos per position
 %define CTX_BB_SIN          448         ; [B][head_dim/2]    RoPE sin per position
-%define CTX_SIZE            456
+; Paged KV-cache geometry (see KV_BLOCK_* below)
+%define CTX_KV_MAX_BLOCKS   456         ; uint64: ceil(max_seq / KV_BLOCK_TOKENS)
+%define CTX_KV_LAYER_BYTES  464         ; uint64: bytes per layer inside one K (or V) half of a block
+%define CTX_KV_HEAD_BYTES   472         ; uint64: bytes per kv head inside one layer of a block
+%define CTX_KV_V_OFF        480         ; uint64: byte offset of the V half inside a block
+%define CTX_KV_BLOCK_BYTES  488         ; uint64: total bytes per block (K half + V half)
+%define CTX_SIZE            496
 %endif
 
 ; --- Attention over long contexts ---
@@ -335,3 +347,22 @@
 ; Quantized activation slots; strides padded off 4 KiB multiples (L1D sets)
 %define Q8B_XQ_STRIDE       (PREFILL_MAX_K + 64)
 %define Q8B_XS_STRIDE       ((PREFILL_MAX_K / 32) * 4 + 64)
+
+; --- Paged KV-cache ---
+; The KV-cache is split into fixed-size blocks of KV_BLOCK_TOKENS positions.
+; Each context owns a block table (CTX_KV_TABLE) mapping logical block
+; (pos >> KV_BLOCK_SHIFT) to a physical block taken from one global pool, so
+; memory grows with the conversation instead of being reserved for max_seq.
+; Block layout (head-major inside the block, so a head's tokens stay contiguous):
+;   (Qwen3.5: only the full-attention layers have a KV-cache, so 'layer' is
+;   the full-attention ordinal and a block holds CTX_N_FULL layers.)
+;   K half: [layer][kv_head][pos & KV_BLOCK_MASK][head_dim] f32
+;   V half: same, starting at CTX_KV_V_OFF
+%define KV_BLOCK_SHIFT      5
+%define KV_BLOCK_TOKENS     (1 << KV_BLOCK_SHIFT)
+%define KV_BLOCK_MASK       (KV_BLOCK_TOKENS - 1)
+
+; --- Context shift (shared/ctxshift.asm) ---
+%define CS_KEEP             4           ; leading tokens that always stay (attention sink)
+%define CS_TURN_CAP         2048        ; turns remembered
+%define CS_STATE_SIZE       (8 + CS_TURN_CAP * 8) ; g_cs_n + g_cs_starts (per-session copy)

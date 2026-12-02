@@ -487,7 +487,7 @@ tp_matmul_q8_0:
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------
-; void tp_gqa_attn(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
+; void tp_gqa_attn(uint64 layer_off, uint64 pos, uint64 scale_gqa_packed,
 ;                  uint64 n_heads)
 ; Dispatches GQA attention across the thread pool (tp_K = 0 signals attn job).
 ; ----------------------------------------------------------------------------

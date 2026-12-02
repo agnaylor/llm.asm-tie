@@ -60,6 +60,14 @@ DATA    ?= data/tinyshakespeare.txt
 SMP     ?= 16
 RAM     ?= 2G
 CMDLINE ?=
+CHAT_SESSIONS ?= 1
+
+ifneq ($(words $(CHAT_SESSIONS)),1)
+$(error CHAT_SESSIONS must be one integer from 1 to 4)
+endif
+ifeq ($(filter 1 2 3 4,$(CHAT_SESSIONS)),)
+$(error CHAT_SESSIONS must be an integer from 1 to 4)
+endif
 
 # Host architecture. On x86_64 the targets below build the x86 projects. On
 # aarch64, inference / test-math / check / all build the A64 port of project
@@ -76,6 +84,7 @@ HOST_ARCH := $(shell uname -m)
 
 # Stamp file tracks FAST_Q8 / AVX1 / SSE2 compile-time toggles so toggling rebuilds cleanly
 FAST_Q8_STAMP := $(BUILD)/.cfg_q8_$(FAST_Q8)_avx1_$(AVX1)_sse2_$(SSE2)
+CHAT_SESSIONS_STAMP := $(BUILD)/.chat_sessions_$(CHAT_SESSIONS)
 
 # --- Shared x86-64 NASM modules ---
 SHARED_DIR := shared
@@ -122,7 +131,7 @@ OS_BUILD   := $(BUILD)/os$(OS_SUFFIX)
 OS_ELF64   := $(OS_BUILD)/asm-llm-os.elf64
 OS_ELF     := $(BUILD)/asm-llm-os$(OS_SUFFIX).elf
 OS_ISO     := $(BUILD)/asm-llm-os$(OS_SUFFIX).iso
-OS_AFLAGS  := -f elf64 -DBARE_METAL -DFAST_Q8=$(FAST_Q8) -DAVX1=$(AVX1) -DSSE2=$(SSE2) -I$(SHARED_DIR)/ -I$(P2_DIR)/
+OS_AFLAGS  := -f elf64 -DBARE_METAL -DFAST_Q8=$(FAST_Q8) -DAVX1=$(AVX1) -DSSE2=$(SSE2) -DMAX_CHAT_SESSIONS=$(CHAT_SESSIONS) -I$(SHARED_DIR)/ -I$(P2_DIR)/
 ifeq ($(MODEL_ARCH),qwen35)
 OS_AFLAGS  += -DQWEN35=1
 ifneq ($(AVX1)$(SSE2),00)
@@ -181,6 +190,9 @@ $(BUILD):
 
 $(FAST_Q8_STAMP): | $(BUILD)
 	rm -f $(BUILD)/.cfg_* $(BUILD)/.fast_q8_* && touch $@
+
+$(CHAT_SESSIONS_STAMP): | $(BUILD)
+	rm -f $(BUILD)/.chat_sessions_* && touch $@
 
 $(BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
@@ -245,6 +257,8 @@ $(OS_BUILD)/%.o: $(P2_DIR)/%.asm $(P2_DIR)/os_constants.inc $(SHARED_DIR)/consta
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
 $(OS_BUILD)/fbcon.o: $(P2_DIR)/font8x8.inc
+
+$(OS_BUILD)/kernel.o: $(CHAT_SESSIONS_STAMP)
 
 $(OS_BUILD)/math.o: $(SHARED_DIR)/math.asm $(SHARED_DIR)/isa.inc $(SHARED_DIR)/sse2_compat.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@

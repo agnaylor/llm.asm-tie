@@ -2,9 +2,11 @@
 """
 QEMU boot smoke test for the asm-llm bare-metal OS (Phase 2), driven over serial.
 
-  banner : boot, wait for the first `asm-llm> ` prompt, check the banner.
-  gen    : boot with a batch prompt (prompt=... shutdown=1), check the banner,
-           the generated text and the prefill/decode stats lines.
+  banner   : boot, wait for the first `asm-llm> ` prompt, check the banner.
+  gen      : boot with a batch prompt (prompt=... shutdown=1), check the banner,
+             the generated text and the prefill/decode stats lines.
+  single   : check that the one-session help omits session commands.
+  sessions : check independent KV histories (requires CHAT_SESSIONS >= 2 build).
 
 Boots either -kernel/-initrd (default) or a GRUB ISO (--iso). Uses KVM when
 available (--accel kvm, -cpu host) or TCG (--accel tcg, -cpu max; very slow).
@@ -45,12 +47,20 @@ def build_cmd(a):
         cmd += ["-kernel", a.kernel, "-initrd", a.model]
         if a.mode == "gen":
             cmd += ["-append", f'prompt="{a.prompt}" max_tokens={a.max_tokens} think=0 shutdown=1']
-    cmd += [
-        "-display", "none", "-no-reboot",
-        "-chardev", "stdio,id=s0,mux=on,signal=off",
-        "-serial", "chardev:s0", "-mon", "chardev=s0",
-        "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
-    ]
+        elif a.mode in ("single", "sessions"):
+            cmd += ["-append", f"max_tokens={a.max_tokens} print_tokens=1"]
+    if a.mode in ("single", "sessions"):
+        cmd += [
+            "-display", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
+            "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
+        ]
+    else:
+        cmd += [
+            "-display", "none", "-no-reboot",
+            "-chardev", "stdio,id=s0,mux=on,signal=off",
+            "-serial", "chardev:s0", "-mon", "chardev=s0",
+            "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
+        ]
     return cmd
 
 
@@ -96,9 +106,125 @@ def run_qemu(cmd, goal, timeout):
     return buf, seen, p.returncode, time.time() - t0
 
 
+GEN_TOKENS_RE = re.compile(rb"GEN_TOKENS:([0-9,]*)")
+
+# Session 1 history, a different session-2 prompt that would overwrite the low
+# KV positions if the sessions shared one cache, then a follow-up in session 1.
+SESSION_A = "My favourite colour is green. Reply with one word."
+SESSION_X = "Write a short poem about the ocean and the moon at night."
+SESSION_B = "What is my favourite colour?"
+
+
+def run_repl(cmd, timeout, lines):
+    """Boot the REPL, send each line, and return (serial log, per-line output, rc)."""
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, bufsize=0)
+    buf = bytearray()
+
+    def wait_for(needle, start, deadline):
+        while needle not in buf[start:]:
+            left = deadline - time.time()
+            if left <= 0:
+                raise TimeoutError(
+                    f"timed out waiting for {needle!r}; serial tail={bytes(buf[-2000:])!r}"
+                )
+            ready, _, _ = select.select([p.stdout], [], [], min(left, 0.5))
+            if ready:
+                data = os.read(p.stdout.fileno(), 65536)
+                if not data:
+                    raise RuntimeError(
+                        f"QEMU exited early ({p.poll()}); serial tail={bytes(buf[-2000:])!r}"
+                    )
+                buf.extend(data)
+
+    try:
+        wait_for(b"asm-llm> ", 0, time.time() + timeout)
+        outputs = []
+        for line in lines:
+            start = len(buf)
+            p.stdin.write(line.encode() + b"\n")
+            p.stdin.flush()
+            wait_for(b"asm-llm> ", start, time.time() + timeout)
+            outputs.append(bytes(buf[start:]))
+        p.stdin.write(b"/quit\n")
+        p.stdin.flush()
+        p.wait(timeout=20)
+        return bytes(buf), outputs, p.returncode
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+def gen_tokens(output, label):
+    m = GEN_TOKENS_RE.search(output)
+    if m is None:
+        raise AssertionError(f"{label}: no GEN_TOKENS line in {output!r}")
+    return m.group(1).decode()
+
+
+def run_session_test(cmd, timeout, single=False):
+    """Check single-session commands, or prove multi-session KV isolation.
+
+    Isolation check (greedy decoding, so output is deterministic):
+      reference boot: A, B
+      session boot  : A, /new, X, /use 1, B, /use 2, /more
+    B must produce the same tokens in both boots. If the sessions shared one
+    KV cache, X would overwrite session 1's history and B would differ.
+    X is cut at max_tokens; after B runs in session 1, /more in session 2 must
+    still continue X (the open, cut reply is per-session state).
+    """
+    t0 = time.time()
+    if single:
+        buf, (help_output, new_output), rc = run_repl(cmd, timeout, ["/help", "/new"])
+        expected = b"Interactive Bare-Metal Chat (/status, /tokens, /more, /clear, /new, /think, /nothink, /bench, /clock, /turbo, /halt, /reboot, /help)"
+        if expected not in help_output:
+            raise AssertionError(f"single-session help mismatch: {help_output!r}")
+        if any(name in help_output for name in (b"/sessions", b"/use")):
+            raise AssertionError(f"single-session help exposes session commands: {help_output!r}")
+        if b"[chat] history cleared" not in new_output:
+            raise AssertionError(f"single-session /new did not clear history: {new_output!r}")
+        return buf, time.time() - t0, rc
+
+    ref_buf, ref_out, _ = run_repl(cmd, timeout, [SESSION_A, SESSION_B])
+    buf, out, rc = run_repl(cmd, timeout, [SESSION_A, "/new", SESSION_X, "/use 1", SESSION_B,
+                                           "/use 2", "/more", "/sessions"])
+    first, new_output, second, use_output, third, use2_output, more_output, sessions = out
+
+    if b"created and switched to #2" not in new_output:
+        raise AssertionError(f"/new failed: {new_output!r}")
+    if b"switched to #1" not in use_output:
+        raise AssertionError(f"/use 1 failed: {use_output!r}")
+    if b"switched to #2" not in use2_output:
+        raise AssertionError(f"/use 2 failed: {use2_output!r}")
+    if b"type /more to continue" not in second:
+        raise AssertionError(f"session 2 prompt was not cut at max_tokens: {second!r}")
+    if b"nothing to continue" in more_output:
+        raise AssertionError(f"/more lost session 2's cut reply after a switch: {more_output!r}")
+    gen_tokens(more_output, "session 2 /more")
+    if b"#2 (current)" not in sessions or b"#1" not in sessions:
+        raise AssertionError(f"session listing did not report both sessions: {sessions!r}")
+    if b"[kv] pool=" not in sessions:
+        raise AssertionError(f"session listing did not report the KV pool: {sessions!r}")
+
+    ref_a, ref_b = gen_tokens(ref_out[0], "reference A"), gen_tokens(ref_out[1], "reference B")
+    got_a, got_b = gen_tokens(first, "session A"), gen_tokens(third, "session B")
+    if got_a != ref_a:
+        raise AssertionError(f"session 1 first turn differs from reference: {got_a} != {ref_a}")
+    if got_b != ref_b:
+        raise AssertionError(
+            f"session 1 history was disturbed by session 2: {got_b} != {ref_b}"
+        )
+    return ref_buf + buf, time.time() - t0, rc
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["banner", "gen"])
+    ap.add_argument("mode", choices=["banner", "gen", "single", "sessions"])
     ap.add_argument("--kernel", default="build/asm-llm-os.elf")
     ap.add_argument("--model", default="models/qwen3-0.6b-q8_0.asmbin")
     ap.add_argument("--iso", help="boot this GRUB ISO instead of -kernel/-initrd (banner mode only)")
@@ -117,7 +243,7 @@ def main():
     ap.add_argument("--log", help="write raw serial output here")
     a = ap.parse_args()
 
-    if a.iso and a.mode == "gen":
+    if a.iso and a.mode != "banner":
         ap.error("--iso supports banner mode only (the ISO's cmdline is fixed at build time)")
     for path in ([a.iso] if a.iso else [a.kernel, a.model]):
         if not os.path.isfile(path):
@@ -130,6 +256,19 @@ def main():
 
     cmd = build_cmd(a)
     print("CMD:", " ".join(cmd), flush=True)
+    if a.mode in ("single", "sessions"):
+        buf, elapsed, rc = run_session_test(cmd, timeout, single=a.mode == "single")
+        if a.log:
+            with open(a.log, "wb") as f:
+                f.write(buf)
+        if a.mode == "single":
+            print("[test] PASS: one-session build omits session commands; /new clears")
+        else:
+            print("[test] PASS: session 1 output after /new + /use 1 matches a no-switch reference; /more is per-session")
+        print(f"[test] elapsed={elapsed:.1f}s qemu_exit={rc}")
+        print("[test] RESULT: OK")
+        return 0
+
     goal = re.compile(rb"asm-llm> " if a.mode == "banner" else rb"\[asm-llm-os\] boot\s*:")
     buf, seen, rc, elapsed = run_qemu(cmd, goal, timeout)
     if a.log:

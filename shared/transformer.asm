@@ -118,6 +118,10 @@ global transformer_forward_batch
 %endif
 global transformer_prefill
 global g_prefill_batch
+global kv_reserve
+global kv_trim
+global g_kv_pool_blocks
+global g_kv_free_blocks
 %if FAST_Q8
 global gqa_attn_range
 %endif
@@ -776,18 +780,28 @@ model_init:
     ALLOC_BUF CTX_BUF_PROMPT, MAX_PROMPT_TOKENS * 4
     ALLOC_BUF CTX_BUF_GEN,    MAX_GEN_TOKENS * 4
 
+    ; Paged KV-cache geometry. Only the block table lives in this arena; the
+    ; blocks themselves come from the global pool on demand (kv_reserve).
+    mov     rax, [rbx + CTX_HEAD_DIM]
+    shl     rax, KV_BLOCK_SHIFT + 2     ; head_dim * 4 * KV_BLOCK_TOKENS
+    mov     [rbx + CTX_KV_HEAD_BYTES], rax
+    imul    rax, [rbx + CTX_N_KV_HEADS]
+    mov     [rbx + CTX_KV_LAYER_BYTES], rax
 %ifdef QWEN35
-    ; KV-cache (full-attention layers only): each is n_full * max_seq * kv_dim * 4 bytes
-    mov     rax, [rbx + CTX_N_FULL]
+    imul    rax, [rbx + CTX_N_FULL]     ; only full-attention layers have a KV-cache
 %else
-    ; KV-cache: each is n_layers * max_seq * kv_dim * 4 bytes
-    mov     rax, [rbx + CTX_N_LAYERS]
+    imul    rax, [rbx + CTX_N_LAYERS]
 %endif
-    imul    rax, [rbx + CTX_MAX_SEQ]
-    imul    rax, [rbx + CTX_KV_DIM]
-    shl     rax, 2
-    ALLOC_BUF CTX_BUF_K_CACHE, rax
-    ALLOC_BUF CTX_BUF_V_CACHE, rax
+    mov     [rbx + CTX_KV_V_OFF], rax
+    shl     rax, 1
+    mov     [rbx + CTX_KV_BLOCK_BYTES], rax
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    add     rax, KV_BLOCK_MASK
+    shr     rax, KV_BLOCK_SHIFT
+    mov     [rbx + CTX_KV_MAX_BLOCKS], rax
+    mov     qword [rbx + CTX_KV_NBLK], 0
+    shl     rax, 3                      ; max_blocks * 8
+    ALLOC_BUF CTX_KV_TABLE, rax
 
 %ifdef QWEN35
     ; DeltaNet recurrent state S [n_lin][Hv][128][128] f32 + conv state [n_lin][3][conv_dim] f32,
@@ -823,14 +837,23 @@ model_init:
     js      .err_arena
     mov     [rbx + CTX_ARENA_BASE], rax
 
-    ; Relocate all 20 CTX_BUF_* offsets -> absolute pointers
+    ; Relocate arena offsets -> absolute pointers: CTX_BUF_X .. CTX_KV_TABLE
+    ; (16 fields), then CTX_BUF_PROMPT .. CTX_BUF_PROBS (3 fields). CTX_KV_NBLK
+    ; sits between them and is a count, not a pointer.
     lea     rcx, [rbx + CTX_BUF_X]
-    mov     edx, 20
+    mov     edx, (CTX_KV_TABLE - CTX_BUF_X) / 8 + 1
 .reloc_lp:
     add     [rcx], rax
     add     rcx, 8
     dec     edx
     jnz     .reloc_lp
+    lea     rcx, [rbx + CTX_BUF_PROMPT]
+    mov     edx, (CTX_BUF_PROBS - CTX_BUF_PROMPT) / 8 + 1
+.reloc_lp2:
+    add     [rcx], rax
+    add     rcx, 8
+    dec     edx
+    jnz     .reloc_lp2
 %ifdef QWEN35
     lea     rcx, [rbx + CTX_BUF_DN_STATE]
     mov     edx, CTX_N_RELOC2
@@ -917,6 +940,15 @@ model_init:
     add     rax, rcx
     mov     [rbx + CTX_BB_SIN], rax
 .bb_skip:
+%endif
+
+%ifndef BARE_METAL
+    ; Linux keeps the old behaviour: map the whole context up front (the
+    ; kernel faults pages in lazily). Bare metal reserves blocks on demand.
+    mov     rdi, [rbx + CTX_MAX_SEQ]
+    call    kv_reserve
+    test    rax, rax
+    js      .err_arena
 %endif
 
     xor     eax, eax                    ; success!
@@ -1668,6 +1700,105 @@ model_free:
     ret
 
 ; ----------------------------------------------------------------------------
+; Paged KV-cache block pool.
+;
+; All contexts share one pool of fixed-size blocks (CTX_KV_BLOCK_BYTES each).
+; Blocks are carved from the arena allocator on first use and recycled
+; through an intrusive free list (the first qword of a free block links to
+; the next one). The arena allocator never frees, so blocks returned by
+; kv_trim are kept on the free list for any context to reuse.
+;
+; Like a kernel handing out pages, recycled blocks are zeroed before reuse so
+; one session can never observe another session's KV data. (Fresh arena
+; memory is already zeroed by sys_mmap_anon.)
+;
+; NOT thread-safe: call only from the main thread while no forward pass runs.
+; ----------------------------------------------------------------------------
+
+; int64 kv_reserve(uint64 n_tokens) -> 0 on success, -1 if the pool is empty.
+; Maps blocks into g_ctx's table until positions [0, n_tokens) are backed.
+; Callers must cover every position a forward pass will write before it runs
+; (for a batched prefill: the whole chunk, not just its first token).
+; n_tokens is clamped to max_seq. On failure, blocks mapped so far are kept.
+kv_reserve:
+    push    rbx
+    push    r12
+    push    r13
+    lea     rbx, [rel g_ctx]
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    cmp     rdi, rax
+    jbe     .n_ok
+    mov     rdi, rax
+.n_ok:
+    lea     r12, [rdi + KV_BLOCK_MASK]
+    shr     r12, KV_BLOCK_SHIFT          ; blocks needed
+.lp:
+    mov     r13, [rbx + CTX_KV_NBLK]
+    cmp     r13, r12
+    jae     .ok
+    mov     rax, [rel g_kv_free_head]
+    test    rax, rax
+    jz      .fresh
+    ; Pop from the free list and scrub the previous owner's data.
+    mov     rdx, [rax]
+    mov     [rel g_kv_free_head], rdx
+    dec     qword [rel g_kv_free_blocks]
+    mov     rdx, rax                     ; keep block ptr
+    mov     rdi, rax
+    mov     rcx, [rbx + CTX_KV_BLOCK_BYTES]
+    shr     rcx, 3
+    xor     eax, eax
+    cld
+    rep stosq
+    mov     rax, rdx
+    jmp     .map
+.fresh:
+    mov     rdi, [rbx + CTX_KV_BLOCK_BYTES]
+    call    sys_mmap_anon
+    test    rax, rax
+    js      .oom
+    inc     qword [rel g_kv_pool_blocks]
+.map:
+    mov     rcx, [rbx + CTX_KV_TABLE]
+    mov     [rcx + r13*8], rax
+    inc     qword [rbx + CTX_KV_NBLK]
+    jmp     .lp
+.ok:
+    xor     eax, eax
+    jmp     .ret
+.oom:
+    mov     rax, -1
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; void kv_trim(uint64 n_tokens)
+; Unmaps g_ctx's blocks beyond those needed for positions [0, n_tokens) and
+; returns them to the shared free list.
+kv_trim:
+    lea     rdx, [rel g_ctx]
+    lea     r8, [rdi + KV_BLOCK_MASK]
+    shr     r8, KV_BLOCK_SHIFT           ; blocks to keep
+    mov     r9, [rdx + CTX_KV_TABLE]
+.lp:
+    mov     rcx, [rdx + CTX_KV_NBLK]
+    cmp     rcx, r8
+    jbe     .done
+    dec     rcx
+    mov     [rdx + CTX_KV_NBLK], rcx
+    mov     rax, [r9 + rcx*8]
+    mov     qword [r9 + rcx*8], 0
+    mov     rcx, [rel g_kv_free_head]
+    mov     [rax], rcx
+    mov     [rel g_kv_free_head], rax
+    inc     qword [rel g_kv_free_blocks]
+    jmp     .lp
+.done:
+    ret
+
+; ----------------------------------------------------------------------------
 ; void transformer_forward(uint32 token_id, uint64 pos, int compute_logits)
 ; rdi = token_id, rsi = pos, rdx = compute_logits (0 during non-final prefill)
 ; compute_logits = 2 stops after the final RMSNorm and leaves the normed
@@ -1711,12 +1842,12 @@ transformer_forward:
     ;   [rsp + 112]= att_scale (float32)
     ;   [rsp + 116]= gqa_ratio (uint32)
 %ifdef QWEN35
-    ;   [rsp + 120]= layer_kv_base_bytes (full_ord * max_seq * kv_dim * 4)
+    ;   [rsp + 120]= layer_off (full_ord * kv_layer_bytes, offset inside a KV block)
     ;   [rsp + 128]= token id (for taps)
     ;   [rsp + SLOT(i)] = absolute pointer of descriptor slot i (0..11), see constants.inc DSLOT_*
 %define SLOT(i) (136 + 8*(i))
 %else
-    ;   [rsp + 120]= layer_kv_base_bytes (l * max_seq * kv_dim * 4)
+    ;   [rsp + 120]= layer_off (l * kv_layer_bytes, offset inside a KV block)
 %endif
 
     mov     [rsp + 0], rsi              ; pos
@@ -1948,36 +2079,34 @@ transformer_forward:
     call    rope_apply_avx2
 %endif
 
+    ; --- 3e. Store K, V into the paged cache ---
+    ; layer_off = l * kv_layer_bytes (offset inside every block); stored in
+    ; [rsp + 120] and passed to attention, which walks the block table itself.
 %ifdef QWEN35
-    ; --- 3e. Store K, V at contiguous cache[full_ord, kv_h, pos, head_dim] ---
-    ; layer_kv_base_bytes = full_ord * max_seq * kv_dim * 4
+    ; Qwen3.5: l is the full-attention layer ordinal (DeltaNet layers have no KV).
     mov     rax, [rsp + 24]             ; full-attention layer ordinal
     inc     qword [rsp + 24]
 %else
-    ; --- 3e. Store K, V at contiguous cache[l, kv_h, pos, head_dim] ---
-    ; layer_kv_base_bytes = l * max_seq * kv_dim * 4
     mov     rax, [rsp + 16]             ; l
 %endif
-    imul    rax, [rbx + CTX_MAX_SEQ]
-    imul    rax, [rbx + CTX_KV_DIM]
-    shl     rax, 2
+    imul    rax, [rbx + CTX_KV_LAYER_BYTES]
     mov     [rsp + 120], rax
 
-%if FAST_Q8
-    ; Head-major contiguous KV layout: cache[l, kv_h, pos, head_dim]
-    ; Eliminates 4KB L1D set aliasing & TLB thrashing across timesteps!
+    ; dst = table[pos >> SHIFT] + layer_off + (pos & MASK) * head_bytes
     mov     r14, [rbx + CTX_HEAD_DIM]
     shl     r14, 2                      ; head_bytes (512)
-    mov     r15, [rbx + CTX_MAX_SEQ]
-    imul    r15, r14                    ; kv_head_stride = max_seq * head_bytes
+    mov     r15, [rbx + CTX_KV_HEAD_BYTES] ; per-kv-head stride inside a block
     mov     rcx, [rsp + 0]              ; pos
-    imul    rcx, r14                    ; pos_off = pos * head_bytes
-    add     rax, rcx                    ; layer_kv_base + pos_off
-
-    mov     rdi, [rbx + CTX_BUF_K_CACHE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rdi, [rbx + CTX_KV_TABLE]
+    mov     rdi, [rdi + rdx*8]          ; physical block
     add     rdi, rax
-    mov     rdx, [rbx + CTX_BUF_V_CACHE]
-    add     rdx, rax
+    and     ecx, KV_BLOCK_MASK
+    imul    rcx, r14
+    add     rdi, rcx                    ; K dst for kv_h = 0
+    mov     rdx, rdi
+    add     rdx, [rbx + CTX_KV_V_OFF]   ; V dst for kv_h = 0
     mov     rsi, [rbx + CTX_BUF_K]
     mov     r8,  [rbx + CTX_BUF_V]
     mov     r12, [rbx + CTX_N_KV_HEADS]
@@ -2011,8 +2140,9 @@ transformer_forward:
     dec     r12
     jnz     .kv_head_lp
 
+%if FAST_Q8
     ; --- 3f. Parallel GQA Attention over heads h = 0 .. n_heads - 1 ---
-    mov     rdi, [rsp + 120]            ; layer_kv_base
+    mov     rdi, [rsp + 120]            ; layer_off
     mov     rsi, [rsp + 0]              ; pos
     mov     edx, [rsp + 116]            ; gqa_ratio (upper 32 bits)
     shl     rdx, 32
@@ -2034,56 +2164,19 @@ transformer_forward:
     call    tp_gqa_attn
 %endif
 %else
-    ; Legacy layout: cache[l, pos, kv_h, head_dim]
-    mov     rcx, [rsp + 0]              ; pos
-    imul    rcx, [rbx + CTX_KV_DIM]
-    shl     rcx, 2
-    add     rax, rcx                    ; total byte offset into k_cache / v_cache
-
-    mov     rdi, [rbx + CTX_BUF_K_CACHE]
-    add     rdi, rax
-    mov     rsi, [rbx + CTX_BUF_K]
-    mov     rdx, [rbx + CTX_BUF_V_CACHE]
-    add     rdx, rax
-    mov     r8,  [rbx + CTX_BUF_V]
-    mov     rcx, [rbx + CTX_KV_DIM]
-    shl     rcx, 2                      ; kv_bytes
-    xor     r9d, r9d
-.kv_copy_lp:
-    cmp     r9, rcx
-    jae     .kv_copy_done
-%if SSE2
-    movups  xmm0, [rsi + r9]
-    movups  xmm2, [rsi + r9 + 16]
-    movups  xmm1, [r8 + r9]
-    movups  xmm3, [r8 + r9 + 16]
-    movups  [rdi + r9], xmm0
-    movups  [rdi + r9 + 16], xmm2
-    movups  [rdx + r9], xmm1
-    movups  [rdx + r9 + 16], xmm3
-%else
-    vmovups ymm0, [rsi + r9]
-    vmovups ymm1, [r8 + r9]
-    vmovups [rdi + r9], ymm0
-    vmovups [rdx + r9], ymm1
-%endif
-    add     r9, 32
-    jmp     .kv_copy_lp
-.kv_copy_done:
-
     ; --- 3f. GQA Attention over all heads h = 0 .. n_heads - 1 ---
     xor     r12d, r12d                  ; h = 0
 .head_lp:
     cmp     r12, [rbx + CTX_N_HEADS]
     jae     .att_done
 
-    ; kv_h = h / gqa_ratio
+    ; kv_h = h / gqa_ratio; r13 = offset of this (layer, kv_h) inside a block
     mov     eax, r12d
     xor     edx, edx
     div     dword [rsp + 116]           ; eax = kv_h
-    imul    rax, [rbx + CTX_HEAD_DIM]
-    shl     rax, 2                      ; kv_h_bytes = kv_h * head_dim * 4
-    mov     r13, rax                    ; r13 = kv_h_bytes
+    imul    rax, [rbx + CTX_KV_HEAD_BYTES]
+    add     rax, [rsp + 120]            ; + layer_off
+    mov     r13, rax
 
     ; q_head = buf_q + h * head_dim * 4
     mov     rax, r12
@@ -2092,18 +2185,25 @@ transformer_forward:
     mov     r14, [rbx + CTX_BUF_Q]
     add     r14, rax                    ; r14 = q_head
 
-    ; Compute attention scores[0..pos]: dot(q_head, k_cache[l, t, kv_h]) * att_scale
-    mov     r15, [rbx + CTX_BUF_K_CACHE]
-    add     r15, [rsp + 120]            ; layer_k_base
-    add     r15, r13                    ; k_ptr for t = 0
-    mov     rbp, [rbx + CTX_KV_DIM]
-    shl     rbp, 2                      ; step per timestep t = kv_dim * 4
+    ; Compute attention scores[0..pos]: dot(q_head, K[t]) * att_scale.
+    ; Tokens of one head are contiguous inside a block; at every block
+    ; boundary the next physical block is looked up in the block table.
+    mov     rbp, [rbx + CTX_HEAD_DIM]
+    shl     rbp, 2                      ; step per timestep t = head_bytes
 
     xor     ecx, ecx                    ; t = 0
     mov     r11, [rbx + CTX_BUF_ATT_SCR]
 .score_lp:
     cmp     rcx, [rsp + 0]
     ja      .scores_done
+    test    ecx, KV_BLOCK_MASK
+    jnz     .score_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13                    ; K ptr for first token of this block
+.score_same_blk:
     push    rcx
     push    r11                         ; 2 pushes -> 16B aligned
     mov     rdi, r14                    ; q_head
@@ -2153,15 +2253,21 @@ transformer_forward:
     jmp     .zero_att
 
 .val_accum:
-    ; Weighted sum of V vectors: att_head += probs[t] * v_cache[l, t, kv_h]
-    mov     r15, [rbx + CTX_BUF_V_CACHE]
-    add     r15, [rsp + 120]
-    add     r15, r13                    ; v_ptr for t = 0
+    ; Weighted sum of V vectors: att_head += probs[t] * V[t]
     xor     ecx, ecx
     mov     r11, [rbx + CTX_BUF_ATT_SCR]
 .val_lp:
     cmp     rcx, [rsp + 0]
     ja      .head_next
+    test    ecx, KV_BLOCK_MASK
+    jnz     .val_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13
+    add     r15, [rbx + CTX_KV_V_OFF]   ; V ptr for first token of this block
+.val_same_blk:
     vmovss  xmm0, [r11 + rcx*4]         ; prob[t]
     push    rcx
     push    r11
@@ -2522,7 +2628,7 @@ transformer_forward_batch:
     ; [rsp + 24 .. 104] = layer ptrs [rsp + 152] = SX   (dim * 4)
     ; [rsp + 112] = att_scale (f32)  [rsp + 160] = SQKV ((q + 2kv) * 4)
     ; [rsp + 116] = gqa_ratio (u32)  [rsp + 168] = SATT (q_dim * 4)
-    ; [rsp + 120] = layer_kv_base    [rsp + 176] = SGU  (2 * hidden * 4)
+    ; [rsp + 120] = layer_off        [rsp + 176] = SGU  (2 * hidden * 4)
     ;                                [rsp + 184] = SCS  ((head_dim / 2) * 4)
     ;                                [rsp + 192] = saved CTX_BUF_Q
     ;                                [rsp + 200] = saved CTX_BUF_ATT_OUT
@@ -2609,10 +2715,8 @@ transformer_forward_batch:
     jae     .layers_done
     LAYER_PTRS
     mov     rax, [rsp + 16]
-    imul    rax, [rbx + CTX_MAX_SEQ]
-    imul    rax, [rbx + CTX_KV_DIM]
-    shl     rax, 2
-    mov     [rsp + 120], rax            ; layer_kv_base
+    imul    rax, [rbx + CTX_KV_LAYER_BYTES]
+    mov     [rsp + 120], rax            ; layer_off (offset of layer l inside a KV block)
 
     ; 2a. BXB[b] = rmsnorm(BX[b], in_norm)
     xor     r12d, r12d
@@ -2706,20 +2810,24 @@ transformer_forward_batch:
     mov     r8,  [rbx + CTX_HEAD_DIM]
     call    rope_apply_avx2
 
-    ; KV store: cache[l, kv_h, pos0 + b, head_dim] (head-major)
-    mov     rax, [rsp + 120]
+    ; KV store into the paged cache (the caller mapped every position of the
+    ; chunk, see kv_reserve): dst = table[pos >> SHIFT] + layer_off
+    ;                               + (pos & MASK) * head_bytes, pos = pos0 + b
     mov     r14, [rbx + CTX_HEAD_DIM]
     shl     r14, 2                      ; head_bytes
-    mov     r15, [rbx + CTX_MAX_SEQ]
-    imul    r15, r14                    ; kv_head_stride
+    mov     r15, [rbx + CTX_KV_HEAD_BYTES] ; per-kv-head stride inside a block
     mov     rcx, [rsp + 0]
-    add     rcx, [rsp + 144]
+    add     rcx, [rsp + 144]            ; pos
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rdi, [rbx + CTX_KV_TABLE]
+    mov     rdi, [rdi + rdx*8]          ; physical block
+    add     rdi, [rsp + 120]
+    and     ecx, KV_BLOCK_MASK
     imul    rcx, r14
-    add     rax, rcx
-    mov     rdi, [rbx + CTX_BUF_K_CACHE]
-    add     rdi, rax
-    mov     rdx, [rbx + CTX_BUF_V_CACHE]
-    add     rdx, rax
+    add     rdi, rcx                    ; K dst for kv_h = 0
+    mov     rdx, rdi
+    add     rdx, [rbx + CTX_KV_V_OFF]   ; V dst for kv_h = 0
     mov     rsi, [rbx + CTX_Q_DIM]
     shl     rsi, 2
     add     rsi, rbp                    ; k_b
@@ -3231,11 +3339,12 @@ deltanet_heads_range:
 %endif
 
 ; ----------------------------------------------------------------------------
-; void gqa_attn_range(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
+; void gqa_attn_range(uint64 layer_off, uint64 pos, uint64 scale_gqa_packed,
 ;                     uint64 h0, uint64 h1)
-; rdi = layer_kv_base, rsi = pos, rdx = (gqa_ratio << 32) | att_scale_bits,
+; rdi = layer_off (byte offset of layer l inside a KV block), rsi = pos, rdx = (gqa_ratio << 32) | att_scale_bits,
 ; rcx = h0, r8 = h1
-; Thread-safe parallel GQA attention over contiguous cache[l, kv_h, pos, hd].
+; Thread-safe parallel GQA attention over the paged cache (see KV_BLOCK_* in
+; constants.inc). Reads the block table from g_ctx.
 ; ----------------------------------------------------------------------------
 gqa_attn_range:
     push    rbx
@@ -3249,12 +3358,12 @@ gqa_attn_range:
 %else
     sub     rsp, 104                    ; 6 pushes(48) + 104 + ret(8) = 160 (16B aligned)
 %endif
-    ; [rsp + 0]  = layer_kv_base
+    ; [rsp + 0]  = layer_off
     ; [rsp + 8]  = pos
     ; [rsp + 16] = att_scale (f32)
     ; [rsp + 20] = gqa_ratio (u32)
     ; [rsp + 24] = h1
-    ; [rsp + 32] = kv_head_stride (max_seq * head_dim * 4)
+    ; [rsp + 32] = kv_head_stride inside a KV block (CTX_KV_HEAD_BYTES)
     ; [rsp + 40] = head (pair items), [rsp + 48] / [rsp + 56] = scores of h + 1 / h
     ; Not SSE2: items are (head unit, chunk of ATT_CHUNK positions); [rsp + 8]
     ; is the item's last position t1, [rsp + 64] its first t0, [rsp + 72] pos,
@@ -3273,9 +3382,8 @@ gqa_attn_range:
     lea     rbx, [rel g_ctx]
     mov     rbp, [rbx + CTX_HEAD_DIM]
     shl     rbp, 2                      ; rbp = head_bytes (step per t = 512B contiguous!)
-    mov     rax, [rbx + CTX_MAX_SEQ]
-    imul    rax, rbp
-    mov     [rsp + 32], rax             ; kv_head_stride
+    mov     rax, [rbx + CTX_KV_HEAD_BYTES]
+    mov     [rsp + 32], rax             ; kv_head_stride inside a block
 
     mov     r12, rcx                    ; h = h0
 .h_lp:
@@ -3299,7 +3407,7 @@ gqa_attn_range:
     jne     .p_item
 %endif
 
-    ; kv_h = h / gqa_ratio; r13 = layer_kv_base + kv_h * kv_head_stride
+    ; kv_h = h / gqa_ratio; r13 = layer_off + kv_h * kv_head_stride (offset inside a block)
     mov     eax, r12d
     xor     edx, edx
     div     dword [rsp + 20]
@@ -3320,19 +3428,22 @@ gqa_attn_range:
     add     r11, [rbx + CTX_BUF_ATT_SCR]
 
     ; Scores[t0..t1]: dot(q_head, k_cache[l, kv_h, t]) * att_scale
-    mov     r15, [rbx + CTX_BUF_K_CACHE]
-    add     r15, r13
 %if SSE2
     xor     ecx, ecx
 %else
     mov     rcx, [rsp + 64]
-    mov     rax, rcx
-    imul    rax, rbp
-    add     r15, rax
 %endif
 .sc_lp:
     cmp     rcx, [rsp + 8]
     ja      .sc_done
+    test    ecx, KV_BLOCK_MASK
+    jnz     .sc_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13                    ; K ptr for first token of this block
+.sc_same_blk:
     push    rcx
     push    r11
     mov     rdi, r14
@@ -3400,19 +3511,23 @@ gqa_attn_range:
     jmp     .z_lp
 
 .v_acc:
-    mov     r15, [rbx + CTX_BUF_V_CACHE]
-    add     r15, r13
 %if SSE2
     xor     ecx, ecx
 %else
     mov     rcx, [rsp + 64]
-    mov     rax, rcx
-    imul    rax, rbp
-    add     r15, rax
 %endif
 .v_lp:
     cmp     rcx, [rsp + 8]
     ja      .s_done
+    test    ecx, KV_BLOCK_MASK
+    jnz     .v_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13
+    add     r15, [rbx + CTX_KV_V_OFF]   ; V ptr for first token of this block
+.v_same_blk:
     vmovss  xmm0, [r11 + rcx*4]
     push    rcx
     push    r11
@@ -3464,15 +3579,18 @@ gqa_attn_range:
     lea     rax, [r11 + rax*4]
     mov     [rsp + 48], rax             ; scores of h + 1
     lea     r10, [r14 + rbp]            ; q of h + 1
-    mov     r15, [rbx + CTX_BUF_K_CACHE]
-    add     r15, r13
     mov     rcx, [rsp + 64]
-    mov     rax, rcx
-    imul    rax, rbp
-    add     r15, rax
 .p_sc:
     cmp     rcx, [rsp + 8]
     ja      .p_soft
+    test    ecx, KV_BLOCK_MASK
+    jnz     .p_sc_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13                    ; K ptr for first token of this block
+.p_sc_same_blk:
     vxorps  ymm0, ymm0, ymm0
     vxorps  ymm1, ymm1, ymm1
     vxorps  ymm2, ymm2, ymm2
@@ -3554,10 +3672,7 @@ gqa_attn_range:
     call    softmax_ml_avx2
     mov     r11, [rsp + 56]
     mov     r10, [rsp + 48]
-    add     r13, [rbx + CTX_BUF_V_CACHE]
-    mov     rax, [rsp + 64]
-    imul    rax, rbp
-    add     r13, rax                    ; V of t0
+    add     r13, [rbx + CTX_KV_V_OFF]   ; offset of this V strip inside a block
     xor     r8d, r8d                    ; column byte offset
 .p_vc:
     vxorps  ymm0, ymm0, ymm0
@@ -3568,9 +3683,17 @@ gqa_attn_range:
     vxorps  ymm5, ymm5, ymm5
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
-    lea     r9, [r13 + r8]
     mov     rcx, [rsp + 64]
 .p_vt:
+    test    ecx, KV_BLOCK_MASK
+    jnz     .p_vt_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r9, [rax + rdx*8]
+    add     r9, r13
+    add     r9, r8                      ; V ptr (this column) for first token of this block
+.p_vt_same_blk:
     vbroadcastss ymm8, [r11 + rcx*4]
     vbroadcastss ymm9, [r10 + rcx*4]
     VFMADD231PS ymm0, ymm8, [r9], ymm10
@@ -3839,6 +3962,9 @@ g_model_err: resq 1                    ; message of the last model_init -5
 ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads
 ga_nchunk: resq 1                      ; chunks of ATT_CHUNK positions per head (ga_attend)
 %endif
+g_kv_free_head:   resq 1               ; free-list head (0 = empty)
+g_kv_pool_blocks: resq 1               ; blocks ever carved from the arena
+g_kv_free_blocks: resq 1               ; blocks currently on the free list
 bb_n:  resq 1                           ; tokens in the current batched forward
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 %if SSE2 == 0
