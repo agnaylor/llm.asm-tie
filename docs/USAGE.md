@@ -183,12 +183,11 @@ Qwen3.5, Q4 matrices and the other kernels read one token at a time.
 `--batch B` (2 to 16) benchmarks batched decode: B copies of the `-p` prompt,
 sequence s starting from prompt token s, decoded together for `-n` tokens,
 then one `GEN_TOKENS` line per sequence and the total speed. Each sequence's
-tokens are those of a single run of the same token list. The server does not
-batch requests yet.
+tokens are those of a single run of the same token list.
 
 ## Worker mode and server
 
-`asm-llm --worker` (both engines) loads the model once and answers framed requests on stdin/stdout. The protocol is specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode".
+`asm-llm --worker` (both engines) loads the model once and answers framed requests on stdin/stdout. The protocol is specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode". With `--slots N` (2 to 16) the ARM worker runs N requests side by side and decodes them together, each giving the bytes it would give alone; where batched decode does not apply (the x86 engine, Qwen3.5, Q4 matrices, CPUs without i8mm) it has one slot. The server sets it from `SLOTS` (default 4).
 
 The Go front end in [server/](../server/README.md) supervises a worker and serves an OpenAI-compatible API on port 8080:
 

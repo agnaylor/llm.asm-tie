@@ -221,6 +221,15 @@ Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
 | x86 paired attention: `test-worker-x86`, `test-threads-x86` (160 checks), `test-server-x86`, `test-q35-worker-x86` | development host | pass |
 | Kernel choice with and without the `il8mmla` preference, through the `--midr` hook (`test-rt-sel-a64`) | development host | the table's kernel with `--no-batch-prompt`; `il8mmla` in place of `il16sdot` by default where i8mm is there |
 
+## Worker slots
+
+| Check | Where | Result |
+|---|---|---|
+| `test-slots-a64`: requests sent to 3 to 16 slots, together and staggered, against the same requests one at a time on a worker without slots (greedy, seeded sampling, LOGPROBS, a bias, max_tokens 0, a stop at end of text; three synthetic models with GQA ratios 2 and 3 and head dim 128); CANCEL of one slot during its prompt and while it generates; busy slot, slot out of range, SCORE while slots run; EOF with slots running; Q4 and Qwen3.5 models report one slot | development host (qemu) | the same TOKEN and LOGPROBS bytes, stop reasons and counts; every error as specified |
+| Go server, `TestIntegrationSlots`: six chat requests at once through four slots against each alone; a SCORE while slots generate | development host (qemu) | the same answers and usage; the SCORE waits and runs |
+| Server under load with `SLOTS` 1 to 16 and `WORKERS=4` (`scripts/load/slots.sh`) | Graviton3 (c7g.4xlarge, 12 CPUs for the server) | [server/README.md](../server/README.md#slots) |
+| x86 engine with `--slots` | development host | accepted, READY reports one slot; `test-worker-x86`, `test-server-x86` pass |
+
 ## Not tested
 
 Deployment and platforms:
@@ -250,7 +259,8 @@ Engines:
 - The actual page placement of the NUMA copy (Q8 or Q4): only the `set_mempolicy` calls were observed.
 - Kernel choice above 32 threads with the shipped table: the automatic choice was confirmed at up to 32 threads; 64 threads rest on the forced-kernel sweeps. The Q4 Graviton5 threshold (`q4il` up to 8 threads) has run under qemu only, and forced Q4 kernels were measured at 1, 8 and 32 threads, nothing between.
 - Batched decode, chunked prompts and paired attention on Graviton2, 4 and 5, Apple M5 and with Qwen3-1.7B and 4B: measured on Graviton3 with Qwen3-0.6B only. Decode with `il8mmla` in place of `il16sdot` rests on the kernel sweeps in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection".
-- x86 paired attention on x86 hardware other than the development host's 2-CPU Xeon; the x86 bare-metal kernels with it (built, not booted).
+- x86 paired attention on x86 hardware other than the development host's 2-CPU Xeon and a c7a.4xlarge (EPYC 9R14: the same tokens before and after at every point of the context benchmark); Intel servers; the x86 bare-metal kernels with it (built, not booted).
+- Worker slots on real weights under load other than Qwen3-0.6B on Graviton3 (12 CPUs); Graviton4 and 5, Apple; the slots' memory use near the context limit with many slots busy; `/v1/decide` and `/v1/systemone` traffic mixed with chat under slots (a SCORE waiting for the slots was tested with the synthetic model only).
 - More than 64 CPUs in one process (the pool caps at 64 threads; the affinity buffer holds 8192 CPUs).
 - x86 hardware with Q4 weights: the x86 engine's Q4 kernels ran on the development host only.
 - Q4 weights for Qwen3.5 from the exporter (it refuses them; Q4_K Qwen3.5 GGUF files load).

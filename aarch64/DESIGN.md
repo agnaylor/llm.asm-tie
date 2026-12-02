@@ -2345,7 +2345,7 @@ header (reserved bits, CANCEL with payload), 2 unsupported version, 3 frame
 too large, 4 unknown frame type, 5 invalid request field, 6 malformed
 segment list, 7 token id out of range, 8 prompt too long, 9 empty prompt,
 10 unexpected frame during generation, 11 truncated frame, 12 out of memory
-(SCORE on a DeltaNet model). Codes 2, 3, 10
+(SCORE on a DeltaNet model), 13 slot busy (`--slots`). Codes 2, 3, 10
 and 11 are fatal: the worker sends ERROR and exits with status 5 (after a
 bad length or version it cannot find the next frame boundary). All others
 reject one request.
@@ -2363,6 +2363,55 @@ DONE and exits 0. Any other frame stops it with reason 5, then ERROR 10 and
 exit 5. A CANCEL that arrives while idle is ignored (the race where the
 request ended just before the cancel was sent). EOF at a frame boundary
 exits 0 (`tp_shutdown`, `model_free`). A write error on stdout exits 5.
+
+### Slots (`--slots N`)
+
+`--slots N` (2..16) lets one worker run N requests side by side. It needs
+batched decode (`tfb_init`: Qwen3 layers, Q8_0 weights, a CPU with i8mm);
+otherwise the worker has one slot, and in every case it says how many it
+has. Without the flag nothing changes.
+
+- READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
+  slots. An engine without slots (the x86 engine, which accepts the flag)
+  reports 1.
+- The header's reserved field carries the slot, 0..N-1, both ways: a
+  GENERATE, CANCEL, SCORE or POINT names its slot, and every frame the
+  engine sends for it (TOKEN, LOGPROBS, DONE, ERROR, SCORED, HIDDEN) carries
+  the same number. A slot number of N or more is error 1. With one slot the
+  field must be 0, as before.
+- Error 13, "slot busy": a GENERATE for a slot that has a request, or a SCORE
+  or POINT while any slot has one (they use slot 0's buffers and the whole
+  pool). Not fatal.
+- Every GENERATE starts a new conversation at KV position 0, RESET or not,
+  and nothing is fed after its last token: the front end sends whole
+  conversations anyway (`server/`), and a slot frees as soon as its DONE is
+  sent. DONE's KV position is the tokens in the cache.
+- CANCEL ends one slot's request, as without slots (during its prompt the
+  cache is discarded, DONE flag bit 1). EOF on stdin ends every running
+  request with a DONE (reason 4), then the worker exits 0. Frames for other
+  slots are expected at any time; only a bad header, version, length or a
+  truncated frame is fatal.
+
+Scheduling (`ws_step`, run whenever no frame is waiting): each slot reading
+its prompt reads one piece of it, 16 tokens through `tfb_prefill` (all but
+the last two tokens, as `run_tokens` does) or its last tokens one at a time,
+after which it picks its first token. Then every slot that is generating
+advances one token: alone through `transformer_forward`, or all of them in
+one `transformer_forward_batch` (each weight matrix read once). The slots'
+buffer sets move: the generating ones are put in front (`ws_place`), and a
+slot reading its prompt is put first, because `tfb_prefill` takes the
+current sequence as its slot 0 and borrows the others' activation buffers
+(it puts them back, and now also restores g_ctx and every slot it
+borrowed). Each slot keeps its own temperature, top_p, generator state,
+bias entries (copied out of the receive buffer) and LOGPROBS setting, put
+into the globals that `pick_next_token` and `w_emit_logprobs` read around
+each call. With slots and no `--kernel`, the worker uses `il8mmla` for the
+single-sequence passes too, so a request gives the same tokens whether its
+steps run alone or batched. When a request ends, the pages of its KV cache
+are given back (`madvise(MADV_DONTNEED)` on whole 64 KiB blocks), so memory
+follows the requests that are running.
+
+Tests: `aarch64/tests/slots_test.py` (`make test-slots-a64`).
 
 ### Implementation notes
 

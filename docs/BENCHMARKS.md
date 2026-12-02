@@ -89,8 +89,23 @@ Reading the prompt, tok/s (this engine: its prefill line, prompt read 16 tokens 
 | 3072 (ours: 3,226) | 435 | 196 | 2.2x |
 
 - The batched path needs the `il8mmla` kernel (i8mm). The default table picks `il16sdot` on Graviton3; with prompts read in chunks (the default) the engine takes `il8mmla` instead wherever the CPU has i8mm ([USAGE.md](USAGE.md#kernel-selection)). On one sequence the two kernels decode within 3% of each other on Graviton3, except Qwen3-1.7B at 8 threads (80 against 71 tok/s, [DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection").
-- The server does not batch requests yet; the first table is the engine's `--batch` benchmark.
+- The first table is the engine's `--batch` benchmark. The server batches requests through engine slots ([server/README.md](../server/README.md#slots)): on 12 CPUs of the same machine type, 196 tok/s with one slot, 524 with four, 634 with sixteen.
 - One instance, one model, one thread count.
+
+### A 4-vCPU Graviton3
+
+c7g.xlarge (4 vCPU, about $0.15 an hour), the same method as above (`scripts/load/ctxbench.sh`): Qwen3-0.6B Q8_0, llama.cpp b12855 the faster of flash attention off and on, median of 3, tok/s.
+
+| threads | context, tokens | this engine | llama.cpp | lead |
+|---:|---:|---:|---:|---:|
+| 4 | 0 | 129 | 115 | 12% |
+| 4 | 512 (ours: 551) | 95 | 62 | 53% |
+| 4 | 2048 (ours: 2,151) | 55 | 33 | 70% |
+| 4 | 3072 (ours: 3,226) | 44 | 25 | 75% |
+| 3 | 0 | 100 | 93 | 8% |
+| 3 | 3072 | 32 | 19 | 67% |
+
+Reading the prompt at 4 threads: 350, 174 and 128 tok/s for 512, 2,048 and 3,072 tokens, against llama.cpp's 154, 67 and 50 (2.3 to 2.6x).
 
 ## Graviton and Apple M5, Qwen3.5-2B
 
@@ -406,6 +421,23 @@ This engine / llama.cpp:
 | x86 c7a.4xlarge | Qwen3-4B | 5.6 / 4.7 | 16.2 / 15.3 | 17.6 / 17.5 | | 17.6 / 17.7 |
 
 Resident memory during these runs is in [MODELS.md](MODELS.md#memory).
+
+### x86, decode with context in the cache
+
+c7a.4xlarge (EPYC 9R14, 16 vCPU), Qwen3-0.6B Q8_0, the x86 engine before and after paired attention (attention reads each cached K and V row once for two query heads; output byte-identical, checked at every point), llama.cpp b12855 on the GGUF file, `llama-bench -p 0 -n 64 -d N`, the faster of flash attention off and on. 64 tokens generated after about N tokens of raw prompt; median of 3, tok/s.
+
+| threads | context | before | after | llama.cpp |
+|---:|---:|---:|---:|---:|
+| 8 | 0 | 87 | 86 | 105 |
+| 8 | 512 (ours: 551) | 91 | 91 | 85 |
+| 8 | 2048 (ours: 2,151) | 58 | 63 | 63 |
+| 8 | 3072 (ours: 3,226) | 47 | 52 | 53 |
+| 16 | 0 | 102 | 98 | 105 |
+| 16 | 512 | 80 | 84 | 89 |
+| 16 | 2048 | 50 | 60 | 68 |
+| 16 | 3072 | 40 | 45 | 59 |
+
+Paired attention gains 9 to 20% from 2,000 tokens of context; the 0-context points differ by run-to-run noise. llama.cpp stays ahead on x86 at 16 threads with long contexts.
 
 ## Method
 
