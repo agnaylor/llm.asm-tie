@@ -175,7 +175,7 @@ Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: 
 
 ## Prompts in chunks, batched decode
 
-The fast build reads a prompt up to 16 tokens at a time through a batched
+The fast build reads a prompt up to 32 tokens at a time through a batched
 matmul (all but the prompt's last token), with the same arithmetic per token
 as one at a time; `--no-batch-prompt` turns it off. It applies to Qwen3
 models with Q8_0 weights when the `il8mmla` kernel runs (CPUs with i8mm);

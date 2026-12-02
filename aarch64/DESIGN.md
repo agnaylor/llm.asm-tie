@@ -1700,17 +1700,23 @@ same tokens as the same sequence run alone.
 
 ### Prompt chunks (`tfb_prefill`)
 
-A prompt is read up to 16 tokens at a time through the same path: the
+A prompt is read up to `TFB_PF_MAX` (32, as x86's `PREFILL_BATCH_MAX`)
+tokens at a time through the same path: the
 tokens of one sequence occupy the slots, every slot's KV pointers are set to
 the sequence's own cache, and slot s takes position `pos + s`. The QK phase
 writes all the chunk's K and V before the attention job reads any, and
 token s reads positions up to its own only, so the causal result is the
 one-token-at-a-time result. `tfb_nolm` skips the final norm and the LM head:
 the prompt's last token always goes through `transformer_forward` for its
-logits. `tfb_prefill_init(16)` runs at startup (not with `--batch`, not with
-`--no-batch-prompt`); the extra arenas' KV caches are never touched, so they
-cost address space, not memory. `--dump-all-logits` reads one token at a
-time.
+logits. `tfb_prefill_init(32)` runs at startup (not with `--batch`, not with
+`--no-batch-prompt`). Slots 1 to 15 get a KV cache, because a worker's
+`--slots` may own them; it stays unmapped pages until then, so it costs
+address space, not memory. Slots 16 to 31 are only ever lent to
+`tfb_prefill` and get no KV cache (`ca_nokv`). `--batch` and `--slots` stay
+at `TFB_MAX` (16). If the arenas cannot be mapped, the engine says so on
+stderr and reads prompts one token at a time. `tfb_prefill` saves the slots
+it borrows and `g_ctx`, and puts them back. `--dump-all-logits` reads one
+token at a time.
 
 ### Paired attention
 
@@ -2393,7 +2399,7 @@ has. Without the flag nothing changes.
   truncated frame is fatal.
 
 Scheduling (`ws_step`, run whenever no frame is waiting): each slot reading
-its prompt reads one piece of it, 16 tokens through `tfb_prefill` (all but
+its prompt reads one piece of it, 32 tokens through `tfb_prefill` (all but
 the last two tokens, as `run_tokens` does) or its last tokens one at a time,
 after which it picks its first token. Then every slot that is generating
 advances one token: alone through `transformer_forward`, or all of them in
