@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -105,7 +105,7 @@
     <p>Prompts and outputs never leave. No outside API, so no third-party outage, rate limit, price change, deprecation or retention terms. It works air-gapped.</p>
     <p>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so the same input gives the same answer until you decide otherwise.</p>
   </div>
-  <figure class="demo-window" aria-label="Terminal calling the server on a private address">
+  <figure class="demo-window terminal" aria-label="Terminal calling the server on a private address">
     <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>10.0.4.17 · private subnet</span></div>
 <pre class="term"><code><span class="p">$</span> curl -s http://10.0.4.17:8080/v1/decide \
     -H "Authorization: Bearer $TOKEN" -d '{
