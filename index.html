@@ -209,8 +209,8 @@
     <p>We read its GGUF files and measure our output against it. It runs almost every open model on almost any hardware, and for most people running models themselves it's the right answer.</p>
   </div>
   <div class="compare">
-    <div class="col"><h3>Use llama.cpp when</h3><ul><li>You have GPUs</li><li>You need a big model, or a family we don't run yet</li><li>You're on a laptop, or switching models often</li><li>You want the biggest community and tooling</li></ul></div>
-    <div class="col"><h3>Use this when</h3><ul><li>The whole stack has to pass a security review, and you want that review small</li><li>The work is fixed and repetitive and runs at volume on CPU you already have</li><li>You want an appliance with nothing to log into and nothing to patch but the image</li><li>You need the same bytes out on ARM and x86</li></ul></div>
+    <div class="col"><h3>Use llama.cpp when</h3><ul><li>You have GPUs, including a Mac's (llama.cpp's Metal path)</li><li>You need a big model, or a family we don't run yet</li><li>You want the biggest community and tooling</li></ul></div>
+    <div class="col"><h3>Use this when</h3><ul><li>The whole stack has to pass a security review, and you want that review small</li><li>The work is fixed and repetitive and runs at volume on CPU you already have</li><li>You want an appliance with nothing to log into and nothing to patch but the image</li><li>You need the same bytes out on ARM and x86</li><li>You want fast CPU inference on a laptop: on an Apple M5 we measured ahead of llama.cpp's CPU path at every thread count</li></ul></div>
   </div>
 </section>
 
