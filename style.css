@@ -216,3 +216,5 @@ section.flip > .section-copy > p:not(.kicker) { max-width: 420px; }
   .track li { padding-top: 0; }
   .track .dot { left: -30px; }
 }
+.term .cur { display: inline-block; width: 0.6em; height: 1.1em; margin-left: 1px; vertical-align: text-bottom; background: var(--jade); animation: term-blink 1s steps(1) infinite; }
+@keyframes term-blink { 50% { opacity: 0; } }
