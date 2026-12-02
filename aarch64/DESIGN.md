@@ -1733,6 +1733,48 @@ The x86 engine (`shared/transformer.asm`) has the same path in its AVX2/FMA
 and AVX1 builds, with the same order of operations, so its output does not
 change either. The SSE2 bare-metal build keeps the call per head.
 
+### Chunked attention
+
+Positions 0..pos are split into chunks of `ATT_CHUNK` = 512 positions
+(`ATT_CHUNK_SHIFT` 9, `constants.inc`), as in the x86 engine. `ga_attend`
+replaces the direct `tp_gqa_attn` call in `transformer_forward` and
+`transformer_forward_batch`. It sets `ga_nchunk` = pos / 512 + 1 and runs
+units x `ga_nchunk` items on the pool; an item is (head unit, chunk).
+
+- One chunk (pos < 512): the same items and operations as before, so the
+  same bytes.
+- More than one chunk: an item computes the scores of t0..t1 (t0 = 512 c,
+  t1 = min(t0 + 511, pos)), runs `softmax_ml_avx2` on that slice as an array
+  of its own, and accumulates V over t0..t1 from zero. It writes head_dim
+  floats, the slice's max m_c and the sum l_c that the softmax divides by
+  into its own (head, chunk) slot after the scores in `ATT_SCR`.
+- Each head has a count of chunks still to finish, set to the chunk count
+  by `ga_attend` (in the 64 bytes after the head's chunk 0 slot). When an
+  item has written its slot, it takes one from the count of each of its heads
+  (a pair item: both) with `ldaddal` (acquire-release; an `ldaxr`/`stlxr`
+  loop in the `A64_PORTABLE` build). The item that takes a count from 1 to 0
+  sees every other item's slot of that head and merges it (`ga_merge`),
+  in the order of the x86 routine: M = m_0, then M = (M > m_c) ? M : m_c
+  (fcmp/fcsel, as vmaxss); w_c = expf(m_c - M) * l_c (`fast_expf_scalar`);
+  L = 0 + w_0 + w_1 + ...; a_c = w_c / L (fdiv); out = 0, then
+  out = fma(a_c, o_c, out) for c ascending. The merge order is fixed, so it
+  does not matter which thread runs it. The pool's barrier then makes
+  `ATT_OUT` visible to the caller.
+- Every item writes only its own slot, so the thread count changes no bit.
+  Exact mode stays byte-identical to the x86 engine at any context length.
+
+Batched attention (`TFB_MODE_ATTN`, `tfb_prefill`, `tfb_step`): each sequence
+has its own pos. `ga_nchunk` is the most chunks of any sequence in the job;
+`gqa_attn_range` decides the chunks of each item from that sequence's pos and
+skips items past them. Each sequence with more than one chunk has its own
+counts and is merged from its own arena's `ATT_SCR` and `ATT_OUT`, so a
+batched sequence gets the bits of the same sequence run alone. `ga_nchunk` = 0 (direct `gqa_attn_range` or
+`tp_gqa_attn` calls, as in `tests/tp_stress.s`) means no chunks.
+
+Memory: `ATT_SCR` grows by n_heads x (max_seq / 512 + 1) x (head_bytes + 64)
+bytes per arena (Qwen3-0.6B at -c 4096: 9 x 16 x 576 = 82,944 bytes). Only
+the slots of chunks in use are touched.
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per

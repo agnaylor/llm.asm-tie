@@ -62,6 +62,7 @@
         .global rope_apply_avx2
         .global rmsnorm_avx2
         .global softmax_avx2
+        .global softmax_ml_avx2
         .global silu_mul_avx2
         .global sigmoid_mul_avx2
         .global scale_f32_avx2
@@ -579,10 +580,20 @@ rmsnorm_avx2:
 // void softmax_avx2(float *x, uint64 n)
 // x0 = x, x1 = n (arbitrary n >= 1)
 // max in v16 (broadcast), sum in (v17, v18): both survive fast_expf_avx2.
+// void softmax_ml_avx2(float *x, uint64 n, float ml[2]): the same, and
+// ml[0] = max(x), ml[1] = the sum of exp(x - max) that it divides by
+// (ml = 0: nothing stored). ml is kept at [sp, #40].
 // ----------------------------------------------------------------------------
         .type softmax_avx2, %function
 softmax_avx2:
         stp     x29, x30, [sp, #-48]!
+        str     xzr, [sp, #40]
+        b       11f
+        .type softmax_ml_avx2, %function
+softmax_ml_avx2:
+        stp     x29, x30, [sp, #-48]!
+        str     x2, [sp, #40]
+11:
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         str     x21, [sp, #32]
@@ -641,6 +652,10 @@ softmax_avx2:
 
         // Pass 3: multiply by 1/sum
 6:
+        ldr     x9, [sp, #40]
+        cbz     x9, 10f
+        stp     s16, s17, [x9]                  // ml: max, sum
+10:
         fmov    s0, #1.0
         fdiv    s17, s0, s17                    // inv_sum
         mov     x21, #0
@@ -669,6 +684,7 @@ softmax_avx2:
         ldp     x29, x30, [sp], #48
         ret
         .size softmax_avx2, . - softmax_avx2
+        .size softmax_ml_avx2, . - softmax_ml_avx2
 
 // ----------------------------------------------------------------------------
 // void silu_mul_avx2(float *gate_inout, const float *up, uint64 n)

@@ -218,7 +218,19 @@ ctx_alloc_arena:
         ldr     x9, [x19, #CTX_N_HEADS]
         ldr     x10, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x10
-        lsl     x9, x9, #2                      // n_heads * max_seq * 4
+        lsl     x9, x9, #2                      // n_heads * max_seq * 4 (scores)
+        // then per (head, chunk) of positions: head_dim floats, max and sum
+        // (ga_merge): ((max_seq >> ATT_CHUNK_SHIFT) + 1) * n_heads slots
+        // of head_bytes + 64
+        ldr     x10, [x19, #CTX_MAX_SEQ]
+        lsr     x10, x10, #ATT_CHUNK_SHIFT
+        add     x10, x10, #1
+        ldr     x11, [x19, #CTX_N_HEADS]
+        mul     x10, x10, x11
+        ldr     x11, [x19, #CTX_HEAD_DIM]
+        lsl     x11, x11, #2
+        add     x11, x11, #64
+        madd    x9, x10, x11, x9
         ALLOC_BUF CTX_BUF_ATT_SCR, x9
 
         // buf_gate and buf_up contiguous (fused gate+up matmul)
@@ -1260,7 +1272,7 @@ transformer_forward:
         lsr     x3, x3, x9
         ADDR    x10, ga_pair
         str     x9, [x10]
-        bl      tp_gqa_attn
+        bl      ga_attend
         ADDR    x10, ga_pair
         str     xzr, [x10]
 
@@ -2164,7 +2176,7 @@ transformer_forward_batch:
         ADDR    x10, ga_pair
         str     x9, [x10]
         PROF_B
-        bl      tp_gqa_attn
+        bl      ga_attend
         PROF_E 2
         ADDR    x10, ga_pair
         str     xzr, [x10]
@@ -2253,6 +2265,7 @@ tfb_phase: .skip  8
 tfb_lt:    .skip  8
 tfb_kvb:   .skip  8
 ga_pair:  .skip  8
+ga_nchunk: .skip 8                              // ga_attend: chunks of ATT_CHUNK positions (0: none)
 tfb_nolm: .skip  8
 ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
         .global tfb_pf_max
@@ -2657,7 +2670,53 @@ deltanet_heads_range:
         .equ    GA_HEAD,   160          // the head of the current item
         .equ    GA_PAIR,   168          // 1: an item is two heads of one KV head
         .equ    GA_D8,     176          // d8-d15
-        .equ    GA_FRAME,  240
+        .equ    GA_T0,     240          // the item's positions [t0, t1]
+        .equ    GA_T1,     248
+        .equ    GA_O0,     256          // the item's output of h, of h + 1
+        .equ    GA_O1,     264
+        .equ    GA_ML,     272          // 1: store max and sum after the outputs
+        .equ    GA_G,      280          // items per head unit: max(ga_nchunk, 1)
+        .equ    GA_CHK,    288          // ga_nchunk (0: no chunks, t0 = 0, t1 = pos)
+        .equ    GA_CH,     296          // the item's chunk
+        .equ    GA_SLB,    304          // chunks: slots of head 0 of this sequence,
+        .equ    GA_HSTR,   312          // the slot stride of a head,
+        .equ    GA_NCH,    320          // this sequence's chunk count
+        .equ    GA_FRAME,  336
+
+        .equ    GA_LEFT, 8                      // offset of the count after o (head_bytes)
+
+// GA_DONE hreg: after an item has written head hreg's result for its chunk
+// (GA_ML set: more than one chunk), take one from the head's count of chunks
+// to finish (acquire-release, so the slots the other items wrote before their
+// own decrements are visible); the item that takes it from 1 to 0 merges the
+// head (ga_merge). hreg must be callee-saved. Clobbers x0-x2, x9-x15, v0-v7,
+// v16, v17, v24-v31.
+.macro  GA_DONE hreg
+        ldr     x9, [sp, #GA_ML]
+        cbz     x9, .Lgd_skip\@
+        ldr     x10, [sp, #GA_SLB]
+        ldr     x11, [sp, #GA_HSTR]
+        madd    x0, \hreg, x11, x10             // slots of head hreg
+        add     x12, x0, x20
+        add     x12, x12, #GA_LEFT
+        mov     w13, #-1
+        .ifdef A64_PORTABLE
+.Lgd_retry\@:
+        ldaxr   w14, [x12]
+        add     w15, w14, w13
+        stlxr   w9, w15, [x12]
+        cbnz    w9, .Lgd_retry\@
+        .else
+        ldaddal w13, w14, [x12]
+        .endif
+        cmp     w14, #1
+        b.ne    .Lgd_skip\@
+        ldr     x1, [sp, #GA_OUTB]
+        madd    x1, \hreg, x20, x1              // out of head hreg
+        ldr     x2, [sp, #GA_NCH]
+        bl      ga_merge
+.Lgd_skip\@:
+.endm
 
         .type gqa_attn_range, %function
 gqa_attn_range:
@@ -2683,6 +2742,12 @@ gqa_attn_range:
         adrp    x9, ga_pair
         ldr     x9, [x9, :lo12:ga_pair]
         str     x9, [sp, #GA_PAIR]
+        adrp    x9, ga_nchunk
+        ldr     x9, [x9, :lo12:ga_nchunk]
+        str     x9, [sp, #GA_CHK]
+        cmp     x9, #1
+        csinc   x9, x9, xzr, hs                 // max(ga_nchunk, 1)
+        str     x9, [sp, #GA_G]
         str     x0, [sp, #GA_BASE]
         str     x1, [sp, #GA_POS]
         str     w2, [sp, #GA_SCALE]
@@ -2712,16 +2777,21 @@ gqa_attn_range:
         ldr     x9, [sp, #GA_H1]
         cmp     x21, x9
         b.hs    .Lga_done
+        // item = head unit * G + chunk
+        ldr     x10, [sp, #GA_G]
+        udiv    x13, x21, x10                   // head unit
+        msub    x12, x13, x10, x21
+        str     x12, [sp, #GA_CH]
         ldr     x9, [sp, #GA_PAIR]
-        lsl     x26, x21, x9                    // the head of this item (pairs: the first)
+        lsl     x26, x13, x9                    // the head of this item (pairs: the first)
         adrp    x10, tfb_mode
         ldr     x10, [x10, :lo12:tfb_mode]
         cbz     x10, 7f
-        // batch: item = sequence * items per sequence + item; that sequence's buffers
+        // batch: unit = sequence * units per sequence + unit; that sequence's buffers
         ldr     x10, [x19, #CTX_N_HEADS]
-        lsr     x10, x10, x9                    // items per sequence
-        udiv    x11, x21, x10                   // sequence
-        msub    x26, x11, x10, x21
+        lsr     x10, x10, x9                    // units per sequence
+        udiv    x11, x13, x10                   // sequence
+        msub    x26, x11, x10, x13
         lsl     x26, x26, x9                    // head
         ADDR    x12, tfb_slots
         mov     x13, #TFB_SZ
@@ -2741,6 +2811,55 @@ gqa_attn_range:
         ldr     x9, [x9, x11, lsl #3]
         str     x9, [sp, #GA_POS]
 7:
+        // This item's positions [t0, t1] = [512 c, min(512 c + 511, pos)] and
+        // outputs. One chunk (pos < 512, or ga_nchunk = 0): t0 = 0, t1 = pos,
+        // output buf_att_out + h * head_bytes as before. Else the (h, chunk)
+        // slots after the scores: head_dim floats, then max and sum.
+        ldr     x9, [sp, #GA_POS]
+        mov     x10, #1                         // chunks of this sequence
+        ldr     x11, [sp, #GA_CHK]
+        cbz     x11, 11f
+        lsr     x10, x9, #ATT_CHUNK_SHIFT
+        add     x10, x10, #1
+11:
+        ldr     x12, [sp, #GA_CH]
+        cmp     x12, x10
+        b.hs    .Lga_next                       // batch: past this sequence's chunks
+        lsl     x13, x12, #ATT_CHUNK_SHIFT
+        str     x13, [sp, #GA_T0]
+        add     x14, x13, #(ATT_CHUNK - 1)
+        cmp     x14, x9
+        csel    x14, x14, x9, ls
+        str     x14, [sp, #GA_T1]
+        cmp     x10, #1
+        cset    x15, ne
+        str     x15, [sp, #GA_ML]
+        b.ne    12f
+        ldr     x14, [sp, #GA_OUTB]
+        madd    x14, x26, x20, x14              // buf_att_out + h * head_bytes
+        add     x15, x14, x20                   // h + 1 follows
+        b       13f
+12:
+        // scr + n_heads * max_seq * 4 + (h * nch_max + chunk) * (head_bytes + 64),
+        // nch_max = (max_seq >> ATT_CHUNK_SHIFT) + 1 (layout of ctx_alloc_arena)
+        ldr     x13, [x19, #CTX_MAX_SEQ]
+        str     x10, [sp, #GA_NCH]
+        ldr     x14, [x19, #CTX_N_HEADS]
+        mul     x14, x14, x13
+        ldr     x15, [sp, #GA_SCRB]
+        add     x14, x15, x14, lsl #2           // slots of head 0
+        str     x14, [sp, #GA_SLB]
+        lsr     x13, x13, #ATT_CHUNK_SHIFT
+        add     x13, x13, #1                    // nch_max
+        add     x15, x20, #64                   // slot stride
+        madd    x10, x26, x13, x12
+        madd    x14, x10, x15, x14              // out of h
+        mul     x13, x13, x15                   // head stride
+        str     x13, [sp, #GA_HSTR]
+        add     x15, x14, x13                   // out of h + 1
+13:
+        stp     x14, x15, [sp, #GA_O0]
+
         // kv_h = h / gqa_ratio (32-bit, as x86 `div dword`)
         ldr     w9, [sp, #GA_GQA]
         udiv    w9, w26, w9
@@ -2759,12 +2878,13 @@ gqa_attn_range:
         str     x26, [sp, #GA_HEAD]
         ldr     x9, [sp, #GA_PAIR]
         cbnz    x9, .Lga_pair
-        // Scores[0..pos] = dot(q_head, k_cache[l, kv_h, t]) * att_scale
+        // Scores[t0..t1] = dot(q_head, k_cache[l, kv_h, t]) * att_scale
         ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
-        mov     x26, #0
+        ldr     x26, [sp, #GA_T0]
+        madd    x24, x26, x20, x24              // k of t0
 1:
-        ldr     x9, [sp, #GA_POS]
+        ldr     x9, [sp, #GA_T1]
         cmp     x26, x9
         b.hi    2f
         mov     x0, x23
@@ -2778,15 +2898,22 @@ gqa_attn_range:
         add     x26, x26, #1
         b       1b
 2:
-        mov     x0, x25
-        ldr     x1, [sp, #GA_POS]
+        // softmax of scores[t0..t1] as an array of its own; with chunks, its
+        // max and sum go after the output (ga_merge)
+        ldr     x9, [sp, #GA_T0]
+        add     x0, x25, x9, lsl #2
+        ldr     x1, [sp, #GA_T1]
+        sub     x1, x1, x9
         add     x1, x1, #1
-        bl      softmax_avx2
+        ldr     x2, [sp, #GA_O0]
+        add     x2, x2, x20
+        ldr     x9, [sp, #GA_ML]
+        cmp     x9, #0
+        csel    x2, xzr, x2, eq
+        bl      softmax_ml_avx2
 
-        // Zero att_head = buf_att_out + h * head_bytes (32-byte chunks as x86)
-        ldr     x26, [sp, #GA_HEAD]
-        ldr     x9, [sp, #GA_OUTB]
-        madd    x23, x26, x20, x9
+        // Zero the output (32-byte chunks as x86)
+        ldr     x23, [sp, #GA_O0]
         movi    v0.2d, #0
         mov     x9, #0
 3:
@@ -2800,9 +2927,10 @@ gqa_attn_range:
         // att_head += probs[t] * v_cache[l, kv_h, t]
         ldr     x24, [sp, #GA_VCB]
         add     x24, x24, x22
-        mov     x26, #0
+        ldr     x26, [sp, #GA_T0]
+        madd    x24, x26, x20, x24              // v of t0
 5:
-        ldr     x9, [sp, #GA_POS]
+        ldr     x9, [sp, #GA_T1]
         cmp     x26, x9
         b.hi    6f
         ldr     s0, [x25, x26, lsl #2]
@@ -2814,6 +2942,9 @@ gqa_attn_range:
         add     x26, x26, #1
         b       5b
 6:
+        ldr     x26, [sp, #GA_HEAD]
+        GA_DONE x26
+.Lga_next:
         add     x21, x21, #1
         b       .Lga_h
 
@@ -2829,11 +2960,12 @@ gqa_attn_range:
         add     x15, x23, x20                   // q of h + 1
         ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
-        ldr     x12, [sp, #GA_POS]
+        ldr     x26, [sp, #GA_T0]
+        madd    x24, x26, x20, x24              // k of t0
+        ldr     x12, [sp, #GA_T1]
         ldr     s12, [sp, #GA_SCALE]
         movz    w10, #0x7FC0, lsl #16
         movz    w11, #0xFFC0, lsl #16
-        mov     x26, #0
 .Lgp_t:
         cmp     x26, x12
         b.hi    .Lgp_soft
@@ -2924,22 +3056,36 @@ gqa_attn_range:
         b       .Lgp_t
 .Lgp_soft:
         stp     x14, x15, [sp, #GA_QB]          // (GA_QB / GA_SCRB not needed below)
-        mov     x0, x25
-        add     x1, x12, #1
-        bl      softmax_avx2
-        ldr     x0, [sp, #GA_QB]
-        ldr     x1, [sp, #GA_POS]
+        ldr     x9, [sp, #GA_T0]
+        add     x0, x25, x9, lsl #2
+        sub     x1, x12, x9
         add     x1, x1, #1
-        bl      softmax_avx2
+        ldr     x2, [sp, #GA_O0]
+        add     x2, x2, x20
+        ldr     x10, [sp, #GA_ML]
+        cmp     x10, #0
+        csel    x2, xzr, x2, eq
+        bl      softmax_ml_avx2
+        ldr     x9, [sp, #GA_T0]
+        ldr     x0, [sp, #GA_QB]
+        add     x0, x0, x9, lsl #2
+        ldr     x1, [sp, #GA_T1]
+        sub     x1, x1, x9
+        add     x1, x1, #1
+        ldr     x2, [sp, #GA_O1]
+        add     x2, x2, x20
+        ldr     x10, [sp, #GA_ML]
+        cmp     x10, #0
+        csel    x2, xzr, x2, eq
+        bl      softmax_ml_avx2
         ldr     x14, [sp, #GA_QB]               // scores of h + 1
-        // out_h, out_{h+1} = sum_t p_t * v_t, 32 columns at a time
-        ldr     x26, [sp, #GA_HEAD]
-        ldr     x9, [sp, #GA_OUTB]
-        madd    x23, x26, x20, x9               // out of h
-        add     x15, x23, x20                   // out of h + 1
-        ldr     x12, [sp, #GA_POS]
+        // out_h, out_{h+1} = sum_t p_t * v_t (t0..t1), 32 columns at a time
+        ldp     x23, x15, [sp, #GA_O0]          // out of h, out of h + 1
+        ldr     x12, [sp, #GA_T1]
         ldr     x11, [sp, #GA_VCB]
         add     x11, x11, x22
+        ldr     x9, [sp, #GA_T0]
+        madd    x11, x9, x20, x11               // v of t0
         mov     x10, #0                         // column byte offset
 .Lgp_vc:
         movi    v16.2d, #0
@@ -2959,7 +3105,7 @@ gqa_attn_range:
         movi    v30.2d, #0
         movi    v31.2d, #0
         add     x24, x11, x10
-        mov     x26, #0
+        ldr     x26, [sp, #GA_T0]
 .Lgp_vt:
         ldp     q0, q1, [x24]
         ldp     q2, q3, [x24, #32]
@@ -3000,6 +3146,10 @@ gqa_attn_range:
         add     x10, x10, #128
         cmp     x10, x20
         b.lo    .Lgp_vc
+        ldr     x26, [sp, #GA_HEAD]
+        GA_DONE x26
+        add     x26, x26, #1
+        GA_DONE x26
         // restore the buffer bases the pair path borrowed
         ldr     x9, [x19, #CTX_BUF_Q]
         adrp    x10, tfb_mode
@@ -3024,6 +3174,206 @@ gqa_attn_range:
         ldp     x29, x30, [sp], #GA_FRAME
         ret
         .size gqa_attn_range, . - gqa_attn_range
+
+// ----------------------------------------------------------------------------
+// void ga_attend(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
+//                uint64 units)
+// Attention of every head over positions 0..pos on the thread pool: units
+// (heads, or pairs of heads when ga_pair) times the ATT_CHUNK chunks of
+// 0..pos are the items. With more than one chunk, each head's count of
+// chunks still to finish starts at the chunk count; the item that finishes
+// a head's last chunk merges that head (GA_DONE, ga_merge). Batch
+// (TFB_MODE_ATTN): every sequence has its own pos; the item count uses the
+// most chunks of any sequence (gqa_attn_range skips the others' extra items)
+// and each sequence's counts are set from its own chunk count.
+// The count of head h sits in the slot of (h, chunk 0), after max and sum.
+// ----------------------------------------------------------------------------
+
+        .type ga_attend, %function
+ga_attend:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x0, x1, [sp, #32]
+        stp     x2, x3, [sp, #48]
+        lsr     x19, x1, #ATT_CHUNK_SHIFT
+        add     x19, x19, #1                    // chunks of 0..pos
+        ADDR    x9, tfb_mode
+        ldr     x9, [x9]
+        cbnz    x9, 3f
+        cmp     x19, #1
+        b.eq    6f
+        ADDR    x9, g_ctx
+        ldr     x0, [x9, #CTX_BUF_ATT_SCR]
+        mov     x1, x19
+        bl      ga_left_init
+        b       6f
+3:
+        // batch: the most chunks of any sequence; each sequence's own counts
+        mov     x19, #1
+        mov     x20, #0                         // sequence
+4:
+        ADDR    x9, tfb_n
+        ldr     x9, [x9]
+        cmp     x20, x9
+        b.hs    6f
+        ADDR    x9, tfb_pos
+        ldr     x9, [x9]
+        ldr     x1, [x9, x20, lsl #3]
+        lsr     x1, x1, #ATT_CHUNK_SHIFT
+        add     x1, x1, #1                      // this sequence's chunks
+        cmp     x1, x19
+        csel    x19, x1, x19, hi
+        cmp     x1, #1
+        b.eq    5f
+        ADDR    x10, tfb_slots
+        mov     x11, #TFB_SZ
+        madd    x10, x20, x11, x10
+        ldr     x0, [x10, #(CTX_BUF_ATT_SCR - TFB_LO)]
+        bl      ga_left_init
+5:
+        add     x20, x20, #1
+        b       4b
+6:
+        ADDR    x9, ga_nchunk
+        str     x19, [x9]
+        ldp     x0, x1, [sp, #32]
+        ldp     x2, x3, [sp, #48]
+        mul     x3, x3, x19
+        bl      tp_gqa_attn
+        ADDR    x9, ga_nchunk
+        str     xzr, [x9]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size ga_attend, . - ga_attend
+
+// ga_left_init(x0 att_scr, x1 nch): every head's count of chunks to finish = nch.
+// Clobbers x9-x14.
+        .type ga_left_init, %function
+ga_left_init:
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_HEAD_DIM]
+        lsl     x10, x10, #2                    // head_bytes
+        add     x11, x10, #64                   // slot stride
+        ldr     x12, [x9, #CTX_MAX_SEQ]
+        ldr     x13, [x9, #CTX_N_HEADS]
+        mul     x14, x12, x13
+        add     x0, x0, x14, lsl #2             // slots of head 0
+        add     x0, x0, x10
+        add     x0, x0, #GA_LEFT                // count of head 0
+        lsr     x12, x12, #ATT_CHUNK_SHIFT
+        add     x12, x12, #1
+        mul     x11, x12, x11                   // head stride
+1:
+        str     w1, [x0]
+        add     x0, x0, x11
+        subs    x13, x13, #1
+        b.ne    1b
+        ret
+        .size ga_left_init, . - ga_left_init
+
+// ----------------------------------------------------------------------------
+// void ga_merge(float *slots, float *out, uint64 nch)
+// x0 = the slots of head h (chunk 0; layout of ctx_alloc_arena), x1 = its
+// output, x2 = chunks. In the order of the x86 routine: M = m_0, then
+// M = (M > m_c) ? M : m_c, c ascending; w_c = expf(m_c - M) * l_c;
+// L = sum_c w_c from +0, c ascending; a_c = w_c / L; out = sum_c a_c * o_c
+// by fused multiply-adds from 0, c ascending. m_c, l_c: chunk c's max score
+// and the sum of exp(score - m_c) its softmax divided by; o_c: its
+// softmax-weighted sum of V. w_c, then a_c are written over m_c. The result
+// does not depend on which thread runs it.
+// x19 = slots, x20 = head_bytes, x21 = slot stride, x23 = out, x25 = nch,
+// x26 = c. fast_expf_scalar clobbers x9, v0-v7, v24-v31 only.
+// ----------------------------------------------------------------------------
+        .type ga_merge, %function
+ga_merge:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x23, [sp, #32]
+        stp     x25, x26, [sp, #48]
+        ADDR    x9, g_ctx
+        ldr     x20, [x9, #CTX_HEAD_DIM]
+        lsl     x20, x20, #2                    // head_bytes
+        add     x21, x20, #64                   // slot stride
+        mov     x19, x0
+        mov     x23, x1
+        mov     x25, x2
+        // M (vmaxss chain)
+        add     x9, x19, x20
+        ldr     s16, [x9]
+        mov     x10, #1
+1:
+        cmp     x10, x25
+        b.hs    2f
+        add     x9, x9, x21
+        ldr     s1, [x9]
+        fcmp    s16, s1
+        fcsel   s16, s16, s1, gt
+        add     x10, x10, #1
+        b       1b
+2:
+        // w_c, L
+        movi    v17.2d, #0
+        mov     x26, #0
+3:
+        cmp     x26, x25
+        b.hs    4f
+        madd    x11, x26, x21, x19
+        ldr     s0, [x11, x20]
+        fsub    s0, s0, s16
+        bl      fast_expf_scalar
+        madd    x11, x26, x21, x19
+        add     x11, x11, x20
+        ldr     s1, [x11, #4]
+        fmul    s0, s0, s1
+        str     s0, [x11]
+        fadd    s17, s17, s0
+        add     x26, x26, #1
+        b       3b
+4:
+        // a_c = w_c / L
+        add     x11, x19, x20
+        mov     x26, #0
+5:
+        cmp     x26, x25
+        b.hs    6f
+        ldr     s0, [x11]
+        fdiv    s0, s0, s17
+        str     s0, [x11]
+        add     x11, x11, x21
+        add     x26, x26, #1
+        b       5b
+6:
+        // out = sum_c a_c * o_c, 8 columns at a time
+        mov     x10, #0                         // column byte offset
+7:
+        movi    v0.2d, #0
+        movi    v1.2d, #0
+        mov     x11, x19
+        mov     x26, #0
+8:
+        add     x12, x11, x10
+        ldp     q2, q3, [x12]
+        ldr     s4, [x11, x20]
+        fmla    v0.4s, v2.4s, v4.s[0]
+        fmla    v1.4s, v3.4s, v4.s[0]
+        add     x11, x11, x21
+        add     x26, x26, #1
+        cmp     x26, x25
+        b.lo    8b
+        add     x12, x23, x10
+        stp     q0, q1, [x12]
+        add     x10, x10, #32
+        cmp     x10, x20
+        b.lo    7b
+        ldp     x25, x26, [sp, #48]
+        ldp     x21, x23, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size ga_merge, . - ga_merge
 
         .bss
         .balign 64

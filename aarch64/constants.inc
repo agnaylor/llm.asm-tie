@@ -241,6 +241,13 @@
 .equ MAX_PROMPT_TOKENS,     8192
 .equ MAX_GEN_TOKENS,        8192
 
+// --- Attention over long contexts ---
+// Positions are split into chunks of 2^ATT_CHUNK_SHIFT; with more than one
+// chunk each (head, chunk) is its own work item and the per-chunk results are
+// merged in a fixed order (ga_combine), so the bits do not depend on threads.
+.equ ATT_CHUNK_SHIFT,       9
+.equ ATT_CHUNK,             1 << ATT_CHUNK_SHIFT
+
 // --- Runtime Context Struct (g_ctx, CTX_SIZE bytes in .bss) ---
 .equ CTX_MMAP_BASE,         0
 .equ CTX_MMAP_SIZE,         8
