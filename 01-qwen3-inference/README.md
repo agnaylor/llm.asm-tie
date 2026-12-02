@@ -154,7 +154,7 @@ Reported in #66 on a Xeon Gold 5418Y (single-DIMM, memory-bandwidth bound): huge
 | `--topp <float>` | `0.95` | Nucleus (top-p) sampling threshold |
 | `--seed <uint>` | `42` | PRNG seed for sampling |
 | `--dump-logits <path>` | none | Dump final prefill logits (`[vocab_size]` FP32) to file |
-| `--no-batch`, `--no-batch-prompt` | off | Read the prompt one token at a time instead of in chunks of 32 (same output bytes) |
+| `--no-batch`, `--no-batch-prompt` | off | Read the prompt one token at a time ([docs/USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode)) |
 | `--print-tokens` | off | Print `PROMPT_TOKENS:` and `GEN_TOKENS:` CSV lines to stderr |
 | `--worker` | off | Framed stdin/stdout worker for the HTTP front end `server/` (both engines; protocol in `aarch64/DESIGN.md`) |
 | `-h`, `--help` | - | Print usage and exit |

@@ -938,8 +938,8 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Apple 0x61 / any | - | `il16sdot` |
 | anything else, unreadable MIDR | - | `r2pf512` |
 
-With prompts read in chunks (the default; `q8_prefer_mmla`, cleared by
-`--no-batch-prompt`), a row's `il16sdot` becomes `il8mmla` on a CPU with
+With prompts read in chunks (the default, [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode);
+`q8_prefer_mmla`, cleared when they are off), a row's `il16sdot` becomes `il8mmla` on a CPU with
 i8mm, because the batched path works on `il8mmla`'s layout. A forced
 `--kernel` still wins.
 
@@ -1709,7 +1709,7 @@ token s reads positions up to its own only, so the causal result is the
 one-token-at-a-time result. `tfb_nolm` skips the final norm and the LM head:
 the prompt's last token always goes through `transformer_forward` for its
 logits. `tfb_prefill_init(32)` runs at startup (not with `--batch`, not with
-`--no-batch-prompt`). Slots 1 to 15 get a KV cache, because a worker's
+the chunks off: [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode)). Slots 1 to 15 get a KV cache, because a worker's
 `--slots` may own them; it stays unmapped pages until then, so it costs
 address space, not memory. Slots 16 to 31 are only ever lent to
 `tfb_prefill` and get no KV cache (`ca_nokv`). `--batch` and `--slots` stay

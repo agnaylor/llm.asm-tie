@@ -56,6 +56,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - The CPU feature check, the cgroup CPU quota in the automatic thread count and the load-time model checks began here and are upstream's now (pull requests #48, #49, #57); the text and order of their messages are upstream's. Here the quota also sets the spin budgets when `-t` is given, and the model checks cover Q4 and Qwen3.5 files ([MODELS.md](MODELS.md#limits-checked-at-load)).
 - Upstream's `AVX1=1` build (Sandy Bridge, Ivy Bridge: `make inference os AVX1=1`, `make isa-check AVX1=1`) and `SSE2=1` build of its bare-metal OS (`make BUILD=build-sse2 SSE2=1 os`) work as upstream describes ([01-qwen3-inference/README.md](../01-qwen3-inference/README.md)). An `AVX1=1` engine runs Q8_0 files (v1, v2), with the pre-tokenizer; it has no Q4 kernels (a Q4 file is a bad header there) and there is no `AVX1=1` Qwen3.5 build.
 - A `--worker` mode, see [Worker mode and server](#worker-mode-and-server).
+- `--no-batch-prompt`, the ARM engine's name for `--no-batch`, see [Prompts in chunks](#prompts-in-chunks-batched-decode).
 - A Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) from an upstream pull request, see [MODELS.md](MODELS.md#qwen35).
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
 - `--dump-all-logits <path>` writes the logits of every prompt position (used by `scripts/eval_quant.py`).
@@ -113,7 +114,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 
 - `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`.
 - `il8mmla` needs i8mm. Without it `--kernel il8mmla` exits with status 4, and a table row that picks it gets `il16sdot`.
-- Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks ([below](#prompts-in-chunks-batched-decode)); `--no-batch-prompt` or `--kernel il16sdot` keeps the table's choice.
+- Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks; turning the chunks off ([below](#prompts-in-chunks-batched-decode)) or `--kernel il16sdot` keeps the table's choice.
 - `il16sdot` and `il8mmla` work on an interleaved layout of the weights, written as the model is loaded (the only copy in memory).
 
 The measurements behind each row are in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection".
@@ -176,11 +177,14 @@ Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: 
 
 ## Prompts in chunks, batched decode
 
-The fast build reads a prompt up to 32 tokens at a time through a batched
-matmul (all but the prompt's last token), with the same arithmetic per token
-as one at a time; `--no-batch-prompt` turns it off. It applies to Qwen3
-models with Q8_0 weights when the `il8mmla` kernel runs (CPUs with i8mm);
-Qwen3.5, Q4 matrices and the other kernels read one token at a time.
+Both engines read a prompt in chunks of up to 32 tokens through a batched
+matmul, with the same output as one token at a time. The x86 engine does it
+for Qwen3 models with Q8_0 weights (upstream pull request #80); `FAST_Q8=0`,
+Qwen3.5 and Q4 weights read one token at a time. The ARM fast build does it
+for Qwen3 models with Q8_0 weights when the `il8mmla` kernel runs (CPUs with
+i8mm), all but the prompt's last token; Qwen3.5, Q4 matrices and the other
+kernels read one token at a time. `--no-batch` or `--no-batch-prompt` turns
+it off; both engines take both names, in worker mode too.
 
 `--batch B` (2 to 16) benchmarks batched decode: B copies of the `-p` prompt,
 sequence s starting from prompt token s, decoded together for `-n` tokens,
