@@ -3216,9 +3216,12 @@ deltanet_heads_range:
 %macro GA_DONE 1
     cmp     qword [rel ga_nchunk], 1
     je      %%skip
-    lea     rdx, [rel ga_left]
+    mov     rdx, %1
+    shl     rdx, 6
+    lea     rax, [rel ga_left]
+    add     rdx, rax
     mov     eax, -1
-    lock xadd [rdx + %1 * 4], eax
+    lock xadd [rdx], eax
     cmp     eax, 1
     jne     %%skip
     mov     rdi, %1
@@ -3636,10 +3639,11 @@ ga_attend:
     ; chunk merges that head (ga_merge)
     lea     rbx, [rel g_ctx]
     mov     r8, [rbx + CTX_N_HEADS]
+    shl     r8, 6
     lea     r9, [rel ga_left]
 .init:
-    dec     r8
-    mov     [r9 + r8 * 4], eax
+    sub     r8, 64
+    mov     [r9 + r8], eax
     jnz     .init
 .run:
     call    tp_gqa_attn
@@ -3834,10 +3838,15 @@ g_model_err: resq 1                    ; message of the last model_init -5
 %if SSE2 == 0
 ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads
 ga_nchunk: resq 1                      ; chunks of ATT_CHUNK positions per head (ga_attend)
-ga_left: resd 256                      ; per head: chunks not yet finished (ga_merge)
 %endif
 bb_n:  resq 1                           ; tokens in the current batched forward
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
+%if SSE2 == 0
+; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
+; the pool's atomic decrements bounce no line other threads read
+alignb 64
+ga_left: resb 256 * 64
+%endif
 %ifdef QWEN35
 alignb 64
 g_dn_job: resq 8                  ; deltanet_layer -> deltanet_heads_range job parameters
