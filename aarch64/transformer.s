@@ -1249,7 +1249,15 @@ transformer_forward:
         ldr     w9, [sp, #TF_SCALE]
         orr     x2, x2, x9
         ldr     x3, [x19, #CTX_N_HEADS]
+        ldr     w9, [sp, #TF_GQA]               // an even GQA ratio: items are
+        and     w9, w9, #1                      // pairs of heads of one KV head
+        eor     w9, w9, #1
+        lsr     x3, x3, x9
+        ADDR    x10, ga_pair
+        str     x9, [x10]
         bl      tp_gqa_attn
+        ADDR    x10, ga_pair
+        str     xzr, [x10]
 
         // 3f'. Output gate (v3 flag): att_out *= sigmoid(gate); the gate rows
         // follow v in the projection region
@@ -1919,9 +1927,18 @@ transformer_forward_batch:
         ldr     x2, [sp, #TB_PACK]
         ldr     x3, [x19, #CTX_N_HEADS]
         mul     x3, x3, x20
+        ldr     x9, [sp, #TB_PACK]
+        lsr     x9, x9, #32                     // even GQA ratio: pairs of heads
+        and     x9, x9, #1
+        eor     x9, x9, #1
+        lsr     x3, x3, x9
+        ADDR    x10, ga_pair
+        str     x9, [x10]
         PROF_B
         bl      tp_gqa_attn
         PROF_E 2
+        ADDR    x10, ga_pair
+        str     xzr, [x10]
         ADDR    x9, tfb_mode
         str     xzr, [x9]
         ldr     x9, [sp, #TB_FULL]
@@ -2000,6 +2017,7 @@ tfb_mode:  .skip  8
 tfb_phase: .skip  8
 tfb_lt:    .skip  8
 tfb_kvb:   .skip  8
+ga_pair:  .skip  8
         .ifdef  TFB_PROF
         .global tfb_prof
 tfb_t0:   .skip 8
@@ -2398,7 +2416,9 @@ deltanet_heads_range:
         .equ    GA_KCB,    144
         .equ    GA_VCB,    152
         .equ    GA_HEAD,   160          // the head of the current item
-        .equ    GA_FRAME,  176
+        .equ    GA_PAIR,   168          // 1: an item is two heads of one KV head
+        .equ    GA_D8,     176          // d8-d15
+        .equ    GA_FRAME,  240
 
         .type gqa_attn_range, %function
 gqa_attn_range:
@@ -2417,7 +2437,13 @@ gqa_attn_range:
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
-
+        stp     d8, d9, [sp, #GA_D8]
+        stp     d10, d11, [sp, #(GA_D8 + 16)]
+        stp     d12, d13, [sp, #(GA_D8 + 32)]
+        stp     d14, d15, [sp, #(GA_D8 + 48)]
+        adrp    x9, ga_pair
+        ldr     x9, [x9, :lo12:ga_pair]
+        str     x9, [sp, #GA_PAIR]
         str     x0, [sp, #GA_BASE]
         str     x1, [sp, #GA_POS]
         str     w2, [sp, #GA_SCALE]
@@ -2447,14 +2473,17 @@ gqa_attn_range:
         ldr     x9, [sp, #GA_H1]
         cmp     x21, x9
         b.hs    .Lga_done
-        mov     x26, x21                        // the head of this item
-        adrp    x9, tfb_mode
-        ldr     x9, [x9, :lo12:tfb_mode]
-        cbz     x9, 7f
-        // batch: item = sequence * n_heads + head; that sequence's buffers
+        ldr     x9, [sp, #GA_PAIR]
+        lsl     x26, x21, x9                    // the head of this item (pairs: the first)
+        adrp    x10, tfb_mode
+        ldr     x10, [x10, :lo12:tfb_mode]
+        cbz     x10, 7f
+        // batch: item = sequence * items per sequence + item; that sequence's buffers
         ldr     x10, [x19, #CTX_N_HEADS]
+        lsr     x10, x10, x9                    // items per sequence
         udiv    x11, x21, x10                   // sequence
-        msub    x26, x11, x10, x21              // head
+        msub    x26, x11, x10, x21
+        lsl     x26, x26, x9                    // head
         ADDR    x12, tfb_slots
         mov     x13, #TFB_SZ
         madd    x12, x11, x13, x12
@@ -2489,6 +2518,8 @@ gqa_attn_range:
         add     x25, x10, x25, lsl #2           // scr_h = buf_att_scr + h * max_seq * 4
 
         str     x26, [sp, #GA_HEAD]
+        ldr     x9, [sp, #GA_PAIR]
+        cbnz    x9, .Lga_pair
         // Scores[0..pos] = dot(q_head, k_cache[l, kv_h, t]) * att_scale
         ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
@@ -2547,7 +2578,206 @@ gqa_attn_range:
         add     x21, x21, #1
         b       .Lga_h
 
+
+        // Two query heads h, h + 1 of one KV head (x23 = q of h, x25 = its
+        // scores, x22 = the KV head's offset): one pass over K and one over V
+        // for both; each head's arithmetic is exactly dot_f32_avx2's,
+        // softmax_avx2's and saxpy_f32_avx2's for that head alone.
+.Lga_pair:
+        ldr     x9, [x19, #CTX_MAX_SEQ]
+        lsl     x9, x9, #2
+        add     x14, x25, x9                    // scores of h + 1
+        add     x15, x23, x20                   // q of h + 1
+        ldr     x24, [sp, #GA_KCB]
+        add     x24, x24, x22
+        ldr     x12, [sp, #GA_POS]
+        ldr     s12, [sp, #GA_SCALE]
+        movz    w10, #0x7FC0, lsl #16
+        movz    w11, #0xFFC0, lsl #16
+        mov     x26, #0
+.Lgp_t:
+        cmp     x26, x12
+        b.hi    .Lgp_soft
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        movi    v24.2d, #0
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        movi    v28.2d, #0
+        movi    v29.2d, #0
+        movi    v30.2d, #0
+        movi    v31.2d, #0
+        mov     x9, #0
+.Lgp_c:
+        add     x13, x24, x9
+        ldp     q0, q1, [x13]
+        ldp     q2, q3, [x13, #32]
+        ldp     q4, q5, [x13, #64]
+        ldp     q6, q7, [x13, #96]
+        add     x13, x23, x9
+        ldp     q8, q9, [x13]
+        ldp     q10, q11, [x13, #32]
+        fmla    v16.4s, v8.4s, v0.4s
+        fmla    v17.4s, v9.4s, v1.4s
+        fmla    v18.4s, v10.4s, v2.4s
+        fmla    v19.4s, v11.4s, v3.4s
+        ldp     q8, q9, [x13, #64]
+        ldp     q10, q11, [x13, #96]
+        fmla    v20.4s, v8.4s, v4.4s
+        fmla    v21.4s, v9.4s, v5.4s
+        fmla    v22.4s, v10.4s, v6.4s
+        fmla    v23.4s, v11.4s, v7.4s
+        add     x13, x15, x9
+        ldp     q8, q9, [x13]
+        ldp     q10, q11, [x13, #32]
+        fmla    v24.4s, v8.4s, v0.4s
+        fmla    v25.4s, v9.4s, v1.4s
+        fmla    v26.4s, v10.4s, v2.4s
+        fmla    v27.4s, v11.4s, v3.4s
+        ldp     q8, q9, [x13, #64]
+        ldp     q10, q11, [x13, #96]
+        fmla    v28.4s, v8.4s, v4.4s
+        fmla    v29.4s, v9.4s, v5.4s
+        fmla    v30.4s, v10.4s, v6.4s
+        fmla    v31.4s, v11.4s, v7.4s
+        add     x9, x9, #128
+        cmp     x9, x20
+        b.lo    .Lgp_c
+        fadd    v16.4s, v16.4s, v18.4s
+        fadd    v17.4s, v17.4s, v19.4s
+        fadd    v20.4s, v20.4s, v22.4s
+        fadd    v21.4s, v21.4s, v23.4s
+        fadd    v16.4s, v16.4s, v20.4s
+        fadd    v17.4s, v17.4s, v21.4s
+        fadd    v16.4s, v16.4s, v17.4s
+        faddp   v16.4s, v16.4s, v16.4s
+        faddp   s0, v16.2s
+        fmov    w9, s0
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        fmul    s0, s0, s12
+        str     s0, [x25, x26, lsl #2]
+        fadd    v24.4s, v24.4s, v26.4s
+        fadd    v25.4s, v25.4s, v27.4s
+        fadd    v28.4s, v28.4s, v30.4s
+        fadd    v29.4s, v29.4s, v31.4s
+        fadd    v24.4s, v24.4s, v28.4s
+        fadd    v25.4s, v25.4s, v29.4s
+        fadd    v24.4s, v24.4s, v25.4s
+        faddp   v24.4s, v24.4s, v24.4s
+        faddp   s0, v24.2s
+        fmov    w9, s0
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        fmul    s0, s0, s12
+        str     s0, [x14, x26, lsl #2]
+        add     x24, x24, x20
+        add     x26, x26, #1
+        b       .Lgp_t
+.Lgp_soft:
+        stp     x14, x15, [sp, #GA_QB]          // (GA_QB / GA_SCRB not needed below)
+        mov     x0, x25
+        add     x1, x12, #1
+        bl      softmax_avx2
+        ldr     x0, [sp, #GA_QB]
+        ldr     x1, [sp, #GA_POS]
+        add     x1, x1, #1
+        bl      softmax_avx2
+        ldr     x14, [sp, #GA_QB]               // scores of h + 1
+        // out_h, out_{h+1} = sum_t p_t * v_t, 32 columns at a time
+        ldr     x26, [sp, #GA_HEAD]
+        ldr     x9, [sp, #GA_OUTB]
+        madd    x23, x26, x20, x9               // out of h
+        add     x15, x23, x20                   // out of h + 1
+        ldr     x12, [sp, #GA_POS]
+        ldr     x11, [sp, #GA_VCB]
+        add     x11, x11, x22
+        mov     x10, #0                         // column byte offset
+.Lgp_vc:
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        movi    v24.2d, #0
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        movi    v28.2d, #0
+        movi    v29.2d, #0
+        movi    v30.2d, #0
+        movi    v31.2d, #0
+        add     x24, x11, x10
+        mov     x26, #0
+.Lgp_vt:
+        ldp     q0, q1, [x24]
+        ldp     q2, q3, [x24, #32]
+        ldp     q4, q5, [x24, #64]
+        ldp     q6, q7, [x24, #96]
+        ldr     s8, [x25, x26, lsl #2]
+        ldr     s9, [x14, x26, lsl #2]
+        fmla    v16.4s, v0.4s, v8.s[0]
+        fmla    v17.4s, v1.4s, v8.s[0]
+        fmla    v18.4s, v2.4s, v8.s[0]
+        fmla    v19.4s, v3.4s, v8.s[0]
+        fmla    v20.4s, v4.4s, v8.s[0]
+        fmla    v21.4s, v5.4s, v8.s[0]
+        fmla    v22.4s, v6.4s, v8.s[0]
+        fmla    v23.4s, v7.4s, v8.s[0]
+        fmla    v24.4s, v0.4s, v9.s[0]
+        fmla    v25.4s, v1.4s, v9.s[0]
+        fmla    v26.4s, v2.4s, v9.s[0]
+        fmla    v27.4s, v3.4s, v9.s[0]
+        fmla    v28.4s, v4.4s, v9.s[0]
+        fmla    v29.4s, v5.4s, v9.s[0]
+        fmla    v30.4s, v6.4s, v9.s[0]
+        fmla    v31.4s, v7.4s, v9.s[0]
+        add     x24, x24, x20
+        add     x26, x26, #1
+        cmp     x26, x12
+        b.ls    .Lgp_vt
+        add     x13, x23, x10
+        stp     q16, q17, [x13]
+        stp     q18, q19, [x13, #32]
+        stp     q20, q21, [x13, #64]
+        stp     q22, q23, [x13, #96]
+        add     x13, x15, x10
+        stp     q24, q25, [x13]
+        stp     q26, q27, [x13, #32]
+        stp     q28, q29, [x13, #64]
+        stp     q30, q31, [x13, #96]
+        add     x10, x10, #128
+        cmp     x10, x20
+        b.lo    .Lgp_vc
+        // restore the buffer bases the pair path borrowed
+        ldr     x9, [x19, #CTX_BUF_Q]
+        adrp    x10, tfb_mode
+        ldr     x10, [x10, :lo12:tfb_mode]
+        cbz     x10, 8f
+        mov     x9, #0                          // batch: reloaded per item anyway
+8:
+        str     x9, [sp, #GA_QB]
+        ldr     x9, [x19, #CTX_BUF_ATT_SCR]
+        str     x9, [sp, #GA_SCRB]
+        add     x21, x21, #1
+        b       .Lga_h
 .Lga_done:
+        ldp     d8, d9, [sp, #GA_D8]
+        ldp     d10, d11, [sp, #(GA_D8 + 16)]
+        ldp     d12, d13, [sp, #(GA_D8 + 32)]
+        ldp     d14, d15, [sp, #(GA_D8 + 48)]
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
