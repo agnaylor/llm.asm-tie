@@ -115,6 +115,7 @@ Every engine loads its model through `aarch64/loader.s`; nothing is mapped. GGUF
 | `make inference os AVX1=1` with `make isa-check AVX1=1`; `make SSE2=1 os` with its `isa-check`; `make inference os FAST_Q8=0` | development host | build; no instruction outside the baseline |
 | Upstream's tests: `export-check`, `scripts/test_model_check.py`, `scripts/test_cpu_check.py` (default and `AVX1=1`), `scripts/test_math.py`, `scripts/test_train_vocab.py`, `scripts/test_train_windows.py` | development host | pass |
 | The `AVX1=1` engine under `qemu-x86_64 -cpu SandyBridge` on a synthetic v2 model | development host | runs with the default build's prompt ids; a Q4 file is refused |
+| x86 thread placement: plans over fake topologies (two L3 domains, SMT, two sockets, one domain, missing files) and a real run pinned on a fake two-domain topology (`test-threads-x86`) | development host | pass |
 
 ## Quality against llama.cpp
 

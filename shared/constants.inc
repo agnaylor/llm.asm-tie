@@ -14,6 +14,7 @@
 %define SYS_clone           56
 %define SYS_exit            60
 %define SYS_futex           202
+%define SYS_sched_setaffinity 203
 %define SYS_sched_getaffinity 204
 %define SYS_clock_gettime   228
 %define SYS_exit_group      231

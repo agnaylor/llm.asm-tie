@@ -29,6 +29,7 @@ default rel
 %define WAIT_SPIN_RETRY     32
 %define CONTEND_LATCH_YIELDS 8
 %define DEFAULT_MAX_THREADS 32
+%define PL_MAX_CPUS 1024          ; the 128-byte CPU mask of tp_plan
 %define CG_PATH_BYTES       4096
 %define CG_PROC_BYTES       4096
 
@@ -45,6 +46,8 @@ extern sys_detect_cpus
 extern sys_openat_ro
 extern sys_close
 extern parse_u64
+extern write_cstr
+extern write_u64
 extern matmul_q8_0_range_any
 extern q8b_n
 %if FAST_Q8
@@ -61,6 +64,8 @@ global tp_n_threads                     ; read-only outside: threads in the pool
 global tp_set_cpus
 global tp_set_cgroup_root
 global tp_set_proc_cgroup
+global tp_set_sysfs_cpu                 ; test hooks of the thread placement
+global tp_place_report
 %if FAST_Q8
 global tp_gqa_attn
 %endif
@@ -119,6 +124,11 @@ tp_init:
     mov     rdi, MAX_THREADS
 .store_n:
     mov     [rel tp_n_threads], rdi
+    push    rdi
+    sub     rsp, 8
+    call    tp_plan
+    add     rsp, 8
+    pop     rdi
     mov     dword [rel tp_gen], 0
     mov     dword [rel tp_stop], 0
     mov     dword [rel tp_waiters], 0
@@ -171,6 +181,8 @@ tp_init:
 .spawn_fail:
     mov     [rel tp_n_threads], rbx
 .set_spin:
+    xor     edi, edi
+    call    tp_pin_self                 ; the calling thread is tid 0
     mov     rax, [rel tp_n_threads]
     cmp     rax, r13
     jb      .spin_fast
@@ -193,6 +205,8 @@ tp_init:
 .worker_entry:
     pop     r12                         ; r12 = worker tid (1 .. n_threads-1)
     and     rsp, -16
+    mov     rdi, r12
+    call    tp_pin_self
     xor     r13d, r13d                  ; r13d = my_gen = 0
 
 .worker_wait:
@@ -514,6 +528,385 @@ tp_gqa_attn:
     xor     ecx, ecx                    ; h0 = 0
     jmp     gqa_attn_range
 %endif
+
+; ----------------------------------------------------------------------------
+; Thread placement. When the pool has fewer threads than the CPUs it may run
+; on, the threads are pinned to CPUs chosen round-robin over the L3 cache
+; domains, one per physical core before any second hardware thread of a core:
+; on chips with several L3 domains (AMD CCDs) or SMT, the scheduler can
+; otherwise stack the threads on one domain or one core. Topology comes from
+; /sys/devices/system/cpu/cpuN/{cache/index3/id, topology/core_id,
+; topology/physical_package_id}; without it, or with one L3 domain and no SMT,
+; or with --cpus, nothing is pinned.
+; ----------------------------------------------------------------------------
+; void tp_plan(uint64 n_threads): tp_place[0..n) and tp_pin = 1, or tp_pin = 0
+tp_plan:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 136                    ; 128-byte CPU mask (+8 align)
+    mov     r12, rdi
+    mov     dword [rel tp_pin], 0
+    mov     r13, [rel tp_place_test]
+    test    r13, r13
+    jz      .real
+    xor     ecx, ecx                    ; test hook: CPUs 0 .. r13 - 1
+    lea     rbx, [rel pl_cpu]
+.fake:
+    mov     [rbx + rcx * 4], ecx
+    inc     rcx
+    cmp     rcx, r13
+    jb      .fake
+    jmp     .mask_done
+.real:
+    cmp     qword [rel tp_cpus_ovr], 0
+    jne     .out
+    xor     edi, edi
+    mov     esi, 128
+    mov     rdx, rsp
+    mov     eax, SYS_sched_getaffinity
+    syscall
+    test    rax, rax
+    jle     .out
+    ; allowed CPUs -> pl_cpu[0..r13)
+    shl     rax, 3                      ; bits returned
+    mov     r14, rax
+    xor     r13d, r13d
+    xor     ecx, ecx
+    lea     rbx, [rel pl_cpu]
+.mask_lp:
+    cmp     rcx, r14
+    jae     .mask_done
+    bt      [rsp], rcx
+    jnc     .mask_next
+    mov     [rbx + r13 * 4], ecx
+    inc     r13
+.mask_next:
+    inc     rcx
+    jmp     .mask_lp
+.mask_done:
+    cmp     r13, r12
+    jbe     .out                        ; no fewer threads than CPUs: nothing to choose
+    ; per CPU: L3 id and core key (package << 20 | core)
+    xor     r15d, r15d
+.topo_lp:
+    cmp     r15, r13
+    jae     .topo_done
+    lea     rbx, [rel pl_cpu]
+    mov     edi, [rbx + r15 * 4]
+    lea     rsi, [rel s_pl_l3]
+    call    pl_readnum
+    test    rax, rax
+    js      .out
+    lea     rbx, [rel pl_l3]
+    mov     [rbx + r15 * 4], eax
+    lea     rbx, [rel pl_cpu]
+    mov     edi, [rbx + r15 * 4]
+    lea     rsi, [rel s_pl_pkg]
+    call    pl_readnum
+    test    rax, rax
+    js      .out
+    shl     rax, 20
+    mov     rbp, rax
+    lea     rbx, [rel pl_cpu]
+    mov     edi, [rbx + r15 * 4]
+    lea     rsi, [rel s_pl_core]
+    call    pl_readnum
+    test    rax, rax
+    js      .out
+    or      rax, rbp
+    lea     rbx, [rel pl_core]
+    mov     [rbx + r15 * 4], eax
+    inc     r15
+    jmp     .topo_lp
+.topo_done:
+    ; pl_prim[i] = 1 if no earlier CPU has the same core; r14 = any SMT;
+    ; pl_dom[0..rbp) = distinct L3 ids in first-seen order; pl_used = 0
+    xor     r14d, r14d
+    xor     ebp, ebp
+    xor     r15d, r15d
+.prim_lp:
+    cmp     r15, r13
+    jae     .prim_done
+    lea     rbx, [rel pl_used]
+    mov     byte [rbx + r15], 0
+    lea     rbx, [rel pl_core]
+    mov     eax, [rbx + r15 * 4]
+    mov     edx, 1
+    xor     ecx, ecx
+.prim_scan:
+    cmp     rcx, r15
+    jae     .prim_set
+    cmp     [rbx + rcx * 4], eax
+    jne     .prim_scan_next
+    xor     edx, edx
+    mov     r14d, 1
+    jmp     .prim_set
+.prim_scan_next:
+    inc     rcx
+    jmp     .prim_scan
+.prim_set:
+    lea     rbx, [rel pl_prim]
+    mov     [rbx + r15], dl
+    lea     rbx, [rel pl_l3]
+    mov     eax, [rbx + r15 * 4]
+    lea     rbx, [rel pl_dom]
+    xor     ecx, ecx
+.dom_scan:
+    cmp     rcx, rbp
+    jae     .dom_new
+    cmp     [rbx + rcx * 4], eax
+    je      .prim_next
+    inc     rcx
+    jmp     .dom_scan
+.dom_new:
+    mov     [rbx + rbp * 4], eax
+    inc     rbp
+.prim_next:
+    inc     r15
+    jmp     .prim_lp
+.prim_done:
+    cmp     rbp, 1
+    ja      .order
+    test    r14d, r14d
+    jz      .out                        ; one L3 domain, no SMT: leave it to the scheduler
+.order:
+    ; pass 0: first hardware thread of each core; pass 1: the rest.
+    ; Each round takes the next free CPU of every domain in turn.
+    xor     r15d, r15d                  ; placed
+    xor     r14d, r14d                  ; pass
+.round:
+    xor     r9d, r9d                    ; progress
+    xor     r8d, r8d                    ; domain index
+.dom_lp:
+    cmp     r8, rbp
+    jae     .round_end
+    lea     rbx, [rel pl_dom]
+    mov     eax, [rbx + r8 * 4]
+    xor     ecx, ecx
+.find:
+    cmp     rcx, r13
+    jae     .dom_next
+    lea     rbx, [rel pl_used]
+    cmp     byte [rbx + rcx], 0
+    jne     .find_next
+    lea     rbx, [rel pl_l3]
+    cmp     [rbx + rcx * 4], eax
+    jne     .find_next
+    test    r14d, r14d
+    jnz     .take
+    lea     rbx, [rel pl_prim]
+    cmp     byte [rbx + rcx], 0
+    je      .find_next
+.take:
+    lea     rbx, [rel pl_used]
+    mov     byte [rbx + rcx], 1
+    lea     rbx, [rel pl_cpu]
+    mov     edx, [rbx + rcx * 4]
+    lea     rbx, [rel tp_place]
+    mov     [rbx + r15 * 4], edx
+    inc     r15
+    mov     r9d, 1
+    cmp     r15, r12
+    jae     .placed
+    jmp     .dom_next
+.find_next:
+    inc     rcx
+    jmp     .find
+.dom_next:
+    inc     r8
+    jmp     .dom_lp
+.round_end:
+    test    r9d, r9d
+    jnz     .round
+    inc     r14d
+    cmp     r14d, 2
+    jb      .round
+    jmp     .out                        ; (not reached: fewer threads than CPUs)
+.placed:
+    mov     dword [rel tp_pin], 1
+.out:
+    add     rsp, 136
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; void tp_pin_self(uint64 tid): pin the calling thread to tp_place[tid] when tp_pin
+tp_pin_self:
+    cmp     dword [rel tp_pin], 0
+    je      .ret
+    cmp     qword [rel tp_place_test], 0
+    jne     .ret
+    sub     rsp, 136
+    xor     eax, eax
+    mov     ecx, 16
+.clr:
+    mov     [rsp + rcx * 8 - 8], rax
+    loop    .clr
+    lea     rax, [rel tp_place]
+    mov     eax, [rax + rdi * 4]
+    bts     [rsp], rax
+    xor     edi, edi
+    mov     esi, 128
+    mov     rdx, rsp
+    mov     eax, SYS_sched_setaffinity
+    syscall
+    add     rsp, 136
+.ret:
+    ret
+
+; int64 pl_readnum(edi = cpu, rsi = path suffix) -> the decimal number in
+; /sys/devices/system/cpu/cpu<cpu><suffix>, or -1
+pl_readnum:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    lea     r8, [rel pl_path]
+    mov     r9, [rel tp_sysfs_cpu]
+    test    r9, r9
+    jnz     .pre
+    lea     r9, [rel s_pl_cpu]
+.pre:
+    mov     al, [r9]
+    test    al, al
+    jz      .num
+    mov     [r8], al
+    inc     r8
+    inc     r9
+    lea     rax, [rel pl_path + 64]
+    cmp     r8, rax
+    jae     .fail                       ; root too long
+    jmp     .pre
+.num:
+    mov     eax, edi                    ; cpu number, digits reversed on the stack
+    lea     r10, [rel pl_digits]
+    xor     ecx, ecx
+    mov     r11d, 10
+.dig:
+    xor     edx, edx
+    div     r11d
+    add     dl, '0'
+    mov     [r10 + rcx], dl
+    inc     ecx
+    test    eax, eax
+    jnz     .dig
+.rev:
+    dec     ecx
+    mov     al, [r10 + rcx]
+    mov     [r8], al
+    inc     r8
+    test    ecx, ecx
+    jnz     .rev
+.suf:
+    mov     al, [rsi]
+    mov     [r8], al
+    inc     r8
+    inc     rsi
+    test    al, al
+    jnz     .suf
+    lea     rdi, [rel pl_path]
+    call    sys_openat_ro
+    test    rax, rax
+    js      .fail
+    mov     rbx, rax
+    mov     rdi, rax
+    lea     rsi, [rel pl_buf]
+    mov     edx, 31
+    mov     eax, SYS_read
+    syscall
+    mov     r12, rax
+    mov     rdi, rbx
+    call    sys_close
+    test    r12, r12
+    jle     .fail
+    lea     rsi, [rel pl_buf]
+    xor     eax, eax
+    xor     ecx, ecx
+.parse:
+    cmp     rcx, r12
+    jae     .got
+    movzx   edx, byte [rsi + rcx]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .got_chk
+    imul    rax, rax, 10
+    add     rax, rdx
+    inc     rcx
+    jmp     .parse
+.got_chk:
+    test    rcx, rcx
+    jz      .fail                       ; no digits
+.got:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+.fail:
+    mov     rax, -1
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; void tp_set_sysfs_cpu(const char *dir): read the topology under dir/cpuN/
+; instead of /sys/devices/system/cpu/cpuN/ (test hook --sysfs-cpu; dir ends
+; in "/cpu")
+tp_set_sysfs_cpu:
+    mov     [rel tp_sysfs_cpu], rdi
+    ret
+
+; void tp_place_report(uint64 n_cpus, uint64 n_threads): plan n_threads over
+; CPUs 0 .. n_cpus - 1 (topology from tp_set_sysfs_cpu) and write
+; "placement: <cpu>,<cpu>,...\n" or "placement: none\n" to stderr
+; (test hook --placement-test)
+tp_place_report:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     [rel tp_place_test], rdi
+    mov     r12, rsi
+    mov     rdi, rsi
+    call    tp_plan
+    mov     edi, 2
+    lea     rsi, [rel s_pl_rep]
+    call    write_cstr
+    cmp     dword [rel tp_pin], 0
+    jne     .list
+    mov     edi, 2
+    lea     rsi, [rel s_pl_none]
+    call    write_cstr
+    jmp     .done
+.list:
+    xor     ebx, ebx
+.lp:
+    test    rbx, rbx
+    jz      .num
+    mov     edi, 2
+    lea     rsi, [rel s_pl_comma]
+    call    write_cstr
+.num:
+    lea     rax, [rel tp_place]
+    mov     esi, [rax + rbx * 4]
+    mov     edi, 2
+    call    write_u64
+    inc     rbx
+    cmp     rbx, r12
+    jb      .lp
+    mov     edi, 2
+    lea     rsi, [rel s_pl_nl]
+    call    write_cstr
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; void tp_set_cpus(uint64 n): n > 0 replaces avail_cpus in tp_init (--cpus)
@@ -939,6 +1332,14 @@ cg_read:
     ret
 
 section .rodata
+s_pl_cpu:   db "/sys/devices/system/cpu/cpu", 0
+s_pl_l3:    db "/cache/index3/id", 0
+s_pl_core:  db "/topology/core_id", 0
+s_pl_pkg:   db "/topology/physical_package_id", 0
+s_pl_rep:   db "placement: ", 0
+s_pl_none:  db "none", 10, 0
+s_pl_comma: db ",", 0
+s_pl_nl:    db 10, 0
 s_cg_root:  db CGROUP_ROOT, 0
 s_proc_cg:  db PROC_CGROUP, 0
 s_cg_none:  db 0
@@ -972,6 +1373,19 @@ tp_done_arr:  resb MAX_THREADS * 64
 
 alignb 8
 tp_cpus_ovr:  resq 1                    ; tp_set_cpus value (0 = none)
+tp_pin:       resd 1                    ; 1: threads pinned to tp_place (tp_plan)
+tp_sysfs_cpu: resq 1                    ; tp_set_sysfs_cpu value (0 = /sys/devices/system/cpu/cpu)
+tp_place_test: resq 1                   ; tp_place_report: fake CPU count (0 = real)
+tp_place:     resd MAX_THREADS          ; CPU of each thread id
+pl_cpu:       resd PL_MAX_CPUS          ; tp_plan scratch, per allowed CPU
+pl_l3:        resd PL_MAX_CPUS
+pl_core:      resd PL_MAX_CPUS
+pl_dom:       resd PL_MAX_CPUS
+pl_used:      resb PL_MAX_CPUS
+pl_prim:      resb PL_MAX_CPUS
+pl_path:      resb 96
+pl_digits:    resb 16
+pl_buf:       resb 32
 tp_cg_root:   resq 1                    ; tp_set_cgroup_root value (0 = default)
 tp_proc_cg:   resq 1                    ; tp_set_proc_cgroup value (0 = default)
 tp_cg_path:   resb CG_PATH_BYTES

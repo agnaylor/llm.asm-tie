@@ -12,6 +12,13 @@ trees and /proc/self/cgroup files (--cgroup-root, --proc-cgroup), --cpus
 (replaces U), and taskset (when available and the host has more than one
 CPU). With -t N > 0 the pool has N threads (clamped to [1, 64]) whatever the
 quota or mask. stdout is the same in every run.
+
+Thread placement (tp_plan): over fake topologies (--sysfs-cpu, with
+--placement-test printing the plan for CPUs 0..n-1) the pool's CPUs go
+round-robin over the L3 domains, first hardware threads of cores before
+siblings, and nothing is pinned with one L3 domain and no SMT, with as many
+threads as CPUs, or when the topology files are missing; then a real run on
+a fake two-domain topology has its one thread pinned to CPU 0.
 python3 stdlib only. Exit 0 if every check passes.
 """
 
@@ -136,6 +143,64 @@ def main():
             check(t == 1, "taskset 2 CPUs, quota 1: threads=%r" % t)
         else:
             print("x86_threads_test: taskset checks skipped (no taskset or one CPU)")
+
+        # thread placement over fake topologies
+        def topo(name, cpus):  # cpus: (l3, package, core) per CPU
+            for i, (l3, pkg, core) in enumerate(cpus):
+                write(os.path.join(tmp, name), {
+                    "cpu%d/cache/index3/id" % i: "%d\n" % l3,
+                    "cpu%d/topology/core_id" % i: "%d\n" % core,
+                    "cpu%d/topology/physical_package_id" % i: "%d\n" % pkg})
+            return os.path.join(tmp, name, "cpu")
+
+        topos = {
+            "amd16": topo("amd16", [(i // 8, 0, i) for i in range(16)]),
+            "smt16": topo("smt16", [(0, 0, i % 8) for i in range(16)]),
+            "flat8": topo("flat8", [(0, 0, i) for i in range(8)]),
+            "dual16": topo("dual16", [(p, p, c) for p in (0, 1) for c in range(4)] * 2),
+            "two": topo("two", [(0, 0, 0), (1, 0, 1)]),
+        }
+        write(tmp, {"broken/cpu0/topology/core_id": "0\n"})
+        topos["broken"] = os.path.join(tmp, "broken", "cpu")
+        cases = [("amd16", 16, 8, "0,8,1,9,2,10,3,11"), ("amd16", 16, 4, "0,8,1,9"),
+                 ("amd16", 16, 15, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7"), ("amd16", 16, 16, "none"),
+                 ("amd16", 16, 1, "0"), ("smt16", 16, 8, "0,1,2,3,4,5,6,7"),
+                 ("smt16", 16, 12, "0,1,2,3,4,5,6,7,8,9,10,11"), ("flat8", 8, 4, "none"),
+                 ("dual16", 16, 4, "0,4,1,5"), ("dual16", 16, 10, "0,4,1,5,2,6,3,7,8,12"),
+                 ("broken", 2, 1, "none")]
+        for name, ncpu, nthr, want in cases:
+            p = subprocess.run(run + [a.bin, "--sysfs-cpu", topos[name], "--placement-test", str(ncpu),
+                                      "-t", str(nthr)], capture_output=True, timeout=60)
+            got = p.stderr.decode(errors="replace").strip()
+            check(p.returncode == 0 and got == "placement: " + want,
+                  "placement %s %d CPUs -t %d: %r, want %r" % (name, ncpu, nthr, got, want))
+        if not run and aff >= 2 and shutil.which("taskset"):
+            # a real run, CPUs 0 and 1 as two L3 domains: the one thread is pinned to CPU 0
+            proc = subprocess.Popen(["taskset", "-c", "0,1", a.bin, "-m", a.model, "-p", "Hi", "-n", "4000",
+                                     "-t", "1", "--sysfs-cpu", topos["two"]],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            allowed = None
+            try:
+                for _ in range(50):
+                    try:
+                        with open("/proc/%d/status" % proc.pid) as f:
+                            m = re.search(r"Cpus_allowed_list:\s*(\S+)", f.read())
+                        if m and m.group(1) == "0":
+                            allowed = "0"
+                            break
+                        allowed = m.group(1) if m else None
+                    except OSError:
+                        break
+                    if proc.poll() is not None:
+                        break
+                    import time
+                    time.sleep(0.05)
+            finally:
+                proc.kill()
+                proc.wait()
+            check(allowed == "0", "pinning: Cpus_allowed_list %r, want '0'" % allowed)
+        else:
+            print("x86_threads_test: pinning check skipped (needs taskset, 2 CPUs, no runner)")
 
         # usage text names the default
         p = subprocess.run(run + [a.bin], capture_output=True, timeout=60)

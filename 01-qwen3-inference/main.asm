@@ -107,6 +107,8 @@ extern tp_init
 extern tp_shutdown
 extern tp_n_threads
 extern tp_set_cpus
+extern tp_set_sysfs_cpu
+extern tp_place_report
 extern tp_set_cgroup_root
 extern tp_set_proc_cgroup
 extern tok_build_chat_prompt
@@ -479,12 +481,40 @@ _start:
     lea     rsi, [rel flg_proc_cg]
     call    str_eq
     test    eax, eax
-    jz      .chk_help
+    jz      .chk_sysfs
     inc     rbx
     cmp     rbx, r12
     jae     .usage
     mov     rdi, [r13 + rbx*8]
     call    tp_set_proc_cgroup
+    jmp     .arg_next
+
+.chk_sysfs:
+    ; test hooks of the thread placement: --sysfs-cpu <dir/cpu>,
+    ; --placement-test <n_cpus> (print the plan for -t over CPUs 0..n-1, exit)
+    mov     rdi, r14
+    lea     rsi, [rel flg_sysfs]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_ptest
+    inc     rbx
+    cmp     rbx, r12
+    jae     .usage
+    mov     rdi, [r13 + rbx*8]
+    call    tp_set_sysfs_cpu
+    jmp     .arg_next
+.chk_ptest:
+    mov     rdi, r14
+    lea     rsi, [rel flg_ptest]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_help
+    inc     rbx
+    cmp     rbx, r12
+    jae     .usage
+    mov     rdi, [r13 + rbx*8]
+    call    parse_u64
+    mov     [rel opt_ptest], rax
     jmp     .arg_next
 
 .chk_help:
@@ -504,6 +534,14 @@ _start:
     jmp     .arg_lp
 
 .args_done:
+    mov     rdi, [rel opt_ptest]
+    test    rdi, rdi
+    jz      .no_ptest
+    mov     rsi, [rel opt_threads]
+    call    tp_place_report
+    xor     edi, edi
+    call    sys_exit_group
+.no_ptest:
     mov     rdi, [rel opt_model]
     test    rdi, rdi
     jz      .usage
@@ -2730,6 +2768,8 @@ flg_help:       db "--help", 0
 flg_cpus:       db "--cpus", 0
 flg_cg_root:    db "--cgroup-root", 0
 flg_proc_cg:    db "--proc-cgroup", 0
+flg_sysfs:      db "--sysfs-cpu", 0
+flg_ptest:      db "--placement-test", 0
 
 cmd_quit:       db "/quit", 0
 cmd_exit_slash: db "/exit", 0
@@ -2795,6 +2835,7 @@ opt_model:        resq 1
 opt_prompt:       resq 1
 opt_max_tok:      resq 1
 opt_threads:      resq 1
+opt_ptest:        resq 1
 opt_ctx_len:      resq 1
 opt_tokens_csv:   resq 1
 opt_dump_logits:  resq 1
