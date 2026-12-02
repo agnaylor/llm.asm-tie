@@ -502,11 +502,20 @@ func TestClientDisconnectCancels(t *testing.T) {
 			t.Fatalf("stream=%v: generation not cancelled", stream)
 		}
 	}
+	// the engine is released before the handler returns and counts the request
 	var sb strings.Builder
-	s.metrics.Write(&sb)
-	if !strings.Contains(sb.String(), `asmllm_requests_total{code="499"} 2`) ||
-		!strings.Contains(sb.String(), "asmllm_cancelled_total 2") {
-		t.Fatalf("metrics:\n%s", sb.String())
+	for deadline := time.Now().Add(time.Second); ; {
+		sb.Reset()
+		s.metrics.Write(&sb)
+		ok := strings.Contains(sb.String(), `asmllm_requests_total{code="499"} 2`) &&
+			strings.Contains(sb.String(), "asmllm_cancelled_total 2")
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("metrics:\n%s", sb.String())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

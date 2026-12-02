@@ -250,6 +250,7 @@ func (s *Server) handleDecide(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	scored, done, err := s.eng.Score(ctx, &p.score)
+	release() // the answer is in memory: a slow client must not hold the engine
 	if done != nil {
 		s.metrics.Decision(done, len(p.questions))
 		info.promptTokens = int(done.NPrompt)

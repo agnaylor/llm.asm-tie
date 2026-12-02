@@ -691,7 +691,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	id, created := newID(), time.Now().Unix()
 	if p.stream {
-		s.streamChat(ctx, w, r, p, id, created, info)
+		s.streamChat(ctx, w, r, p, id, created, info, release)
 		return
 	}
 	var out []byte
@@ -706,6 +706,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	release() // the answer is in memory: a slow client must not hold the engine
 	if done != nil {
 		s.metrics.Generation(done)
 		info.promptTokens, info.genTokens = int(done.NPrompt), int(done.NGen)
@@ -780,7 +781,7 @@ func sseChunkLogprobs(id string, created int64, model, text string, entries []ma
 var sseDone = []byte("data: [DONE]\n\n")
 
 func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.Request, p *parsedChat,
-	id string, created int64, info *logInfo) {
+	id string, created int64, info *logInfo, release func()) {
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -788,12 +789,22 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	h.Set("Connection", "keep-alive")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	send := func(b []byte) error {
+	// The engine writes into q and never waits on the client's socket: a
+	// writer goroutine drains q to the connection. A client that stops
+	// reading costs its own buffer (bounded) and, at the limit, its own
+	// request, not the engine.
+	q := newSSEQueue(func(b []byte) error {
 		if _, err := w.Write(b); err != nil {
 			return err
 		}
 		return rc.Flush()
+	})
+	send := q.push
+	finish := func() { // after the engine is done: release it, then drain
+		release()
+		q.close()
 	}
+	defer finish()
 	if err := send(sseChunk(id, created, p.model, map[string]any{"role": "assistant", "content": ""}, nil, nil)); err != nil {
 		info.errCode = "client_closed"
 		s.metrics.Request(499)
@@ -824,6 +835,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 		return nil
 	})
+	release() // the rest goes from memory
 	if done != nil {
 		s.metrics.Generation(done)
 		info.promptTokens, info.genTokens = int(done.NPrompt), int(done.NGen)
@@ -845,8 +857,11 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	if err == nil && done.Stop == stopCancelled {
 		err = ctx.Err()
-		if err == nil { // a write to the client failed
+		if err == nil { // a write to the client failed, or it fell too far behind
 			info.errCode, info.stop = "client_closed", "cancelled"
+			if errors.Is(q.failure(), errClientTooSlow) {
+				info.errCode = "client_too_slow"
+			}
 			s.metrics.Request(499)
 			return
 		}

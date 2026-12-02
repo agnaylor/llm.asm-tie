@@ -761,6 +761,7 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hidden, done, err := s.eng.Point(ctx, &p.point)
+	release() // the answer is in memory: a slow client must not hold the engine
 	if done != nil {
 		s.metrics.Decision(done, len(p.questions))
 		info.promptTokens = int(done.NPrompt)

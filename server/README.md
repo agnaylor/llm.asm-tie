@@ -427,10 +427,13 @@ token and after every generated token, stops, and answers with its final
 frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
 restarted.
 
-A client that stops reading its answer does not keep the engine: every
-write to a client has `WRITE_TIMEOUT` to reach its socket, after which the
-connection is dropped and the request cancelled like one whose client went
-away. Requests are also limited on the way in: 10 s for the headers, 60 s
+A client that stops reading its answer does not keep the engine. The engine
+is released as soon as it finishes generating: a streamed answer goes through
+a buffer that a separate writer drains, and a complete answer is written after
+the engine is free. That buffer holds at most 16 MiB per request and 256 MiB
+across all requests; a client that falls further behind gets its connection
+dropped (`client_too_slow`). Every write to a client has `WRITE_TIMEOUT` to
+reach its socket, after which the connection is dropped. Requests are also limited on the way in: 10 s for the headers, 60 s
 for the whole request, 64 kB of headers, `MAX_BODY_BYTES` of body.
 
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
