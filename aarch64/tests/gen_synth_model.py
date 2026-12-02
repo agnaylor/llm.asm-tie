@@ -675,6 +675,12 @@ Q35_SHAPES = {
     # rotary dims = head_dim / 4, 8 query / 2 KV heads
     "q4": dict(dim=512, hidden=1536, pattern="LLLF" * 6, heads=8, kv_heads=2, head_dim=64, rot_dim=16, lin_heads=4,
                gate=True, max_seq=512, vocab="small", eos_boost=1.0),
+    # fewer key heads than value heads, as in Qwen3.5-4B and 9B (16 key, 32 value heads): each key head
+    # serves lin_heads / lin_k_heads consecutive value heads
+    "q5": dict(dim=96, hidden=160, pattern="LLLF", heads=4, kv_heads=2, head_dim=32, rot_dim=16, lin_heads=4,
+               lin_k_heads=2, gate=True, max_seq=512, vocab="real", eos_boost=1.0),
+    "q6": dict(dim=64, hidden=128, pattern="LFLL", heads=2, kv_heads=1, head_dim=32, rot_dim=32, lin_heads=3,
+               lin_k_heads=1, gate=False, max_seq=384, vocab="small", eos_boost=3.0),
 }
 
 
@@ -693,8 +699,9 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
     H, KV, hd = sh["heads"], sh["kv_heads"], sh["head_dim"]
     qd, kvd = H * hd, KV * hd
     LH = sh["lin_heads"]
+    LK = sh.get("lin_k_heads", LH)    # key heads (each serves LH / LK value heads)
     vd = LH * LIN_DIM                 # DeltaNet value width
-    C = 3 * vd                        # conv channels (q | k | v)
+    C = 2 * LK * LIN_DIM + vd         # conv channels (q | k | v)
     vocab = Q35_VOCABS[sh["vocab"]]["vocab"]
     ids = q35_ids(sh["vocab"])
     rng = np.random.default_rng([seed, 35, sum(map(ord, shape))])
@@ -772,7 +779,7 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
     hdr = struct.pack("<4sIIIIIIIIIffIIIIQQQQQQ16s", MAGIC, 3, dim, hid, L, H, KV, hd,
                       vocab, sh["max_seq"], 1e-6, 1e7, ids["im_end"], ids["endoftext"],
                       HT_MASK, flags, off_tok, off_emb, off_layers, 0, off_fn, fsize, b"\x00" * 16)
-    hdr += struct.pack("<QQIIIIIIII", off_table, mask, LH, LH, LIN_DIM, LIN_DIM, CONV_K, sh["rot_dim"],
+    hdr += struct.pack("<QQIIIIIIII", off_table, mask, LK, LH, LIN_DIM, LIN_DIM, CONV_K, sh["rot_dim"],
                        (FLAG2_ATTN_OUT_GATE if sh["gate"] else 0) | FLAG2_NORMS_1PW_BAKED, 0)
     hdr += struct.pack("<10I", *(ids[k] for k in ("endoftext", "im_start", "im_end", "think_start", "think_end",
                                                   "user", "assistant", "nl", "nl2", "argmax_limit")))
@@ -806,7 +813,8 @@ Q35_ERRORS = {
     "tok_past_vocab": [(196, "<I", 8192)],
     "table_outside": [(128, "<Q", 1 << 62)],
     "layer_type_2": [("desc", 0, "<I", 2)],
-    "lin_heads_differ": [(144, "<I", 2)],
+    "lin_heads_differ": [(144, "<I", 2)],               # more key heads than value heads
+    "lin_heads_3_2": [(144, "<I", 2), (148, "<I", 3)],  # value heads not a multiple of the key heads
     "lin_heads_33": [(144, "<I", 33), (148, "<I", 33)],
     "lin_dim_64": [(152, "<I", 64), (156, "<I", 64)],
     "conv_k_3": [(160, "<I", 3)],

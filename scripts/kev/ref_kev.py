@@ -82,12 +82,14 @@ class Float32Weights:
         self.dim, self.hid, self.L = t["hidden_size"], t["intermediate_size"], t["num_hidden_layers"]
         self.H, self.KV, self.hd = t["num_attention_heads"], t["num_key_value_heads"], t["head_dim"]
         self.LH, self.LD, self.CK = t["linear_num_value_heads"], t["linear_value_head_dim"], t["linear_conv_kernel_dim"]
+        self.LK = t.get("linear_num_key_heads", self.LH)       # key heads: each serves LH / LK value heads
         rp = t.get("rope_parameters") or {}
         self.theta = float(rp.get("rope_theta", t.get("rope_theta", 1e7)))
         self.rot = int(self.hd * float(rp.get("partial_rotary_factor", 1.0)))
         self.eps, self.gate = float(t["rms_norm_eps"]), bool(t.get("attn_output_gate", False))
         self.qd, self.kvd, self.vd = self.H * self.hd, self.KV * self.hd, self.LH * self.LD
-        self.C = 3 * self.vd
+        self.kd = self.LK * self.LD
+        self.C = 2 * self.kd + self.vd
         self.rope_f32 = True
         files = sorted(n for n in os.listdir(base_dir) if n.endswith(".safetensors"))
         self.src = {}
@@ -172,11 +174,12 @@ class AsmbinWeights:
         self.vocab = u32(32)
         self.eps, self.theta = struct.unpack_from("<ff", h, 40)
         self.fp16 = bool(u32(60) & 4)
-        self.LH, self.LD, self.CK = u32(148), u32(156), u32(160)
+        self.LK, self.LH, self.LD, self.CK = u32(144), u32(148), u32(156), u32(160)
         self.rot = u32(164) or self.hd
         self.gate = bool(u32(168) & 1)
         self.qd, self.kvd, self.vd = self.H * self.hd, self.KV * self.hd, self.LH * self.LD
-        self.C = 3 * self.vd
+        self.kd = self.LK * self.LD
+        self.C = 2 * self.kd + self.vd
         self.rope_f32 = False
         self.act_quant = act_quant
         self.layers = []
@@ -299,10 +302,14 @@ class Model:
         for j in range(w.CK):                                   # tap j multiplies the token CK-1-j back
             y += pad[j:j + T] * d["conv"][j][None, :]
         y = silu(y)
-        q, k, v = (y[:, i * w.vd:(i + 1) * w.vd].reshape(T, LH, LD) for i in range(3))
+        q = y[:, :w.kd].reshape(T, w.LK, LD)
+        k = y[:, w.kd:2 * w.kd].reshape(T, w.LK, LD)
+        v = y[:, 2 * w.kd:].reshape(T, LH, LD)
         l2 = lambda x: x / np.sqrt((x.astype(np.float64) ** 2).sum(-1, keepdims=True) + 1e-6)
         q = (l2(q) / np.sqrt(LD)).astype(f32)
         k = l2(k).astype(f32)
+        if LH != w.LK:                                           # value head h reads key head h // (LH / LK)
+            q, k = np.repeat(q, LH // w.LK, axis=1), np.repeat(k, LH // w.LK, axis=1)
         beta = (1.0 / (1.0 + np.exp(-b))).astype(f32)
         sp = a + d["dtb"].astype(np.float64)
         sp = np.where(sp > 20, sp, np.log1p(np.exp(np.minimum(sp, 20))))

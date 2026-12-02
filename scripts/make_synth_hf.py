@@ -55,6 +55,8 @@ SHAPES = {
 SHAPES35 = {
     "q35a": dict(dim=64, hidden=96, pattern="LLLF", heads=4, kv_heads=2, head_dim=32, rot=0.5, lin_heads=2),
     "q35b": dict(dim=96, hidden=160, pattern="LLLFLLLF", heads=3, kv_heads=1, head_dim=64, rot=0.25, lin_heads=3),
+    # two value heads per key head, as in Qwen3.5-4B and 9B
+    "q35g": dict(dim=64, hidden=96, pattern="LLLF", heads=4, kv_heads=2, head_dim=32, rot=0.5, lin_heads=4, lin_k_heads=2),
 }
 VOCAB35 = Q35_VOCABS["small"]
 
@@ -142,7 +144,9 @@ def tensor_list(sh, lm_head):
 def tensor_list35(sh, lm_head, lin_dim):
     dim, hid = sh["dim"], sh["hidden"]
     H, KV, hd, LH = sh["heads"], sh["kv_heads"], sh["head_dim"], sh["lin_heads"]
+    LK = sh.get("lin_k_heads", LH)
     vd = LH * lin_dim
+    C = 2 * LK * lin_dim + vd                                      # in_proj_qkv rows: q | k | v
     p = "model.language_model."
     t = [(p + "embed_tokens.weight", (VOCAB35["vocab"], dim)),
          ("model.visual.patch_embed.proj.weight", (16, 48))]      # not part of the text decoder
@@ -158,11 +162,11 @@ def tensor_list35(sh, lm_head, lin_dim):
                   (q + "self_attn.v_proj.weight", (KV * hd, dim))]
         else:
             t += [(q + "linear_attn.A_log", (LH,)),
-                  (q + "linear_attn.conv1d.weight", (3 * vd, 1, 4)),
+                  (q + "linear_attn.conv1d.weight", (C, 1, 4)),
                   (q + "linear_attn.dt_bias", (LH,)),
                   (q + "linear_attn.in_proj_a.weight", (LH, dim)),
                   (q + "linear_attn.in_proj_b.weight", (LH, dim)),
-                  (q + "linear_attn.in_proj_qkv.weight", (3 * vd, dim)),
+                  (q + "linear_attn.in_proj_qkv.weight", (C, dim)),
                   (q + "linear_attn.in_proj_z.weight", (vd, dim)),
                   (q + "linear_attn.norm.weight", (lin_dim,)),
                   (q + "linear_attn.out_proj.weight", (dim, vd))]
@@ -285,7 +289,7 @@ def main35(a):
         "hidden_act": "silu", "hidden_size": sh["dim"], "initializer_range": 0.02,
         "intermediate_size": sh["hidden"],
         "layer_types": ["linear_attention" if c == "L" else "full_attention" for c in sh["pattern"]],
-        "linear_conv_kernel_dim": 4, "linear_key_head_dim": a.lin_dim, "linear_num_key_heads": sh["lin_heads"],
+        "linear_conv_kernel_dim": 4, "linear_key_head_dim": a.lin_dim, "linear_num_key_heads": sh.get("lin_k_heads", sh["lin_heads"]),
         "linear_num_value_heads": sh["lin_heads"], "linear_value_head_dim": a.lin_dim,
         "max_position_embeddings": 262144, "model_type": "qwen3_5_text", "num_attention_heads": sh["heads"],
         "num_hidden_layers": L, "num_key_value_heads": sh["kv_heads"], "rms_norm_eps": 1e-06,

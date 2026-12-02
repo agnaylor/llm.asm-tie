@@ -273,7 +273,7 @@
 %define CTX_N_LIN           424         ; number of DeltaNet layers
 %define CTX_ROT_DIM         432
 %define CTX_FLAGS2          440
-%define CTX_LIN_HEADS       448         ; Hk == Hv
+%define CTX_LIN_HEADS       448         ; Hv (value heads; Hk divides it)
 %define CTX_LIN_DIM         456         ; Dk == Dv == 128 (asserted)
 %define CTX_CONV_DIM        464         ; 2*Hk*Dk + Hv*Dv
 %define CTX_VAL_DIM         472         ; Hv*Dv
@@ -290,6 +290,8 @@
 %define CTX_TOK_NL          560
 %define CTX_TOK_NL2         568
 %define CTX_TPL_THINK_NL    576         ; 1: think=1 appends "<think>\n" (Qwen3.5 template); 0: nothing (Qwen3)
+%define CTX_KEY_DIM         584         ; Hk*Dk: the q and k widths of a DeltaNet layer
+%define CTX_LIN_GROUP       592         ; Hv / Hk: value heads per key head (value head h reads key head h / group)
 %define CTX_SIZE            640
 %else
 ; Q4_0 (v3): row_stride(K) = (K >> q4) + (K >> scale_shift), q4 = 1 for Q4_0, 0 for Q8_0

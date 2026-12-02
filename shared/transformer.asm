@@ -436,8 +436,23 @@ model_init:
     mov     [rbx + CTX_VAL_DIM], rax            ; Hv * Dv
     mov     edx, [r15 + HDR_N_LIN_K_HEADS]
     imul    edx, [r15 + HDR_LIN_K_DIM]          ; Hk * Dk
+    mov     [rbx + CTX_KEY_DIM], rdx
     lea     rdx, [rax + rdx*2]
     mov     [rbx + CTX_CONV_DIM], rdx           ; 2*Hk*Dk + Hv*Dv
+    ; value heads per key head (model_check: Hk divides Hv; 1 for a pure full-attention model)
+    mov     edx, [r15 + HDR_N_LIN_V_HEADS]
+    mov     r8d, [r15 + HDR_N_LIN_K_HEADS]
+    xor     r9d, r9d
+    test    r8d, r8d
+    jz      .grp_done
+.grp_lp:
+    cmp     edx, r8d
+    jb      .grp_done
+    sub     edx, r8d
+    inc     r9d
+    jmp     .grp_lp
+.grp_done:
+    mov     [rbx + CTX_LIN_GROUP], r9
     mov     eax, [r15 + HDR_ARGMAX_LIMIT]
     test    eax, eax
     jnz     .samp_ok
@@ -519,14 +534,25 @@ model_init:
     mov     [rbx + CTX_N_LIN], r13
     test    r13, r13
     jz      .lin_cfg_ok
-    ; DeltaNet kernel assumptions: Hk == Hv <= 32, Dk == Dv == 128, conv kernel 4
-    mov     eax, [r15 + HDR_N_LIN_K_HEADS]
-    cmp     eax, [r15 + HDR_N_LIN_V_HEADS]
-    jne     .err_layer_type
+    ; DeltaNet kernel assumptions: Hv in 1..32, Hk divides Hv, Dk == Dv == 128, conv kernel 4
+    mov     eax, [r15 + HDR_N_LIN_V_HEADS]
     cmp     eax, 32
     ja      .err_layer_type
     test    eax, eax
     jz      .err_layer_type
+    mov     edx, [r15 + HDR_N_LIN_K_HEADS]
+    test    edx, edx
+    jz      .err_layer_type
+    cmp     edx, eax
+    ja      .err_layer_type
+.lin_mod:
+    cmp     eax, edx
+    jb      .lin_mod_done
+    sub     eax, edx
+    jmp     .lin_mod
+.lin_mod_done:
+    test    eax, eax
+    jnz     .err_layer_type
     cmp     dword [r15 + HDR_LIN_K_DIM], 128
     jne     .err_layer_type
     cmp     dword [r15 + HDR_LIN_V_DIM], 128
@@ -1257,15 +1283,29 @@ model_check:
 
     test    r15, r15
     jz      .mc_layers
-    ; DeltaNet shape the kernels implement: Hk == Hv in 1..32, Dk == Dv == 128, conv kernel 4
+    ; DeltaNet shape the kernels implement: 1..32 value heads, a whole number of value heads
+    ; per key head (each key head serves Hv / Hk consecutive value heads), Dk == Dv == 128,
+    ; conv kernel 4
     lea     rax, [rel me_lin]
-    mov     edx, [rdi + HDR_N_LIN_K_HEADS]
-    cmp     edx, [rdi + HDR_N_LIN_V_HEADS]
-    jne     .mc_ret
+    mov     edx, [rdi + HDR_N_LIN_V_HEADS]
     test    edx, edx
     jz      .mc_ret
     cmp     edx, 32
     ja      .mc_ret
+    mov     ebp, [rdi + HDR_N_LIN_K_HEADS]
+    test    ebp, ebp
+    jz      .mc_ret
+    cmp     ebp, edx
+    ja      .mc_ret
+    mov     esi, edx
+.mc_lin_mod:
+    cmp     esi, ebp
+    jb      .mc_lin_mod_done
+    sub     esi, ebp
+    jmp     .mc_lin_mod
+.mc_lin_mod_done:
+    test    esi, esi
+    jnz     .mc_ret
     cmp     dword [rdi + HDR_LIN_K_DIM], 128
     jne     .mc_ret
     cmp     dword [rdi + HDR_LIN_V_DIM], 128
@@ -1273,8 +1313,10 @@ model_check:
     cmp     dword [rdi + HDR_CONV_K], 4
     jne     .mc_ret
     mov     rsi, rdx
-    shl     rsi, 7                      ; val_dim = H * 128 (conv_dim = 3 * val_dim)
-    lea     rax, [rsi*4]                ; type 1, 2 W_proj: conv_dim + val_dim rows of dim
+    shl     rsi, 7                      ; val_dim = Hv * 128
+    shl     rbp, 7                      ; key_dim = Hk * 128 (conv_dim = 2 * key_dim + val_dim)
+    lea     rax, [rsi + rbp]
+    add     rax, rax                    ; type 1, 2 W_proj: conv_dim + val_dim = 2 * (key_dim + val_dim) rows of dim
     imul    rax, r8
     mov     [rsp + 96 + 16], rax
     mov     rax, rsi                    ; type 1, 3 W_out: dim rows of val_dim
@@ -1282,13 +1324,14 @@ model_check:
     add     rax, rsi
     imul    rax, r9
     mov     [rsp + 96 + 24], rax
-    imul    rax, rsi, 48                ; type 1, 6 conv_w: 4 taps * conv_dim floats
+    lea     rax, [rsi + rbp*2]          ; type 1, 6 conv_w: 4 taps * conv_dim floats
+    shl     rax, 4
     mov     [rsp + 96 + 48], rax
-    lea     rax, [rdx*4]                ; type 1, 7 negExpA, 8 dt_bias: H floats
+    lea     rax, [rdx*4]                ; type 1, 7 negExpA, 8 dt_bias: Hv floats
     mov     [rsp + 96 + 56], rax
     mov     [rsp + 96 + 64], rax
     mov     qword [rsp + 96 + 72], 512  ; type 1, 9 gnorm_w: 128 floats
-    mov     rax, rdx                    ; type 1, 10 W_b, 11 W_a: H rows of dim floats
+    mov     rax, rdx                    ; type 1, 10 W_b, 11 W_a: Hv rows of dim floats
     imul    rax, r9
     shl     rax, 2
     mov     [rsp + 96 + 80], rax
@@ -2291,7 +2334,29 @@ deltanet_layer:
     mov     rdx, [rbx + CTX_CONV_DIM]
     call    silu_mul_avx2
 
-    ; heads are independent: l2norm, g/beta, recurrence, gated rmsnorm -> BUF_ATT_OUT (SMP job kind K=1)
+    ; key heads: l2norm q (then the q scale) and k, once per key head; value head h reads key head
+    ; h / group (Hugging Face: repeat_interleave of q and k over the value heads)
+    mov     r14, [rbx + CTX_BUF_Q]      ; q_kh
+    mov     r15, [rbx + CTX_KEY_DIM]
+    shl     r15, 2
+    add     r15, r14                    ; k_kh
+    mov     r12, [rbx + CTX_KEY_DIM]
+    shr     r12, 7                      ; Hk
+.kh_lp:
+    mov     rdi, r14
+    call    l2norm128
+    mov     rdi, r14
+    mov     esi, 128
+    vmovss  xmm0, [rsp + 40]
+    call    scale_f32_avx2
+    mov     rdi, r15
+    call    l2norm128
+    add     r14, 512
+    add     r15, 512
+    dec     r12
+    jnz     .kh_lp
+
+    ; value heads are independent: g/beta, recurrence, gated rmsnorm -> BUF_ATT_OUT (SMP job kind K=1)
     lea     rax, [rel g_dn_job]
     mov     [rax + 0], r13              ; lin_ord
     mov     rcx, [rbp + 8*7]
@@ -2337,7 +2402,8 @@ deltanet_layer:
 
 ; ----------------------------------------------------------------------------
 ; void deltanet_heads_range(uint64 h0 /*rdi*/, uint64 h1 /*rsi*/)   (thread-safe, heads are independent)
-; Per head h in [h0,h1): l2norm q,k ; g, beta ; state recurrence ; gated-norm rmsnorm -> BUF_ATT_OUT[h*128].
+; Per value head h in [h0,h1): g, beta ; state recurrence ; gated-norm rmsnorm -> BUF_ATT_OUT[h*128].
+; q and k (key head h / group) were normalised by deltanet_layer.
 ; Job parameters from g_dn_job (written by deltanet_layer), the rest from g_ctx.
 ; ----------------------------------------------------------------------------
 deltanet_heads_range:
@@ -2357,20 +2423,15 @@ deltanet_heads_range:
 .hd_lp:
     cmp     r12, [rsp + 8]
     jae     .hd_done
-    mov     r14, r12
-    shl     r14, 9                      ; h * 128 * 4
-    add     r14, [rbx + CTX_BUF_Q]      ; q_h
-    mov     r15, [rbx + CTX_VAL_DIM]    ; key_dim == value_dim
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rbx + CTX_LIN_GROUP] ; key head of value head h
+    mov     r14, rax
+    shl     r14, 9                      ; kh * 128 * 4
+    add     r14, [rbx + CTX_BUF_Q]      ; q_kh (normalised and scaled by deltanet_layer)
+    mov     r15, [rbx + CTX_KEY_DIM]
     shl     r15, 2
-    add     r15, r14                    ; k_h
-    mov     rdi, r14
-    call    l2norm128
-    mov     rdi, r14
-    mov     esi, 128
-    vmovss  xmm0, [rbp + 32]
-    call    scale_f32_avx2
-    mov     rdi, r15
-    call    l2norm128
+    add     r15, r14                    ; k_kh
 
     ; sp = a + dt_bias ; softplus = sp > 20 ? sp : log(1 + exp(sp))  (f64)
     mov     rax, [rbx + CTX_BUF_MISC]
@@ -2411,9 +2472,12 @@ deltanet_heads_range:
     add     rdi, [rbx + CTX_BUF_DN_STATE]
     mov     rsi, r14                    ; q
     mov     rdx, r15                    ; k
-    mov     rcx, [rbx + CTX_VAL_DIM]
-    shl     rcx, 2
-    add     rcx, r15                    ; v_h
+    mov     rcx, [rbx + CTX_KEY_DIM]
+    shl     rcx, 3                      ; past q and k
+    add     rcx, [rbx + CTX_BUF_Q]
+    mov     rax, r12
+    shl     rax, 9
+    add     rcx, rax                    ; v_h
     mov     r8, r12
     shl     r8, 9
     add     r8, [rbx + CTX_BUF_ATT_OUT]
@@ -2652,7 +2716,7 @@ me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 16384
 me_rot:    db "error: rotary dims per head must be a multiple of 16 and at most head_dim", 10, 0
 me_tokid:  db "error: a token id or the sampling limit in the model header is outside the vocabulary", 10, 0
 me_ltype:  db "error: unknown layer type in the layer table", 10, 0
-me_lin:    db "error: unsupported Gated DeltaNet shape (needs equal key and value heads, 1 to 32 heads, head dim 128, conv kernel 4)", 10, 0
+me_lin:    db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 me_slot:   db "error: a layer tensor is missing from the layer table", 10, 0
 me_range:  db "error: a tensor in the model header lies outside the file", 10, 0
 me_tokhdr: db "error: tokenizer section header lies outside the file", 10, 0

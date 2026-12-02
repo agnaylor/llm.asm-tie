@@ -56,14 +56,15 @@ class Model:
         self.eps, self.theta = struct.unpack_from("<ff", h, 40)
         self.eos = (u32(48), u32(52))
         self.fp16 = bool(u32(60) & 4)
-        self.LH, self.LD, self.CK = u32(148), u32(156), u32(160)
+        self.LK, self.LH, self.LD, self.CK = u32(144), u32(148), u32(156), u32(160)
         self.rot = u32(164) or self.hd
         self.gate = bool(u32(168) & 1)
         self.limit = u32(212) or self.vocab
         self.act_quant = act_quant
         self.qd, self.kvd = self.H * self.hd, self.KV * self.hd
         self.vd = self.LH * self.LD
-        self.C = 3 * self.vd
+        self.kd = self.LK * self.LD                                     # key heads: each serves LH / LK value heads
+        self.C = 2 * self.kd + self.vd
         table = u64(128)
         self.layers = []
         for l in range(self.L):
@@ -178,10 +179,14 @@ class Model:
         win = np.concatenate([d["cs"], mixed[None]], 0)             # [conv_k, C], oldest first
         y = self.silu((win * d["conv"]).sum(0))
         d["cs"] = win[1:]
-        q, k, v = (y[i * self.vd:(i + 1) * self.vd].reshape(LH, LD) for i in range(3))
+        q = y[:self.kd].reshape(self.LK, LD)
+        k = y[self.kd:2 * self.kd].reshape(self.LK, LD)
+        v = y[2 * self.kd:].reshape(LH, LD)
         l2 = lambda x: x / np.sqrt((x.astype(np.float64) ** 2).sum(-1, keepdims=True) + 1e-6)
         q = (l2(q) / np.sqrt(LD)).astype(f32)
         k = l2(k).astype(f32)
+        if LH != self.LK:                                           # value head h reads key head h // (LH / LK)
+            q, k = np.repeat(q, LH // self.LK, axis=0), np.repeat(k, LH // self.LK, axis=0)
         beta = self.sigmoid(b)
         sp = a + d["dtb"].astype(np.float64)
         sp = np.where(sp > 20, sp, np.log1p(np.exp(np.minimum(sp, 20))))

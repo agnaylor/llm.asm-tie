@@ -330,6 +330,8 @@ model_load:
         str     xzr, [x19, #CTX_LIN_DIM]
         str     xzr, [x19, #CTX_VAL_DIM]
         str     xzr, [x19, #CTX_CONV_DIM]
+        str     xzr, [x19, #CTX_KEY_DIM]
+        str     xzr, [x19, #CTX_LIN_GROUP]
         str     xzr, [x19, #CTX_N_LIN]
         str     xzr, [x19, #CTX_TPL_THINK_NL]
         ldr     x9, [x19, #CTX_N_LAYERS]
@@ -399,7 +401,11 @@ model_load:
         str     x9, [x19, #CTX_VAL_DIM]         // Hv * Dv
         ldr     w10, [x23, #HDR_N_LIN_K_HEADS]
         ldr     w11, [x23, #HDR_LIN_K_DIM]
+        ldr     w12, [x23, #HDR_N_LIN_V_HEADS]
+        udiv    x12, x12, x10                   // value heads per key head (model_check: Hk divides Hv)
+        str     x12, [x19, #CTX_LIN_GROUP]
         mul     x10, x10, x11
+        str     x10, [x19, #CTX_KEY_DIM]        // Hk * Dk
         add     x9, x9, x10, lsl #1
         str     x9, [x19, #CTX_CONV_DIM]        // 2*Hk*Dk + Hv*Dv
 .Lml_v3_done:

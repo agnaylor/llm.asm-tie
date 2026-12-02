@@ -80,7 +80,7 @@ Row layouts, arithmetic and kernels: [aarch64/DESIGN.md](../aarch64/DESIGN.md), 
 | Model | Shape | `.asmbin` v3 | Status |
 |---|---|---:|---|
 | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) | dim 2048, hidden 6144, 24 layers: 6 x (3 Gated DeltaNet + 1 gated attention), vocabulary 248,320 | 2,015,746,176 B | real weights run on Graviton2-5 and an Apple M5 (ARM engine) and on an EPYC (x86 build): golden token ids of the Hugging Face reference reproduced, same output on all machines. Test suites: synthetic models only |
-| Qwen3.5-4B | - | - | not examined |
+| [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) | dim 2560, hidden 9216, 32 layers: 8 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 key heads and 32 value heads of 128; attention 16 heads / 4 KV heads of 256; vocabulary 248,320 | - | runs as the base of Kev-4B on Graviton3 (below). The chat model itself was not run |
 
 The Qwen3.5-2B export has sha256 `9cc4697b605aa5dcea5bb2a9cf1be22eee13eccfc12f87c00d897589e8b44e94`.
 
@@ -97,6 +97,8 @@ The format, the exporter support and the x86 implementation are an upstream pull
 - the exporter's v3 writer with shards, streaming and refusals; load-time checks for v3 files in both Linux engines; worker mode and the HTTP front end for v3 models (the engine reports the model's template token ids);
 - tests on synthetic Qwen3.5-shaped models, and a numpy reference of the model that reads the `.asmbin` file.
 
+Fewer key heads than value heads (Qwen3.5-4B and 9B): Gated DeltaNet value head `h` reads key head `h / (value heads / key heads)`, as in the Hugging Face model, which repeats q and k before normalizing them. Both engines normalize each key head once per token and share it. The limits: 1 to 32 value heads, a whole number of value heads per key head, head dimension 128, convolution kernel 4. The `.asmbin` v3 header already carries both head counts, so the format is unchanged. A GGUF file with fewer key heads than value heads is refused for now (llama.cpp's layout for it has not been checked): export it from the Hugging Face files with `scripts/export_weights.py`.
+
 Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Qwen3.5 (`.asmbin` v3)".
 
 ## Kev decision models
@@ -106,7 +108,8 @@ Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Qwen3.5 (`.asm
 | Model | Base | Shape | `.asmbin` v3 + head file | Status |
 |---|---|---|---:|---|
 | [Kev-0.8B](https://huggingface.co/jaredpalmer/kev-0.8b) (Kev 1.0) | [Qwen3.5-0.8B-Base](https://huggingface.co/Qwen/Qwen3.5-0.8B-Base) | dim 1024, hidden 3584, 24 layers: 6 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 heads of 128, attention 8 heads / 2 KV heads of 256, rotary 64; vocabulary 248,320 | 813,844,608 B + 2,099,456 B | real weights run on the x86-64 engine natively and on the ARM64 engine under qemu on the development host: on the 764 questions of Kev's `transfer-v4` development suite the same top option as Kev's recorded float32 logits in 753, probabilities within 0.042, accuracy 0.652 against Kev's 0.648 on the 656 unmodified items; exact ARM64 and x86-64 the same bytes on the questions compared. Not run on ARM or server hardware |
-| Kev-4B, Kev-9B | Qwen3.5-4B-Base, -9B-Base | - | - | not examined |
+| Kev-4B | [Qwen3.5-4B-Base](https://huggingface.co/Qwen/Qwen3.5-4B-Base) (revision 1001bb4d, as on Kev's card) | the Qwen3.5-4B shape above | 4,494,217,152 B + 5,245,184 B | real weights on Graviton3 (c7g.4xlarge, ARM engine, 12 threads, 2026-12-01): on the 764 questions of Kev's `transfer-v4` test suite, accuracy 0.840 on the 656 clean items against Kev's published 0.838; the same top option as a float32 reference on all 19 items sampled (every 41st), logits within 0.20. Median 2.6 s per request. Not run on x86 hardware |
+| Kev-9B | Qwen3.5-9B-Base | - | - | not examined |
 | Kev-27B | Qwen3.8-27B, full weights, untied LM head | - | - | not supported |
 
 How it runs here:

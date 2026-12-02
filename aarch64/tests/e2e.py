@@ -643,10 +643,12 @@ TDET_THREADS = (1, 2, 3, 4, 5, 7, 8, 16)
 # ----------------------------------------------------------------------------
 Q35_MODELS = [f"synth-{s}-v3{f}.asmbin" for s in ("q1", "q2", "q3") for f in ("-fp32", "")]
 Q35_BIG = ["synth-q4-v3-fp32.asmbin", "synth-q4-v3.asmbin"]
+# fewer DeltaNet key heads than value heads (Qwen3.5-4B and 9B): q5 two value heads per key head, q6 three
+Q35_GROUPED = [f"synth-{s}-v3{f}.asmbin" for s in ("q5", "q6") for f in ("-fp32", "")]
 Q35_ERRORS = ("truncated", "untied", "no_qknorm", "ht_mask", "zero_layers", "layers_256", "dim_not_32",
               "head_dim_48", "gqa_3_2", "row_16416", "q_dim_16448", "rot_24", "rot_over_head_dim",
               "eos_past_vocab", "limit_past_vocab", "tok_past_vocab", "table_outside", "layer_type_2",
-              "lin_heads_differ", "lin_heads_33", "lin_dim_64", "conv_k_3", "slot_missing", "slot_outside",
+              "lin_heads_differ", "lin_heads_3_2", "lin_heads_33", "lin_dim_64", "conv_k_3", "slot_missing", "slot_outside",
               "embed_outside", "norm_outside", "version_9", "q4_flags", "short_header") + TOK_ERRORS
 Q35_TDET_THREADS = (1, 2, 3, 5, 8, 16)
 
@@ -688,6 +690,16 @@ def build_matrix_q35():
         add(f"{tag}-dump-logits", ["-m", m, "-p", "The capital of France is", "-n", "4", "-t", "3",
                                    "--dump-logits", "@DUMP@"])
         add(f"{tag}-chat-2turns", ["-m", m, "--chat", "-n", "8", "-t", "2"], stdin="Hello there\nCafé 日本語 😀\n")
+    for m in Q35_GROUPED:
+        tag = m[len("synth-"):-len(".asmbin")].replace("-v3", "").replace("-fp32", "f32")
+        add(f"{tag}-greedy-default-prompt", ["-m", m, "-n", "32", "-t", "1", "--print-tokens"])
+        add(f"{tag}-sample-t0.8-p0.9-seed7", ["-m", m, "-p", "Write a short poem about the sea.", "-n", "32",
+                                              "-t", "3", "--temp", "0.8", "--topp", "0.9", "--seed", "7",
+                                              "--print-tokens"])
+        add(f"{tag}-dump-logits-long", ["-m", m, "-p", LONG_EN * 2, "-n", "2", "-t", "2",
+                                        "--dump-logits", "@DUMP@", "--print-tokens"])
+        add(f"{tag}-chat-2turns", ["-m", m, "--chat", "-n", "12", "-t", "4", "--print-tokens"],
+            stdin="Hello there\nCafé ünïcode 日本語 😀\n")
     for name in Q35_ERRORS:
         add(f"err-shape-{name}", ["-m", f"bad35_{name}.asmbin", "-n", "4", "-t", "1"])
     add("usage-h", ["-h"])

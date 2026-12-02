@@ -603,15 +603,23 @@ model_check_v3:
         str     x0, [sp, #56]
 
         cbz     x5, 6f
-        // DeltaNet shape the kernels implement: Hk == Hv in 1..32, Dk == Dv == 128, conv kernel 4
-        ldr     w2, [x15, #HDR_N_LIN_K_HEADS]
-        ldr     w1, [x15, #HDR_N_LIN_V_HEADS]
-        cmp     w2, w1
-        M3_FAIL ne, me_lin
+        // DeltaNet shape the kernels implement: 1..32 value heads, a whole number of value heads
+        // per key head (each key head serves Hv / Hk consecutive value heads), Dk == Dv == 128,
+        // conv kernel 4
+        ldr     w2, [x15, #HDR_N_LIN_V_HEADS]
         cmp     w2, #0
         M3_FAIL eq, me_lin
         cmp     w2, #LIN_MAX_HEADS
         M3_FAIL hi, me_lin
+        ldr     w4, [x15, #HDR_N_LIN_K_HEADS]
+        cmp     w4, #0
+        M3_FAIL eq, me_lin
+        cmp     w4, w2
+        M3_FAIL hi, me_lin
+        udiv    w1, w2, w4
+        msub    w1, w1, w4, w2
+        cmp     w1, #0
+        M3_FAIL ne, me_lin
         ldr     w1, [x15, #HDR_LIN_K_DIM]
         cmp     w1, #LIN_DIM
         M3_FAIL ne, me_lin
@@ -621,23 +629,25 @@ model_check_v3:
         ldr     w1, [x15, #HDR_CONV_K]
         cmp     w1, #LIN_CONV_K
         M3_FAIL ne, me_lin
-        lsl     x3, x2, #7                      // val_dim = H * 128 (conv_dim = 3 * val_dim)
-        lsl     x0, x3, #2                      // type 1, 2 W_proj: conv_dim + val_dim rows of dim
+        lsl     x3, x2, #7                      // val_dim = Hv * 128
+        lsl     x4, x4, #7                      // key_dim = Hk * 128 (conv_dim = 2 * key_dim + val_dim)
+        add     x0, x3, x4
+        lsl     x0, x0, #1                      // type 1, 2 W_proj: conv_dim + val_dim = 2 * (key_dim + val_dim) rows of dim
         mul     x0, x0, x8
         str     x0, [sp, #96 + 16]
         lsr     x0, x3, x6                      // type 1, 3 W_out: dim rows of val_dim
         add     x0, x0, x3
         mul     x0, x0, x9
         str     x0, [sp, #96 + 24]
-        mov     x0, #48                         // type 1, 6 conv_w: 4 taps * conv_dim floats
-        mul     x0, x0, x3
+        add     x0, x3, x4, lsl #1              // type 1, 6 conv_w: 4 taps * conv_dim floats
+        lsl     x0, x0, #4
         str     x0, [sp, #96 + 48]
-        lsl     x0, x2, #2                      // type 1, 7 negExpA, 8 dt_bias: H floats
+        lsl     x0, x2, #2                      // type 1, 7 negExpA, 8 dt_bias: Hv floats
         str     x0, [sp, #96 + 56]
         str     x0, [sp, #96 + 64]
         mov     x0, #(LIN_DIM * 4)              // type 1, 9 gnorm_w: 128 floats
         str     x0, [sp, #96 + 72]
-        mul     x0, x2, x9                      // type 1, 10 W_b, 11 W_a: H rows of dim floats
+        mul     x0, x2, x9                      // type 1, 10 W_b, 11 W_a: Hv rows of dim floats
         lsl     x0, x0, #2
         str     x0, [sp, #96 + 80]
         str     x0, [sp, #96 + 88]
@@ -928,7 +938,7 @@ me_tokid:  .asciz "error: a token id or the sampling limit in the model header i
 me_ltype:  .asciz "error: unknown layer type in the layer table\n"
 me_v3_q35q4: .asciz "error: Qwen3.5 model file with Q4 flags, which is not supported\n"
 me_v3_q4tab: .asciz "error: .asmbin v3 with a uniform layer stride and a 256-byte header: neither a Q4 nor a Qwen3.5 file\n"
-me_lin:    .asciz "error: unsupported Gated DeltaNet shape (needs equal key and value heads, 1 to 32 heads, head dim 128, conv kernel 4)\n"
+me_lin:    .asciz "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)\n"
 me_slot:   .asciz "error: a layer tensor is missing from the layer table\n"
 me_layout: .asciz "error: the model was loaded for another kernel than the one selected\n"
         .balign 4
@@ -1503,8 +1513,8 @@ deltanet_layer:
         ldr     x2, [x19, #CTX_CONV_DIM]
         bl      silu_mul_avx2
 
-        // heads are independent: l2 norms, decay and write strength, state
-        // update, gated-norm rmsnorm -> buf_att_out. Runs on the pool as an
+        // value heads are independent: decay and write strength, state
+        // update, gated-norm rmsnorm -> buf_att_out (q and k normalised below). Runs on the pool as an
         // attention-kind job whose packed argument is 0 (gqa_attn_range).
         ADDR    x9, g_dn_job
         str     x21, [x9, #DN_LIN_ORD]
@@ -1522,6 +1532,27 @@ deltanet_layer:
         fdiv    d1, d1, d0
         fcvt    s1, d1
         str     s1, [x9, #DN_QSCALE]
+        // key heads: l2norm q (then the q scale) and k, once per key head; value head h reads
+        // key head h / group (Hugging Face: repeat_interleave of q and k over the value heads)
+        ldr     x22, [x19, #CTX_BUF_Q]          // q_kh
+        ldr     x23, [x19, #CTX_KEY_DIM]
+        add     x23, x22, x23, lsl #2           // k_kh
+        ldr     x24, [x19, #CTX_KEY_DIM]
+        lsr     x24, x24, #7                    // Hk
+3:
+        mov     x0, x22
+        bl      l2norm128
+        mov     x0, x22
+        mov     x1, #LIN_DIM
+        ADDR    x9, g_dn_job
+        ldr     s0, [x9, #DN_QSCALE]
+        bl      scale_f32_avx2
+        mov     x0, x23
+        bl      l2norm128
+        add     x22, x22, #(LIN_DIM * 4)
+        add     x23, x23, #(LIN_DIM * 4)
+        subs    x24, x24, #1
+        b.ne    3b
         mov     x0, #0
         mov     x1, #0
         mov     x2, #0
@@ -1556,13 +1587,14 @@ deltanet_layer:
 
 // ----------------------------------------------------------------------------
 // void deltanet_heads_range(x0 h0, x1 h1)      (thread-safe: heads are independent)
-// Per head h in [h0, h1): l2-normalise q and k (q also scaled); g and beta;
-// state update; gated-norm rmsnorm -> buf_att_out[h * 128].
+// Per value head h in [h0, h1): g and beta; state update; gated-norm rmsnorm
+// -> buf_att_out[h * 128]. q and k (key head h / group) were normalised by
+// deltanet_layer.
 // Job parameters in g_dn_job (written by deltanet_layer before the dispatch),
 // the rest in g_ctx. The scalar math is f64 through exp_f64 / log_f64, in the
 // order of the x86 code.
-// x19 = g_ctx, x20 = g_dn_job, x21 = h, x22 = h1, x23 = lin_ord, x24 = q_h,
-// x25 = k_h, x26 = o_h. Frame: saved registers, dec / beta, 512 bytes of delta.
+// x19 = g_ctx, x20 = g_dn_job, x21 = h, x22 = h1, x23 = lin_ord, x24 = q_kh,
+// x25 = k_kh, x26 = o_h. Frame: saved registers, dec / beta, 512 bytes of delta.
 // ----------------------------------------------------------------------------
         .equ    DH_DEC,    80           // f32
         .equ    DH_BETA,   84           // f32
@@ -1586,18 +1618,12 @@ deltanet_heads_range:
 .Ldn_head:
         cmp     x21, x22
         b.hs    .Ldn_done
+        ldr     x9, [x19, #CTX_LIN_GROUP]
+        udiv    x9, x21, x9                     // key head of value head h
         ldr     x24, [x19, #CTX_BUF_Q]
-        add     x24, x24, x21, lsl #9           // q_h = buf_q + h * 128 * 4
-        ldr     x9, [x19, #CTX_VAL_DIM]         // key width == value width
-        add     x25, x24, x9, lsl #2            // k_h
-        mov     x0, x24
-        bl      l2norm128
-        mov     x0, x24
-        mov     x1, #LIN_DIM
-        ldr     s0, [x20, #DN_QSCALE]
-        bl      scale_f32_avx2
-        mov     x0, x25
-        bl      l2norm128
+        add     x24, x24, x9, lsl #9            // q_kh = buf_q + kh * 128 * 4 (normalised by deltanet_layer)
+        ldr     x9, [x19, #CTX_KEY_DIM]
+        add     x25, x24, x9, lsl #2            // k_kh
 
         // sp = a + dt_bias ; softplus = sp > 20 ? sp : log(1 + exp(sp))  (f64)
         ldr     x9, [x19, #CTX_BUF_MISC]
@@ -1640,8 +1666,10 @@ deltanet_heads_range:
         add     x0, x0, x9, lsl #16             // S of (lin_ord, h): 64 KiB each
         mov     x1, x24                         // q
         mov     x2, x25                         // k
-        ldr     x9, [x19, #CTX_VAL_DIM]
-        add     x3, x25, x9, lsl #2             // v_h
+        ldr     x9, [x19, #CTX_KEY_DIM]
+        ldr     x3, [x19, #CTX_BUF_Q]
+        add     x3, x3, x9, lsl #3              // past q and k
+        add     x3, x3, x21, lsl #9             // v_h
         ldr     x26, [x19, #CTX_BUF_ATT_OUT]
         add     x26, x26, x21, lsl #9           // o_h
         mov     x4, x26

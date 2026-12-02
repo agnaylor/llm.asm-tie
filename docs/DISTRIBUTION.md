@@ -96,7 +96,7 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3.5-2b-q8_0` | export, 2.0 GB | amd64, arm64 | never built (the amd64 image needs the Qwen3.5 build of the x86 engine, see below) | not booted with real weights (synthetic Qwen3.5 models under QEMU only) | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; not re-run since the pre-tokenizer became the default |
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | no run recorded. A Qwen3.5 file's Q4_K tensors become Q8_0 at load; that path ran on generated files only. Smaller download, Q8_0 memory and speed |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
-| `kev-4b-q8_0` | - | - | cannot be built | none | Kev-4B and Qwen3.5-4B are "not examined" in MODELS.md |
+| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md) |
 
 Reading it:
 
@@ -107,8 +107,8 @@ Reading it:
   and `unsloth/Qwen3.5-2B-GGUF` were looked at; the 0.6B and 4B names in
   `models.tsv` follow the pattern and were not checked. Qwen's own
   `Qwen/Qwen3-0.6B-GGUF` holds a Q8_0 file only.
-- Kev-4B waits for two things the documents do not have: support for
-  Qwen3.5-4B in the engines, and a run on hardware.
+- Kev-4B runs in the engines and ran on Graviton3; it has not been
+  packaged.
 - Revisions: `models.tsv` pins the Hugging Face commit for Qwen3-0.6B and
   1.7B (the ones `scripts/ci_fetch_model.sh` uses) and the base revision
   Kev-0.8B was trained on. Every other row says `unpinned`: its revision

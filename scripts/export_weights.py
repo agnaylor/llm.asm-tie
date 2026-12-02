@@ -1063,8 +1063,8 @@ def read_config_v3(model_dir: str) -> dict:
     if n_layers > V3_MAX_LAYERS:
         refuse(f"more than {V3_MAX_LAYERS} layers")
     if "linear_attention" in layer_types:
-        if c["n_lk"] != c["n_lv"] or c["lk_dim"] != c["lv_dim"]:
-            refuse("linear attention with different key and value head counts or dims is not supported by this layout")
+        if c["lk_dim"] != c["lv_dim"] or not 0 < c["n_lk"] <= c["n_lv"] or c["n_lv"] % c["n_lk"]:
+            refuse("linear attention needs equal key and value head dims and a whole number of value heads per key head")
         if c["lk_dim"] != LIN_DIM or not 0 < c["n_lv"] <= LIN_MAX_HEADS or c["conv_k"] != LIN_CONV_K:
             refuse(f"the engines run Gated DeltaNet layers with head dim {LIN_DIM}, at most {LIN_MAX_HEADS} heads "
                    f"and conv kernel {LIN_CONV_K} only (got dim {c['lk_dim']}, {c['n_lv']} heads, kernel {c['conv_k']})")

@@ -393,8 +393,8 @@ Q4 weights:
 Qwen3.5:
 
 - The bare-metal Qwen3.5 kernel: it builds (`make os-qwen35`) but was not booted.
-- Qwen3.5-4B.
-- A v3 file over 4 GiB (`test-bigfile` covers v2).
+- Qwen3.5-4B as a chat model (it ran only as the base of Kev-4B), and Qwen3.5-9B.
+- A v3 file over 4 GiB is covered only by the Kev-4B export (4.49 GB), which ran; `test-bigfile` covers v2.
 - `verify_export_qwen35.py` (the tensor-by-tensor check of the export), upstream's `ref_numpy.py` (they need torch / safetensors or the real files and 2B sizes) and `verify_qwen35.py` (KVM, bare-metal kernel, real weights) were not run.
 - Sampling with `--temp` on real weights.
 - NaN / Inf inputs to the four new math kernels, and overflow inside `conv4_step_avx2` and `deltanet_head_avx2`. Their golden vectors are finite and leave out the 1e30-class values, because inf - inf gives a default NaN whose sign differs between x86 and A64 (see [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Exactness notes"); these kernels have no NaN mapping.

@@ -302,7 +302,7 @@
 .equ CTX_N_LIN,             432         // DeltaNet layers
 .equ CTX_ROT_DIM,           440         // rotary dims per head
 .equ CTX_FLAGS2,            448
-.equ CTX_LIN_HEADS,         456         // Hk == Hv
+.equ CTX_LIN_HEADS,         456         // Hv (value heads; Hk divides it)
 .equ CTX_LIN_DIM,           464         // Dk == Dv == LIN_DIM
 .equ CTX_CONV_DIM,          472         // 2*Hk*Dk + Hv*Dv
 .equ CTX_VAL_DIM,           480         // Hv*Dv
@@ -327,6 +327,8 @@
 .equ Q4C_DOWN,              8           //   down_proj
 .equ CTX_Q4_EMBED,          596         // uint32: 1 = tied embedding / LM head is Q4_0
 .equ CTX_Q4_TYPE,           600         // uint32: weight type of the Q4 projections (1 Q4_0, 2 Q4_K)
+.equ CTX_KEY_DIM,           608         // Hk*Dk: the q and k widths of a DeltaNet layer
+.equ CTX_LIN_GROUP,         616         // Hv / Hk: value heads per key head (value head h reads key head h / group)
 .equ CTX_SIZE,              640
 
 // Layer table entry (built by model_init for every file version): absolute

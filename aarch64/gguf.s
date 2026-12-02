@@ -915,6 +915,8 @@ gg_parse:
         ldr     x9, [x20, #GG_RANK]             // Gated DeltaNet: key heads, value heads, their dims
         str     w9, [x23, #HDR_N_LIN_K_HEADS]
         ldr     x10, [x20, #GG_GROUPS]
+        cmp     x9, x10                         // grouped key heads: GGUF tensor order not verified yet
+        b.ne    27f
         str     w10, [x23, #HDR_N_LIN_V_HEADS]
         ldr     x9, [x20, #GG_STATE]
         str     w9, [x23, #HDR_LIN_K_DIM]
@@ -961,6 +963,8 @@ gg_parse:
         FAIL    gg_e_specials35
 26:
         FAIL    me_lin
+27:
+        FAIL    gg_e_lingroup
         .size gg_parse, . - gg_parse
 
 // gg_fail_key(x0 key index): "error: GGUF metadata key NAME is missing or has an unexpected type"
@@ -3059,6 +3063,7 @@ gg_e_nobyte:    .asciz  "error: GGUF tokenizer: a byte value has no token\n"
 gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table holds\n"
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
+gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
         .balign 8
         .global gg_conv
