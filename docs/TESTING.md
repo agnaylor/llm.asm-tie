@@ -23,6 +23,7 @@ Run as `make <target>`. On x86-64 they run the A64 binaries under `qemu-aarch64`
 | `test-repack-e2e-a64` | the interleaved repack on the e2e matrix (see [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Interleaved repack") |
 | `test-tp-stress-a64-all` | the thread pool |
 | `test-worker-a64` | the worker protocol, with the scoring requests (`SCORE`, log-probabilities and logit bias of `GENERATE`) against the CLI's logits |
+| `test-batch-a64` | batched decode (`--batch B`) against single runs of each sequence, and prompts read in chunks against one token at a time (fast build) |
 | `test-server` | the HTTP front end with the A64 engine |
 | `check-a64-clang` | every A64 source assembles with clang |
 | `test-bigfile` | a model file larger than 4 GiB (sparse) on the x86 engine, exact mode and every fast kernel |

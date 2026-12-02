@@ -1445,6 +1445,12 @@ test-worker-a64: $(WORKER_BIN) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(WORKER_BIN) --models $(WORKER_MODELS) \
 		--run "$(A64_RUN)" $(WORKER_ARGS)
 
+# Batched decode (fast build): --batch B against single runs, chunked prompt
+# reading against one token at a time (aarch64/DESIGN.md, "Batched decode").
+test-batch-a64: $(A64_FAST_TARGET) $(WORKER_DEP)
+	$(PYTHON) $(A64_DIR)/tests/batch_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
+		--run "$(A64_RUN)"
+
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
 test-worker-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
