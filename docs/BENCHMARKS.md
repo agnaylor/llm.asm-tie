@@ -439,6 +439,30 @@ c7a.4xlarge (EPYC 9R14, 16 vCPU), Qwen3-0.6B Q8_0, the x86 engine before and aft
 
 Paired attention gains 9 to 20% from 2,000 tokens of context; the 0-context points differ by run-to-run noise. llama.cpp stays ahead on x86 at 16 threads with long contexts.
 
+### x86, attention in chunks of 512 positions
+
+Each head's positions are split into chunks of 512 that run as separate work items and are merged in a fixed order ([aarch64/DESIGN.md](../aarch64/DESIGN.md)); up to 512 positions nothing changes. c7i.4xlarge (Xeon Platinum 8488C, 16 vCPU) and c7a.4xlarge (EPYC 9R14, 16 cores), Qwen3-0.6B Q8_0, 64 tokens generated after about N tokens of raw prompt, threads not pinned, median of 5, tok/s. The logits of a 1,440-token prompt were byte-identical at 1, 4 and 16 threads, batched or one token at a time, and on both machines.
+
+| machine | threads | context | before | after | llama.cpp |
+|---|---:|---:|---:|---:|---:|
+| c7i | 16 | 2048 | 30.2 | 43.5 | 71.5 |
+| c7i | 16 | 3072 | 27.6 | 40.6 | 58.5 |
+| c7i | 8 | 2048 | 50.7 | 57.6 | 63.8 |
+| c7i | 8 | 3072 | 43.6 | 47.9 | 53.1 |
+| c7a | 16 | 2048 | 50.7 | 53.1 | 66.1 |
+| c7a | 16 | 3072 | 41.0 | 47.2 | 59.4 |
+
+### x86, where the threads run
+
+The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
+
+| machine | context | not pinned | packed | spread |
+|---|---:|---:|---:|---:|
+| c7a | 0 | 89.8 (67 to 100) | 58.8 | 102.1 |
+| c7a | 2048 | 51.8 | 33.1 | 54.4 |
+| c7i | 0 | 80.8 | 107.3 (one per core) | 103.5 |
+| c7i | 2048 | 57.6 | 58.3 | 57.6 |
+
 ## Method
 
 - Both engines built on the machine they ran on.

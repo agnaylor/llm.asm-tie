@@ -169,6 +169,7 @@ Below 3 threads no copy is made by default: it costs 7% at one thread and 6% at 
 - The server with `THREADS=0` passes the same count.
 - So `docker run --cpus=4` gives 3 threads.
 - `-t N` is clamped to [1, 64] on both engines, and the decode statistics line reports the pool size.
+- Attention past 512 positions runs in chunks of 512 per head on both engines, merged in a fixed order, so long contexts use more threads and the output does not depend on the thread count ([aarch64/DESIGN.md](../aarch64/DESIGN.md)).
 - Thread placement (x86 engine): when the pool has fewer threads than usable CPUs, its threads are pinned round-robin over the L3 cache domains, one per physical core before any second hardware thread of a core. On an AMD chip with two L3 domains (CCDs), eight threads left to the scheduler can land on one domain and run at about half speed. Nothing is pinned with one L3 domain and no SMT, with as many threads as CPUs, with `--cpus`, or when `/sys/devices/system/cpu` has no topology. A tighter `taskset` or cpuset still applies, because only the CPUs in the affinity mask are used.
 
 Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: [server/README.md](../server/README.md#thread-count).

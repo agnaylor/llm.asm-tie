@@ -220,6 +220,9 @@ Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
 | x86 paired attention, AVX1 build: 390 cases against the AVX1 build without it; `isa-check AVX1=1` | development host | byte-identical; no instruction outside AVX1 |
 | x86 paired attention: SSE2 bare-metal kernel | development host | the same bytes as before the change (the SSE2 build keeps the per-head calls) |
 | x86 paired attention: `test-worker-x86`, `test-threads-x86` (160 checks), `test-server-x86`, `test-q35-worker-x86` | development host | pass |
+| Attention in chunks of 512 positions, x86: 390 e2e and 190 Qwen3.5 cases against the recordings; final logits of a 1,501-token prompt at 1 and 2 threads and with `--no-batch` | development host | every model case byte-identical (usage banner cases aside); the logits byte-identical to each other |
+| Attention in chunks, the same 1,501-token logits on the ARM exact build against the x86 engine, at 1, 4, 8 and 12 threads and with `--no-batch-prompt` | Apple silicon Mac (Linux arm64 container) | byte-identical |
+| Attention in chunks, x86 final logits of a 1,440-token prompt at 1, 4 and 16 threads and batched or not | c7a.4xlarge, c7i.4xlarge | byte-identical, and the same on both machines |
 | Kernel choice with and without the `il8mmla` preference, through the `--midr` hook (`test-rt-sel-a64`) | development host | the table's kernel with `--no-batch-prompt`; `il8mmla` in place of `il16sdot` by default where i8mm is there |
 
 ## Worker slots
