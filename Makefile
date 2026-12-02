@@ -137,6 +137,7 @@ OS_OBJS := \
 	$(OS_BUILD)/fbcon.o \
 	$(OS_BUILD)/runtime.o \
 	$(OS_BUILD)/smp.o \
+	$(OS_BUILD)/cpupm.o \
 	$(OS_BUILD)/kernel.o \
 	$(OS_BUILD)/math.o \
 	$(OS_BUILD)/matmul.o \

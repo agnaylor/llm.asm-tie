@@ -61,6 +61,16 @@ extern cs_note_turn
 extern cs_shift
 extern transformer_prefill
 extern g_prefill_batch
+
+extern cpu_pm_init
+extern cpu_pm_print_clock
+extern cpu_pm_print_banner_tail
+extern cpu_pm_enable
+extern cpu_pm_disable
+extern cpu_pm_mark
+extern cpu_pm_effective_mhz
+extern g_pm_flags
+
 extern tok_build_chat_prompt
 extern tok_write_stdout
 extern argmax_f32
@@ -290,6 +300,8 @@ kernel_main:
     mov     rdi, [rel opt_req_threads]
     call    smp_init
     mov     [rel g_active_cores], rax
+    call    cpu_pm_init                 ; probe turbo/HWP/APERF
+    call    cpu_pm_enable               ; default: performance policy. /turbo off still works.
 
     ; 5. Bind Qwen3 model zero-copy & allocate KV-cache / scratch arena
     mov     rdi, r13                    ; mod_start
@@ -492,7 +504,7 @@ kernel_main:
     lea     rsi, [rel cmd_bench]
     call    str_eq
     test    eax, eax
-    jz      .chk_help
+    jz      .chk_clock
     mov     r13, [rel opt_max_tok]
     mov     r14d, [rel opt_single_turn]
     mov     qword [rel opt_max_tok], 64
@@ -504,6 +516,60 @@ kernel_main:
     mov     [rel opt_max_tok], r13
     mov     [rel opt_single_turn], r14d
     mov     qword [rel g_chat_pos], 0
+    jmp     .repl_loop
+
+.chk_clock:
+    mov     rdi, r12
+    lea     rsi, [rel cmd_clock]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_turbo
+    mov     dil, VGA_ATTR_CYAN
+    call    vga_set_color
+    call    cpu_pm_print_clock
+    jmp     .repl_loop
+
+.chk_turbo:
+    mov     rdi, r12
+    lea     rsi, [rel cmd_turbo]
+    call    cmd_eq_or_args
+    test    eax, eax
+    jz      .chk_help
+    mov     dil, VGA_ATTR_CYAN
+    call    vga_set_color
+    test    rdx, rdx
+    jz      .turbo_status
+    mov     r8, rdx                     ; str_eq clobbers rdx
+    mov     rdi, r8
+    lea     rsi, [rel cmd_turbo_on]
+    call    str_eq
+    test    eax, eax
+    jnz     .turbo_on
+    mov     rdi, r8
+    lea     rsi, [rel cmd_turbo_off]
+    call    str_eq
+    test    eax, eax
+    jnz     .turbo_off
+    mov     edi, 1
+    lea     rsi, [rel msg_turbo_usage]
+    call    write_cstr
+    jmp     .repl_loop
+.turbo_on:
+    call    cpu_pm_enable
+    mov     edi, 1
+    lea     rsi, [rel msg_turbo_enabled]
+    call    write_cstr
+    call    cpu_pm_print_clock
+    jmp     .repl_loop
+.turbo_off:
+    call    cpu_pm_disable
+    mov     edi, 1
+    lea     rsi, [rel msg_turbo_disabled]
+    call    write_cstr
+    call    cpu_pm_print_clock
+    jmp     .repl_loop
+.turbo_status:
+    call    cpu_pm_print_clock
     jmp     .repl_loop
 
 .chk_help:
@@ -826,6 +892,8 @@ run_inference:
 .do_prefill:
     call    timer_ns
     mov     [rel tm_prefill_start], rax
+    xor     edi, edi
+    call    cpu_pm_mark                 ; slot 0 = prefill start
 
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
     mov     r14, [rbp + CTX_BUF_PROMPT]
@@ -856,6 +924,8 @@ run_inference:
 .prefill_done:
     call    timer_ns
     mov     [rel tm_prefill_end], rax
+    mov     edi, 1
+    call    cpu_pm_mark                 ; slot 1 = prefill end
 
     ; Sample first generated token
     call    pick_next_token
@@ -871,6 +941,8 @@ run_inference:
 
     call    timer_ns
     mov     [rel tm_decode_start], rax
+    mov     edi, 2
+    call    cpu_pm_mark                 ; slot 2 = decode start
 
     mov     dword [rsp], 0              ; last_tok_unfed = 0
     xor     r15d, r15d                  ; n_gen = 0
@@ -911,6 +983,8 @@ run_inference:
 .decode_done:
     call    timer_ns
     mov     [rel tm_decode_end], rax
+    mov     edi, 3
+    call    cpu_pm_mark                 ; slot 3 = decode end
 
     mov     edi, 1
     lea     rsi, [rel msg_nl]
@@ -1079,6 +1153,41 @@ run_inference:
     mov     edi, 1
     lea     rsi, [rel msg_nl]
     call    write_cstr
+
+    ; Effective MHz over the prefill and decode windows (0 if APERF missing)
+    xor     edi, edi
+    mov     esi, 1
+    call    cpu_pm_effective_mhz
+    mov     [rel tm_pf_mhz], rax
+    mov     edi, 2
+    mov     esi, 3
+    call    cpu_pm_effective_mhz
+    mov     [rel tm_dec_mhz], rax
+    mov     rax, [rel tm_pf_mhz]
+    or      rax, [rel tm_dec_mhz]
+    jz      .skip_mhz
+    mov     edi, 1
+    lea     rsi, [rel msg_clk_line]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, [rel g_tsc_mhz]
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_clk_pf]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, [rel tm_pf_mhz]
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_clk_dec]
+    call    write_cstr
+    mov     edi, 1
+    mov     rsi, [rel tm_dec_mhz]
+    call    write_u64
+    mov     edi, 1
+    lea     rsi, [rel msg_mhz_nl]
+    call    write_cstr
+.skip_mhz:
 
     ; Optional boot-to-first-token line (batch mode)
     cmp     dword [rel cur_show_ttft], 0
@@ -1395,6 +1504,58 @@ tap_emit:
     ret
 
 ; ============================================================================
+; REPL command matching
+; ============================================================================
+; ----------------------------------------------------------------------------
+; int cmd_eq_or_args(const char *line in rdi, const char *cmd in rsi)
+; eax = 1 if line equals cmd, or equals cmd followed by whitespace and args.
+; rdx = pointer to the first non-space argument, or 0 if there is none.
+; ----------------------------------------------------------------------------
+cmd_eq_or_args:
+    push    rbx
+    xor     edx, edx
+.cmp:
+    mov     al, [rsi]
+    test    al, al
+    jz      .cmd_end
+    cmp     al, [rdi]
+    jne     .no
+    inc     rsi
+    inc     rdi
+    jmp     .cmp
+.cmd_end:
+    mov     al, [rdi]
+    test    al, al
+    jz      .yes_noarg
+    cmp     al, ' '
+    je      .skip
+    cmp     al, 9
+    jne     .no
+.skip:
+    inc     rdi
+    mov     al, [rdi]
+    test    al, al
+    jz      .yes_noarg
+    cmp     al, ' '
+    je      .skip
+    cmp     al, 9
+    je      .skip
+    mov     rdx, rdi
+    mov     eax, 1
+    pop     rbx
+    ret
+.yes_noarg:
+    xor     edx, edx
+    mov     eax, 1
+    pop     rbx
+    ret
+.no:
+    xor     eax, eax
+    xor     edx, edx
+    pop     rbx
+    ret
+
+; ============================================================================
 ; Boot Banner Printer (80-column clean, colored on VGA + crisp text on COM1)
 ; ============================================================================
 print_boot_banner:
@@ -1445,9 +1606,7 @@ print_boot_banner:
     mov     edi, 1
     mov     rsi, [rel g_tsc_mhz]
     call    write_u64
-    mov     edi, 1
-    lea     rsi, [rel ban_mhz_nl]
-    call    write_cstr
+    call    cpu_pm_print_banner_tail    ; " MHz, turbo=on/off/n/a, hwp=...)"
 
     ; SMP line
     mov     dil, VGA_ATTR_YELLOW
@@ -2093,11 +2252,11 @@ ban_title_pre:  db "  asm-llm OS v2.0 | Bare-Metal ", 0
 ban_title_post: db " in 100% Pure x86-64 Assembly", 10, 0
 ban_cpu:        db "  CPU   : ", 0
 %if AVX1
-ban_avx_tsc:    db " (AVX1, ", 0
+ban_avx_tsc:    db " (AVX1, TSC ", 0
 %elif SSE2
-ban_avx_tsc:    db " (SSE2, ", 0
+ban_avx_tsc:    db " (SSE2, TSC ", 0
 %else
-ban_avx_tsc:    db " (AVX2+FMA, ", 0
+ban_avx_tsc:    db " (AVX2+FMA, TSC ", 0
 %endif
 ban_mhz_nl:     db " MHz)", 10, 0
 ban_smp:        db "  SMP   : ", 0
@@ -2125,7 +2284,8 @@ ban_qwen35:     db "Qwen3.5-2B", 0
 %endif
 
 msg_prompt_lbl: db "Prompt: ", 0
-msg_repl_help:  db "Interactive Bare-Metal Chat (/status, /tokens, /more, /clear, /think, /nothink, /bench, /halt, /reboot, /help)", 10
+msg_repl_help:  db "Interactive Bare-Metal Chat (/status, /tokens, /more, /clear, /think, /nothink, /bench, /clock, /turbo, /halt, /reboot, /help)", 10
+                db "/clock reports TSC vs effective MHz;  /turbo on|off enables or parks turbo/HWP", 10
                 db "Ctrl-R or a serial BREAK reboots at any time, even mid-generation", 10, 0
 msg_repl_prompt: db 10, "asm-llm> ", 0
 msg_chat_cleared: db "[chat] history cleared (ctx=0/", 0
@@ -2160,6 +2320,13 @@ msg_tps_cores:  db " tok/s, cores=", 0
 msg_ctx_lbl:    db ") ctx=", 0
 msg_close_nl:   db ")", 10, 0
 msg_boot_ttft:  db "[asm-llm-os] boot   : ready ", 0
+msg_clk_line:   db "[asm-llm-os] clock  : TSC ", 0
+msg_clk_pf:     db " MHz, prefill ", 0
+msg_clk_dec:    db " MHz, decode ", 0
+msg_mhz_nl:     db " MHz", 10, 0
+msg_turbo_usage:    db "[turbo] usage: /turbo on | /turbo off | /turbo", 10, 0
+msg_turbo_enabled:  db "[turbo] performance policy applied (EIST/HWP or PERF_CTL)", 10, 0
+msg_turbo_disabled: db "[turbo] turbo parked at the guaranteed/base P-state", 10, 0
 msg_ttft_mid:   db " ms | boot->1st-tok ", 0
 msg_ms_nl:      db " ms", 10, 0
 
@@ -2185,6 +2352,10 @@ msg_status:     db 'LLM_STATUS {"version":1,"ready":true,"cores":', 0
 msg_used:       db ',"context_used":', 0
 msg_capacity:   db ',"context_capacity":', 0
 msg_status_end: db '}', 10, 0
+cmd_clock:      db "/clock", 0
+cmd_turbo:      db "/turbo", 0
+cmd_turbo_on:   db "on", 0
+cmd_turbo_off:  db "off", 0
 cmd_help:       db "/help", 0
 cmd_more:       db "/more", 0
 
@@ -2280,6 +2451,8 @@ tm_prefill_end:   resq 1
 tm_first_tok:     resq 1
 tm_decode_start:  resq 1
 tm_decode_end:    resq 1
+tm_pf_mhz:        resq 1
+tm_dec_mhz:       resq 1
 tm_tmp:           resq 1
 
 cpu_brand_raw:    resb 64
