@@ -27,12 +27,21 @@
   code.appendChild(cur);
 
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function finish() {
+    code.textContent = '';
+    code.appendChild(p);
+    code.appendChild(document.createTextNode(cmd + gap));
+    o.textContent = outLines.join('\n');
+    code.appendChild(o);
+    code.appendChild(document.createTextNode(tail));
+    code.appendChild(c);
+  }
   async function play() {
     var text = cmd.replace(/^ /, '');
     for (var i = 0; i < text.length; i++) {
       typed.textContent = ' ' + text.slice(0, i + 1);
       var ch = text[i];
-      await wait(ch === '\n' ? 50 : 6);
+      await wait(ch === '\n' ? 60 : 9);
     }
     await wait(500);
     code.removeChild(cur);
@@ -48,8 +57,11 @@
     code.appendChild(document.createTextNode(tail));
     code.appendChild(c);
   }
+  // play when half visible; if the page jumped past it, just show it
   var io = new IntersectionObserver(function (entries) {
-    if (entries[0].isIntersecting) { io.disconnect(); play(); }
-  }, { threshold: 0.5 });
+    var e = entries[0];
+    if (e.isIntersecting && (e.intersectionRatio >= 0.5 || e.boundingClientRect.top < 0)) { io.disconnect(); play(); }
+    else if (!e.isIntersecting && e.boundingClientRect.top < 0) { io.disconnect(); finish(); }
+  }, { threshold: [0, 0.1, 0.5] });
   io.observe(pre);
 })();

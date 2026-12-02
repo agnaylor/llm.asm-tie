@@ -16,11 +16,15 @@
     }
     requestAnimationFrame(step);
   }
+  // play when half visible; if the page jumped past it, just show the value
   var io = new IntersectionObserver(function (entries) {
     entries.forEach(function (e) {
-      if (e.isIntersecting) { io.unobserve(e.target); run(e.target); }
+      if (e.isIntersecting && (e.intersectionRatio >= 0.5 || e.boundingClientRect.top < 0)) { io.unobserve(e.target); run(e.target); }
+      else if (!e.isIntersecting && e.boundingClientRect.top < 0) {
+        io.unobserve(e.target); e.target.textContent = e.target.dataset.countTo + '%';
+      }
     });
-  }, { threshold: 0.6 });
+  }, { threshold: [0, 0.1, 0.5] });
   els.forEach(function (el) {
     el.dataset.countTo = parseInt(el.textContent, 10);
     el.textContent = el.dataset.countFrom + '%';
