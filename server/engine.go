@@ -1,7 +1,9 @@
 package main
 
 // Engine supervision: one asm-llm --worker child, restarted with backoff
-// when it dies, driven one request at a time.
+// when it dies, driven one request at a time, or one per slot when the
+// engine runs with --slots (each slot is a view, SlotView, that a Pool uses
+// like a worker).
 
 import (
 	"bufio"
@@ -119,7 +121,8 @@ type workerProc struct {
 	proc   *os.Process
 	stdin  *os.File
 	stdout *os.File
-	frames chan frame // closed when stdout ends or a frame is malformed
+	frames chan frame   // closed when stdout ends or a frame is malformed
+	slotCh []chan frame // --slots: frames by slot (dispatch), else nil
 	exited chan struct{}
 	status syscall.WaitStatus
 	info   ReadyInfo
@@ -152,6 +155,26 @@ func (p *workerProc) readLoop() {
 	}
 }
 
+// dispatch hands each frame of an engine with several slots to its slot's
+// channel; all of them are closed when the engine's output ends.
+func (p *workerProc) dispatch() {
+	defer func() {
+		for _, c := range p.slotCh {
+			close(c)
+		}
+	}()
+	for f := range p.frames {
+		if int(f.slot) >= len(p.slotCh) {
+			p.log.Error("engine frame for a slot out of range", "slot", f.slot, "slots", len(p.slotCh))
+			p.kill()
+			for range p.frames {
+			}
+			return
+		}
+		p.slotCh[f.slot] <- f
+	}
+}
+
 // ------------------------------------------------------------ supervisor --
 
 type SupervisorConfig struct {
@@ -164,6 +187,7 @@ type SupervisorConfig struct {
 	StableAfter    time.Duration // a run this long resets the backoff
 	CPUs           []int         // the engine's affinity (its threads inherit it); empty = this process's
 	Name           string        // worker name in log lines, e.g. "w1"; empty with one worker
+	Slots          int           // > 1: start the engine with --slots (Argv already has it); requests per slot
 }
 
 type Supervisor struct {
@@ -172,7 +196,9 @@ type Supervisor struct {
 	log      *slog.Logger
 	mu       sync.Mutex
 	cur      *workerProc
-	gen      sync.Mutex // one Generate at a time
+	gen      sync.Mutex   // one request at a time (no slots)
+	excl     sync.RWMutex // slots: a request per slot (read), SCORE and POINT alone (write)
+	wmu      sync.Mutex   // slots: one frame at a time on the engine's stdin
 	ready    atomic.Bool
 	restarts atomic.Uint64
 	stop     chan struct{}
@@ -189,6 +215,44 @@ func NewSupervisor(cfg SupervisorConfig, reaper *Reaper, log *slog.Logger) *Supe
 
 func (s *Supervisor) Ready() bool      { return s.ready.Load() }
 func (s *Supervisor) Restarts() uint64 { return s.restarts.Load() }
+
+// Slots is the number of requests the running engine takes at once (its
+// READY), 0 while none is running.
+func (s *Supervisor) Slots() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur == nil {
+		return 0
+	}
+	return max(1, int(s.cur.info.Slots))
+}
+
+// SlotView is slot i of a Supervisor whose engine has slots: a poolWorker
+// that is ready while the engine runs and has at least i + 1 slots.
+type SlotView struct {
+	s *Supervisor
+	i int
+}
+
+func (s *Supervisor) View(i int) *SlotView { return &SlotView{s: s, i: i} }
+
+func (v *SlotView) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
+	return v.s.generate(ctx, v.i, req, onToken)
+}
+func (v *SlotView) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, error) {
+	return v.s.score(ctx, v.i, req)
+}
+func (v *SlotView) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
+	return v.s.point(ctx, v.i, req)
+}
+func (v *SlotView) Ready() bool     { return v.s.Ready() && v.i < v.s.Slots() }
+func (v *SlotView) Info() ReadyInfo { return v.s.Info() }
+func (v *SlotView) Restarts() uint64 {
+	if v.i == 0 {
+		return v.s.Restarts()
+	}
+	return 0
+}
 
 func (s *Supervisor) Info() ReadyInfo {
 	s.mu.Lock()
@@ -328,6 +392,13 @@ func (s *Supervisor) start() (*workerProc, error) {
 			return nil, err
 		}
 		p.info = info
+		if info.Slots > 1 {
+			p.slotCh = make([]chan frame, info.Slots)
+			for i := range p.slotCh {
+				p.slotCh[i] = make(chan frame, 1024)
+			}
+			go p.dispatch()
+		}
 		return p, nil
 	case <-timer.C:
 		p.kill()
@@ -379,54 +450,94 @@ func (s *Supervisor) fail(p *workerProc) {
 }
 
 func (s *Supervisor) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
+	return s.generate(ctx, 0, req, onToken)
+}
+
+func (s *Supervisor) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, error) {
+	return s.score(ctx, 0, req)
+}
+
+func (s *Supervisor) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
+	return s.point(ctx, 0, req)
+}
+
+func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
 	data, err := req.Encode()
 	if err != nil {
 		return nil, err
 	}
-	return s.run(ctx, data, onToken, req.OnLogprobs, nil, nil)
+	return s.run(ctx, slot, false, data, onToken, req.OnLogprobs, nil, nil)
 }
 
-func (s *Supervisor) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, error) {
+func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]Scored, *Done, error) {
 	data, err := req.Encode()
 	if err != nil {
 		return nil, nil, err
 	}
 	var out []Scored
 	t0 := time.Now()
-	d, err := s.run(ctx, data, nil, nil, func(sc Scored) {
+	d, err := s.run(ctx, slot, true, data, nil, nil, func(sc Scored) {
 		sc.At = time.Since(t0)
 		out = append(out, sc)
 	}, nil)
 	return out, d, err
 }
 
-func (s *Supervisor) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
+func (s *Supervisor) point(ctx context.Context, slot int, req *PointRequest) ([]Hidden, *Done, error) {
 	data, err := req.Encode()
 	if err != nil {
 		return nil, nil, err
 	}
 	var out []Hidden
 	t0 := time.Now()
-	d, err := s.run(ctx, data, nil, nil, nil, func(h Hidden) {
+	d, err := s.run(ctx, slot, true, data, nil, nil, nil, func(h Hidden) {
 		h.At = time.Since(t0)
 		out = append(out, h)
 	})
 	return out, d, err
 }
 
-// run sends one request frame and reads the engine's frames up to its DONE
-// or ERROR.
-func (s *Supervisor) run(ctx context.Context, data []byte, onToken func(uint32, []byte) error,
+// write sends one frame to the engine for a slot.
+func (s *Supervisor) write(p *workerProc, data []byte, slot int) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	_, err := p.stdin.Write(setSlot(data, slot))
+	return err
+}
+
+// run sends one request frame for a slot and reads the engine's frames up to
+// its DONE or ERROR. With slots a request holds its slot; SCORE and POINT
+// (exclusive) wait until no slot is busy, because the engine runs them only
+// then.
+func (s *Supervisor) run(ctx context.Context, slot int, exclusive bool, data []byte, onToken func(uint32, []byte) error,
 	onLogprobs func(*TokenLogprob), onScored func(Scored), onHidden func(Hidden)) (*Done, error) {
-	s.gen.Lock()
-	defer s.gen.Unlock()
+	switch {
+	case s.cfg.Slots <= 1:
+		s.gen.Lock()
+		defer s.gen.Unlock()
+	case exclusive:
+		s.excl.Lock()
+		defer s.excl.Unlock()
+	default:
+		s.excl.RLock()
+		defer s.excl.RUnlock()
+	}
 	s.mu.Lock()
 	p := s.cur
 	s.mu.Unlock()
 	if p == nil || !s.ready.Load() {
 		return nil, errEngineUnavailable
 	}
-	if _, err := p.stdin.Write(data); err != nil {
+	frames := p.frames
+	if p.slotCh != nil {
+		if slot >= len(p.slotCh) {
+			return nil, errEngineUnavailable
+		}
+		frames = p.slotCh[slot]
+	} else if slot != 0 {
+		return nil, errEngineUnavailable
+	}
+	if err := s.write(p, data, slot); err != nil {
 		s.fail(p)
 		return nil, errEngineDied
 	}
@@ -440,15 +551,19 @@ func (s *Supervisor) run(ctx context.Context, data []byte, onToken func(uint32, 
 		cancelled = true
 		ctxDone = nil
 		cancelDeadline = time.After(s.cfg.CancelTimeout)
-		if _, err := p.stdin.Write(cancelFrame()); err != nil {
+		if err := s.write(p, cancelFrame(), slot); err != nil {
 			s.fail(p)
 		}
 	}
 	for {
 		select {
-		case f, ok := <-p.frames:
+		case f, ok := <-frames:
 			if !ok {
 				return nil, errEngineDied
+			}
+			if p.slotCh == nil && f.slot != 0 {
+				s.fail(p)
+				return nil, fmt.Errorf("engine frame for slot %d without slots", f.slot)
 			}
 			switch f.typ {
 			case frameToken:

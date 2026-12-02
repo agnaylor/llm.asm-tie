@@ -94,8 +94,23 @@ func TestTemplateV3(t *testing.T) {
 	if !reflect.DeepEqual(BuildPromptFor(info, []Message{{"user", "x"}}, false), BuildPrompt([]Message{{"user", "x"}}, false)) {
 		t.Fatal("36-byte READY does not give the Qwen3 template")
 	}
-	if _, err = parseReady(ready[:40]); err == nil {
-		t.Fatal("40-byte READY accepted")
+	if _, err = parseReady(ready[:44]); err == nil {
+		t.Fatal("44-byte READY accepted")
+	}
+	// --slots: one u32 more
+	r40 := append(append([]byte{}, ready[:36]...), 4, 0, 0, 0)
+	if info, err = parseReady(r40); err != nil || info.Slots != 4 || info.Tmpl != nil {
+		t.Fatalf("parseReady 40: %+v %v", info, err)
+	}
+	r80 := append(append([]byte{}, ready...), 1, 0, 0, 0)
+	if info, err = parseReady(r80); err != nil || info.Slots != 1 || info.Tmpl == nil {
+		t.Fatalf("parseReady 80: %+v %v", info, err)
+	}
+	if info, err = parseReady(ready[:36]); err != nil || info.Slots != 1 {
+		t.Fatalf("parseReady 36 slots: %+v %v", info, err)
+	}
+	if _, err = parseReady(append(append([]byte{}, ready[:36]...), 0, 0, 0, 0)); err == nil {
+		t.Fatal("READY with 0 slots accepted")
 	}
 }
 
@@ -179,10 +194,10 @@ func TestReadFrameValidation(t *testing.T) {
 	if _, err := readFrame(bytes.NewReader(bad)); err == nil {
 		t.Error("bad version accepted")
 	}
-	bad = append([]byte{}, good...)
-	bad[7] = 1
-	if _, err := readFrame(bytes.NewReader(bad)); err == nil {
-		t.Error("reserved bits accepted")
+	slot := append([]byte{}, good...)
+	slot[6], slot[7] = 3, 1
+	if f, err := readFrame(bytes.NewReader(slot)); err != nil || f.slot != 259 {
+		t.Errorf("slot field: %v %v", f.slot, err)
 	}
 	huge := appendFrameHeader(nil, frameToken, maxResponsePayload+1)
 	if _, err := readFrame(bytes.NewReader(huge)); err == nil {

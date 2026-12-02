@@ -31,6 +31,7 @@ type Config struct {
 	ModelName          string
 	Threads            int
 	Workers            int
+	Slots              int
 	CtxLen             int
 	QueueSize          int
 	RequestTimeout     time.Duration
@@ -118,6 +119,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	})
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one worker gets the usable CPUs - 1, several get one per CPU of their group; at most 32")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
+	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (x86, Qwen3.5, 4-bit weights, no i8mm) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
@@ -174,6 +176,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("threads must be 0..64")
 	case c.Workers < 1 || c.Workers > 64:
 		return c, false, errors.New("workers must be 1..64")
+	case c.Slots < 1 || c.Slots > 16:
+		return c, false, errors.New("slots must be 1..16")
 	case c.CtxLen < 1:
 		return c, false, errors.New("ctx must be >= 1")
 	case c.QueueSize < 0:
@@ -229,6 +233,9 @@ func engineArgvThreads(c Config, threads int) []string {
 	argv := strings.Fields(c.EngineRun)
 	argv = append(argv, c.EnginePath, "-m", c.ModelPath, "-c", strconv.Itoa(c.CtxLen))
 	argv = append(argv, "-t", strconv.Itoa(threads))
+	if c.Slots > 1 {
+		argv = append(argv, "--slots", strconv.Itoa(c.Slots))
+	}
 	return append(argv, "--worker")
 }
 
@@ -408,14 +415,20 @@ func main() {
 		sup := NewSupervisor(SupervisorConfig{
 			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: cfg.StartupTimeout, CancelTimeout: cfg.CancelTimeout,
 			StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
-			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name,
+			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots,
 		}, reaper, log)
 		go sup.Run()
 		sups = append(sups, sup)
-		workers = append(workers, sup)
+		if cfg.Slots > 1 {
+			for i := range cfg.Slots {
+				workers = append(workers, sup.View(i))
+			}
+		} else {
+			workers = append(workers, sup)
+		}
 	}
 	var eng Engine = sups[0]
-	if len(sups) > 1 {
+	if len(workers) > 1 {
 		eng = NewPool(workers)
 	}
 

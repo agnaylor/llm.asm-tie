@@ -73,14 +73,23 @@ func TestPoolRunsOnePerWorker(t *testing.T) {
 			t.Fatalf("worker %d ran %d requests, want 1", i, f.calls)
 		}
 	}
-	// a fourth request while all three are busy finds no worker
+	// a fourth request while all three are busy waits for one to be given back
 	for i := range 3 {
-		if _, err := p.take(); err != nil {
+		if _, err := p.take(context.Background()); err != nil {
 			t.Fatalf("take %d: %v", i, err)
 		}
 	}
-	if _, err := p.take(); !errors.Is(err, errEngineUnavailable) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := p.take(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("take with every worker busy: %v", err)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		p.give(1)
+	}()
+	if i, err := p.take(context.Background()); err != nil || i != 1 {
+		t.Fatalf("take after a give: %d %v", i, err)
 	}
 }
 

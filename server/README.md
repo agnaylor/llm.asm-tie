@@ -418,13 +418,14 @@ another company's products; the endpoint path and the model name
 
 ## Concurrency, timeouts, cancellation
 
-Each engine runs one request at a time ([Workers](#workers) runs several).
-Further requests wait in a FIFO queue of `QUEUE_SIZE`; when it is full the server answers 503 with `Retry-After`.
+Each engine runs `SLOTS` requests at once, 4 by default ([Slots](#slots)),
+where its build and model allow it, otherwise one; [Workers](#workers) runs
+several engines. Further requests wait in a FIFO queue of `QUEUE_SIZE`; when it is full the server answers 503 with `Retry-After`.
 `REQUEST_TIMEOUT` covers queueing and generation (504, or an error event in
 a stream). When the client disconnects or the timeout fires, the server sends
-the worker a CANCEL frame; the worker checks for it before every prefill
-token and after every generated token, stops, and answers with its final
-frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
+the worker a CANCEL frame for the request's slot; the worker checks for it
+before every piece of the prompt and after every generated token, stops,
+and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
 restarted.
 
 A client that stops reading its answer does not keep the engine. The engine
@@ -465,6 +466,40 @@ between a quick 503 and a long wait.
 The waiting requests cost the server next to nothing: a goroutine and the
 request body each.
 
+## Slots
+
+`SLOTS=N` (1..16, default 4) starts the engine with `--slots N`: it runs up
+to N requests side by side and decodes them together, one batched step per
+token in which each weight matrix is read once for all of them. A request
+joins at the next step and leaves when it ends, so short and long answers
+mix. Its answer is byte for byte what it would be alone. It needs the ARM
+engine's batched decode: Qwen3 with Q8_0 weights on a CPU with i8mm
+(Graviton3 and later). Elsewhere (the x86 engine, Qwen3.5, 4-bit weights,
+Graviton2) the engine says it has one slot and the server runs one request
+at a time. `/v1/systemone` and `/v1/decide` requests wait until no slot is
+busy, then run alone.
+
+Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in float32:
+Qwen3-0.6B 224 KiB per token (448 MiB at 2,048 tokens), Qwen3-4B 288 KiB
+per token. The pages are given back when its request ends, so memory
+follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
+the model plus `SLOTS` full caches fit.
+
+On 12 CPUs of a Graviton3 with Qwen3-0.6B Q8_0 and 64-token answers:
+
+| setting | one client | at full load |
+|---|---|---|
+| 1 slot | 196 tok/s, 234 ms | the same |
+| 2 slots | 192 tok/s, 239 ms | 335 tok/s, 274 ms (2 clients) |
+| 4 slots (default) | 195 tok/s, 235 ms | 524 tok/s, 350 ms (4 clients) |
+| 8 slots | 188 tok/s, 244 ms | 603 tok/s, 611 ms (8 clients) |
+| 16 slots | 188 tok/s, 244 ms | 634 tok/s, 1,161 ms (16 clients) |
+| 4 workers x 3 threads, 1 slot each | 89 tok/s, 519 ms | 241 tok/s, 761 ms (4 clients) |
+
+Four slots give 2.7 times the throughput of one at 1.5 times the answer
+time; four workers give 1.2 times at 3.3 times. Slots are the way to serve
+many clients; workers are for engines that run one slot.
+
 ## Workers
 
 `WORKERS=N` runs N engine processes behind the one queue, each pinned to
@@ -493,10 +528,7 @@ Decode is bound by memory bandwidth, so engines share it rather than add to
 it: up to 41% more in total, at the price of each request taking two to six
 times as long. One engine is the default for that reason. More engines pay
 when many clients wait and the answer time of each matters less than the
-total. Batching several requests in one engine is the way to more of both:
-the engine decodes up to 16 sequences together (`--batch`,
-[BENCHMARKS.md](../docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)),
-and the server does not use it yet.
+total. Where the engine has slots, [Slots](#slots) give more of both.
 
 ## Configuration
 
@@ -511,6 +543,7 @@ Every flag has an environment variable; the flag wins.
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (usable CPUs - 1, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
+| `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length) |
 | `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
@@ -624,8 +657,9 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
   encoded. Over-long prompts get 400 `context_length_exceeded`.
 - Generated tokens: at most 8192 per request, and generation stops when the
   context is full.
-- One request at a time per engine; `WORKERS` runs several engines in one
-  container ([Workers](#workers)), or run more containers.
+- Up to `SLOTS` requests at a time per engine where it has slots, otherwise
+  one ([Slots](#slots)); `WORKERS` runs several engines in one container
+  ([Workers](#workers)), or run more containers.
 - `/v1/systemone`: see its own [limits](#limits-of-v1systemone).
 
 ## Metrics

@@ -169,6 +169,7 @@ type Hidden struct {
 type ReadyInfo struct {
 	Version, Vocab, MaxSeq, MaxPrompt, MaxGen, EOS1, EOS2, Threads, Pool uint32
 	Tmpl                                                                 *TemplateIDs
+	Slots                                                                uint32 // requests at once (--slots); 1 without
 }
 
 // Done is the engine's DONE frame.
@@ -374,8 +375,15 @@ func parseHidden(p []byte) (Hidden, error) {
 
 func cancelFrame() []byte { return appendFrameHeader(nil, frameCancel, 0) }
 
+// setSlot puts the worker slot into a frame's header (its reserved field).
+func setSlot(b []byte, slot int) []byte {
+	binary.LittleEndian.PutUint16(b[6:8], uint16(slot))
+	return b
+}
+
 type frame struct {
 	typ     byte
+	slot    uint16 // the worker slot (header's reserved field)
 	payload []byte
 }
 
@@ -386,7 +394,7 @@ func readFrame(r io.Reader) (frame, error) {
 		return frame{}, err
 	}
 	n := binary.LittleEndian.Uint32(h[0:4])
-	if h[4] != protoVersion || h[6] != 0 || h[7] != 0 {
+	if h[4] != protoVersion {
 		return frame{}, fmt.Errorf("bad frame header % x", h)
 	}
 	if n > maxResponsePayload {
@@ -399,20 +407,29 @@ func readFrame(r io.Reader) (frame, error) {
 		}
 		return frame{}, err
 	}
-	return frame{typ: h[5], payload: p}, nil
+	return frame{typ: h[5], slot: binary.LittleEndian.Uint16(h[6:8]), payload: p}, nil
 }
 
 // parseReady reads the 36-byte READY payload, or the 76-byte one of a v3
 // model: 10 more u32 (ids of <|im_start|>, <|im_end|>, <think>, </think>,
 // "user", "assistant", "\n", "\n\n"; the sampling limit; 1 if thinking
-// appends "<think>\n" to the prompt).
+// appends "<think>\n" to the prompt). An engine started with --slots adds
+// one u32 at the end (40 or 80 bytes): its slots.
 func parseReady(p []byte) (ReadyInfo, error) {
+	slots := uint32(1)
+	if len(p) == 40 || len(p) == 80 {
+		slots = binary.LittleEndian.Uint32(p[len(p)-4:])
+		p = p[:len(p)-4]
+		if slots < 1 || slots > 64 {
+			return ReadyInfo{}, fmt.Errorf("READY with %d slots", slots)
+		}
+	}
 	if len(p) != 36 && len(p) != 76 {
 		return ReadyInfo{}, fmt.Errorf("READY payload %d bytes", len(p))
 	}
 	u := func(i int) uint32 { return binary.LittleEndian.Uint32(p[4*i:]) }
 	ri := ReadyInfo{Version: u(0), Vocab: u(1), MaxSeq: u(2), MaxPrompt: u(3), MaxGen: u(4), EOS1: u(5), EOS2: u(6),
-		Threads: u(7), Pool: u(8)}
+		Threads: u(7), Pool: u(8), Slots: slots}
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
 			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0}

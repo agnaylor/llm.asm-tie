@@ -1,13 +1,15 @@
 package main
 
-// Pool: several engine workers behind one Engine. Each request goes to an
-// idle worker that is ready; the Queue in front admits at most as many
-// requests as there are workers, so a request finds one unless a worker is
-// restarting.
+// Pool: several engine workers (or slots of one, SlotView) behind one
+// Engine. Each request goes to an idle worker that is ready; the Queue in
+// front admits at most as many requests as there are workers, so a request
+// finds one unless a worker is restarting or its engine has fewer slots than
+// configured: then it waits for one to be given back.
 
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 type poolWorker interface {
@@ -19,36 +21,56 @@ type Pool struct {
 	ws   []poolWorker
 	mu   sync.Mutex
 	busy []bool
+	wake chan struct{} // closed (and replaced) when a worker is given back
 }
 
 func NewPool(ws []poolWorker) *Pool {
-	return &Pool{ws: ws, busy: make([]bool, len(ws))}
+	return &Pool{ws: ws, busy: make([]bool, len(ws)), wake: make(chan struct{})}
 }
 
 // Slots is the number of requests the pool runs at once.
 func (p *Pool) Slots() int { return len(p.ws) }
 
-// take marks an idle, ready worker busy and returns its index.
-func (p *Pool) take() (int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i, w := range p.ws {
-		if !p.busy[i] && w.Ready() {
-			p.busy[i] = true
-			return i, nil
+// take marks an idle, ready worker busy and returns its index. While every
+// ready worker is busy it waits (until ctx ends); with none ready it fails.
+func (p *Pool) take(ctx context.Context) (int, error) {
+	for {
+		p.mu.Lock()
+		up := false
+		for i, w := range p.ws {
+			if w.Ready() {
+				up = true
+				if !p.busy[i] {
+					p.busy[i] = true
+					p.mu.Unlock()
+					return i, nil
+				}
+			}
+		}
+		wake := p.wake
+		p.mu.Unlock()
+		if !up {
+			return -1, errEngineUnavailable
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		case <-time.After(100 * time.Millisecond): // readiness can change without a give
 		}
 	}
-	return -1, errEngineUnavailable
 }
 
 func (p *Pool) give(i int) {
 	p.mu.Lock()
 	p.busy[i] = false
+	close(p.wake)
+	p.wake = make(chan struct{})
 	p.mu.Unlock()
 }
 
 func (p *Pool) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
-	i, err := p.take()
+	i, err := p.take(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +79,7 @@ func (p *Pool) Generate(ctx context.Context, req *GenRequest, onToken func(uint3
 }
 
 func (p *Pool) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, error) {
-	i, err := p.take()
+	i, err := p.take(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -66,7 +88,7 @@ func (p *Pool) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Done, e
 }
 
 func (p *Pool) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
-	i, err := p.take()
+	i, err := p.take(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

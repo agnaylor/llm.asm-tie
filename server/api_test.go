@@ -603,15 +603,15 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	if c.QueueSize != 3 || c.Threads != 16 || c.RequestTimeout != 7*time.Second || c.ModelPath != "/m.asmbin" || c.DefaultTopP != 0.5 {
 		t.Fatalf("%+v", c)
 	}
-	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 2048 -t 16 --worker" {
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c 2048 -t 16 --slots 4 --worker" {
 		t.Fatalf("argv %q", a)
 	}
-	c.EngineRun, c.Threads = "qemu-aarch64 -cpu max", 0
+	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
 	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 2048 -t %d --worker", defaultThreads(cpuCount()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
 	}
-	for _, bad := range [][]string{{"-threads", "65"}, {"-queue", "-1"}, {"-default-top-p", "0"}, {"extra"}, {"-ctx", "x"}} {
+	for _, bad := range [][]string{{"-threads", "65"}, {"-slots", "0"}, {"-slots", "17"}, {"-queue", "-1"}, {"-default-top-p", "0"}, {"extra"}, {"-ctx", "x"}} {
 		if _, _, err := parseConfig(bad, io.Discard); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
