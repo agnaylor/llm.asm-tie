@@ -10,6 +10,8 @@
 #   PREV=        git revision of the previous server, for the slow-reader comparison
 #   BIN_DIR=     take prebuilt linux/arm64 server, loadgen (and server-old) from here instead of building
 #   STEP= SOAK=  seconds per step and of the soak (60, 1200)
+#   SCRIPT=      the script to run on the instance: run.sh (default) or workers.sh
+#   WORKER_SETS= passed to workers.sh
 #   KEEP=1       leave the instance running (2-cleanup.sh terminates it)
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -44,7 +46,7 @@ git -C "$REPO" archive --format=tar.gz HEAD > "$D/src.tgz"
 aws s3 cp --only-show-errors "$D/src.tgz" "$S3/src.tgz"
 aws s3 cp --only-show-errors --recursive "$D/bin" "$S3/bin"
 sed -e "s|@RUN@|$RUN|g" -e "s|@BUCKET@|$BUCKET|g" -e "s|@LPREFIX@|$LPREFIX|g" -e "s|@MODEL_PREFIX@|$MODEL_PREFIX|g" \
-    -e "s|@MODEL@|$MODEL|g" -e "s|@MAX_HOURS@|$MAX_HOURS|g" -e "s|@STEP@|$STEP|g" -e "s|@SOAK@|$SOAK|g" -e "s|@TYPE@|$TYPE|g" \
+    -e "s|@MODEL@|$MODEL|g" -e "s|@MAX_HOURS@|$MAX_HOURS|g" -e "s|@STEP@|$STEP|g" -e "s|@SOAK@|$SOAK|g" -e "s|@TYPE@|$TYPE|g" -e "s|@SCRIPT@|${SCRIPT:-run.sh}|g" -e "s|@WORKER_SETS@|${WORKER_SETS:-1 2 3 4 6 12}|g" \
     "$HERE/userdata.sh" > "$D/userdata.sh"
 "$LAUNCH" "$TYPE" arm64 "$D/userdata.sh" | tee "$D/launch.txt"
 ID=$(grep -o 'i-[0-9a-f]\{8,\}' "$D/launch.txt" | head -1)

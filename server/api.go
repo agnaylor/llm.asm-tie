@@ -35,10 +35,18 @@ type Server struct {
 }
 
 func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, eng: eng, queue: NewQueue(cfg.QueueSize), metrics: NewMetrics(), log: log, started: time.Now()}
+	slots := 1
+	if p, ok := eng.(interface{ Slots() int }); ok {
+		slots = p.Slots()
+	}
+	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now()}
 	s.metrics.InFlight = s.queue.InFlight
 	s.metrics.QueueDepth = s.queue.Depth
 	s.metrics.EngineUp = eng.Ready
+	if p, ok := eng.(*Pool); ok {
+		s.metrics.Workers = p.Slots()
+		s.metrics.WorkersUp = p.Up
+	}
 	s.metrics.Restarts = func() uint64 {
 		if r, ok := eng.(interface{ Restarts() uint64 }); ok {
 			return r.Restarts()

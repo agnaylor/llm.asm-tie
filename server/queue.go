@@ -9,11 +9,12 @@ import (
 
 var errQueueFull = errors.New("queue full")
 
-// Queue admits one request to the engine at a time and keeps at most max
-// waiting requests in FIFO order.
+// Queue admits up to slots requests to the engines at a time (one per
+// worker) and keeps at most max waiting requests in FIFO order.
 type Queue struct {
 	mu      sync.Mutex
-	busy    bool
+	busy    int
+	slots   int
 	max     int
 	waiters list.List // of *waiter
 }
@@ -23,15 +24,18 @@ type waiter struct {
 	granted bool
 }
 
-func NewQueue(max int) *Queue { return &Queue{max: max} }
+func NewQueue(max int) *Queue { return NewQueueSlots(max, 1) }
+
+// NewQueueSlots: a queue in front of slots workers.
+func NewQueueSlots(waiting, slots int) *Queue { return &Queue{max: waiting, slots: max(1, slots)} }
 
 // Acquire blocks until the caller owns the engine, the queue is full
 // (errQueueFull, immediately) or ctx ends (ctx.Err()). On success the caller
 // must call the returned release exactly once.
 func (q *Queue) Acquire(ctx context.Context) (func(), error) {
 	q.mu.Lock()
-	if !q.busy && q.waiters.Len() == 0 {
-		q.busy = true
+	if q.busy < q.slots && q.waiters.Len() == 0 {
+		q.busy++
 		q.mu.Unlock()
 		return q.releaseOnce(), nil
 	}
@@ -72,10 +76,10 @@ func (q *Queue) release() {
 		close(w.ch)
 		return
 	}
-	q.busy = false
+	q.busy--
 }
 
-// Depth is the number of waiting requests; InFlight is 1 while the engine is owned.
+// Depth is the number of waiting requests; InFlight the number running.
 func (q *Queue) Depth() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -85,8 +89,5 @@ func (q *Queue) Depth() int {
 func (q *Queue) InFlight() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.busy {
-		return 1
-	}
-	return 0
+	return q.busy
 }

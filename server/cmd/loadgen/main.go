@@ -521,7 +521,7 @@ func scenarioAbort(c *client, o opts) {
 // reader the second client is held until the write timeout.
 func scenarioSlowRead(c *client, o opts) {
 	body, _ := json.Marshal(map[string]any{
-		"messages":   []map[string]string{{"role": "user", "content": "Write a very long story about the sea, as long as you can."}},
+		"messages": []map[string]string{{"role": "user", "content": "Write a very long story about the sea, as long as you can."}},
 		// a short generation with a large answer per token (20 alternatives
 		// each): it finishes quickly, but outgrows a stalled client's socket
 		"max_tokens": o.maxTokens, "stream": true, "logprobs": true, "top_logprobs": 20,

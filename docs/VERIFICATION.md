@@ -178,6 +178,20 @@ One engine, c7g.2xlarge, server and engine on 4 CPUs (3 engine threads):
 | Soak, mixed chat, stream and decide, 8 clients, 15 minutes | 1,513 answered; server RSS 13.0 to 13.6 MB, engine 647 to 648 MB, thread count flat |
 | Queue of 64 instead of 4 | the same throughput; waits of up to 38 s at 64 clients |
 
+Several engines behind one server (`WORKERS`), c7g.4xlarge, server and engines on 12 CPUs, loadgen on the other 4:
+
+| Engines x threads | 1 client | At full load |
+|---|---|---|
+| 1 x 12 | 173 tok/s, p50 266 ms | the same |
+| 2 x 6 | 126 tok/s, 366 ms | 206 tok/s, 446 ms (2 clients) |
+| 3 x 4 | 93 tok/s, 494 ms | 222 tok/s, 619 ms (3 clients) |
+| 4 x 3 | 74 tok/s, 618 ms | 228 tok/s, 806 ms (4 clients) |
+| 12 x 1 | 30 tok/s, 1,523 ms | 244 tok/s, 2,226 ms (12 clients) |
+
+- Up to 41% more in total, each request two to six times as long: decode is bound by memory bandwidth, so the engines share it rather than add to it.
+- One idle CPU per engine costs 10 to 30% of the total (2 x 5: 199 tok/s; 3 x 3: 197; 4 x 2: 183; 6 x 1: 163 against 6 x 2: 229), so each engine runs one thread per CPU of its share.
+- At twice as many clients as engines the total holds and the extra requests wait in the queue.
+
 ## Bare-metal image
 
 Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
@@ -205,6 +219,7 @@ Deployment and platforms:
 
 Server:
 
+- Several engines (`WORKERS`) on anything but Graviton3 with Qwen3-0.6B; with Qwen3.5 models; the memory cap with a model close to the machine's memory.
 - Load on x86 hardware, with Qwen3.5, Q4 or GGUF models other than Qwen3-0.6B Q8_0, through TLS, behind a load balancer.
 - `/v1/decide`: how good or how well calibrated its answers are beyond the fourteen prompts; real Qwen3.5 weights.
 - `/v1/systemone`: Kev-0.8B on hardware; Kev-4B on x86; states longer than the suite's (380 tokens) and anything near Kev's 8,192; requests with several questions on real weights beyond one example; Kev's other suites, test split and calibration error; Kev's SDK client; Kev-9B and larger.

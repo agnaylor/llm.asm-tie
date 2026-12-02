@@ -162,6 +162,8 @@ type SupervisorConfig struct {
 	BackoffMin     time.Duration
 	BackoffMax     time.Duration
 	StableAfter    time.Duration // a run this long resets the backoff
+	CPUs           []int         // the engine's affinity (its threads inherit it); empty = this process's
+	Name           string        // worker name in log lines, e.g. "w1"; empty with one worker
 }
 
 type Supervisor struct {
@@ -179,6 +181,9 @@ type Supervisor struct {
 }
 
 func NewSupervisor(cfg SupervisorConfig, reaper *Reaper, log *slog.Logger) *Supervisor {
+	if cfg.Name != "" {
+		log = log.With("worker", cfg.Name)
+	}
 	return &Supervisor{cfg: cfg, reaper: reaper, log: log, stop: make(chan struct{}), stopped: make(chan struct{})}
 }
 
@@ -272,7 +277,11 @@ func (s *Supervisor) start() (*workerProc, error) {
 	}
 	// *os.File stdio: no copying goroutines, nothing that needs cmd.Wait.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
-	statusCh, err := s.reaper.Start(cmd)
+	var statusCh <-chan syscall.WaitStatus
+	err = startPinned(s.cfg.CPUs, func() (e error) {
+		statusCh, e = s.reaper.Start(cmd)
+		return e
+	})
 	inR.Close()
 	outW.Close()
 	errW.Close()

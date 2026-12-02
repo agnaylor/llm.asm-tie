@@ -121,7 +121,7 @@ Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as th
 
 In rough order:
 
-- **More than one request at a time.** Today each engine serves one request and queues a few more (then 503 with Retry-After). Next: a worker pool in the server, then batched decoding and batched prompt processing, which also closes the prompt-speed gap with llama.cpp.
+- **More than one request at a time.** Each engine serves one request and queues a few more (then 503 with Retry-After); `WORKERS` runs several engines behind one server, for up to 41% more throughput at a cost in latency ([server/README.md](server/README.md#workers)). Next: batched decoding and batched prompt processing, which also closes the prompt-speed gap with llama.cpp.
 - **The x86-64 bare-metal image.** GGUF loading in the x86 engine, then the UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code.
 - **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills, Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs; its image is next.
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.

@@ -92,7 +92,7 @@ line and exit status 2 (`scripts/test_model_check.py`,
   SYN cookies: a flood of SYNs, or eight connections opened again every
   30 s, keeps other clients out for as long as it lasts. Up to two
   connections may wait on `/v1/internal/power/event` indefinitely.
-- **One request at a time.** A long generation delays everything behind
+- **One request at a time per engine.** A long generation delays everything behind
   it, the health routes of the image included (the image answers nothing
   while it sends an answer to a slow reader, for up to 10 s per
   connection). There is no per-client rate limit or fairness in either

@@ -34,6 +34,6 @@ make -C src inference-a64-fast > engine-build.log 2>&1
 aws s3 cp --only-show-errors "s3://@BUCKET@/@MODEL_PREFIX@/@MODEL@" model.gguf
 OLD=""; [ -x bin/server-old ] && OLD=$W/bin/server-old
 WORK=$W MODEL=$W/model.gguf ENGINE=$W/src/build/a64/fast/asm-llm SERVER_NEW=$W/bin/server SERVER_OLD=$OLD \
-	LOADGEN=$W/bin/loadgen STEP=@STEP@ SOAK=@SOAK@ META="@TYPE@" bash src/scripts/load/run.sh
+	LOADGEN=$W/bin/loadgen STEP=@STEP@ SOAK=@SOAK@ WORKER_SETS="@WORKER_SETS@" META="@TYPE@" bash src/scripts/load/@SCRIPT@
 trap - ERR
 finish done

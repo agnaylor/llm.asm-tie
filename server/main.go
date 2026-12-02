@@ -30,6 +30,7 @@ type Config struct {
 	ModelPath          string
 	ModelName          string
 	Threads            int
+	Workers            int
 	CtxLen             int
 	QueueSize          int
 	RequestTimeout     time.Duration
@@ -115,7 +116,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
-	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t), 0 = automatic: usable CPUs (affinity mask and cgroup CPU quota) - 1, at most 32")
+	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one worker gets the usable CPUs - 1, several get one per CPU of their group; at most 32")
+	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
@@ -170,6 +172,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	switch {
 	case c.Threads < 0 || c.Threads > 64:
 		return c, false, errors.New("threads must be 0..64")
+	case c.Workers < 1 || c.Workers > 64:
+		return c, false, errors.New("workers must be 1..64")
 	case c.CtxLen < 1:
 		return c, false, errors.New("ctx must be >= 1")
 	case c.QueueSize < 0:
@@ -211,8 +215,6 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 }
 
 func engineArgv(c Config) []string {
-	argv := strings.Fields(c.EngineRun)
-	argv = append(argv, c.EnginePath, "-m", c.ModelPath, "-c", strconv.Itoa(c.CtxLen))
 	n := c.Threads
 	if n == 0 {
 		// The engines' automatic rule (upstream's): one thread less than
@@ -220,8 +222,91 @@ func engineArgv(c Config) []string {
 		// at most 32. Passed explicitly so the count is logged and fixed.
 		n = defaultThreads(cpuCount())
 	}
-	argv = append(argv, "-t", strconv.Itoa(n))
+	return engineArgvThreads(c, n)
+}
+
+func engineArgvThreads(c Config, threads int) []string {
+	argv := strings.Fields(c.EngineRun)
+	argv = append(argv, c.EnginePath, "-m", c.ModelPath, "-c", strconv.Itoa(c.CtxLen))
+	argv = append(argv, "-t", strconv.Itoa(threads))
 	return append(argv, "--worker")
+}
+
+// workerPlan is one engine worker: the CPUs it is pinned to (nil = not
+// pinned) and its thread count.
+type workerPlan struct {
+	CPUs    []int
+	Threads int
+}
+
+// planWorkers splits the usable CPUs between n workers. cpus is the affinity
+// mask (nil = unknown), usable the usable-CPU count (mask and cgroup quota),
+// threads the configured -t (0 = automatic). With one worker nothing is
+// pinned and the engine keeps the whole mask, as before workers existed.
+// With more, the first usable CPUs of the mask are cut into n contiguous
+// groups (the first groups get one more CPU when they do not divide evenly)
+// and each worker gets threads, or one thread per CPU of its group (at most
+// 32): an idle CPU per group costs 10 to 30% of the total. n is capped at
+// the number of usable CPUs.
+func planWorkers(n int, cpus []int, usable, threads int) []workerPlan {
+	if n <= 1 {
+		t := threads
+		if t == 0 {
+			t = defaultThreads(usable)
+		}
+		return []workerPlan{{Threads: t}}
+	}
+	pool := cpus
+	if usable > 0 && len(pool) > usable {
+		pool = pool[:usable]
+	}
+	total := len(pool)
+	if total == 0 { // mask unknown: share the usable count, unpinned
+		total = max(1, usable)
+	}
+	n = min(n, total)
+	plans := make([]workerPlan, n)
+	off := 0
+	for i := range n {
+		k := total / n
+		if i < total%n {
+			k++
+		}
+		if len(pool) > 0 {
+			plans[i].CPUs = pool[off : off+k]
+		}
+		off += k
+		plans[i].Threads = threads
+		if threads == 0 {
+			plans[i].Threads = min(32, k)
+		}
+	}
+	return plans
+}
+
+// capWorkersByMemory lowers n so that n copies of the model (size bytes)
+// fit in 85% of the available memory (avail bytes, 0 = unknown); at least 1.
+func capWorkersByMemory(n int, size, avail int64) int {
+	if size <= 0 || avail <= 0 {
+		return n
+	}
+	fit := int(avail * 85 / 100 / size)
+	return max(1, min(n, fit))
+}
+
+// memAvailable is MemAvailable from /proc/meminfo in bytes, 0 if unknown.
+func memAvailable() int64 {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemAvailable:" {
+			kb, _ := strconv.ParseInt(f[1], 10, 64)
+			return kb * 1024
+		}
+	}
+	return 0
 }
 
 // probe implements -healthcheck for container HEALTHCHECK without a shell.
@@ -299,14 +384,42 @@ func main() {
 
 	pid1 := os.Getpid() == 1
 	reaper := NewReaper(pid1)
-	sup := NewSupervisor(SupervisorConfig{
-		Argv: engineArgv(cfg), StartupTimeout: cfg.StartupTimeout, CancelTimeout: cfg.CancelTimeout,
-		StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
-		StableAfter: time.Minute,
-	}, reaper, log)
-	go sup.Run()
+	nWorkers := cfg.Workers
+	if nWorkers > 1 {
+		var size int64
+		if st, err := os.Stat(cfg.ModelPath); err == nil {
+			size = st.Size()
+		}
+		if capped := capWorkersByMemory(nWorkers, size, memAvailable()); capped < nWorkers {
+			log.Warn("fewer workers than asked: each holds a copy of the model", "asked", nWorkers, "workers", capped,
+				"model_bytes", size)
+			nWorkers = capped
+		}
+	}
+	plans := planWorkers(nWorkers, affinityCPUs(), cpuCount(), cfg.Threads)
+	var sups []*Supervisor
+	var workers []poolWorker
+	for i, pl := range plans {
+		name := ""
+		if len(plans) > 1 {
+			name = fmt.Sprintf("w%d", i+1)
+			log.Info("worker", "worker", name, "cpus", fmt.Sprint(pl.CPUs), "threads", pl.Threads)
+		}
+		sup := NewSupervisor(SupervisorConfig{
+			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: cfg.StartupTimeout, CancelTimeout: cfg.CancelTimeout,
+			StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
+			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name,
+		}, reaper, log)
+		go sup.Run()
+		sups = append(sups, sup)
+		workers = append(workers, sup)
+	}
+	var eng Engine = sups[0]
+	if len(sups) > 1 {
+		eng = NewPool(workers)
+	}
 
-	srv := NewServer(cfg, sup, log)
+	srv := NewServer(cfg, eng, log)
 	if cfg.KevHead != "" {
 		if srv.kev, err = loadKevHead(cfg.KevHead, cfg.ModelPath); err != nil {
 			log.Error("kev head", "err", err)
@@ -325,7 +438,7 @@ func main() {
 		log.Error("listen", "err", err)
 		os.Exit(1)
 	}
-	log.Info("listening", "addr", ln.Addr().String(), "engine", strings.Join(engineArgv(cfg), " "), "pid1", pid1,
+	log.Info("listening", "addr", ln.Addr().String(), "engine", strings.Join(engineArgvThreads(cfg, plans[0].Threads), " "), "workers", len(plans), "pid1", pid1,
 		"tls", tlsConf != nil, "client_certs", cfg.TLSClientCA != "", "api_key", cfg.APIKey != "")
 	if apiKeyInClear(cfg) {
 		log.Warn("the bearer token crosses the network in clear text: API_KEY is set, TLS is off and the listen address is not loopback")
@@ -356,6 +469,8 @@ func main() {
 	}
 	cancel()
 	cancelAll()
-	sup.Stop()
+	for _, sup := range sups {
+		sup.Stop()
+	}
 	log.Info("stopped")
 }

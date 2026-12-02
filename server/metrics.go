@@ -62,6 +62,8 @@ type Metrics struct {
 	QueueDepth func() int
 	EngineUp   func() bool
 	Restarts   func() uint64
+	Workers    int        // engine workers configured
+	WorkersUp  func() int // workers running with the model loaded
 }
 
 func NewMetrics() *Metrics {
@@ -135,9 +137,13 @@ func (m *Metrics) Write(w io.Writer) {
 		}
 		return 0
 	}
-	gauge("asmllm_requests_in_flight", "Requests currently running in the engine (0 or 1).", float64(m.InFlight()))
+	gauge("asmllm_requests_in_flight", "Requests currently running in the engines (at most one per worker).", float64(m.InFlight()))
 	gauge("asmllm_queue_depth", "Requests waiting for the engine.", float64(m.QueueDepth()))
-	gauge("asmllm_engine_up", "1 if the engine worker is running and has loaded the model.", b2f(m.EngineUp()))
+	gauge("asmllm_engine_up", "1 if at least one engine worker is running and has loaded the model.", b2f(m.EngineUp()))
+	if m.WorkersUp != nil {
+		gauge("asmllm_workers", "Engine workers configured.", float64(m.Workers))
+		gauge("asmllm_workers_up", "Engine workers running with the model loaded.", float64(m.WorkersUp()))
+	}
 	counter("asmllm_engine_restarts_total", "Engine worker restarts.", m.Restarts())
 	counter("asmllm_prompt_tokens_total", "Prompt tokens processed.", m.promptTokens)
 	counter("asmllm_generated_tokens_total", "Tokens generated.", m.genTokens)

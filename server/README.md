@@ -418,8 +418,8 @@ another company's products; the endpoint path and the model name
 
 ## Concurrency, timeouts, cancellation
 
-The engine runs one request at a time. Further requests wait in a FIFO queue
-of `QUEUE_SIZE`; when it is full the server answers 503 with `Retry-After`.
+Each engine runs one request at a time ([Workers](#workers) runs several).
+Further requests wait in a FIFO queue of `QUEUE_SIZE`; when it is full the server answers 503 with `Retry-After`.
 `REQUEST_TIMEOUT` covers queueing and generation (504, or an error event in
 a stream). When the client disconnects or the timeout fires, the server sends
 the worker a CANCEL frame; the worker checks for it before every prefill
@@ -443,6 +443,37 @@ requests finish for `SHUTDOWN_TIMEOUT`, then cancels them, then stops the
 worker (EOF on its stdin, then SIGTERM, then SIGKILL). As PID 1 it also reaps
 orphaned processes.
 
+## Workers
+
+`WORKERS=N` runs N engine processes behind the one queue, each pinned to
+its own contiguous share of the usable CPUs (the affinity mask, cut to the
+cgroup quota), and up to N requests run at once. Each engine loads its own
+copy of the model, so N is lowered, with a warning, to as many copies as fit
+in 85% of the available memory. With `THREADS=0` each engine runs one thread
+per CPU of its share (at most 32); with one worker nothing is pinned and the
+thread rule is the usual one ([Thread count](#thread-count)). A worker that
+dies is restarted on its own; requests go to the others meanwhile, and
+`/readyz` holds while at least one is up. `asmllm_workers` and
+`asmllm_workers_up` report them.
+
+What it buys, on 12 CPUs of a Graviton3 with Qwen3-0.6B Q8_0 and 64-token
+answers:
+
+| engines x threads | one client | at full load |
+|---|---|---|
+| 1 x 12 | 173 tok/s, 266 ms | the same |
+| 2 x 6 | 126 tok/s, 366 ms | 206 tok/s, 446 ms (2 clients) |
+| 3 x 4 | 93 tok/s, 494 ms | 222 tok/s, 619 ms (3 clients) |
+| 4 x 3 | 74 tok/s, 618 ms | 228 tok/s, 806 ms (4 clients) |
+| 12 x 1 | 30 tok/s, 1,523 ms | 244 tok/s, 2,226 ms (12 clients) |
+
+Decode is bound by memory bandwidth, so engines share it rather than add to
+it: up to 41% more in total, at the price of each request taking two to six
+times as long. One engine is the default for that reason. More engines pay
+when many clients wait and the answer time of each matters less than the
+total; batching several requests in one engine is the way to more of both,
+and is not done yet.
+
 ## Configuration
 
 Every flag has an environment variable; the flag wins.
@@ -454,7 +485,8 @@ Every flag has an environment variable; the flag wins.
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
-| `-threads` | `THREADS` | 0 | engine `-t`, 0..64; 0 = automatic (usable CPUs - 1, at most 32), see below (always passed to the engine as `-t`) |
+| `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (usable CPUs - 1, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
+| `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length) |
 | `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
@@ -568,13 +600,15 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
   encoded. Over-long prompts get 400 `context_length_exceeded`.
 - Generated tokens: at most 8192 per request, and generation stops when the
   context is full.
-- One request at a time per engine; scale by running more containers.
+- One request at a time per engine; `WORKERS` runs several engines in one
+  container ([Workers](#workers)), or run more containers.
 - `/v1/systemone`: see its own [limits](#limits-of-v1systemone).
 
 ## Metrics
 
 `asmllm_requests_total{code}`, `asmllm_requests_in_flight`,
 `asmllm_queue_depth`, `asmllm_engine_up`, `asmllm_engine_restarts_total`,
+`asmllm_workers`, `asmllm_workers_up`,
 `asmllm_prompt_tokens_total`, `asmllm_generated_tokens_total`,
 `asmllm_cancelled_total`, histograms `asmllm_prefill_seconds`,
 `asmllm_decode_seconds`, `asmllm_decode_tokens_per_second`,

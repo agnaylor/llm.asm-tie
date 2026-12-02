@@ -71,8 +71,10 @@ copy: [docker/README.md](../../docker/README.md#memory)), plus up to about
 
 ## Scaling
 
-One engine serves one request at a time, so the useful signal is per-task
-load: `asmllm_requests_in_flight + asmllm_queue_depth` from `/metrics`.
+Each engine serves one request at a time (one engine per task unless
+`WORKERS` is set), so the useful signal is per-task load:
+`asmllm_requests_in_flight + asmllm_queue_depth` from `/metrics`, divided by
+`asmllm_workers` when it is above 1.
 Publish both to CloudWatch (CloudWatch agent with Prometheus scraping, or an
 ADOT collector sidecar) and use Application Auto Scaling target tracking on
 their sum averaged over tasks, with a target below 1 (for example 0.7), plus
