@@ -117,7 +117,7 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
 
 /* numbers band */
 .band { margin-top: 110px; border-block: 1px solid var(--line); background: linear-gradient(180deg, #17141f, #13131c); padding: 64px 0; }
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 40px; }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px 48px; }
 .stat strong { display: block; font-size: clamp(40px, 4vw, 60px); font-weight: 450; letter-spacing: -2.5px; color: #f8f3e8; line-height: 1; }
 .stat strong small { font-size: 0.42em; letter-spacing: 0; color: var(--violet); margin-left: 4px; }
 .stat p { color: var(--muted); font-size: 13.5px; margin-top: 14px; line-height: 1.55; }

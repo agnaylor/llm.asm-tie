@@ -25,7 +25,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -159,6 +159,8 @@
     <div class="stats">
       <div class="stat"><strong>103<small> tok/s</small></strong><p>Qwen3-0.6B on a 4-vCPU Graviton3 (c7g.xlarge, about $0.15 an hour)</p></div>
       <div class="stat"><strong>4–22<small>%</small></strong><p>faster than llama.cpp at generating text, 8-bit weights, Graviton2 to 4, every model measured</p></div>
+      <div class="stat"><strong>2<small>×</small></strong><p>llama.cpp's speed at reading the prompt, 512 to 3,000 tokens (Graviton3, Qwen3-0.6B)</p></div>
+      <div class="stat"><strong>11–27<small>%</small></strong><p>faster than llama.cpp at generating text with 512 to 3,000 tokens already in context</p></div>
       <div class="stat"><strong>15.5<small> s</small></strong><p>from a fresh cloud instance to the first answer, bare-metal image (50 s on Linux)</p></div>
       <div class="stat"><strong>±0.5<small>%</small></strong><p>perplexity against llama.cpp on the same GGUF file, across nine Qwen3 and Qwen3.5 files</p></div>
     </div>
@@ -220,8 +222,8 @@
     <h2>What we're working on</h2>
   </div>
   <ol class="track">
-    <li><span class="dot"></span><h3>Many requests at once</h3><p>A worker pool in the server, then batched decoding. Each engine serves one request at a time today.</p></li>
-    <li><span class="dot"></span><h3>Faster prompt reading</h3><p>Batched prompt processing, to close the gap with llama.cpp on long prompts.</p></li>
+    <li><span class="dot"></span><h3>Many requests at once</h3><p>The engine already decodes 16 sequences together, ahead of llama.cpp at every batch size. Next: the server batching concurrent requests through it.</p></li>
+    <li><span class="dot"></span><h3>Faster on x86</h3><p>The same attention and prompt-reading speedups for the x86-64 engine, offered upstream too.</p></li>
     <li><span class="dot"></span><h3>x86-64 bare-metal image</h3><p>The same no-OS image for x86 VMs on AWS, Azure and Google Cloud.</p></li>
     <li><span class="dot"></span><h3>More models</h3><p>Llama, Qwen2.5, Mistral, Phi, Granite, SmolLM; then embeddings, Gemma and small mixture-of-experts. Kev-4B for decisions.</p></li>
     <li><span class="dot"></span><h3>TLS, hardening, outside audit</h3><p>TLS in the image (the container has it today), then hardening and an independent review. Current state: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></li>
