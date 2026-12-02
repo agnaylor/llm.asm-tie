@@ -21,3 +21,5 @@ config.local.sh
 /server/server
 scripts/quality/.state/
 scripts/quality/out/
+scripts/load/.state/
+scripts/load/out/
