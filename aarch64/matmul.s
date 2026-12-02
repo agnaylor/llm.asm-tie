@@ -1604,6 +1604,8 @@ q8b_quant:
         .balign 8
 q8b_n:   .skip   8
 q8b_out: .skip   16 * 8
+        .global q8_prefer_mmla
+q8_prefer_mmla: .skip 8
         .text
         .type q8_numa_init, %function
 q8_numa_init:                                   // x0 mode: -1 (auto) -> 0, else 2 (x1, x2 unused)

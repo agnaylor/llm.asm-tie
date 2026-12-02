@@ -145,6 +145,8 @@ q8_miss_fn:     .quad   q8k_r2pf512             // any other W
                 .quad   matmul_q4k_range
 q8_rp_fn:       .quad   0, 0, 0                 // repack for q8_register (0: none)
 q8_sel_id:      .quad   Q8K_DEFAULT
+        .global q8_prefer_mmla
+q8_prefer_mmla: .quad   0
 q4_sel_id:      .quad   Q4K_DEFAULT
 q8_hwcap2:      .quad   0
 q8_test_mode:   .quad   0                       // kernel-test drivers: repack misses on the fly
@@ -564,6 +566,16 @@ q8_rt_init:
         add     x9, x9, #Q8_SEL_ROW
         b       5b
 7:
+        // il16sdot -> il8mmla where i8mm is there and prompts are read in
+        // chunks (q8_prefer_mmla): the batched path works on il8mmla's layout
+        cmp     x0, #Q8K_IL16SDOT
+        b.ne    71f
+        tbz     x19, #Q8_HWCAP2_I8MM_BIT, 71f
+        adrp    x9, q8_prefer_mmla
+        ldr     x9, [x9, :lo12:q8_prefer_mmla]
+        cbz     x9, 71f
+        mov     x0, #Q8K_IL8MMLA
+71:
         cmp     x0, #Q8K_IL8MMLA
         b.ne    8f
         tbnz    x19, #Q8_HWCAP2_I8MM_BIT, 8f

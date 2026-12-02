@@ -445,6 +445,10 @@ _start:
         b.le    3f
         mov     x1, #MAX_THREADS
 3:
+        LDQ     w9, opt_nopfb                   // prompts in chunks: prefer il8mmla
+        eor     w9, w9, #1
+        ADDR    x10, q8_prefer_mmla
+        str     x9, [x10]
         LDQ     x0, g_hwcap2
         mov     x2, x24
         LDQ     x3, opt_midr

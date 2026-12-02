@@ -210,8 +210,12 @@ def cmd_sel(a):
             exp = "il16sdot"
         # -t 0 takes the automatic count, which depends on the host: pin it
         auto = ["--cpus", "2"] if t == 0 else []
-        rc, k, err = chosen(a.run, a.rt, model, ["--midr", midr, "-t", str(t)] + auto)
+        rc, k, err = chosen(a.run, a.rt, model, ["--midr", midr, "-t", str(t), "--no-batch-prompt"] + auto)
         check(f"MIDR {midr} -t {t} {' '.join(auto)} -> {exp} (got {k}, rc {rc})", rc == 0 and k == exp, err if rc else b"")
+        # by default (prompts read in chunks) il16sdot gives way to il8mmla where i8mm is there
+        dexp = "il8mmla" if (exp == "il16sdot" and i8mm) else exp
+        rc, k, err = chosen(a.run, a.rt, model, ["--midr", midr, "-t", str(t)] + auto)
+        check(f"MIDR {midr} -t {t} {' '.join(auto)}, default -> {dexp} (got {k}, rc {rc})", rc == 0 and k == dexp, err if rc else b"")
     # automatic count on a large machine: 64 usable CPUs -> 32 threads
     rc, k, err = chosen(a.run, a.rt, model, ["--midr", "0x410fd840", "-t", "0", "--cpus", "64"])
     check(f"MIDR 0x410fd840 -t 0 --cpus 64 -> r1none (got {k}, rc {rc})", rc == 0 and k == "r1none", err if rc else b"")
@@ -241,6 +245,8 @@ def cmd_sel(a):
               rc == 4 and not out and b"needs the i8mm extension" in err, err)
         rc, k, err = chosen(a.run_noi8mm, a.rt, model, ["--midr", "0x410fd4f1"])
         check(f"Neoverse V2 MIDR without i8mm -> il16sdot (got {k})", rc == 0 and k == "il16sdot", err)
+        rc, k, err = chosen(a.run_noi8mm, a.rt, model, ["--midr", "0x411fd401"])
+        check(f"Neoverse V1 MIDR without i8mm, default -> il16sdot (got {k})", rc == 0 and k == "il16sdot", err)
         for kk in KERNELS[:4]:
             rc, got, err = chosen(a.run_noi8mm, a.rt, model, ["--kernel", kk])
             check(f"--kernel {kk} without i8mm runs (got {got})", rc == 0 and got == kk, err if rc else b"")
@@ -268,7 +274,7 @@ def cmd_sel(a):
                                 ("0x410fd0b0", 1, "r2pf512", "q4r1"), ("0x0", 2, "r2pf512", "q4r1")]:
             if k8 == "il8mmla" and not i8mm:
                 k8 = "il16sdot"
-            rc, g8, g4, err = chosen4(a.run, a.rt, ["--midr", midr, "-t", str(t)])
+            rc, g8, g4, err = chosen4(a.run, a.rt, ["--midr", midr, "-t", str(t), "--no-batch-prompt"])
             check(f"Q4 model, MIDR {midr} -t {t} -> {k8} + {k4} (got {g8} + {g4}, rc {rc})",
                   rc == 0 and g8 == k8 and g4 == k4, err if rc else b"")
         for k4 in Q4_KERNELS:
