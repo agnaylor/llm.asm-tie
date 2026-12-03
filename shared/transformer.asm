@@ -115,6 +115,7 @@ global deltanet_heads_range
 %endif
 %if PREFILL_BATCHED
 global transformer_forward_batch
+global transformer_decode_batch
 %endif
 global transformer_prefill
 global g_prefill_batch
@@ -163,6 +164,21 @@ global gqa_attn_range
     shr     rsi, 1
 %%q8:
     add     %1, rsi
+%endmacro
+
+; transformer_forward_batch: %1 (not %2, not rax unless %2 is rax) = the
+; position of row %2 (a register): [rsp + 0] + %2, or row %2 of the
+; positions array at [rsp + 208] (several sequences)
+%macro BB_POS 2
+    mov     %1, [rsp + 208]
+    test    %1, %1
+    jz      %%seq
+    mov     %1, [%1 + %2 * 8]
+    jmp     %%done
+%%seq:
+    mov     %1, [rsp + 0]
+    add     %1, %2
+%%done:
 %endmacro
 
 ; Helper macro: align reg up to 64 bytes
@@ -2613,6 +2629,7 @@ bb_matmul:
 ; KV store, causal attention over 0..pos0+b) reuse the 1-token routines, so
 ; every token's result is bit-identical to transformer_forward. Logits are
 ; computed only for the last token (into CTX_BUF_LOGITS), when requested.
+; transformer_decode_batch enters here with bb_pos / bb_kv / bb_logits set.
 ; ----------------------------------------------------------------------------
 transformer_forward_batch:
     push    rbx
@@ -2621,7 +2638,7 @@ transformer_forward_batch:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 216
+    sub     rsp, 264
     ; [rsp + 0]   = pos0             [rsp + 128] = tokens
     ; [rsp + 8]   = compute_logits   [rsp + 136] = B
     ; [rsp + 16]  = layer l          [rsp + 144] = b (token loop)
@@ -2632,12 +2649,24 @@ transformer_forward_batch:
     ;                                [rsp + 184] = SCS  ((head_dim / 2) * 4)
     ;                                [rsp + 192] = saved CTX_BUF_Q
     ;                                [rsp + 200] = saved CTX_BUF_ATT_OUT
+    ; Several sequences (transformer_decode_batch), else 0:
+    ; [rsp + 208] = positions, u64 per row   [rsp + 232] = position of row b
+    ; [rsp + 216] = KV block tables per row  [rsp + 240] = saved CTX_KV_TABLE
+    ; [rsp + 224] = logits, vocab floats per row
     mov     [rsp + 0], rsi
     mov     [rsp + 8], rcx
     mov     [rsp + 128], rdi
     mov     [rsp + 136], rdx
     mov     [rel bb_n], rdx
     lea     rbx, [rel g_ctx]
+    mov     rax, [rel bb_pos]
+    mov     [rsp + 208], rax
+    mov     rax, [rel bb_kv]
+    mov     [rsp + 216], rax
+    mov     rax, [rel bb_logits]
+    mov     [rsp + 224], rax
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     [rsp + 240], rax
 
     mov     rax, [rbx + CTX_HEAD_DIM]
     vcvtsi2ss xmm0, xmm0, rax
@@ -2700,8 +2729,7 @@ transformer_forward_batch:
     mov     rdx, [rbx + CTX_BUF_INV_FREQ]
     mov     rcx, [rbx + CTX_HEAD_DIM]
     shr     rcx, 1
-    mov     r8,  [rsp + 0]
-    add     r8,  r12                    ; pos0 + b
+    BB_POS  r8, r12                     ; pos0 + b, or row b's position
     call    compute_rope_cs
     inc     r12
     jmp     .emb_lp
@@ -2754,6 +2782,14 @@ transformer_forward_batch:
     mov     rax, [rsp + 144]
     cmp     rax, [rsp + 136]
     jae     .att_tok_done
+    BB_POS  rcx, rax
+    mov     [rsp + 232], rcx            ; this row's position
+    mov     rcx, [rsp + 216]            ; several sequences: this row's KV cache
+    test    rcx, rcx
+    jz      .att_tok_kv
+    mov     rcx, [rcx + rax * 8]
+    mov     [rbx + CTX_KV_TABLE], rcx
+.att_tok_kv:
     imul    rax, [rsp + 160]
     add     rax, [rbx + CTX_BB_QKV]
     mov     rbp, rax                    ; rbp = q_b (k_b, v_b follow)
@@ -2816,8 +2852,7 @@ transformer_forward_batch:
     mov     r14, [rbx + CTX_HEAD_DIM]
     shl     r14, 2                      ; head_bytes
     mov     r15, [rbx + CTX_KV_HEAD_BYTES] ; per-kv-head stride inside a block
-    mov     rcx, [rsp + 0]
-    add     rcx, [rsp + 144]            ; pos
+    mov     rcx, [rsp + 232]            ; pos (of this row)
     mov     rdx, rcx
     shr     rdx, KV_BLOCK_SHIFT
     mov     rdi, [rbx + CTX_KV_TABLE]
@@ -2862,15 +2897,26 @@ transformer_forward_batch:
     add     rax, [rbx + CTX_BB_ATT]
     mov     [rbx + CTX_BUF_ATT_OUT], rax
     mov     rdi, [rsp + 120]
-    mov     rsi, [rsp + 0]
-    add     rsi, [rsp + 144]            ; pos0 + b
+    mov     rsi, [rsp + 232]            ; pos0 + b, or row b's position
     mov     edx, [rsp + 116]
     shl     rdx, 32
     mov     eax, [rsp + 112]
     or      rdx, rax
     mov     rcx, [rbx + CTX_N_HEADS]
 %if SSE2 == 0
+    ; several sequences: paired heads with an even GQA ratio, as
+    ; transformer_forward (the same bytes as one head at a time)
+    cmp     qword [rsp + 208], 0
+    je      .att_one
+    mov     eax, [rsp + 116]
+    not     eax
+    and     eax, 1
+    mov     [rel ga_pair], rax
+    jz      .att_one
+    shr     rcx, 1
+.att_one:
     call    ga_attend
+    mov     qword [rel ga_pair], 0
 %else
     call    tp_gqa_attn
 %endif
@@ -2882,6 +2928,8 @@ transformer_forward_batch:
     mov     [rbx + CTX_BUF_Q], rax
     mov     rax, [rsp + 200]
     mov     [rbx + CTX_BUF_ATT_OUT], rax
+    mov     rax, [rsp + 240]
+    mov     [rbx + CTX_KV_TABLE], rax
 
     ; 2d. Output projection BXB[b] = Wo @ BATT[b]; BX[b] += BXB[b]
     mov     rdi, [rsp + 80]
@@ -2956,6 +3004,8 @@ transformer_forward_batch:
 .layers_done:
     cmp     qword [rsp + 8], 0
     je      .done
+    cmp     qword [rsp + 224], 0
+    jne     .logits_all
 
     ; 3. Last token only: BX[B-1] -> CTX_BUF_X, final RMSNorm + tied LM head
     mov     rsi, [rsp + 136]
@@ -2979,15 +3029,71 @@ transformer_forward_batch:
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8,  [rbx + CTX_DIM]
     call    tp_matmul_q8_0
+    jmp     .done
+
+    ; 3'. Several sequences: every row's final RMSNorm (in place, as
+    ; transformer_forward does in buf_x), then the LM head as one batched
+    ; matmul into logits + b * vocab * 4
+.logits_all:
+    xor     r12d, r12d
+.fn_lp:
+    cmp     r12, [rsp + 136]
+    jae     .fn_done
+    mov     rdi, r12
+    imul    rdi, [rsp + 152]
+    add     rdi, [rbx + CTX_BB_X]
+    mov     rsi, rdi
+    mov     rdx, [rbx + CTX_FINAL_NORM_PTR]
+    mov     rcx, [rbx + CTX_DIM]
+    vmovss  xmm0, [rbx + CTX_RMS_EPS]
+    call    rmsnorm_avx2
+    inc     r12
+    jmp     .fn_lp
+.fn_done:
+    mov     rdi, [rbx + CTX_LMHEAD_PTR]
+    mov     rsi, [rbx + CTX_BB_X]
+    mov     rdx, [rsp + 152]
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8,  [rsp + 224]
+    mov     r9,  [rbx + CTX_VOCAB_SIZE]
+    shl     r9,  2
+    mov     rax, [rbx + CTX_VOCAB_SIZE]
+    call    bb_matmul
 
 .done:
-    add     rsp, 216
+    add     rsp, 264
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbp
     pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; void transformer_decode_batch(const uint32 *tokens, const uint64 *pos,
+;                               uint64 B, uint64 *const *kv_tables,
+;                               float *logits)
+; One forward pass for B (2 <= B <= PREFILL_BATCH_MAX) different sequences
+; (worker slots): row b is token tokens[b] at position pos[b] of the
+; sequence whose KV block table is kv_tables[b]. Each weight matrix is read
+; once for all rows (bb_matmul); row b's logits go to logits + b * vocab * 4.
+; Every row's bytes are those of transformer_forward(tokens[b], pos[b], 1)
+; with that block table in g_ctx. The caller maps every position written.
+; ----------------------------------------------------------------------------
+transformer_decode_batch:
+    sub     rsp, 8
+    mov     [rel bb_pos], rsi
+    mov     [rel bb_kv], rcx
+    mov     [rel bb_logits], r8
+    xor     esi, esi
+    mov     ecx, 1
+    call    transformer_forward_batch
+    xor     eax, eax
+    mov     [rel bb_pos], rax
+    mov     [rel bb_kv], rax
+    mov     [rel bb_logits], rax
+    add     rsp, 8
     ret
 
 ; Internal: for b in [0, bb_n): BX[b] += BXB[b]  (rbx = &g_ctx)
@@ -3966,6 +4072,9 @@ g_kv_free_head:   resq 1               ; free-list head (0 = empty)
 g_kv_pool_blocks: resq 1               ; blocks ever carved from the arena
 g_kv_free_blocks: resq 1               ; blocks currently on the free list
 bb_n:  resq 1                           ; tokens in the current batched forward
+bb_pos: resq 1                          ; transformer_decode_batch: positions per row
+bb_kv: resq 1                           ; ... KV block tables per row
+bb_logits: resq 1                       ; ... logits rows
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
