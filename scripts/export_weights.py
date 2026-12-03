@@ -216,6 +216,11 @@ class Checkpoint:
                 t = self.tensors.get(name)
                 if t is None or os.path.basename(t[0]) != shard:
                     raise ExportError(f"{index}: {name} is listed in {shard} but not found there")
+        # A bare Qwen3Model (Qwen3-Embedding) stores its tensors without the
+        # "model." prefix and has no lm_head: read them under the usual names.
+        if "embed_tokens.weight" in self.tensors and "model.embed_tokens.weight" not in self.tensors:
+            self.tensors = {("model." + n if not n.startswith(("model.", "lm_head.")) else n): t
+                            for n, t in self.tensors.items()}
         self._fh = {}
         self.lora = {}       # tensor name -> (A [r, in], B [out, r], alpha / r): added to the rows read (--kev)
         self.lora_used = set()
