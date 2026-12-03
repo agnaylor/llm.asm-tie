@@ -5,16 +5,19 @@ image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that is to boot an
 x86 VM on AWS, Azure and Google Cloud straight into the inference server,
 with no operating system under it. nasm only, the style of `shared/`.
 
-Where it stands: **phase 1 of the plan below is built and boots under QEMU**
-(q35, OVMF, TCG): UEFI entry and exit, its own page tables, the serial
-console, ACPI, every core started into a parallel-for pool, a calibrated
-clock, and the model-free `echo` engine answering on the serial console.
-There is no network card driver, no TCP / HTTP, no model engine and no cloud
-run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
+Where it stands: **phases 1 and 2 of the plan below are built and run under
+QEMU** (q35, OVMF, TCG): UEFI entry and exit, its own page tables, the
+serial console, ACPI, every core started into a parallel-for pool, a
+calibrated clock, the model-free `echo` engine answering on the serial
+console (phase 1); PCI, a virtio-net card, and ARP, IPv4, ICMP echo, UDP and
+DHCP, so the image takes an address and answers pings (phase 2). There is no
+TCP / HTTP, no model engine and no cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
-                parallel-for pool, clock, power-off, console prompt loop
+                parallel-for pool, clock, power-off, console prompt loop,
+                PCI, network card interface and virtio-net driver,
+                ARP / IPv4 / ICMP / UDP / DHCP
     engine/     what answers a request; one engine is linked in
                   echo.asm     no model; platform test
     tests/      boot_test.py: QEMU boots checked on the serial console
@@ -40,9 +43,9 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file.
 `LLM.CFG` is read by the same parser with the same keys
-([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act in phase 1 are
+([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
 `mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
-`onexit`, `trace`, `uart`, plus two of this platform:
+`onexit`, `trace`, `uart`, `ip`, `gw`, plus two of this platform:
 
 | key | default | |
 |---|---|---|
@@ -50,9 +53,10 @@ The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 | `x2apic` | | `1`: switch the local APIC to x2APIC mode before the other cores start (to test that path on a machine whose firmware leaves xAPIC on) |
 | `uart` | SPCR, else COM1 | `io:HEX` (I/O port), `8250:HEX` (MMIO byte registers), `8250w:HEX` (MMIO 32-bit registers) |
 
-`mode=server` (the default) has nothing to serve with yet: it prints the
-boot summary and falls back to the console prompt, as the ARM image does
-without a network card.
+`mode=server` (the default) brings the network card up (DHCP, or `ip=` /
+`gw=`), then, with no HTTP server yet, answers ARP and pings until Ctrl-D
+on the serial console powers the machine off. Without a card it prints the
+boot summary and falls back to the console prompt, as the ARM image does.
 
 What a boot prints (QEMU 8.2 TCG, OVMF 2024.02, `-smp 4 -m 2G`, `trace=1`,
 one line typed at the prompt, then Ctrl-D; emulated time means nothing):
@@ -147,10 +151,13 @@ firmware treats the image as relocatable.
   PWT); the firmware's MTRRs are left alone, so their UC ranges hold as well.
   The tables come from below 4 GiB because the start sequence loads CR3 in
   32-bit mode; without memory for them the firmware's tables are kept.
-- Not done: device memory above that end (64-bit PCI BARs the map does not
-  list) is not mapped; the drivers of phase 2 need a `plat_map_mmio` that
-  adds uncacheable (or, for ENA's LLQ, write-combining) pages. No W^X, no
-  guard pages (as on ARM).
+- Device memory above that end (64-bit PCI BARs the map does not list) is
+  mapped on request: `plat_map_mmio(address, bytes)` gives every 1 GiB slot
+  the range touches that the map lacks a page directory of uncacheable
+  2 MiB pages (and a PDPT past 512 GiB), then reloads CR3. OVMF places
+  virtio-net's 64-bit BAR at 0xC0_0000_0000 (768 GiB) under q35, so the
+  phase 2 boots go through it. Not done: a write-combining kind for ENA's
+  LLQ (phase 6). No W^X, no guard pages (as on ARM).
 
 ### Serial console (`console.asm`)
 
@@ -236,6 +243,51 @@ give is not known yet: [What needs real hardware](#what-needs-real-hardware).
 16 bytes per "token", the conversion through `plat_parallel_for`.
 `engine_init` checks the pool (1000 indices summed) and prints how many
 cores took part.
+
+## Phase 2: PCI, virtio-net, ARP / IPv4 / ICMP / UDP / DHCP
+
+About 1,500 lines (`pci.asm` 210, `nic.asm` 103, `virtio_net.asm` 417,
+`net.asm` 759), ports of the ARM files of the same names with their
+structure and messages; the differences are listed here.
+
+- **PCI** (`pci.asm`): configuration space through ECAM, segment 0 of the
+  MCFG table, mapped with `plat_map_mmio`; `pci_find`, `pci_bar` (64-bit
+  BARs read whole), `pci_enable`, `pci_bdf`, and `pci_dump` (every function,
+  with `trace=1`). No BAR placement (`pci_bar_fix` of ARM, for an ENA BAR
+  the firmware left unassigned) and no bridge walk: OVMF assigns every BAR.
+  Not done: ports 0xCF8 / 0xCFC for a machine without an MCFG table.
+- **Network card interface** (`nic.asm`): the ARM driver record
+  (`NICD_*`), `nic_init` / `nic_tx` / `nic_rx`, the frame counters and
+  `g_net_stat`; one driver in the table so far. No `json` member yet (that
+  comes with `/v1/internal/boot` in phase 3).
+- **virtio-net** (`virtio_net.asm`): modern PCI transport, the transitional
+  (1af4:1000) and the modern-only (1af4:1041) device; VERSION_1 and MAC
+  negotiated; two split queues of 128 descriptors, 2 KiB buffers, polled.
+  x86 DMA is cache-coherent and its stores are ordered, so the only fence
+  (MFENCE) is between publishing an available index and reading the
+  device's "no notification" flag. With `trace=1` it prints the device id
+  and where its common configuration is.
+- **The stack** (`net.asm`): Ethernet; ARP answered for our address; IPv4
+  with the header checksum checked, fragments dropped; ICMP echo answered
+  (up to 1400 bytes of payload); UDP to port 68 for the DHCP client;
+  DISCOVER / OFFER / REQUEST / ACK with DISCOVER repeated after 0.25, 0.5,
+  1, then every 2 s, 20 s in all, renewal at half the lease; or `ip=` /
+  `gw=`. As on ARM, replies go to the Ethernet address the request came
+  from, so there is no ARP cache. Left out until their phases: the TCP and
+  metadata-client hooks, the poll-gap counters.
+
+A boot under QEMU's user network (2 cores, `trace=1`; the PCI lines cut):
+
+    pci: ecam 00000000e0000000 buses 0-255
+    pci: 24 id 0000000010001af4 class 0000000002000000
+    net: virtio-net, mac 52:54:00:12:34:56
+    dhcp: sending message type 1
+    dhcp: message type 2 for 10.0.2.15 from server 10.0.2.2
+    dhcp: sending message type 3
+    dhcp: message type 5 for 10.0.2.15 from server 10.0.2.2
+    net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2
+    net: up; no HTTP server in this image yet: ARP and ping answered, Ctrl-D powers off
+    boot ms since entry: exit_boot_services 79 platform_up 660 engine_ready 902 nic_up 949 address_bound 1066
 
 ## Hosting the x86 engine (phase 4)
 
@@ -361,7 +413,7 @@ Each row of the ARM verification tables
 | malformed frames and requests, fuzz | `sec_test.py --arch x86` | 3 | |
 | token from stand-in AWS / Azure / Google metadata services | `md_test.py --arch x86` | 5 | |
 | stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | |
-| ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | |
+| ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
 | ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs | 6, 7, 8 | |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
 | cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | |
@@ -375,8 +427,8 @@ QEMU first, then the engine, then one cloud at a time.
 | phase | what | size | state |
 |---|---|---|---|
 | 1 | platform: UEFI entry and exit, page tables, console, ACPI, cores, pool, clock, power-off, echo engine, build / image / run targets, boot test | 4000 + 250 test | done |
-| 2 | PCI (ECAM, CF8 fallback), `plat_map_mmio`, virtio-net, Ethernet / ARP / IPv4 / ICMP / UDP / DHCP; DHCP under user networking and ping over a socket network in the boot test | about 1700 + 200 test | next |
-| 3 | TCP, HTTP, chat API, `/v1/internal/boot`; `bm_test.py`, `tcp_test.py`, `sec_test.py` with `--arch x86` and the echo engine | about 3500 | |
+| 2 | PCI (ECAM), `plat_map_mmio`, virtio-net, Ethernet / ARP / IPv4 / ICMP / UDP / DHCP; DHCP under user networking and ping over a socket network in the boot test | 1500 + 140 test (the CF8 fallback left out) | done |
+| 3 | TCP, HTTP, chat API, `/v1/internal/boot`; `bm_test.py`, `tcp_test.py`, `sec_test.py` with `--arch x86` and the echo engine | about 3500 | next |
 | 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, models, GGUF, the big model | about 1300 | |
 | 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | about 1500 | |
 | 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; EC2 scripts with an x86 instance type (c7i), AMI boot mode `uefi` | about 1200 + scripts | |
@@ -399,7 +451,9 @@ was printed and that QEMU exited by itself after the power-off):
 | 5 GiB of RAM (3 GiB of it above 4 GiB) | identity map of 7168 MiB, 36864 bytes of tables; pass |
 | `clock=pmtimer`, `clock=pit` | picked as named; pass |
 | `max_tokens=2` | two 16-byte pieces, stop reason length |
-| `mode=server` without a network card | boot summary, console prompt; a typed line answered; Ctrl-D powers off |
+| `mode=server` without a network card | `net: no supported network card`, boot summary, console prompt; a typed line answered; Ctrl-D powers off |
+| DHCP under QEMU's user network, with the transitional card and with a modern-only one (`disable-legacy=on`) | 10.0.2.15 / 255.255.255.0 / gateway 10.0.2.2, the ACK seen on the console; Ctrl-D powers off. Both cards' BARs at 0xC0_0000_0000, mapped by `plat_map_mmio` |
+| a peer on a QEMU socket network, `ip=10.0.2.15/24` (modern-only card) | ARP request answered; echo requests of 0, 56, 1000 and 1372 bytes answered with the payload, IP and ICMP checksums right and the addresses swapped; one with a broken IP checksum not answered; ARP for another address not answered; answering still after them; Ctrl-D powers off |
 | `trace=1`: HPET, PM timer and PIT within 2% of each other | pass, with up to five boots allowed (see [Clock](#clock-clockasm)); after the rebase onto 804fc26, on a host with a load average of 16, the first three boots each had one reference 2.2 to 2.7 times off |
 | ARM images after the shared change to `mkimage.sh` | `make baremetal-a64` (fast build and echo) builds; the image's ESP still holds `\EFI\BOOT\BOOTAA64.EFI` |
 
@@ -409,7 +463,9 @@ was printed and that QEMU exited by itself after the power-off):
   firmware (AWS, Azure, Google), cores beyond 4, x2APIC, the SPCR path, the
   `hv` and `cpuid` clock sources, the ACPI S5 fallback and the reboot path
   have not run.
-- No network, no HTTP, no model: phases 2 to 9.
+- No TCP, no HTTP, no model: phases 3 to 9. The network stack has met
+  only QEMU's user network and the test's peer: no packet loss, no other
+  hosts, no DHCP renewal (half the lease: 12 hours under QEMU) observed.
 - 64 cores at most (`MAX_CPUS`), as on ARM.
 - Cores that never answer the start-up IPIs are left out after 200 ms; a
   machine where the firmware's MADT lists absent cores waits that long.
@@ -432,22 +488,41 @@ was printed and that QEMU exited by itself after the power-off):
 | ENA LLQ with WC mapping on Nitro x86; netvsc on Hyper-V x86; gVNIC on C3 / C4 | phases 6 to 8 |
 | real timing of the start-up IPIs and the boot | any of the above, or KVM |
 
-## Open decisions
+## Decisions Jordan can overturn
 
-1. **Where the x86 image lives.** `x86/baremetal/` beside `aarch64/baremetal/`
-   (done this way), or under `02-baremetal-os/` with upstream's OS.
-2. **How the engine runs:** the Linux objects through a system call layer
-   (planned, as on ARM: one engine, worker mode, GGUF, the same output as
-   the Linux binary), or upstream's `-DBARE_METAL` link (smaller, no worker
-   mode, no GGUF, a second code path in `transformer.asm` to keep).
-3. **Ring 0 or ring 3** for the engine (ring 0 planned).
-4. **Idle cores:** spin (done), HLT plus an IPI, or MWAIT where offered.
-5. **The INIT wait:** keep 10 ms, or skip it on modern CPUs and under hypervisors.
-6. **Clock policy:** trust `hv` / `cpuid` when present (planned) or always
-   measure; how much boot time a measurement may take (now 30 ms when no
-   CPUID figure exists).
-7. **The PE header in the linker script** (done) versus a two-step link
-   that assembles it from `nm` output.
+Taken as planned so that the work can go on; each can be reversed, at the
+cost given.
+
+1. **Where the image lives:** `x86/baremetal/` beside `aarch64/baremetal/`.
+   The alternative was under `02-baremetal-os/` with upstream's OS. Moving
+   it is a rename and the Makefile section.
+2. **How the engine runs:** the Linux objects of `01-qwen3-inference/` and
+   `shared/` unchanged, through a system call layer (phase 4), as on ARM:
+   one engine, worker mode, GGUF, the same output as the Linux binary. The
+   alternative is upstream's `-DBARE_METAL` link (smaller, but no worker
+   mode, no GGUF, no pre-tokenizer, and a second code path in
+   `transformer.asm` to keep). Nothing of phase 4 is written yet.
+3. **Ring 0** for the engine: `syscall` from CPL 0, the handler returning
+   by `jmp rcx`. Ring 3 (user pages, a TSS, `sysret`) would isolate the
+   engine from the platform; it can be added under the same system call
+   layer.
+4. **Clock:** trust CPUID leaf 0x15 or the hypervisor's figure (leaf
+   0x40000010, the Hyper-V frequency MSR) when present, with one reference
+   measured as a cross-check; measure (HPET, then PM timer, then PIT; 30 ms)
+   only without them. `clock=` names a source; always measuring is a change
+   to `clock_init`'s order.
+5. **The PE header in `link.ld`**, not in an assembly file: x86-64 `ld`
+   refuses the header's 32-bit absolute relocations in a PIE. The
+   alternative is a two-step link that assembles the header from `nm`
+   output.
+
+Still open:
+
+6. **Idle cores:** spin with PAUSE (done), HLT plus an IPI, or MWAIT where
+   offered (burstable instance types would want one of the last two).
+7. **The INIT wait:** keep 10 ms, or skip it on modern CPUs and under
+   hypervisors.
 8. **Engines and the console:** `echo.asm` prints its pool check with
-   `kputs`; the ARM `echo.s` prints nothing. Keep, or move the check's
-   message into the platform.
+   `kputs`; the ARM `echo.s` prints nothing.
+9. **PCI without an MCFG table** (ports 0xCF8 / 0xCFC): write it now, or
+   when a cloud machine type turns out to need it.

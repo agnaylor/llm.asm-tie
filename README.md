@@ -133,7 +133,7 @@ Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as th
 
 In rough order:
 
-- **The x86-64 bare-metal image.** The UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code; the x86 engine already loads GGUF files. Its first phase boots under QEMU: page tables, every core in a parallel-for pool, a calibrated clock, the model-free engine on the serial console ([docs/BAREMETAL-X86.md](docs/BAREMETAL-X86.md)).
+- **The x86-64 bare-metal image.** The UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code; the x86 engine already loads GGUF files. Under QEMU it boots with page tables, every core in a parallel-for pool and a calibrated clock, takes an address by DHCP on a virtio-net card and answers pings ([docs/BAREMETAL-X86.md](docs/BAREMETAL-X86.md)).
 - **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills (their GGUF files run on both engines and through the server, on Graviton4, EPYC Genoa and Sapphire Rapids; the architecture flags are a first step toward the table), Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs, and its server image ships with the next release.
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.
 - **Prebuilt images** of the common models, for the container and the bare-metal image.

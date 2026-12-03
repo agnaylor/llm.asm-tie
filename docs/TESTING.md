@@ -73,7 +73,7 @@ The x86-64 image ([BAREMETAL-X86.md](BAREMETAL-X86.md)) needs `nasm`, `qemu-syst
 
 | Target | Covers |
 |---|---|
-| `test-baremetal-boot-x86` | `BOOTX64.EFI` with the model-free engine under QEMU (q35, OVMF): 1, 2 and 4 cores started into the pool, `x2apic=1` (skipped where the CPU has no x2APIC), a payload read whole, 5 GiB of RAM, `clock=` overrides and the clock references compared with `trace=1`, `max_tokens`, server mode falling back to the console prompt with a typed line and Ctrl-D; serial console checked line by line, no exception, the machine powers itself off |
+| `test-baremetal-boot-x86` | `BOOTX64.EFI` with the model-free engine under QEMU (q35, OVMF): 1, 2 and 4 cores started into the pool, `x2apic=1` (skipped where the CPU has no x2APIC), a payload read whole, 5 GiB of RAM, `clock=` overrides and the clock references compared with `trace=1`, `max_tokens`, server mode falling back to the console prompt with a typed line and Ctrl-D; DHCP under QEMU's user network (transitional and modern-only virtio-net); ARP and echo requests from a peer on a QEMU socket network (four sizes, a broken checksum, ARP for another address); serial console checked line by line, no exception, the machine powers itself off |
 
 ## GGUF targets
 
