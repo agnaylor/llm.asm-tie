@@ -19,6 +19,14 @@
 ;               tokenizer.ggml.tokens / token_type / merges, the matrices in
 ;               the engine's row layouts, the norm vectors
 ;
+; A Llama 3.x (llama) or Qwen2 / Qwen2.5 (qwen2) file, default build only:
+; the Qwen3 image of the model (no QK-norm vectors: zeros in their places),
+; then past its end what the .asmbin format has no place for: q / k / v
+; biases, rope_freqs.weight, output.weight (an untied LM head), the
+; whole-token hash of llama-bpe; the chat template's special tokens found by
+; text (gg_tpl_compile). gg_publish hands their addresses to arch.asm. The
+; keys, checks and lines of aarch64/gguf.s.
+;
 ; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
 ; Q2_K, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. An
 ; .asmbin has one weight type per projection group for all layers, so a
@@ -41,6 +49,17 @@ default rel
 
 extern sys_mmap_anon
 extern sys_munmap
+%if ARCH_GG
+extern arch_tpls
+extern g_arch_flags
+extern g_arch_bias
+extern g_arch_ropeff
+extern g_arch_lm
+extern g_tok_whole
+extern g_tok_tpl
+extern g_tpl_seq
+extern g_tok_num3
+%endif
 
 global gguf_load
 
@@ -49,7 +68,7 @@ global gguf_load
 %define GG_MADV_DONTNEED 4
 %define GG_HASH_BITS    21              ; token text -> id (working memory)
 %define GG_MAX_VOCAB    (1 << 20)       ; the hash stays half empty
-%define GG_MAX_MERGES   ((MODEL_HT_MASK + 1) / 2)
+%define GG_MAX_MERGES   ((MODEL_HT_MASK + 1) / 4 * 3) ; Llama 3: 280,147 merges, 53%
 %define GG_TOK_NORMAL   1
 %define GG_TOK_UNUSED   5
 %define GT_F32          0
@@ -73,10 +92,12 @@ global gguf_load
 %define TN_PTR          40              ; address of the data (set by gg_tensor)
 %define TN_SRS          48              ; bytes of a row in the file (set by gg_tensor)
 %define TN_SIZE         56
-%define TN_PER_LAYER    21
+%define TN_PER_LAYER    24
 %define TN_EMB          (MODEL_MAX_LAYERS * TN_PER_LAYER)
 %define TN_ONORM        (TN_EMB + 1)
-%define TN_COUNT        (TN_ONORM + 1)
+%define TN_OUT          (TN_EMB + 2)    ; output.weight (llama, qwen2: an untied LM head)
+%define TN_ROPEF        (TN_EMB + 3)    ; rope_freqs.weight (Llama 3 frequency divisors)
+%define TN_COUNT        (TN_EMB + 4)
 %define K_ATTN_NORM     0
 %define K_Q_NORM        1
 %define K_K_NORM        2
@@ -98,10 +119,19 @@ global gguf_load
 %define K_SSM_NORM      18
 %define K_BETA          19
 %define K_ALPHA         20
+%define K_BQ            21              ; llama, qwen2: attn_q.bias, attn_k.bias, attn_v.bias
+%define K_BK            22
+%define K_BV            23
 
 %define KEY_REQUIRED    0x7FFF          ; keys 0..14
 %define KEY_Q35_FIRST   16              ; keys 16..22: qwen35 only
 %define KEY_ALIAS       22              ; key 22 + i is key i (1..9) under the qwen35 prefix
+%define KEY_LLAMA       31              ; key 31 + i is key i (1..9) under the llama prefix
+%define KEY_QWEN2       40              ; key 40 + i is key i (1..9) under the qwen2 prefix
+%define KEY_PRE         50              ; tokenizer.ggml.pre (llama, qwen2: required)
+%define KEY_SCALE       51              ; 51, 52: llama / qwen2 .rope.scaling.type (refused unless none)
+%define GA_LLAMA        3               ; gg_arch: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2
+%define GA_QWEN2        4
 
 ; header fields (the build's constants.inc defines some of them for one build only)
 %define GH_MAGIC        0
@@ -237,6 +267,9 @@ gguf_load:
     mov     rdi, [rel gg_tmp]
     mov     rsi, [rel gg_tmpsz]
     call    sys_munmap
+%if ARCH_GG
+    call    gg_publish
+%endif
     mov     rax, [rel gg_img]
     mov     rdx, [rel gg_imgsz]
     jmp     .ret
@@ -588,8 +621,8 @@ gg_parse:
 .found:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
-    xor     ecx, ecx                    ; which prefix the key has
-    lea     eax, [rbp - 1]
+    xor     ecx, ecx                    ; which prefix the key has: bit 0 qwen3,
+    lea     eax, [rbp - 1]              ; 1 qwen35, 2 llama, 3 qwen2
     cmp     eax, 9
     jae     .pfx2
     mov     ecx, 1
@@ -597,15 +630,31 @@ gg_parse:
 .pfx2:
     cmp     ebp, KEY_Q35_FIRST
     jb      .pfx
+    cmp     ebp, KEY_PRE
+    jae     .pfx
+    mov     ecx, 8
+    cmp     ebp, KEY_QWEN2
+    ja      .pfx_qwen2
+    mov     ecx, 4
+    cmp     ebp, KEY_LLAMA
+    ja      .pfx_llama
     mov     ecx, 2
     cmp     ebp, KEY_ALIAS
     jbe     .pfx
     sub     ebp, KEY_ALIAS
+    jmp     .pfx
+.pfx_qwen2:
+    sub     ebp, KEY_QWEN2
+    jmp     .pfx
+.pfx_llama:
+    sub     ebp, KEY_LLAMA
 .pfx:
     or      [rel gg_pfx], rcx
     call    gg_u32                      ; value type
     mov     r15d, eax
     bts     qword [rel gg_have], rbp
+    cmp     ebp, KEY_PRE
+    jae     .kv_ext
     cmp     ebp, 15
     jae     .kv_u32
     cmp     ebp, 14
@@ -681,6 +730,22 @@ gg_parse:
     mov     ebx, 2
     test    eax, eax
     jnz     .arch_ok
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_llama]
+    mov     ecx, 5
+    call    gg_eq
+    mov     ebx, GA_LLAMA
+    test    eax, eax
+    jnz     .arch_ok
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_qwen2]
+    mov     ecx, 5
+    call    gg_eq
+    mov     ebx, GA_QWEN2
+    test    eax, eax
+    jnz     .arch_ok
     FAIL    gg_e_arch
 .arch_ok:
     mov     [rel gg_arch], rbx
@@ -689,8 +754,14 @@ gg_parse:
     cmp     r15d, 8
     jne     .kv_type
     call    gg_str
+    mov     r13, rax
+    mov     r14, rdx
     mov     rdi, rax
     mov     rsi, rdx
+    call    gg_tpl_sniff                ; what the template is (llama / qwen2 files)
+    mov     [rel gg_tplk], rax
+    mov     rdi, r13
+    mov     rsi, r14
     mov     rdx, 0xcbf29ce484222325
     call    gg_fnv
     mov     [rel gg_tplh], rax          ; (checked when the architecture is known)
@@ -740,6 +811,51 @@ gg_parse:
 .tt_done:
     mov     [rel gg_limit], rdx
     jmp     .kv
+.kv_ext:                                ; tokenizer.ggml.pre, rope scaling types
+    cmp     r15d, 8
+    jne     .kv_type
+    call    gg_str
+    mov     r13, rax
+    mov     r14, rdx
+    cmp     ebp, KEY_PRE
+    jne     .kv_scale
+    mov     qword [rel gg_pre], 3       ; a pre-tokenizer the engine does not have
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_llamabpe]
+    mov     ecx, gg_s_llamabpe_e - gg_s_llamabpe
+    call    gg_eq
+    mov     ebx, 1
+    test    eax, eax
+    jnz     .pre_ok
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_qwen2]
+    mov     ecx, 5
+    call    gg_eq
+    mov     ebx, 2
+    test    eax, eax
+    jnz     .pre_ok
+    mov     rdi, r13                    ; DeepSeek-R1-Distill-Qwen: Qwen2's expression
+    mov     rsi, r14                    ; (llama.cpp: same pre type, other decoding)
+    lea     rdx, [rel gg_s_r1qwen]
+    mov     ecx, gg_s_r1qwen_e - gg_s_r1qwen
+    call    gg_eq
+    mov     ebx, 2
+    test    eax, eax
+    jz      .kv
+.pre_ok:
+    mov     [rel gg_pre], rbx
+    jmp     .kv
+.kv_scale:
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_none]
+    mov     ecx, 4
+    call    gg_eq
+    test    eax, eax
+    jnz     .kv
+    FAIL    gg_e_ropescale
 .kv_type:
     mov     rax, [rel gg_kidx]
     jmp     gg_fail_key
@@ -749,30 +865,52 @@ gg_parse:
     mov     rbx, [rel gg_arch]
     mov     ecx, KEY_REQUIRED
     cmp     ebx, 2
-    jne     .req
+    jne     .req_fam
     or      ecx, 0x7F << 16             ; and keys 16..22
+.req_fam:
+    cmp     ebx, GA_LLAMA               ; llama, qwen2: key_length may be absent
+    jb      .req                        ; (head_dim = dim / heads); the
+    and     ecx, ~(1 << 7)              ; pre-tokenizer must be named
+    bts     rcx, KEY_PRE
 .req:
     mov     rdx, rcx
     not     rax
     and     rdx, rax                    ; required and not seen
     jz      .req_ok
     bsf     rax, rdx                    ; the first one missing
-    cmp     ebx, 2
-    jne     gg_fail_key
-    lea     ecx, [rax - 1]
+    lea     ecx, [rax - 1]              ; a dimension key: its name under the file's prefix
     cmp     ecx, 9
     jae     gg_fail_key
-    add     eax, KEY_ALIAS
+    mov     ecx, KEY_ALIAS
+    cmp     ebx, 2
+    je      .req_alias
+    mov     ecx, KEY_LLAMA
+    cmp     ebx, GA_LLAMA
+    je      .req_alias
+    mov     ecx, KEY_QWEN2
+    cmp     ebx, GA_QWEN2
+    jne     gg_fail_key
+.req_alias:
+    add     eax, ecx
     jmp     gg_fail_key
 .req_ok:
-    mov     rax, [rel gg_pfx]           ; no key under the other architecture's prefix
-    mov     ecx, 2
-    cmp     ebx, 2
-    jne     .pfx_chk
-    mov     ecx, 1
-.pfx_chk:
-    test    rax, rcx
+    mov     rax, [rel gg_pfx]           ; no key under another architecture's prefix
+    lea     ecx, [rbx - 1]
+    mov     edx, 1
+    shl     edx, cl
+    not     rdx
+    test    rax, rdx
     jnz     gg_fail_meta
+    cmp     ebx, GA_LLAMA
+    jb      .tpl_hash
+    cmp     qword [rel gg_pre], 3       ; llama, qwen2: a pre-tokenizer the engine has,
+    jne     .pre_known                  ; a chat template it knows by its tokens
+    FAIL    gg_e_pre
+.pre_known:
+    cmp     qword [rel gg_tplk], 0
+    jne     .tensors
+    FAIL    gg_e_template2
+.tpl_hash:
     lea     rcx, [rel gg_templates]     ; the built-in template stands for the file's
     lea     rdx, [rel gg_templates35]
     cmp     ebx, 2
@@ -907,8 +1045,20 @@ gg_classify:
     mov     ecx, gg_n_output_e - gg_n_output
     call    gg_eq
     test    eax, eax
-    jz      .blk
+    jz      .ropef
+    mov     r12d, TN_OUT                ; an untied LM head: llama and qwen2 files only
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jae     .ret
     FAIL    gg_e_untied
+.ropef:
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_ropef]
+    mov     ecx, gg_n_ropef_e - gg_n_ropef
+    call    gg_eq
+    mov     r12d, TN_ROPEF
+    test    eax, eax
+    jnz     .ret
 .blk:
     mov     r12, -1
     cmp     rbp, 6                      ; "blk.N.x"
@@ -978,6 +1128,14 @@ gg_tname:
     lea     rsi, [rel gg_n_onorm]
     mov     edx, gg_n_onorm_e - gg_n_onorm
     cmp     edi, TN_ONORM
+    je      .ret
+    lea     rsi, [rel gg_n_output]
+    mov     edx, gg_n_output_e - gg_n_output
+    cmp     edi, TN_OUT
+    je      .ret
+    lea     rsi, [rel gg_n_ropef]
+    mov     edx, gg_n_ropef_e - gg_n_ropef
+    cmp     edi, TN_ROPEF
     je      .ret
     mov     eax, edi
     xor     edx, edx
@@ -1193,6 +1351,18 @@ gg_header:
     lea     rbx, [rel gg_hdr]
     mov     dword [rbx + GH_MAGIC], ASMBIN_MAGIC
     mov     dword [rbx + GH_VERSION], 2
+    cmp     qword [rel gg_arch], GA_LLAMA ; llama, qwen2 without key_length: dim / heads
+    jb      .hd_ok
+    bt      qword [rel gg_have], 7
+    jc      .hd_ok
+    mov     rcx, [rel gg_val + 5*8]
+    test    rcx, rcx
+    jz      .hd_ok                      ; (the zero check below says so)
+    mov     rax, [rel gg_val + 3*8]
+    xor     edx, edx
+    div     rcx
+    mov     [rel gg_val + 7*8], rax
+.hd_ok:
     lea     rsi, [rel gg_hdr_fields]    ; dim, hidden, layers, heads, kv heads, head dim
     lea     rdi, [rbx + GH_DIM]
     mov     ecx, 6
@@ -1223,6 +1393,11 @@ gg_header:
     mov     dword [rbx + GH_EOS_2], TOK_ENDOFTEXT
     mov     dword [rbx + GH_HT_MASK], MODEL_HT_MASK
     mov     dword [rbx + GH_FLAGS], HDR_FLAG_TIED_EMB | HDR_FLAG_QK_NORM | HDR_FLAG_FP16_SCALES
+    cmp     qword [rel gg_arch], GA_LLAMA ; llama, qwen2: the end-of-turn ids come from
+    jb      .not_fam                    ; the template (gg_tpl_compile)
+    mov     dword [rbx + GH_EOS_1], 0
+    mov     dword [rbx + GH_EOS_2], 0
+.not_fam:
     cmp     qword [rel gg_arch], 2
     jne     .sane
 
@@ -1337,18 +1512,21 @@ gg_header:
     imul    rcx, rdx
     cmp     rcx, MODEL_MAX_K
     ja      .hdr_only
-    cmp     qword [rel gg_arch], 2
-    je      .build
+    cmp     qword [rel gg_arch], 1      ; (the Qwen3 ids: Qwen3 files only)
+    jne     .build
     cmp     dword [rbx + GH_VOCAB], TOK_THINK_END
     jbe     .hdr_only
 .build:
     ; a file for the other build: model_init refuses it as it refuses the .asmbin
 %ifdef QWEN35
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jae     .fam_build
     cmp     qword [rel gg_arch], 2
-%else
-    cmp     qword [rel gg_arch], 1
-%endif
     jne     .hdr_only
+%else
+    cmp     qword [rel gg_arch], 2      ; qwen3, llama, qwen2: the Qwen3 layout
+    je      .hdr_only
+%endif
     mov     eax, [rel gg_tok_n]
     cmp     eax, GG_MAX_VOCAB
     jae     .vocab
@@ -1361,6 +1539,10 @@ gg_header:
     pop     r12
     pop     rbx
     ret
+%ifdef QWEN35
+.fam_build:
+    FAIL    gg_e_fambuild
+%endif
 .spec_bad:
     FAIL    gg_e_specials35
 .lin:
@@ -1377,8 +1559,8 @@ gg_header:
 ; ----------------------------------------------------------------------------
 gg_prescan:
     xor     eax, eax
-    cmp     qword [rel gg_arch], 1
-    jne     .done
+    cmp     qword [rel gg_arch], 2      ; qwen3, llama, qwen2
+    je      .done
     mov     eax, GQ_ALL
     mov     r8d, [rel gg_hdr + GH_LAYERS]
     xor     r9d, r9d                    ; layer
@@ -1512,12 +1694,20 @@ gg_walk:
     REC     K_ATTN_NORM
     mov     esi, r14d
     call    gg_e_vec
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jae     .no_qknorm
     REC     K_Q_NORM
     mov     esi, [rbx + GH_HEAD_DIM]
     call    gg_e_vec
     REC     K_K_NORM
     mov     esi, [rbx + GH_HEAD_DIM]
     call    gg_e_vec
+    jmp     .qknorm_done
+.no_qknorm:                             ; llama, qwen2: no QK-norm, zeros in its place
+    mov     eax, [rbx + GH_HEAD_DIM]
+    shl     eax, 3
+    add     [rel gg_wpos], rax
+.qknorm_done:
     REC     K_FFN_NORM
     mov     esi, r14d
     call    gg_e_vec
@@ -1590,6 +1780,12 @@ gg_walk:
     call    gg_e_vec
     PAD64
     WPOS_TO [rbx + GH_SIZE]
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jb      .no_ext
+    call    gg_walk_ext                 ; past the Qwen3 image: what it has no place for
+.no_ext:
+%endif
     ; Q4_K groups: version 3 with the projection mask at 112 (the script's choice)
     mov     eax, [rel gg_q4]
     xor     ecx, ecx
@@ -1828,8 +2024,8 @@ gg_check_emb:
     mov     ecx, [rel gg_hdr + GH_VOCAB]
     call    gg_tensor
     add     rsp, 8
-    cmp     qword [rel gg_arch], 1
-    jne     .ret
+    cmp     qword [rel gg_arch], 2      ; (Qwen3.5: converted, as every matrix)
+    je      .ret
     mov     edi, TN_EMB
     call    gg_rec
     cmp     qword [rax + TN_TYPE], GT_Q4_K
@@ -3145,7 +3341,7 @@ gg_e_tok:
     mov     rax, [rel gg_mg_off]
     mov     [rel gg_pos], rax
     mov     r15, [rel gg_mg_n]
-    cmp     r15, GG_MAX_MERGES          ; half full at most: probing stays short
+    cmp     r15, GG_MAX_MERGES          ; three quarters full at most: probing stays short
     ja      .merges
     xor     r14d, r14d                  ; rank
 .mg:
@@ -3215,8 +3411,8 @@ gg_e_tok:
 .mg_done:
     ; ---- the ids the engine has built in must be these tokens (Qwen3; the ids
     ; of a Qwen3.5 file are where gg_parse found the texts) ----
-    cmp     qword [rel gg_arch], 2
-    je      .write_done
+    cmp     qword [rel gg_arch], 1      ; (llama, qwen2: gg_tpl_compile)
+    jne     .write_done
     lea     r12, [rel gg_specials]
 .spc:
     mov     eax, [r12]
@@ -3262,6 +3458,402 @@ gg_e_tok:
     FAIL    gg_e_merge
 .specials:
     FAIL    gg_e_specials
+
+; ----------------------------------------------------------------------------
+; gg_tpl_sniff(rdi template text, rsi length) -> rax = which built-in
+; template stands for it (index + 1 into arch.asm arch_tpls), or 0. A llama
+; or qwen2 file's template is told by the tokens it writes (gg_tpl_rules,
+; first match), not by its hash: the many fine-tunes on these two bases
+; reword their templates. Both builds (the Qwen3.5 build refuses such a
+; file later, with its line).
+; gg_find(rdi text, rsi length, rdx needle: length byte, bytes) -> eax = 1
+; if the needle is in the text (a needle of length 0 always is). Leaf.
+; ----------------------------------------------------------------------------
+gg_tpl_sniff:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     r12, rdi
+    mov     r13, rsi
+    lea     rbx, [rel gg_tpl_rules]
+.rule:
+    movzx   r14d, byte [rbx]            ; rule: kind, needle, needle; kind 0 ends
+    test    r14d, r14d
+    jz      .none
+    lea     rbp, [rbx + 1]              ; the first needle
+    movzx   eax, byte [rbp]
+    lea     rbx, [rbp + rax + 1]        ; the second
+    mov     rdi, r12
+    mov     rsi, r13
+    mov     rdx, rbp
+    call    gg_find
+    mov     rbp, rbx
+    movzx   ecx, byte [rbx]
+    lea     rbx, [rbx + rcx + 1]        ; the next rule
+    test    eax, eax
+    jz      .rule
+    mov     rdi, r12
+    mov     rsi, r13
+    mov     rdx, rbp
+    call    gg_find
+    test    eax, eax
+    jz      .rule
+    mov     rax, r14
+    jmp     .ret
+.none:
+    xor     eax, eax
+.ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+gg_find:
+    movzx   r8d, byte [rdx]
+    inc     rdx
+    test    r8d, r8d
+    jz      .yes
+    cmp     rsi, r8
+    jb      .no
+    mov     r9, rsi
+    sub     r9, r8                      ; last start
+    xor     r10d, r10d
+.start:
+    cmp     r10, r9
+    ja      .no
+    xor     ecx, ecx
+.cmp:
+    lea     r11, [r10 + rcx]
+    mov     al, [rdi + r11]
+    cmp     al, [rdx + rcx]
+    jne     .adv
+    inc     rcx
+    cmp     rcx, r8
+    jb      .cmp
+.yes:
+    mov     eax, 1
+    ret
+.adv:
+    inc     r10
+    jmp     .start
+.no:
+    xor     eax, eax
+    ret
+
+%if ARCH_GG
+; ----------------------------------------------------------------------------
+; gg_walk_ext: a llama / qwen2 file's tensors the .asmbin layout has no place
+; for, past its end (gg_walk, both passes; offsets in gg_x_*): q | k | v
+; biases per layer where layer 0 has them (qwen2), F32 as they are;
+; rope_freqs.weight (Llama 3.1+); output.weight as Q8_0 rows (Q4_K refused,
+; as the ARM64 engine does); the whole-token hash (llama-bpe, built in pass
+; 2 by gg_whole). Pass 2 then compiles the chat template (gg_tpl_compile).
+; ----------------------------------------------------------------------------
+gg_walk_ext:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    lea     rbx, [rel gg_hdr]
+    mov     r13d, [rbx + GH_HEADS]
+    imul    r13d, [rbx + GH_HEAD_DIM]   ; q_dim
+    mov     r14d, [rbx + GH_KV_HEADS]
+    imul    r14d, [rbx + GH_HEAD_DIM]   ; kv_dim
+    lea     rax, [rel gg_tens]
+    cmp     qword [rax + K_BQ * TN_SIZE + TN_SEEN], 0
+    je      .rope
+    PAD64
+    WPOS_TO [rel gg_x_bias]
+    xor     ebp, ebp                    ; layer
+.bias:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .rope
+    imul    r12d, ebp, TN_PER_LAYER
+    REC     K_BQ
+    mov     esi, r13d
+    call    gg_e_vec
+    REC     K_BK
+    mov     esi, r14d
+    call    gg_e_vec
+    REC     K_BV
+    mov     esi, r14d
+    call    gg_e_vec
+    inc     ebp
+    jmp     .bias
+.rope:
+    lea     rax, [rel gg_tens]
+    cmp     qword [rax + TN_ROPEF * TN_SIZE + TN_SEEN], 0
+    je      .out
+    PAD64
+    WPOS_TO [rel gg_x_ropeff]
+    mov     edi, TN_ROPEF
+    mov     esi, [rbx + GH_HEAD_DIM]
+    shr     esi, 1
+    call    gg_e_vec
+.out:
+    lea     rax, [rel gg_tens]
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
+    je      .whole
+    cmp     byte [rel gg_dry], 0
+    je      .out_mat
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q4_K
+    jne     .out_mat
+    FAIL    gg_e_outq4
+.out_mat:
+    PAD64
+    WPOS_TO [rel gg_x_lm]
+    mov     edi, TN_OUT
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, [rbx + GH_DIM]
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+.whole:
+    cmp     qword [rel gg_pre], 1       ; llama-bpe: ignore_merges
+    jne     .tpl
+    cmp     dword [rbx + GH_VOCAB], 1 << (TOK_WHOLE_BITS - 1) ; the hash at most half full
+    jae     .tpl                        ; (a vocabulary this large: merges only)
+    PAD64
+    WPOS_TO [rel gg_x_whole]
+    cmp     byte [rel gg_dry], 0
+    jne     .whole_adv
+    call    gg_whole
+.whole_adv:
+    add     qword [rel gg_wpos], 4 << TOK_WHOLE_BITS
+.tpl:
+    cmp     byte [rel gg_dry], 0
+    jne     .ret
+    call    gg_tpl_compile
+.ret:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_whole: llama-bpe's ignore_merges. The whole-token hash at gg_x_whole
+; (2^TOK_WHOLE_BITS u32 slots of 1 + id, 0 free, zeros in a new image): every
+; NORMAL token by its bytes in the image's tokenizer section, FNV-1a, linear
+; probing, the first id of a text wins. tok_encode_bpe emits a
+; pre-tokenizer piece that is a token as that token, as the reference
+; tokenizer does (588 of Llama 3's tokens are not reachable by its merges).
+; The hash of aarch64/gguf.s gg_whole.
+; ----------------------------------------------------------------------------
+gg_whole:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rax, [rel gg_img]
+    mov     r12, rax
+    add     r12, [rel gg_x_whole]       ; the hash
+    add     rax, [rel gg_hdr + GH_OFF_TOK]
+    mov     r13, rax
+    add     r13, [rax + 8]              ; token offsets
+    mov     r14, rax
+    add     r14, [rax + 16]             ; token bytes
+    mov     r15, [rel gg_tt_off]        ; token types (in the file)
+    mov     ebp, [rel gg_hdr + GH_VOCAB]
+    xor     ebx, ebx                    ; id
+.tok:
+    cmp     ebx, ebp
+    jae     .done
+    cmp     dword [r15 + rbx*4], GG_TOK_NORMAL
+    jne     .next
+    mov     ecx, [r13 + rbx*4]
+    mov     esi, [r13 + rbx*4 + 4]
+    sub     esi, ecx                    ; length
+    jz      .next
+    lea     rdi, [r14 + rcx]            ; bytes
+    mov     rax, 0xcbf29ce484222325
+    mov     r8, 0x100000001b3
+    xor     ecx, ecx
+.h:
+    movzx   edx, byte [rdi + rcx]
+    xor     rax, rdx
+    imul    rax, r8
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .h
+    mov     rdx, rax
+    shr     rdx, 32
+    xor     rax, rdx
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+.probe:
+    mov     ecx, [r12 + rax*4]
+    test    ecx, ecx
+    jz      .put
+    dec     ecx                         ; a token with these bytes already?
+    mov     edx, [r13 + rcx*4]
+    mov     r8d, [r13 + rcx*4 + 4]
+    sub     r8d, edx
+    cmp     r8, rsi
+    jne     .step
+    add     rdx, r14
+    xor     r9d, r9d
+.cmp:
+    movzx   r10d, byte [rdx + r9]
+    cmp     r10b, [rdi + r9]
+    jne     .step
+    inc     r9
+    cmp     r9, rsi
+    jb      .cmp
+    jmp     .next                       ; yes: the first one keeps the slot
+.step:
+    inc     eax
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    jmp     .probe
+.put:
+    lea     ecx, [rbx + 1]
+    mov     [r12 + rax*4], ecx
+.next:
+    inc     ebx
+    jmp     .tok
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_tpl_compile (pass 2, after gg_e_tok): the template of gg_tplk
+; (arch.asm arch_tpls) with its special tokens found by text in the
+; vocabulary (gg_lookup): g_tpl_seq, and the end-of-turn ids in the header
+; (GH_EOS_1 / GH_EOS_2). A text that is no token fails.
+; ----------------------------------------------------------------------------
+gg_tpl_compile:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rax, [rel gg_tplk]
+    dec     rax
+    imul    rax, rax, 48
+    lea     rbx, [rel arch_tpls]
+    add     rbx, rax                    ; the template
+    lea     r12, [rel g_tpl_seq]
+    xor     r13d, r13d                  ; sequence
+.seq:
+    mov     rbp, [rbx + r13*8]          ; source
+    imul    r14, r13, TPL_ITEMS * 16
+    add     r14, r12                    ; out
+    mov     r15d, TPL_ITEMS - 1         ; items left (the last one stays the end)
+.item:
+    movzx   eax, byte [rbp]
+    test    eax, eax
+    jz      .seq_end
+    test    r15d, r15d
+    jz      .meta
+    cmp     eax, 'S'
+    jne     .text
+    movzx   esi, byte [rbp + 1]
+    lea     rdi, [rbp + 2]
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .special
+    mov     qword [r14], 1
+    mov     [r14 + 8], rax
+    jmp     .item_next
+.text:
+    mov     qword [r14], 2
+    lea     rax, [rbp + 1]
+    mov     [r14 + 8], rax
+.item_next:
+    add     r14, 16
+    movzx   eax, byte [rbp + 1]
+    lea     rbp, [rbp + rax + 2]
+    dec     r15d
+    jmp     .item
+.seq_end:
+    mov     qword [r14], 0
+    mov     qword [r14 + 8], 0
+    inc     r13d
+    cmp     r13d, 4
+    jb      .seq
+    mov     rbp, [rbx + 32]             ; the end-of-turn tokens
+    movzx   esi, byte [rbp]
+    lea     rdi, [rbp + 1]
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .special
+    mov     [rel gg_hdr + GH_EOS_1], eax
+    mov     rbp, [rbx + 40]
+    movzx   esi, byte [rbp]
+    lea     rdi, [rbp + 1]
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .special
+    mov     [rel gg_hdr + GH_EOS_2], eax
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.special:
+    FAIL    gg_e_tplspecial
+.meta:
+    FAIL    gg_e_meta
+
+; gg_publish: a llama / qwen2 image is built; its flags and the addresses
+; of the gg_walk_ext items go to arch.asm (model_init cleared them before)
+gg_publish:
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jb      .done
+    mov     rcx, [rel gg_img]
+    mov     eax, AF_NO_QKNORM           ; qwen2: NeoX RoPE as Qwen3
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jne     .bias
+    or      eax, AF_ROPE_PAIRS          ; llama.cpp's llama q / k rows: RoPE on pairs
+.bias:
+    mov     rdx, [rel gg_x_bias]
+    test    rdx, rdx
+    jz      .nobias
+    or      eax, AF_QKV_BIAS
+    add     rdx, rcx
+.nobias:
+    mov     [rel g_arch_bias], rdx
+    mov     [rel g_arch_flags], rax
+%macro PUB 2
+    mov     rdx, [rel %1]
+    test    rdx, rdx
+    jz      %%z
+    add     rdx, rcx
+%%z:
+    mov     [rel %2], rdx
+%endmacro
+    PUB     gg_x_ropeff, g_arch_ropeff
+    PUB     gg_x_lm, g_arch_lm
+    PUB     gg_x_whole, g_tok_whole
+    xor     eax, eax                    ; llama-bpe: \p{N}{1,3}
+    cmp     qword [rel gg_pre], 1
+    sete    al
+    mov     [rel g_tok_num3], rax
+    mov     qword [rel g_tok_tpl], 1
+.done:
+    ret
+%endif
 
 ; gg_lookup(rdi = a, rsi = its length, rdx = b, rcx = its length) -> rax = id
 ; of the token whose string in the file is a followed by b, or -1; r8 = the
@@ -3381,6 +3973,15 @@ gg_n_onorm:     db "output_norm.weight"
 gg_n_onorm_e:
 gg_n_output:    db "output.weight"
 gg_n_output_e:
+gg_n_ropef:     db "rope_freqs.weight"
+gg_n_ropef_e:
+gg_s_llama:     db "llama"
+gg_s_qwen2:     db "qwen2"
+gg_s_llamabpe:  db "llama-bpe"
+gg_s_llamabpe_e:
+gg_s_r1qwen:    db "deepseek-r1-qwen"
+gg_s_r1qwen_e:
+gg_s_none:      db "none"
 
 %macro KS 2
 %1: db %2
@@ -3418,6 +4019,27 @@ KS gk28, "qwen35.attention.head_count_kv"
 KS gk29, "qwen35.attention.key_length"
 KS gk30, "qwen35.attention.layer_norm_rms_epsilon"
 KS gk31, "qwen35.rope.freq_base"
+KS gk32, "llama.block_count"            ; keys 1..9 of a llama file
+KS gk33, "llama.context_length"
+KS gk34, "llama.embedding_length"
+KS gk35, "llama.feed_forward_length"
+KS gk36, "llama.attention.head_count"
+KS gk37, "llama.attention.head_count_kv"
+KS gk38, "llama.attention.key_length"
+KS gk39, "llama.attention.layer_norm_rms_epsilon"
+KS gk40, "llama.rope.freq_base"
+KS gk41, "qwen2.block_count"            ; keys 1..9 of a qwen2 file
+KS gk42, "qwen2.context_length"
+KS gk43, "qwen2.embedding_length"
+KS gk44, "qwen2.feed_forward_length"
+KS gk45, "qwen2.attention.head_count"
+KS gk46, "qwen2.attention.head_count_kv"
+KS gk47, "qwen2.attention.key_length"
+KS gk48, "qwen2.attention.layer_norm_rms_epsilon"
+KS gk49, "qwen2.rope.freq_base"
+KS gk50, "tokenizer.ggml.pre"
+KS gk51, "llama.rope.scaling.type"
+KS gk52, "qwen2.rope.scaling.type"
 KS gx0,  "attn_norm.weight"
 KS gx1,  "attn_q_norm.weight"
 KS gx2,  "attn_k_norm.weight"
@@ -3439,6 +4061,9 @@ KS gx17, "ssm_dt.bias"
 KS gx18, "ssm_norm.weight"
 KS gx19, "ssm_beta.weight"
 KS gx20, "ssm_alpha.weight"
+KS gx21, "attn_q.bias"                  ; qwen2 (and llama files with biases)
+KS gx22, "attn_k.bias"
+KS gx23, "attn_v.bias"
 
 align 8
 %macro KP 1
@@ -3446,14 +4071,14 @@ align 8
 %endmacro
 gg_keys:
 %assign i 0
-%rep 32
+%rep 53
     KP gk %+ i
 %assign i i+1
 %endrep
     dq 0, 0
 gg_suffixes:
 %assign i 0
-%rep 21
+%rep 24
     KP gx %+ i
 %assign i i+1
 %endrep
@@ -3511,6 +4136,32 @@ gg_specials:
     dd TOK_NL2
     db 2, 10, 10
     dd 0
+; {kind, needle, needle} in the order gg_tpl_sniff tries them (kinds: arch.asm arch_tpls)
+%macro NEEDLE 1
+    db      %%e - %%s
+%%s: db     %1
+%%e:
+%endmacro
+gg_tpl_rules:
+    db      1
+    NEEDLE  "<|start_header_id|>"
+    NEEDLE  "Cutting Knowledge Date"
+    db      2
+    NEEDLE  "<|start_header_id|>"
+    db      0
+    db      4
+    NEEDLE  "<｜Assistant｜><think>"
+    db      0
+    db      3
+    NEEDLE  "<｜Assistant｜>"
+    db      0
+    db      5
+    NEEDLE  "<|im_start|>"
+    NEEDLE  "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+    db      6
+    NEEDLE  "<|im_start|>"
+    db      0
+    db      0
 ; GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
 gg_type_names:
     db 0, "F32", 0
@@ -3553,6 +4204,14 @@ gg_e_lingroup:  db "error: GGUF file with fewer Gated DeltaNet key heads than va
 gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses", 10, 0
 gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
+gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen)", 10, 0
+gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1)", 10, 0
+gg_e_ropescale: db "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported", 10, 0
+gg_e_tplspecial: db "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary", 10, 0
+gg_e_outq4:     db "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head", 10, 0
+%ifdef QWEN35
+gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0
+%endif
 
 ; ============================================================================
 section .bss
@@ -3576,8 +4235,14 @@ gg_sp:          resq 1                  ; stack pointer gg_fail unwinds to
 gg_err:         resq 1
 gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
 gg_kidx:        resq 1
-gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, bit 1: a qwen35.* key
-gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35
+gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen35.*, 2 llama.*, 3 qwen2.*
+gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2
+gg_pre:         resq 1                  ; tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other
+gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
+gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
+gg_x_ropeff:    resq 1
+gg_x_lm:        resq 1
+gg_x_whole:     resq 1
 gg_tplh:        resq 1                  ; FNV-1a of the chat template
 gg_val:         resq 10                 ; values of keys 1..9 (u32, or float bits)
 gg_q35:         resq 7                  ; values of keys 16..22

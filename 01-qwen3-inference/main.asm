@@ -172,6 +172,12 @@ CPU_NEED_ECX equ 0x38001000             ; FMA(12) | OSXSAVE(27) | AVX(28) | F16C
 section .text
 
 global _start
+%if ARCH_GG
+global g_chat_pos
+extern tok_tpl_close
+extern g_tok_tpl
+extern g_tpl_force
+%endif
 
 _start:
     ; Linux x86-64 initial stack: [rsp] = argc, [rsp+8] = argv[0], ...
@@ -1151,10 +1157,33 @@ worker_main:
     lea     rsi, [rsi + r14*4]
     mov     edx, MAX_PROMPT_TOKENS
     sub     rdx, r14
+%if ARCH_GG
+    ; a GGUF template's start: the first segment of a new conversation
+    ; (tok_tpl_chat): WF_RESET, position 0, or a slot (each request its own)
+    xor     eax, eax
+    test    r14, r14
+    jnz     .seg_force
+    mov     eax, [rbx]
+    and     eax, WF_RESET
+    cmp     qword [rel g_chat_pos], 0
+    jne     .seg_force_slots
+    mov     eax, 1
+.seg_force_slots:
+%if WS_ON
+    cmp     dword [rel w_nslots], 1
+    jbe     .seg_force
+    mov     eax, 1
+%endif
+.seg_force:
+    mov     [rel g_tpl_force], rax
+%endif
     xor     ecx, ecx                    ; raw = 0
     mov     r8d, [rbx]
     and     r8d, WF_THINK
     call    tok_build_chat_prompt
+%if ARCH_GG
+    mov     qword [rel g_tpl_force], -1
+%endif
     add     r14, rax
     jmp     .seg_next
     ; SCORE: GROUP / CAND markers, kept with the token offset they stand at
@@ -1636,6 +1665,10 @@ run_tokens:
 .close_eot:
     cmp     dword [rel opt_raw], 0
     jne     .save_chat_pos
+%if ARCH_GG
+    cmp     qword [rel g_tok_tpl], 0    ; a llama / qwen2 GGUF file: its template's
+    jne     .close_tpl                  ; end of an assistant turn
+%endif
     lea     rax, [r13 + 2]
     cmp     rax, [rbp + CTX_MAX_SEQ]
     jae     .save_chat_pos
@@ -1657,6 +1690,31 @@ run_tokens:
     xor     edx, edx
     call    transformer_forward
     inc     r13
+%if ARCH_GG
+    jmp     .save_chat_pos
+.close_tpl:
+    lea     rdi, [rel w_close_toks]
+    mov     esi, 16
+    call    tok_tpl_close
+    mov     [rel w_close_n], rax
+    mov     qword [rel w_close_i], 0
+.close_tpl_lp:
+    mov     rax, [rel w_close_i]
+    cmp     rax, [rel w_close_n]
+    jae     .save_chat_pos
+    lea     rcx, [r13 + 1]
+    cmp     rcx, [rbp + CTX_MAX_SEQ]
+    jae     .save_chat_pos
+    lea     rcx, [rel w_close_toks]
+    mov     edi, [rcx + rax*4]
+    inc     rax
+    mov     [rel w_close_i], rax
+    mov     rsi, r13
+    xor     edx, edx
+    call    transformer_forward
+    inc     r13
+    jmp     .close_tpl_lp
+%endif
 .save_chat_pos:
     mov     [rel g_chat_pos], r13
 .after_kv_close:
@@ -3565,6 +3623,11 @@ opt_dump_all:     resq 1
 dump_all_fd:      resq 1
 opt_rng:          resq 1
 g_chat_pos:       resq 1
+%if ARCH_GG
+w_close_n:        resq 1                ; --chat: tokens that end an assistant turn (tok_tpl_close)
+w_close_i:        resq 1
+w_close_toks:     resd 16
+%endif
 opt_temp:         resd 1
 opt_topp:         resd 1
 opt_think:        resd 1

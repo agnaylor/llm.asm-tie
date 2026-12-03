@@ -57,6 +57,14 @@ extern gguf_load
 %endif
 extern sys_mmap_anon
 extern sys_munmap
+%if ARCH_GG
+extern arch_reset
+extern arch_qk
+extern arch_qk_group
+extern arch_rope_freqs
+extern g_arch_flags
+extern g_arch_lm
+%endif
 
 extern init_rope_freqs
 extern compute_rope_cs
@@ -308,6 +316,11 @@ model_init:
     mov     r12, rdx                    ; max_seq_override
 %else
     mov     r12, rsi                    ; max_seq_override
+%if ARCH_GG
+    push    rdi
+    call    arch_reset                  ; Qwen3 until gguf_load says otherwise
+    pop     rdi
+%endif
 
     ; Open .asmbin read-only
     call    sys_openat_ro
@@ -642,6 +655,13 @@ model_init:
     add     rax, r15
     mov     [rbx + CTX_EMB_PTR], rax
     mov     [rbx + CTX_LMHEAD_PTR], rax ; tied: the embedding is the LM head (model_check refuses an untied one)
+%if ARCH_GG
+    mov     rcx, [rel g_arch_lm]        ; a GGUF file's output.weight (llama, qwen2)
+    test    rcx, rcx
+    jz      .lm_tied
+    mov     [rbx + CTX_LMHEAD_PTR], rcx
+.lm_tied:
+%endif
 %ifdef QWEN35
     mov     rax, [r15 + HDR_OFF_LAYER_TABLE]
 %else
@@ -947,6 +967,9 @@ model_init:
 %endif
     vmovss  xmm0, [rbx + CTX_ROPE_THETA]
     call    init_rope_freqs
+%if ARCH_GG
+    call    arch_rope_freqs             ; Llama 3 frequency divisors (arch.asm)
+%endif
 
 %if PREFILL_BATCHED
     ; Batched-prefill activation buffers (PREFILL_BATCH_MAX tokens), separate
@@ -1158,8 +1181,13 @@ model_check:
     ja      .mc_ret
     lea     rax, [rel me_vocab]
     mov     edx, [rdi + HDR_VOCAB_SIZE]
+%if ARCH_GG
+    cmp     qword [rel g_arch_flags], 0 ; a GGUF file of another family: its template
+    jne     .mc_vocab_ok                ; ids were found by text (gguf.asm)
+%endif
     cmp     edx, TOK_THINK_END
     jbe     .mc_ret
+.mc_vocab_ok:
     cmp     [rdi + HDR_EOS_1], edx
     jae     .mc_ret
     cmp     [rdi + HDR_EOS_2], edx
@@ -2227,6 +2255,18 @@ transformer_forward:
     mov     r8,  [rbx + CTX_DIM]        ; K = dim (1024)
     call    tp_matmul_q8_0
 
+%if ARCH_GG
+    ; Llama 3, Qwen2 (GGUF): no QK-Norm; biases, RoPE of the family (arch.asm)
+    cmp     qword [rel g_arch_flags], 0
+    je      .qk_qwen3
+    mov     rdi, [rbx + CTX_BUF_Q]      ; (k, v follow)
+    mov     rsi, [rbx + CTX_BUF_COS]
+    mov     rdx, [rbx + CTX_BUF_SIN]
+    mov     rcx, [rsp + 16]             ; l
+    call    arch_qk
+    jmp     .kv_store
+.qk_qwen3:
+%endif
     ; --- 3c. Qwen3 QK-Norm (RMSNorm per head over head_dim, in-place) ---
     mov     r12, [rbx + CTX_BUF_Q]
     mov     r13, [rbx + CTX_N_HEADS]
@@ -2296,6 +2336,7 @@ transformer_forward:
 %endif
 
     ; --- 3e. Store K, V into the paged cache ---
+.kv_store:
     ; layer_off = l * kv_layer_bytes (offset inside every block); stored in
     ; [rsp + 120] and passed to attention, which walks the block table itself.
 %ifdef QWEN35
@@ -2616,7 +2657,11 @@ transformer_forward:
     mov     edi, [rbx + CTX_Q4_EMBED]   ; LM head uses the embedding weight type
     call    matmul_set_wq4
 %endif
+%if ARCH_GG
+    mov     rdi, [rbx + CTX_LMHEAD_PTR] ; the embedding, or a GGUF file's output.weight
+%else
     mov     rdi, [rbx + CTX_EMB_PTR]    ; tied embeddings!
+%endif
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
@@ -2973,6 +3018,28 @@ bb_j_prep:
     shl     rax, 2
     mov     [rsp + 8], rax              ; head_bytes
 
+%if ARCH_GG
+    cmp     qword [rel g_arch_flags], 0 ; Llama 3, Qwen2: arch_qk_group (arch.asm)
+    je      .prep_qwen3
+    mov     rsi, r14
+    imul    rsi, [rbp + 184]
+    mov     rdx, rsi
+    add     rsi, [rbx + CTX_BB_COS]
+    add     rdx, [rbx + CTX_BB_SIN]
+    mov     rdi, [rsp]
+    mov     rcx, [rbp + 16]             ; l
+    mov     r8,  r15                    ; g
+    call    arch_qk_group
+    mov     rax, [rbx + CTX_Q_DIM]
+    shl     rax, 2
+    add     rax, [rsp]
+    mov     rcx, r15
+    imul    rcx, [rsp + 8]
+    add     rax, rcx
+    mov     [rsp + 32], rax             ; k_g
+    jmp     .prep_kv
+.prep_qwen3:
+%endif
     mov     eax, [rbp + 116]            ; gqa_ratio
     mov     [rsp + 16], rax
     imul    rax, r15
@@ -3028,6 +3095,7 @@ bb_j_prep:
     ; KV store into the paged cache (the caller mapped every position):
     ; dst = table[pos >> SHIFT] + layer_off + (pos & MASK) * head_bytes
     ;       + g * kv_head_stride
+.prep_kv:
     BB_POS  rcx, r14, rbp
     mov     rdi, [rbp + 216]            ; several sequences: the row's table
     test    rdi, rdi

@@ -21,7 +21,8 @@
 ; are the tables of unicode.inc (the reference's own). Text is UTF-8; a byte
 ; that starts no valid sequence is a character of its own, in no class. The
 ; reference also normalizes to NFC and takes special tokens out of the text
-; first; this does neither. Same pieces as aarch64/pretok.s.
+; first; this does neither. Same pieces as aarch64/pretok.s. Llama 3's
+; expression (a llama-bpe GGUF file, g_tok_num3) takes \p{N}{1,3} for \p{N}.
 ; ============================================================================
 
 bits 64
@@ -36,6 +37,9 @@ default rel
 section .text
 
 global pretok_next
+%ifndef QWEN35
+global g_tok_num3
+%endif
 
 ; ----------------------------------------------------------------------------
 ; pt_class(rdi p, rsi end; p < end) -> rax = class of the character at p,
@@ -307,10 +311,36 @@ pretok_next:
     sub     rax, rbx
     jmp     .ret
 
-.number:                                ; \p{N}
+.number:                                ; \p{N} (Llama 3: \p{N}{1,3}, g_tok_num3)
     mov     rax, r13
     cmp     r12, C_NUMBER
+%ifdef QWEN35
     je      .ret
+%else
+    jne     .not_number
+    cmp     qword [rel g_tok_num3], 0
+    je      .ret
+    lea     r14, [rbx + r13]
+    mov     r15d, 2                     ; up to two more
+.num3:
+    test    r15d, r15d
+    jz      .num3_done
+    cmp     r14, rbp
+    jae     .num3_done
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class
+    cmp     rax, C_NUMBER
+    jne     .num3_done
+    add     r14, rdx
+    dec     r15d
+    jmp     .num3
+.num3_done:
+    mov     rax, r14
+    sub     rax, rbx
+    jmp     .ret
+.not_number:
+%endif
 
     ;  ?[^\s\p{L}\p{N}]+[\r\n]*
     mov     r14, rbx
@@ -392,6 +422,12 @@ pretok_next:
     pop     rbp
     pop     rbx
     ret
+
+%ifndef QWEN35
+section .data
+align 8
+g_tok_num3:     dq 0                    ; 1 = numbers in runs of up to three (Llama 3); set at load
+%endif
 
 section .rodata
 

@@ -202,6 +202,21 @@
 %define MODEL_MAX_K         16384       ; = Q8_MAX_K in matmul.asm (q8_xq size)
 %define MODEL_MAX_LAYERS    255         ; sanity bound; Qwen3-32B has 64 (aarch64 copy table: 4 matrices per layer + LM head <= 1024)
 %define MODEL_HT_MASK       0x7FFFF     ; 2^19 - 1 (HT_SHIFT)
+; --- Llama 3.x and Qwen2 GGUF files (arch.asm; the default Linux build only) ---
+%ifndef BARE_METAL
+%ifndef QWEN35
+%define ARCH_GG             1
+%endif
+%endif
+%ifndef ARCH_GG
+%define ARCH_GG             0
+%endif
+%define AF_NO_QKNORM        1           ; g_arch_flags: no per-head QK RMSNorm
+%define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)
+%define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
+%define TOK_WHOLE_BITS      19          ; slots of the whole-token hash (g_tok_whole)
+%define TPL_ITEMS           12          ; items per chat template sequence (g_tpl_seq)
+
 %define TOK_HEADER_BYTES    64          ; tokenizer section header
 %define TOK_B2T_BYTES       1024        ; uint32 byte_to_tok[256]
 %define TOK_HT_BYTES        (MODEL_HT_MASK + 1) * 16

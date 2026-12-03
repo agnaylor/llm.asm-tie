@@ -3,6 +3,10 @@
 ;
 ; Uses the pre-built Fibonacci-hashed open-addressing merge table directly
 ; from the mmap'd .asmbin file (zero heap allocations, zero libc).
+;
+; A Llama 3 / Qwen2 GGUF file (arch.asm, default Linux build): llama-bpe's
+; ignore_merges (tok_whole) and the file's chat template (tok_tpl_chat,
+; tok_tpl_close: g_tpl_seq) in place of the built-in Qwen3 one.
 ; ============================================================================
 
 bits 64
@@ -23,6 +27,14 @@ global g_tok_pretok
 extern pretok_next
 %endif
 global tok_write_stdout
+%if ARCH_GG
+global tok_tpl_close
+extern g_tok_whole
+extern g_tok_tpl
+extern g_tpl_seq
+extern g_tpl_force
+extern g_chat_pos
+%endif
 
 ; ----------------------------------------------------------------------------
 ; uint64 tok_encode_bpe(const uint8 *text, uint64 len, uint32 *out_toks, uint64 max_toks)
@@ -56,6 +68,19 @@ tok_encode_bpe:
     mov     rsi, rbp
     call    pretok_next
     mov     r15, rax                    ; bytes of the piece
+%if ARCH_GG
+    cmp     qword [rel g_tok_whole], 0  ; llama-bpe: a piece that is a token
+    je      .pt_bpe
+    mov     rdi, rbx
+    mov     rsi, r15
+    call    tok_whole
+    test    rax, rax
+    js      .pt_bpe
+    mov     [r12 + r14*4], eax
+    inc     r14
+    jmp     .pt_next
+.pt_bpe:
+%endif
     mov     rdi, rbx
     mov     rsi, r15
     lea     rdx, [r12 + r14*4]
@@ -63,6 +88,7 @@ tok_encode_bpe:
     sub     rcx, r14
     call    tok_bpe_piece
     add     r14, rax
+.pt_next:
     add     rbx, r15
     sub     rbp, r15
     jmp     .pt_lp
@@ -228,6 +254,17 @@ tok_build_chat_prompt:
     jmp     .done
 
 .chat_mode:
+%if ARCH_GG
+    cmp     qword [rel g_tok_tpl], 0    ; a llama / qwen2 GGUF file: its template
+    je      .qwen_tpl
+    mov     rdi, r12
+    mov     rsi, rax
+    mov     rdx, r13
+    mov     rcx, r14
+    call    tok_tpl_chat
+    jmp     .done
+.qwen_tpl:
+%endif
 %ifdef QWEN35
     ; Template ids come from g_ctx (header-driven; Qwen3 legacy ids when the header fields are 0)
     lea     r15, [rel g_ctx]            ; raw_mode no longer needed
@@ -321,6 +358,180 @@ tok_build_chat_prompt:
     pop     r12
     pop     rbx
     ret
+
+%if ARCH_GG
+; ----------------------------------------------------------------------------
+; int64 tok_whole(rdi bytes, rsi length) -> rax = the NORMAL token with
+; exactly these bytes, or -1 (g_tok_whole, built by gguf.asm gg_whole: FNV-1a,
+; linear probing, 1 + id per slot). Leaf; clobbers rcx, rdx, r8-r11.
+; ----------------------------------------------------------------------------
+tok_whole:
+    mov     r8, [rel g_tok_whole]
+    test    rsi, rsi
+    jz      .none
+    mov     rax, 0xcbf29ce484222325
+    mov     r9, 0x100000001b3
+    xor     ecx, ecx
+.h:
+    movzx   edx, byte [rdi + rcx]
+    xor     rax, rdx
+    imul    rax, r9
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .h
+    mov     rdx, rax
+    shr     rdx, 32
+    xor     rax, rdx
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    lea     r9, [rel g_ctx]
+    mov     r10, [r9 + CTX_TOK_OFFS_PTR]
+    mov     r11, [r9 + CTX_TOK_BYTES_PTR]
+.probe:
+    mov     ecx, [r8 + rax*4]
+    test    ecx, ecx
+    jz      .none
+    dec     ecx                         ; candidate id
+    mov     edx, [r10 + rcx*4]
+    mov     r9d, [r10 + rcx*4 + 4]
+    sub     r9, rdx
+    cmp     r9, rsi
+    jne     .next
+    add     rdx, r11
+    xor     r9d, r9d
+.cmp:
+    movzx   ecx, byte [rdx + r9]
+    cmp     cl, [rdi + r9]
+    jne     .next
+    inc     r9
+    cmp     r9, rsi
+    jb      .cmp
+    mov     eax, [r8 + rax*4]
+    dec     eax
+    ret
+.next:
+    inc     eax
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    jmp     .probe
+.none:
+    mov     rax, -1
+    ret
+
+; ----------------------------------------------------------------------------
+; The template of a llama / qwen2 GGUF file (arch.asm, compiled into
+; g_tpl_seq by gguf.asm gg_tpl_compile).
+;   tok_tpl_seq(rdi sequence 0..3, rsi out, rdx room) -> rax n: its token
+;     ids as they are, its texts through tok_encode_bpe
+;   tok_tpl_chat(rdi text, rsi length, rdx out, rcx max_toks) -> rax n: the
+;     start of the conversation (when it starts at position 0, or
+;     g_tpl_force says so), the user prefix, the text, the generation
+;     prompt. The text gets the room left after 32 tokens for the
+;     generation prompt.
+;   tok_tpl_close(rdi out, rsi room) -> rax n: the end of an assistant turn
+; ----------------------------------------------------------------------------
+tok_tpl_seq:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    imul    rbx, rdi, TPL_ITEMS * 16
+    lea     rax, [rel g_tpl_seq]
+    add     rbx, rax                    ; item
+    mov     r12, rsi                    ; out
+    mov     r13, rdx                    ; room
+    xor     r14d, r14d                  ; n
+.item:
+    mov     rax, [rbx]
+    mov     r15, [rbx + 8]
+    add     rbx, 16
+    test    rax, rax
+    jz      .done
+    cmp     r14, r13
+    jae     .done
+    cmp     rax, 1
+    jne     .text
+    mov     [r12 + r14*4], r15d
+    inc     r14
+    jmp     .item
+.text:
+    movzx   esi, byte [r15]
+    lea     rdi, [r15 + 1]
+    lea     rdx, [r12 + r14*4]
+    mov     rcx, r13
+    sub     rcx, r14
+    call    tok_encode_bpe
+    add     r14, rax
+    jmp     .item
+.done:
+    mov     rax, r14
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+tok_tpl_chat:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rbx, rdi                    ; text
+    mov     r12, rsi                    ; length
+    mov     r13, rdx                    ; out
+    mov     r14, rcx                    ; max_toks
+    xor     r15d, r15d                  ; n
+    mov     rax, [rel g_tpl_force]
+    test    rax, rax
+    jns     .forced
+    xor     eax, eax
+    cmp     qword [rel g_chat_pos], 0
+    sete    al
+.forced:
+    test    rax, rax
+    jz      .prefix
+    xor     edi, edi                    ; start
+    mov     rsi, r13
+    mov     rdx, r14
+    call    tok_tpl_seq
+    add     r15, rax
+.prefix:
+    mov     edi, 1                      ; user prefix
+    lea     rsi, [r13 + r15*4]
+    mov     rdx, r14
+    sub     rdx, r15
+    call    tok_tpl_seq
+    add     r15, rax
+    mov     rcx, r14                    ; the text: room - 32, or nothing
+    sub     rcx, r15
+    sub     rcx, 32
+    jbe     .no_text
+    mov     rdi, rbx
+    mov     rsi, r12
+    lea     rdx, [r13 + r15*4]
+    call    tok_encode_bpe
+    add     r15, rax
+.no_text:
+    mov     edi, 2                      ; generation prompt
+    lea     rsi, [r13 + r15*4]
+    mov     rdx, r14
+    sub     rdx, r15
+    call    tok_tpl_seq
+    add     rax, r15
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+tok_tpl_close:
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     edi, 3
+    jmp     tok_tpl_seq
+%endif
 
 ; ----------------------------------------------------------------------------
 ; void tok_write_stdout(uint32 token_id)

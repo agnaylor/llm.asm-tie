@@ -104,7 +104,8 @@ P1_SHARED_OBJS := \
 	$(BUILD)/tokenizer.o \
 	$(BUILD)/pretok.o \
 	$(BUILD)/transformer.o \
-	$(BUILD)/gguf.o
+	$(BUILD)/gguf.o \
+	$(BUILD)/arch.o
 
 P1_OBJS := $(P1_SHARED_OBJS) $(BUILD)/main.o
 
