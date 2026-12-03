@@ -3591,9 +3591,9 @@ deltanet_heads_range:
 ; GA_OUT head, reg: reg = where gqa_attn_range writes head's output for the
 ; item's chunk ([rsp + 64] = t0): buf_att_out + head * head_bytes with one
 ; chunk, else the head's (head_dim floats, max, sum) slot after the scores.
-; rbx = g_ctx, rbp = head_bytes. Clobbers rax, rdx.
+; rbx = the context (gqa_attn_ctx), rbp = head_bytes. Clobbers rax, rdx.
 %macro GA_OUT 2
-    cmp     qword [rel ga_nchunk], 1
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
     jne     %%part
     mov     %2, %1
     imul    %2, rbp
@@ -3621,17 +3621,17 @@ deltanet_heads_range:
 ; result for its chunk; the item that brings the head's count to 0 merges it.
 ; ----------------------------------------------------------------------------
 %macro GA_DONE 1
-    cmp     qword [rel ga_nchunk], 1
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
     je      %%skip
     mov     rdx, %1
     shl     rdx, 6
-    lea     rax, [rel ga_left]
-    add     rdx, rax
+    add     rdx, [rbx + CTX_GA_LEFT]
     mov     eax, -1
     lock xadd [rdx], eax
     cmp     eax, 1
     jne     %%skip
     mov     rdi, %1
+    mov     rsi, rbx
     call    ga_merge
 %%skip:
 %endmacro
@@ -3683,6 +3683,10 @@ deltanet_heads_range:
 ; constants.inc). Reads the block table from g_ctx.
 ; ----------------------------------------------------------------------------
 gqa_attn_range:
+    lea     r9, [rel g_ctx]
+; gqa_attn_ctx: the same with r9 = the context struct read (g_ctx, or a row
+; context of transformer_decode_batch), CTX_GA_SIZE bytes
+gqa_attn_ctx:
     push    rbx
     push    rbp
     push    r12
@@ -3715,7 +3719,7 @@ gqa_attn_range:
     mov     [rsp + 72], rsi
 %endif
 
-    lea     rbx, [rel g_ctx]
+    mov     rbx, r9
     mov     rbp, [rbx + CTX_HEAD_DIM]
     shl     rbp, 2                      ; rbp = head_bytes (step per t = 512B contiguous!)
     mov     rax, [rbx + CTX_KV_HEAD_BYTES]
@@ -3729,7 +3733,7 @@ gqa_attn_range:
     mov     [rsp + 88], r12
     mov     rax, r12
     xor     edx, edx
-    div     qword [rel ga_nchunk]
+    div     qword [rbx + CTX_GA_NCHUNK]
     mov     r12, rax                    ; head unit
     shl     rdx, ATT_CHUNK_SHIFT
     mov     [rsp + 64], rdx             ; t0
@@ -3823,7 +3827,7 @@ gqa_attn_range:
     sub     rsi, rax
     inc     rsi
     xor     edx, edx
-    cmp     qword [rel ga_nchunk], 1
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
     je      .sm1
     lea     rdx, [r14 + rbp]            ; max, sum after the outputs
 .sm1:
@@ -3999,7 +4003,7 @@ gqa_attn_range:
     sub     rsi, rax
     inc     rsi
     xor     edx, edx
-    cmp     qword [rel ga_nchunk], 1
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
     je      .psm1
     lea     rdx, [r14 + rbp]
 .psm1:
@@ -4011,7 +4015,7 @@ gqa_attn_range:
     sub     rsi, rax
     inc     rsi
     xor     edx, edx
-    cmp     qword [rel ga_nchunk], 1
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
     je      .psm2
     mov     rdx, [rsp + 80]
     add     rdx, rbp
@@ -4102,19 +4106,20 @@ gqa_attn_range:
 ; ----------------------------------------------------------------------------
 ga_attend:
     push    rbx
+    lea     rbx, [rel g_ctx]
     mov     rax, rsi
     shr     rax, ATT_CHUNK_SHIFT
     inc     rax
-    mov     [rel ga_nchunk], rax
+    mov     [rbx + CTX_GA_NCHUNK], rax
+    lea     r9, [rel ga_left]
+    mov     [rbx + CTX_GA_LEFT], r9
     imul    rcx, rax
     cmp     rax, 1
     je      .run
     ; chunks still to finish, per head: the item that finishes a head's last
     ; chunk merges that head (ga_merge)
-    lea     rbx, [rel g_ctx]
     mov     r8, [rbx + CTX_N_HEADS]
     shl     r8, 6
-    lea     r9, [rel ga_left]
 .init:
     sub     r8, 64
     mov     [r9 + r8], eax
@@ -4125,7 +4130,8 @@ ga_attend:
     ret
 
 ; ----------------------------------------------------------------------------
-; void ga_merge(uint64 h): buf_att_out[h] from the ga_nchunk chunk results of
+; void ga_merge(uint64 h, ctx): buf_att_out[h] of the context struct ctx
+; (gqa_attn_ctx) from the CTX_GA_NCHUNK chunk results of
 ; head h, in this order: M = max_c m_c (c ascending); w_c = expf(m_c - M) *
 ; l_c; L = sum_c w_c (c ascending, from 0); a_c = w_c / L; out = sum_c a_c *
 ; o_c by fused multiply-adds, c ascending, from 0. m_c, l_c: chunk c's max
@@ -4141,7 +4147,7 @@ ga_merge:
     push    r15
     sub     rsp, 8
     mov     r12, rdi
-    lea     rbx, [rel g_ctx]
+    mov     rbx, rsi
     mov     rbp, [rbx + CTX_HEAD_DIM]
     shl     rbp, 2                      ; head_bytes
     lea     r14, [rbp + 64]             ; slot stride
@@ -4161,7 +4167,7 @@ ga_merge:
     mov     rcx, 1
     lea     rdx, [r13 + r14]
 .m_lp:
-    cmp     rcx, [rel ga_nchunk]
+    cmp     rcx, [rbx + CTX_GA_NCHUNK]
     jae     .m_done
     vmaxss  xmm9, xmm9, [rdx + rbp]
     add     rdx, r14
@@ -4173,7 +4179,7 @@ ga_merge:
     xor     ecx, ecx
     mov     rdx, r13
 .w_lp:
-    cmp     rcx, [rel ga_nchunk]
+    cmp     rcx, [rbx + CTX_GA_NCHUNK]
     jae     .w_done
     vmovss  xmm0, [rdx + rbp]
     vsubss  xmm0, xmm0, xmm9
@@ -4193,7 +4199,7 @@ ga_merge:
     xor     ecx, ecx
     mov     rdx, r13
 .a_lp:
-    cmp     rcx, [rel ga_nchunk]
+    cmp     rcx, [rbx + CTX_GA_NCHUNK]
     jae     .a_done
     vmovss  xmm0, [rdx + rbp]
     vdivss  xmm0, xmm0, xmm8
@@ -4216,7 +4222,7 @@ ga_merge:
     VFMADD231PS ymm6, ymm7, [rdx + rax], ymm8
     add     rdx, r14
     inc     rcx
-    cmp     rcx, [rel ga_nchunk]
+    cmp     rcx, [rbx + CTX_GA_NCHUNK]
     jb      .o_c
     vmovups [rdi + rax], ymm6
     add     rax, 32
@@ -4306,12 +4312,11 @@ mc_tok_default: dd TOK_ENDOFTEXT, TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK
 
 section .bss
 alignb 64
-g_ctx: resb CTX_SIZE
+g_ctx: resb CTX_GA_SIZE                ; the struct, then its attention state
 alignb 8
 g_model_err: resq 1                    ; message of the last model_init -5
 %if SSE2 == 0
 ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads
-ga_nchunk: resq 1                      ; chunks of ATT_CHUNK positions per head (ga_attend)
 %endif
 g_kv_free_head:   resq 1               ; free-list head (0 = empty)
 g_kv_pool_blocks: resq 1               ; blocks ever carved from the arena

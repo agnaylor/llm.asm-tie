@@ -343,6 +343,11 @@
 ; merged in a fixed order (ga_combine), so the bits do not depend on threads.
 %define ATT_CHUNK_SHIFT     9
 %define ATT_CHUNK           (1 << ATT_CHUNK_SHIFT)
+; Attention state past the end of a context struct (g_ctx, or a row context
+; of transformer_decode_batch): what gqa_attn_range needs besides the struct
+%define CTX_GA_NCHUNK       CTX_SIZE        ; uint64: chunks of the current attention
+%define CTX_GA_LEFT         (CTX_SIZE + 8)  ; ptr: chunks left per head, one 64-byte line each
+%define CTX_GA_SIZE         (CTX_SIZE + 64)
 
 ; --- Batched prefill ---
 %define PREFILL_BATCH_MAX   32          ; max tokens per transformer_forward_batch
