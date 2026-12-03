@@ -1,7 +1,7 @@
 package main
 
-// Chat templates of Llama 3.x, Mistral v0.3 and Qwen2 / Qwen2.5 GGUF files
-// (ARM64 engine, aarch64/arch.s). The engine tells the template by the tokens the file's
+// Chat templates of Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5 and Granite 3.x
+// GGUF files (ARM64 engine, aarch64/arch.s). The engine tells the template by the tokens the file's
 // template writes and reports it in READY: the kind, then the template's
 // special-token ids in the order they first appear in its sequences
 // (conversation start, user prefix, generation prompt, end of an assistant
@@ -15,6 +15,9 @@ package main
 //   5 Qwen2.5     <|im_start|> <|im_end|> (ChatML with Qwen's default system message)
 //   6 ChatML      <|im_start|> <|im_end|> (no default system message)
 //   7 Mistral     <s> [INST] [/INST] </s> (v0.3, SentencePiece)
+//   8 SmolLM2     <|im_start|> <|im_end|> (ChatML with SmolLM's default system message)
+//   9 Granite     <|start_of_role|> <|end_of_role|> <|end_of_text|> (its default system
+//                 message; <|end_of_text|> is token 0 in Granite's vocabulary)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -29,7 +32,10 @@ package main
 // writes it); DeepSeek-R1 puts the system messages (joined by a blank line)
 // right after the start and drops the reasoning (up to the last </think>)
 // from earlier assistant messages; ChatML writes every message as it is,
-// Qwen2.5 with its default system message when the first is not one.
+// Qwen2.5 and SmolLM2 with their default system message when the first is
+// not one; Granite writes the first system message, or its default one, then
+// every other message as it is, each followed by <|end_of_text|> and a space
+// (Granite 3.0 / 3.1, no tools or documents).
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -54,16 +60,24 @@ const (
 	tplQwen25  = 5
 	tplChatML  = 6
 	tplMistral = 7
+	tplSmolLM  = 8
+	tplGranite = 9
 )
 
 const (
 	llama31SystemText = "\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n"
 	qwen25SystemText  = "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+	smolSystemText    = "system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"
+	graniteSystemText = "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
 )
 
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
-	tplMistral: 4}
+	tplMistral: 4, tplSmolLM: 2, tplGranite: 3}
+
+// archZero: the one id of a kind that may be 0, a token's id and not the
+// padding (Granite's <|end_of_text|>).
+var archZero = map[uint32]int{tplGranite: 2}
 
 // ArchTemplate is the chat template of a Llama 3.x / Qwen2 GGUF file, from
 // the engine's READY frame.
@@ -82,8 +96,10 @@ func (t *ArchTemplate) check(vocab uint32) error {
 	if !ok {
 		return nil
 	}
+	z, zok := archZero[t.Kind]
 	for i, id := range t.IDs {
-		if (i < n) != (id != 0) || (vocab != 0 && id >= vocab) {
+		zero := i >= n || (zok && i == z)
+		if (id == 0 && !zero) || (i >= n && id != 0) || (vocab != 0 && id >= vocab) {
 			return fmt.Errorf("READY template kind %d with ids %v", t.Kind, t.IDs)
 		}
 	}
@@ -100,6 +116,8 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<｜end▁of▁sentence｜>"}
 	case tplMistral:
 		return []string{"</s>"}
+	case tplGranite:
+		return []string{"<|end_of_text|>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
 }
@@ -245,11 +263,38 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.text("  " + m.Content + " ")
 			b.tok(einst)
 		}
+	case tplGranite:
+		sor, eor, eot := id[0], id[1], id[2]
+		sys := graniteSystemText
+		if len(msgs) > 0 && msgs[0].Role == "system" {
+			sys, msgs = msgs[0].Content, msgs[1:]
+		}
+		b.tok(sor)
+		b.text("system")
+		b.tok(eor)
+		b.text(sys)
+		b.tok(eot)
+		b.text(" ")
+		for i, m := range msgs {
+			b.tok(sor)
+			b.text(m.Role)
+			b.tok(eor)
+			b.text(m.Content)
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(eot)
+			b.text(" ")
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
-		if t.Kind == tplQwen25 && (len(msgs) == 0 || msgs[0].Role != "system") {
+		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
 			b.tok(ims)
-			b.text(qwen25SystemText)
+			if t.Kind == tplSmolLM {
+				b.text(smolSystemText)
+			} else {
+				b.text(qwen25SystemText)
+			}
 			b.tok(ime)
 			b.text("\n")
 		}
@@ -271,12 +316,15 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	switch t.Kind {
 	case tplLlama31, tplLlama30:
 		b.tok(t.IDs[3])
-	case tplQwen25, tplChatML:
+	case tplQwen25, tplChatML, tplSmolLM:
 		b.tok(t.IDs[1])
 		b.text("\n")
 	case tplMistral:
 		b.text(" ")
 		b.tok(t.IDs[2])
+	case tplGranite:
+		b.tok(t.IDs[2])
+		b.text(" ")
 	}
 }
 
@@ -294,6 +342,10 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[2], t.IDs[3])
 		b.text("\n")
 	case tplMistral: // the user turn's [/INST] starts the reply
+	case tplGranite:
+		b.tok(t.IDs[0])
+		b.text("assistant")
+		b.tok(t.IDs[1])
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")

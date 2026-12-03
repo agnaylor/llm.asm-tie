@@ -16,8 +16,9 @@ import (
 )
 
 // Template ids as the engine reports them for real files (READY), per kind:
-// Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct, Mistral-7B-Instruct-v0.3;
-// the DeepSeek-R1-Distill-Qwen ids are those of its vocabulary.
+// Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct, Mistral-7B-Instruct-v0.3; the
+// DeepSeek-R1-Distill-Qwen, SmolLM2-1.7B-Instruct and granite-3.1-2b-instruct
+// ids are those of their vocabularies.
 var testArch = map[uint32]struct {
 	vocab, eos1, eos2 uint32
 	ids               []uint32
@@ -29,6 +30,8 @@ var testArch = map[uint32]struct {
 	tplQwen25:  {151936, 151645, 151643, []uint32{151644, 151645}},
 	tplChatML:  {151936, 151645, 151643, []uint32{151644, 151645}},
 	tplMistral: {32768, 2, 2, []uint32{1, 3, 4, 2}},
+	tplSmolLM:  {49152, 2, 0, []uint32{1, 2}},
+	tplGranite: {49155, 0, 0, []uint32{49152, 49153, 0}},
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -92,9 +95,23 @@ func TestParseReadyArch(t *testing.T) {
 			t.Fatalf("bad ids accepted: % x", p)
 		}
 	}
+	// Granite: its <|end_of_text|> is token 0, which may stand third and
+	// nowhere else
+	for i, want := range map[int]bool{0: false, 1: false, 2: true} {
+		p := readyArch(tplGranite)
+		binary.LittleEndian.PutUint32(p[4*(10+i):], 0)
+		if _, err := parseReady(p); (err == nil) != want {
+			t.Fatalf("Granite id %d = 0: %v", i, err)
+		}
+	}
+	p0 := readyArch(tplGranite)
+	binary.LittleEndian.PutUint32(p0[4*13:], 5)
+	if _, err := parseReady(p0); err == nil {
+		t.Fatal("Granite with a fourth id accepted")
+	}
 	// a kind this server does not know: accepted, its requests fail
 	p := readyArch(tplChatML)
-	binary.LittleEndian.PutUint32(p[4*9:], 9)
+	binary.LittleEndian.PutUint32(p[4*9:], 99)
 	ri, err := parseReady(p)
 	if err != nil || ri.Arch.Known() || templateError(ri) == nil {
 		t.Fatalf("unknown kind: %+v %v", ri, err)
@@ -177,6 +194,8 @@ func TestArchTemplates(t *testing.T) {
 		{tplMistral,
 			`[1 3]"  What is the capital of France? "[4]`,
 			`[1 3]"   Hi  "[4]" <think>\nx\n</think>\n\nHello. "[2 3]"  What is the capital of France? "[4]`},
+		{tplSmolLM, `[1]"system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"[2]"\n"[1]"user\n""What is the capital of France?"[2]"\n"[1]"assistant\n"`, `[1]"system\n"" Be brief. "[2]"\n"[1]"user\n"" Hi "[2]"\n"[1]"assistant\n""<think>\nx\n</think>\n\nHello. "[2]"\n"[1]"user\n""What is the capital of France?"[2]"\n"[1]"assistant\n"`},
+		{tplGranite, `[49152]"system"[49153]"Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."[0]" "[49152]"user"[49153]"What is the capital of France?"[0]" "[49152]"assistant"[49153]`, `[49152]"system"[49153]" Be brief. "[0]" "[49152]"user"[49153]" Hi "[0]" "[49152]"assistant"[49153]"<think>\nx\n</think>\n\nHello. "[0]" "[49152]"user"[49153]"What is the capital of France?"[0]" "[49152]"assistant"[49153]`},
 	}
 	for _, c := range cases {
 		info := archInfo(c.kind)
@@ -204,12 +223,15 @@ func TestArchTemplates(t *testing.T) {
 		false)); got != `[1 3]"  a "[4 2 3]"  b "[4]` {
 		t.Errorf("Mistral, empty answer: %s", got)
 	}
-	// Qwen2.5: a system message replaces the default one; ChatML has none.
-	// DeepSeek-R1: every system message, joined by a blank line.
+	// Qwen2.5, SmolLM2, Granite: a system message replaces the default one;
+	// ChatML has none. DeepSeek-R1: every system message, joined by a blank
+	// line. (SmolLM2 and Granite: as the files' jinja templates render them.)
 	sys := []Message{{"system", "A"}, {"user", "B"}, {"system", "C"}, {"user", "D"}}
 	for kind, want := range map[uint32]string{
-		tplQwen25: `[151644]"system\n""A"[151645]"\n"[151644]"user\n""B"[151645]"\n"[151644]"system\n""C"[151645]"\n"[151644]"user\n""D"[151645]"\n"[151644]"assistant\n"`,
-		tplR1:     `[151646]"A\n\nC"[151644]"B"[151644]"D"[151645]`,
+		tplQwen25:  `[151644]"system\n""A"[151645]"\n"[151644]"user\n""B"[151645]"\n"[151644]"system\n""C"[151645]"\n"[151644]"user\n""D"[151645]"\n"[151644]"assistant\n"`,
+		tplR1:      `[151646]"A\n\nC"[151644]"B"[151644]"D"[151645]`,
+		tplSmolLM:  `[1]"system\n""A"[2]"\n"[1]"user\n""B"[2]"\n"[1]"system\n""C"[2]"\n"[1]"user\n""D"[2]"\n"[1]"assistant\n"`,
+		tplGranite: `[49152]"system"[49153]"A"[0]" "[49152]"user"[49153]"B"[0]" "[49152]"system"[49153]"C"[0]" "[49152]"user"[49153]"D"[0]" "[49152]"assistant"[49153]`,
 		tplLlama31: `[128000 128006]"system"[128007]"\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n""A"` +
 			`[128009 128006]"user"[128007]"\n\n""B"[128009 128006]"system"[128007]"\n\n""C"[128009 128006]"user"[128007]"\n\n""D"` +
 			`[128009 128006]"assistant"[128007]"\n\n"`,
@@ -401,7 +423,7 @@ func TestArchDecideAndUnknownKind(t *testing.T) {
 	}
 
 	info := archInfo(tplChatML)
-	info.Arch.Kind = 9
+	info.Arch.Kind = 99
 	_, ts = newTestServer(t, archEngine{newFake("x"), info}, nil)
 	r, m := post(t, ts, `{"messages":[{"role":"user","content":"hi"}]}`)
 	if r.StatusCode != 500 || errCode(m) != "unsupported_template" {
