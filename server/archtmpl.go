@@ -1,11 +1,12 @@
 package main
 
-// Chat templates of Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5 and Granite 3.x
-// GGUF files (ARM64 engine, aarch64/arch.s). The engine tells the template by the tokens the file's
-// template writes and reports it in READY: the kind, then the template's
-// special-token ids in the order they first appear in its sequences
-// (conversation start, user prefix, generation prompt, end of an assistant
-// turn), 0-padded to six:
+// Chat templates of Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5,
+// Granite 3.x and Phi-4-mini GGUF files (ARM64 engine, aarch64/arch.s). The
+// engine tells the template by the tokens the file's template writes and
+// reports it in READY: the kind, then the template's special-token ids in
+// the order they first appear in its sequences (conversation start, user
+// prefix, generation prompt, end of an assistant turn, then the tokens only a
+// front end writes), 0-padded to six:
 //
 //   1 Llama 3.1+  <|begin_of_text|> <|start_header_id|> <|end_header_id|> <|eot_id|>
 //   2 Llama 3.0   the same
@@ -18,6 +19,7 @@ package main
 //   8 SmolLM2     <|im_start|> <|im_end|> (ChatML with SmolLM's default system message)
 //   9 Granite     <|start_of_role|> <|end_of_role|> <|end_of_text|> (its default system
 //                 message; <|end_of_text|> is token 0 in Granite's vocabulary)
+//  10 Phi-4-mini  <|user|> <|end|> <|assistant|> <|system|>
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -35,7 +37,9 @@ package main
 // Qwen2.5 and SmolLM2 with their default system message when the first is
 // not one; Granite writes the first system message, or its default one, then
 // every other message as it is, each followed by <|end_of_text|> and a space
-// (Granite 3.0 / 3.1, no tools or documents).
+// (Granite 3.0 / 3.1, no tools or documents); Phi-4-mini writes every
+// message as <|role|>content<|end|>, no newlines and no default system
+// message.
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -62,6 +66,7 @@ const (
 	tplMistral = 7
 	tplSmolLM  = 8
 	tplGranite = 9
+	tplPhi4    = 10
 )
 
 const (
@@ -73,7 +78,7 @@ const (
 
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
-	tplMistral: 4, tplSmolLM: 2, tplGranite: 3}
+	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -118,6 +123,8 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"</s>"}
 	case tplGranite:
 		return []string{"<|end_of_text|>"}
+	case tplPhi4:
+		return []string{"<|end|>", "<|endoftext|>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
 }
@@ -286,6 +293,16 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(eot)
 			b.text(" ")
 		}
+	case tplPhi4:
+		role := map[string]uint32{"user": id[0], "assistant": id[2], "system": id[3]}
+		for i, m := range msgs {
+			b.tok(role[m.Role])
+			b.text(m.Content)
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(id[1])
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -325,6 +342,8 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplGranite:
 		b.tok(t.IDs[2])
 		b.text(" ")
+	case tplPhi4:
+		b.tok(t.IDs[1])
 	}
 }
 
@@ -346,6 +365,8 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[0])
 		b.text("assistant")
 		b.tok(t.IDs[1])
+	case tplPhi4:
+		b.tok(t.IDs[2])
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")

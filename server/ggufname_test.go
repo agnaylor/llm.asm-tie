@@ -43,18 +43,20 @@ func writeGGUF(t *testing.T, path, arch string) {
 	}
 }
 
-// The default model id: the file name for a llama / qwen2 / granite GGUF file,
+// The default model id: the file name for a llama / qwen2 / granite / phi3 GGUF file,
 // qwen3-0.6b for every other file (or a file that cannot be read).
 func TestModelNameFor(t *testing.T) {
 	dir := t.TempDir()
 	for name, arch := range map[string]string{"Llama-3.2-1B-Instruct-Q8_0.gguf": "llama", "q25.GGUF": "qwen2", "granite.gguf": "granite",
-		"Qwen3-0.6B.gguf": "qwen3", "moe.gguf": "granitemoe"} {
+		"Qwen3-0.6B.gguf": "qwen3", "moe.gguf": "granitemoe",
+		"microsoft_Phi-4-mini-instruct-Q8_0.gguf": "phi3", "phi2.gguf": "phi2"} {
 		writeGGUF(t, filepath.Join(dir, name), arch)
 	}
 	os.WriteFile(filepath.Join(dir, "junk.gguf"), []byte("GGUF\x03\x00\x00\x00short"), 0o644)
 	for path, want := range map[string]string{
 		"Llama-3.2-1B-Instruct-Q8_0.gguf": "Llama-3.2-1B-Instruct-Q8_0", "q25.GGUF": "q25",
 		"granite.gguf": "granite", "moe.gguf": "qwen3-0.6b",
+		"microsoft_Phi-4-mini-instruct-Q8_0.gguf": "microsoft_Phi-4-mini-instruct-Q8_0", "phi2.gguf": "qwen3-0.6b",
 		"Qwen3-0.6B.gguf": "qwen3-0.6b", "junk.gguf": "qwen3-0.6b", "missing.gguf": "qwen3-0.6b", "model.asmbin": "qwen3-0.6b",
 	} {
 		if got := modelNameFor(filepath.Join(dir, path)); got != want {

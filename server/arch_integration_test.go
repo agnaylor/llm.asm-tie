@@ -1,7 +1,7 @@
 package main
 
-// Real Llama 3.x and Qwen2 / Qwen2.5 GGUF files through the server and the
-// ARM64 engine. Skipped unless ASMLLM_ARCH_GGUF names the files (separated
+// Real Llama 3.x, Qwen2 / Qwen2.5 and Phi-4-mini GGUF files through the
+// server and the ARM64 engine. Skipped unless ASMLLM_ARCH_GGUF names the files (separated
 // by blanks); engine and runner as for TestIntegrationEngine (ASMLLM_ENGINE,
 // ENGINE_RUN). Under emulation each request takes minutes.
 //
@@ -24,7 +24,7 @@ import (
 func TestIntegrationArchGGUF(t *testing.T) {
 	files := strings.Fields(os.Getenv("ASMLLM_ARCH_GGUF"))
 	if len(files) == 0 {
-		t.Skip("set ASMLLM_ARCH_GGUF to Llama 3.x / Qwen2.5 GGUF files")
+		t.Skip("set ASMLLM_ARCH_GGUF to Llama 3.x / Qwen2.5 / Phi-4-mini GGUF files")
 	}
 	for _, f := range files {
 		t.Run(filepath.Base(f), func(t *testing.T) {

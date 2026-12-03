@@ -17,8 +17,8 @@ import (
 
 // Template ids as the engine reports them for real files (READY), per kind:
 // Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct, Mistral-7B-Instruct-v0.3; the
-// DeepSeek-R1-Distill-Qwen, SmolLM2-1.7B-Instruct and granite-3.1-2b-instruct
-// ids are those of their vocabularies.
+// DeepSeek-R1-Distill-Qwen, SmolLM2-1.7B-Instruct, granite-3.1-2b-instruct and
+// Phi-4-mini-instruct ids are those of their vocabularies.
 var testArch = map[uint32]struct {
 	vocab, eos1, eos2 uint32
 	ids               []uint32
@@ -32,6 +32,7 @@ var testArch = map[uint32]struct {
 	tplMistral: {32768, 2, 2, []uint32{1, 3, 4, 2}},
 	tplSmolLM:  {49152, 2, 0, []uint32{1, 2}},
 	tplGranite: {49155, 0, 0, []uint32{49152, 49153, 0}},
+	tplPhi4:    {200064, 200020, 199999, []uint32{200021, 200020, 200019, 200022}},
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -196,6 +197,10 @@ func TestArchTemplates(t *testing.T) {
 			`[1 3]"   Hi  "[4]" <think>\nx\n</think>\n\nHello. "[2 3]"  What is the capital of France? "[4]`},
 		{tplSmolLM, `[1]"system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"[2]"\n"[1]"user\n""What is the capital of France?"[2]"\n"[1]"assistant\n"`, `[1]"system\n"" Be brief. "[2]"\n"[1]"user\n"" Hi "[2]"\n"[1]"assistant\n""<think>\nx\n</think>\n\nHello. "[2]"\n"[1]"user\n""What is the capital of France?"[2]"\n"[1]"assistant\n"`},
 		{tplGranite, `[49152]"system"[49153]"Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."[0]" "[49152]"user"[49153]"What is the capital of France?"[0]" "[49152]"assistant"[49153]`, `[49152]"system"[49153]" Be brief. "[0]" "[49152]"user"[49153]" Hi "[0]" "[49152]"assistant"[49153]"<think>\nx\n</think>\n\nHello. "[0]" "[49152]"user"[49153]"What is the capital of France?"[0]" "[49152]"assistant"[49153]`},
+		{tplPhi4,
+			`[200021]"What is the capital of France?"[200020 200019]`,
+			`[200022]" Be brief. "[200020 200021]" Hi "[200020 200019]"<think>\nx\n</think>\n\nHello. "` +
+				`[200020 200021]"What is the capital of France?"[200020 200019]`},
 	}
 	for _, c := range cases {
 		info := archInfo(c.kind)
@@ -226,12 +231,14 @@ func TestArchTemplates(t *testing.T) {
 	// Qwen2.5, SmolLM2, Granite: a system message replaces the default one;
 	// ChatML has none. DeepSeek-R1: every system message, joined by a blank
 	// line. (SmolLM2 and Granite: as the files' jinja templates render them.)
+	// Phi-4-mini: each where it stands.
 	sys := []Message{{"system", "A"}, {"user", "B"}, {"system", "C"}, {"user", "D"}}
 	for kind, want := range map[uint32]string{
 		tplQwen25:  `[151644]"system\n""A"[151645]"\n"[151644]"user\n""B"[151645]"\n"[151644]"system\n""C"[151645]"\n"[151644]"user\n""D"[151645]"\n"[151644]"assistant\n"`,
 		tplR1:      `[151646]"A\n\nC"[151644]"B"[151644]"D"[151645]`,
 		tplSmolLM:  `[1]"system\n""A"[2]"\n"[1]"user\n""B"[2]"\n"[1]"system\n""C"[2]"\n"[1]"user\n""D"[2]"\n"[1]"assistant\n"`,
 		tplGranite: `[49152]"system"[49153]"A"[0]" "[49152]"user"[49153]"B"[0]" "[49152]"system"[49153]"C"[0]" "[49152]"user"[49153]"D"[0]" "[49152]"assistant"[49153]`,
+		tplPhi4:    `[200022]"A"[200020 200021]"B"[200020 200022]"C"[200020 200021]"D"[200020 200019]`,
 		tplLlama31: `[128000 128006]"system"[128007]"\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n""A"` +
 			`[128009 128006]"user"[128007]"\n\n""B"[128009 128006]"system"[128007]"\n\n""C"[128009 128006]"user"[128007]"\n\n""D"` +
 			`[128009 128006]"assistant"[128007]"\n\n"`,
