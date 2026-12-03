@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=3">
+<link rel="stylesheet" href="/models.css?v=4">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -39,7 +39,7 @@
   <p class="lede"><a href="https://github.com/jaredpalmer/kev">Kev</a> is the open-source (Apache-2.0) take on TypeSafe&#39;s <a href="https://docs.typesafe.ai/api">Jev</a>, with the same <code>/v1/systemone</code> request and response shape. Its author measures Kev-4B within about four accuracy points of Jev on kinds of data it wasn&#39;t trained on, and slightly ahead on the kinds it was. It only makes decisions: route this, flag that, how bad is it. You send some text and typed questions; it returns a probability for every allowed answer. Nothing is generated.</p>
 
   <details class="toc" open>
-    <summary>On this page</summary>
+    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
     <nav aria-label="On this page"><ul>
       <li class="l2"><a href="#compare">Kev-4B and Jev, as Kev&#39;s author measured them</a></li>
       <li class="l2"><a href="#what">What it is</a></li>
@@ -92,12 +92,12 @@
   </ul>
 
   <h2 id="variants">Variants</h2>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-4b">Kev-4B</a> on Qwen3.5-4B-Base</td><td><span class="badge ok">shipped</span></td><td class="n">4.49 GB + 5 MB head</td><td class="q">Built from fixed versions of Kev and its base model; each release checks the model file is identical to the one we scored.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-0.8b">Kev-0.8B</a> on Qwen3.5-0.8B-Base</td><td><span class="badge off">not shipped</span></td><td class="n">814 MB + 2 MB head</td><td class="q">Held back. Its author reports 0.648 / 0.697 accuracy (development / test sets), the weakest Kev.</td></tr>
-      <tr><td class="k">Kev-9B, Kev-27B</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">9B not examined. 27B ships full weights with a separate output table, which the engines don&#39;t support yet.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-4b">Kev-4B</a> on Qwen3.5-4B-Base</td><td class="st"><span class="badge ok">shipped</span></td><td class="n" data-label="Weights">4.49 GB + 5 MB head</td><td class="q">Built from fixed versions of Kev and its base model; each release checks the model file is identical to the one we scored.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-0.8b">Kev-0.8B</a> on Qwen3.5-0.8B-Base</td><td class="st"><span class="badge off">held back</span></td><td class="n" data-label="Weights">814 MB + 2 MB head</td><td class="q">Held back. Its author reports 0.648 / 0.697 accuracy (development / test sets), the weakest Kev.</td></tr>
+      <tr><td class="k">Kev-9B, Kev-27B</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">9B not examined. 27B ships full weights with a separate output table, which the engines don&#39;t support yet.</td></tr>
     </tbody>
   </table></div>
 
@@ -267,6 +267,6 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=1" defer></script>
+<script src="/models.js?v=2" defer></script>
 </body>
 </html>

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Qwen3.5 on TIE · Trusted Inference Engine</title>
-<meta name="description" content="The newer Qwen generation, mostly built from layers whose cost doesn&#39;t grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it from source.">
+<meta name="description" content="The newer Qwen generation, mostly built from layers whose cost doesn&#39;t grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it yourself.">
 <meta property="og:title" content="Qwen3.5 on TIE">
-<meta property="og:description" content="The newer Qwen generation, mostly built from layers whose cost doesn&#39;t grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it from source.">
+<meta property="og:description" content="The newer Qwen generation, mostly built from layers whose cost doesn&#39;t grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it yourself.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/models/qwen35/">
@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=3">
+<link rel="stylesheet" href="/models.css?v=4">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -39,12 +39,12 @@
   <p class="lede">Qwen3.5 is the newer Qwen generation. Three layers in four (Gated DeltaNet) keep a fixed-size memory instead of looking back at every earlier token, so long inputs cost less. TIE runs Qwen3.5-2B on ARM64 and x86-64. It is also the base model under Kev.</p>
 
   <details class="toc" open>
-    <summary>On this page</summary>
+    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
     <nav aria-label="On this page"><ul>
       <li class="l2"><a href="#what">What it is</a></li>
       <li class="l2"><a href="#variants">Variants</a></li>
       <li class="l2"><a href="#get">Get it</a></li>
-      <li class="l3"><a href="#source">From source</a></li>
+      <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
       <li class="l3"><a href="#docker">Docker</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
@@ -61,7 +61,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Qwen3.5-2B, Alibaba&#39;s newer small model. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>The same jobs as Qwen3, with the newer model.</dd></div>
-    <div><dt>Shipped</dt><dd>Not yet. Build it from source.</dd></div>
+    <div><dt>Shipped</dt><dd>Not yet. Build it yourself.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 (the same engine as every other model), x86-64 (a separate build: <code>make inference MODEL_ARCH=qwen35</code>).</dd></div>
   </dl>
@@ -72,28 +72,37 @@
   <p>TIE loads its own <code>.asmbin</code> files and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones on ARM64. The exact ARM64 build and the x86 build give identical output.</p>
 
   <h2 id="variants">Variants</h2>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-2B">Qwen3.5-2B</a></td><td><span class="badge">from source</span></td><td class="n">2.02 GB (Q8_0)</td><td class="q">Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-4B">Qwen3.5-4B</a></td><td><span class="badge">from source</span></td><td class="n">-</td><td class="q">Runs as the base of <a href="/models/kev/">Kev-4B</a>. The chat model itself has not been run.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-2B">Qwen3.5-2B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen35-2b">how</a></td><td class="n" data-label="Weights">2.02 GB (Q8_0)</td><td class="q">Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-4B">Qwen3.5-4B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen35-4b">how</a></td><td class="n" data-label="Weights">-</td><td class="q">Runs as the base of <a href="/models/kev/">Kev-4B</a>. The chat model itself has not been run.</td></tr>
     </tbody>
   </table></div>
 
   <h2 id="get">Get it</h2>
-  <h3 id="source">From source</h3>
-  <p>On an ARM64 Linux machine. Download the model from Hugging Face into <code>models/qwen3.5-2b</code> first.</p>
+  <h3 id="source">Build it yourself</h3>
+  <p>Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
-make inference-a64 server
-python3 scripts/export_weights.py --model-dir models/qwen3.5-2b --out models/qwen3.5-2b-q8_0.asmbin
-build/server/server -engine build/a64/asm-llm -model models/qwen3.5-2b-q8_0.asmbin -model-name qwen3.5-2b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen35-2b">Qwen3.5-2B <span class="badge warn">untested as written</span></h4>
+  <p>Unsloth&#39;s Q8_0 file, the one we tested.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3.5-2B-Q8_0.gguf \
+  https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf
+build/server/server -engine build/a64/asm-llm -model models/Qwen3.5-2B-Q8_0.gguf -model-name qwen3.5-2b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen35-4b">Qwen3.5-4B <span class="badge warn">untested as written</span></h4>
+  <p>Exports Qwen&#39;s checkpoint (needs Python with numpy). The chat model itself hasn&#39;t been run.</p>
+  <div class="cmd multi"><pre class="snippet"><code>pip install numpy huggingface_hub
+hf download Qwen/Qwen3.5-4B --revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a --local-dir models/qwen3.5-4b
+python3 scripts/export_weights.py --model-dir models/qwen3.5-4b --out models/qwen3.5-4b-q8_0.asmbin
+build/server/server -engine build/a64/asm-llm -model models/qwen3.5-4b-q8_0.asmbin -model-name qwen3.5-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
   <section class="recipe">
     <h3 id="docker">Docker <span class="badge warn">untested as written</span></h3>
     <p>No Qwen3.5 image is released yet. The Qwen3 server image runs any model file you mount and point <code>MODEL_PATH</code> at, on an ARM64 host. Its x86 engine doesn&#39;t include Qwen3.5.</p>
-    <div class="cmd multi"><pre class="snippet"><code># models/qwen3.5-2b-q8_0.asmbin: see From source above
+    <div class="cmd multi"><pre class="snippet"><code># models/qwen3.5-2b-q8_0.asmbin: see Build it yourself above
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/qwen3.5-2b-q8_0.asmbin -e MODEL_NAME=qwen3.5-2b ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -174,6 +183,6 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=1" defer></script>
+<script src="/models.js?v=2" defer></script>
 </body>
 </html>

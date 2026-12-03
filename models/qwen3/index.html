@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=3">
+<link rel="stylesheet" href="/models.css?v=4">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -39,12 +39,12 @@
   <p class="lede">Qwen3 is Alibaba&#39;s model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has: container images, bare-metal images (no operating system) and public AWS images (AMIs). Both answer chat and decisions.</p>
 
   <details class="toc" open>
-    <summary>On this page</summary>
+    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
     <nav aria-label="On this page"><ul>
       <li class="l2"><a href="#what">What it is</a></li>
       <li class="l2"><a href="#variants">Variants</a></li>
       <li class="l2"><a href="#get">Get it</a></li>
-      <li class="l3"><a href="#source">From source</a></li>
+      <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
       <li class="l3"><a href="#docker">Docker</a></li>
       <li class="l3"><a href="#aci">Azure Container Instances</a></li>
@@ -85,16 +85,16 @@
   </ul>
 
   <h2 id="variants">Variants</h2>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a></td><td><span class="badge ok">shipped</span></td><td class="n">643 MB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a></td><td><span class="badge ok">shipped</span></td><td class="n">1.84 GB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-4B">Qwen3-4B</a></td><td><span class="badge">from source</span></td><td class="n">4.28 GB</td><td class="q">Verified on hardware; not in this release&#39;s images. Build it from source.</td></tr>
-      <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td><span class="badge">from source</span></td><td class="n">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Tested on Graviton2 to 5 and an Apple M5; not on x86.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td><span class="badge">from source</span></td><td class="n">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. On main, in the next release; build it from source today.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td><span class="badge">from source</span></td><td class="n">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. On main, in the next release; build it from source today.</td></tr>
-      <tr><td class="k">Qwen3-8B and larger</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">They have a separate output table, which TIE doesn&#39;t support yet. In progress.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a></td><td class="st"><span class="badge ok">shipped</span></td><td class="n" data-label="Weights">643 MB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a></td><td class="st"><span class="badge ok">shipped</span></td><td class="n" data-label="Weights">1.84 GB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-4B">Qwen3-4B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-4b">how</a></td><td class="n" data-label="Weights">4.28 GB</td><td class="q">Verified on hardware; no published image.</td></tr>
+      <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-q4">how</a></td><td class="n" data-label="Weights">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Tested on Graviton2 to 5 and an Apple M5; not on x86.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-embedding">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. On main; images come with the next release.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-reranker">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. On main; images come with the next release.</td></tr>
+      <tr><td class="k">Qwen3-8B and larger</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">They have a separate output table, which TIE doesn&#39;t support yet. In progress.</td></tr>
     </tbody>
   </table></div>
 
@@ -110,12 +110,32 @@
     </tbody>
   </table></div>
   <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the same images are in us-west-2, us-east-1 and eu-west-1; the AWS command below finds the newest.</p>
-  <h3 id="source">From source</h3>
-  <p>On an ARM64 Linux machine (needs only the GNU assembler and linker); on x86-64, <code>make inference</code> builds the x86 engine with <code>nasm</code>. Download the model from Hugging Face into <code>models/</code> first.</p>
+  <h3 id="source">Build it yourself</h3>
+  <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs only the GNU assembler and linker. On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
-make inference-a64 server
+make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen3-4b">Qwen3-4B <span class="badge warn">untested as written</span></h4>
+  <p>Exports Qwen&#39;s checkpoint to TIE&#39;s own format (needs Python with numpy). The run is on ARM64.</p>
+  <div class="cmd multi"><pre class="snippet"><code>pip install numpy huggingface_hub
+hf download Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c --local-dir models/qwen3-4b
 python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
 build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen3-q4">Qwen3, 4-bit weights <span class="badge warn">untested as written</span></h4>
+  <p>ARM64 only. Unsloth&#39;s Q4_K_M file of 1.7B; ggml-org&#39;s <code>Qwen3-0.6B-Q4_0.gguf</code> works the same way.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf
+build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen3-embedding">Qwen3-Embedding-0.6B <span class="badge warn">untested as written</span></h4>
+  <p>Qwen&#39;s own Q8_0 file. Answers <code>/v1/embeddings</code>. Both engines.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
+  https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf
+build/server/server -engine build/a64/asm-llm -model models/Qwen3-Embedding-0.6B-Q8_0.gguf -model-name qwen3-embedding-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen3-reranker">Qwen3-Reranker-0.6B <span class="badge warn">untested as written</span></h4>
+  <p>From Qwen&#39;s checkpoint (needs Python with numpy); a GGUF file of the reranker hasn&#39;t been run. Answers <code>/v1/rerank</code>. Both engines.</p>
+  <div class="cmd multi"><pre class="snippet"><code>pip install numpy huggingface_hub
+hf download Qwen/Qwen3-Reranker-0.6B --revision e61197ed45024b0ed8a2d74b80b4d909f1255473 --local-dir models/qwen3-reranker-0.6b
+python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out models/qwen3-reranker-0.6b-q8_0.asmbin
+build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
@@ -345,6 +365,6 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=1" defer></script>
+<script src="/models.js?v=2" defer></script>
 </body>
 </html>

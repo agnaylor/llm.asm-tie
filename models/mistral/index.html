@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=3">
+<link rel="stylesheet" href="/models.css?v=4">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -39,12 +39,12 @@
   <p class="lede">Mistral-7B-Instruct v0.3 runs on TIE&#39;s ARM64 engine straight from the published 8-bit GGUF file, the standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.3 to 1.5 times as fast as llama.cpp on the same file.</p>
 
   <details class="toc" open>
-    <summary>On this page</summary>
+    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
     <nav aria-label="On this page"><ul>
       <li class="l2"><a href="#what">What it is</a></li>
       <li class="l2"><a href="#variants">Variants</a></li>
       <li class="l2"><a href="#get">Get it</a></li>
-      <li class="l3"><a href="#source">From source</a></li>
+      <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
       <li class="l3"><a href="#docker">Docker</a></li>
       <li class="l3"><a href="#azure-vm">Azure ARM VM running the container</a></li>
@@ -72,22 +72,24 @@
   <p>TIE splits text into tokens the same way llama.cpp does for this model: the ids matched on every text we tried. The chat format is <code>&lt;s&gt;[INST] text [/INST]</code>. It has no system message and turns must alternate, so the server rejects requests that break either rule.</p>
 
   <h2 id="variants">Variants</h2>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF">Mistral-7B-Instruct-v0.3</a>, Q8_0</td><td><span class="badge">from source</span></td><td class="n">7.70 GB</td><td class="q">On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer.</td></tr>
-      <tr><td class="k">Mistral v0.1 and v0.2 files</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">Refused. In those files <code>[INST]</code> is ordinary text, not a special token, so turns can&#39;t be marked safely.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF">Mistral-7B-Instruct-v0.3</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-mistral-7b">how</a></td><td class="n" data-label="Weights">7.70 GB</td><td class="q">On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer.</td></tr>
+      <tr><td class="k">Mistral v0.1 and v0.2 files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused. In those files <code>[INST]</code> is ordinary text, not a special token, so turns can&#39;t be marked safely.</td></tr>
     </tbody>
   </table></div>
 
   <h2 id="get">Get it</h2>
-  <h3 id="source">From source</h3>
-  <p>On an ARM64 Linux machine. The download link is pinned to the exact file we tested.</p>
+  <h3 id="source">Build it yourself</h3>
+  <p>Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
-make inference-a64 server
-curl -L -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
+make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-mistral-7b">Mistral-7B-Instruct-v0.3 <span class="badge warn">untested as written</span></h4>
+  <p>bartowski&#39;s Q8_0 file, pinned to the one we tested.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
   https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
-build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf -threads 16</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
@@ -205,6 +207,6 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=1" defer></script>
+<script src="/models.js?v=2" defer></script>
 </body>
 </html>

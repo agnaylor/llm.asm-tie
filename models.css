@@ -50,7 +50,23 @@ a.family:hover { border-color: var(--violet); background: var(--raised); }
   .model-page .site-header nav a:not(.nav-cta):not(:first-child) { display: none; }
 }
 
-/* "On this page": a sticky column on the right on wide screens, a dropdown after the lede on narrow ones. */
+/* Variants table: never wider than the page; a "how" link to each build recipe. */
+.model-page table.variants { min-width: 0; }
+.model-page table.variants td.st { white-space: nowrap; }
+.model-page a.how { font-size: 12.5px; margin-left: 4px; color: var(--violet); }
+@media (max-width: 640px) {
+  .model-page table.variants, .model-page table.variants tbody, .model-page table.variants tr, .model-page table.variants td { display: block; }
+  .model-page table.variants thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .model-page table.variants tr { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .model-page table.variants tbody tr:first-child { border-top: 1px solid var(--line); }
+  .model-page table.variants td { padding: 2px 0; border: 0; white-space: normal; }
+  .model-page table.variants td[data-label]::before { content: attr(data-label) " "; color: var(--quiet); }
+}
+/* Build recipes, one per variant, under "Build it yourself". */
+.model-page .article > h4 { font-size: 15px; font-weight: 500; color: var(--ink); margin: 30px 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.model-page .article > h4 + p { margin-top: 0; font-size: 15px; }
+
+/* "On this page": a sticky column on the right on wide screens, a floating button on narrow ones. */
 html:has(body.model-page) { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html:has(body.model-page) { scroll-behavior: auto; } }
 .model-page .toc { font-size: 13px; }
@@ -61,16 +77,21 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 .model-page .toc li.l3 a { padding-left: 26px; font-size: 12.5px; }
 .model-page .toc a:hover { color: var(--text); }
 .model-page .toc a.active { color: var(--ink); box-shadow: inset 2px 0 0 var(--violet); }
-@media (min-width: 1180px) {
-  .model-page main.article.has-toc { grid-template-columns: minmax(0, 1fr) minmax(0, 660px) 220px minmax(0, 1fr); column-gap: 48px; }
+.toc-btn { display: none; }
+@media (min-width: 960px) {
+  .model-page main.article.has-toc { grid-template-columns: minmax(0, 1fr) minmax(0, 660px) clamp(180px, 17vw, 220px) minmax(0, 1fr); column-gap: clamp(24px, 3.4vw, 48px); }
   .model-page .article.has-toc > .wide { grid-column: 1 / 3; justify-self: end; }
   .model-page .article.has-toc > .toc { grid-column: 3; grid-row: 1 / span 999; align-self: start; position: sticky; top: 28px; max-height: calc(100vh - 56px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-top: 8px; }
   .toc summary { color: var(--quiet); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 10px; cursor: default; pointer-events: none; }
 }
-@media (max-width: 1179px) {
-  .model-page .article > .toc { margin: 0 0 8px; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); padding: 0 16px; }
-  .toc summary { padding: 12px 0; }
-  .toc summary::after { content: "+"; float: right; color: var(--quiet); }
-  .toc[open] summary::after { content: "\2212"; }
-  .toc[open] nav { padding-bottom: 12px; max-height: 60vh; overflow-y: auto; }
+/* Narrow screens: a "Contents" button fixed at the bottom right that opens the list from anywhere on the page. */
+@media (max-width: 959px) {
+  .model-page .article > .toc { position: fixed; right: 16px; bottom: 16px; z-index: 50; margin: 0; }
+  .toc .toc-label { display: none; }
+  .toc .toc-btn { display: inline; }
+  .toc summary { padding: 10px 16px; border: 1px solid var(--edge); border-radius: 999px; background: var(--raised); color: var(--text); font-size: 13.5px; box-shadow: 0 6px 20px rgb(0 0 0 / .45); }
+  .toc summary:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+  .toc[open] summary { color: var(--ink); border-color: var(--violet); }
+  .toc[open] nav { position: absolute; right: 0; bottom: calc(100% + 10px); width: min(340px, calc(100vw - 32px)); max-height: min(60vh, 520px); overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px 12px 4px; border: 1px solid var(--edge); border-radius: 12px; background: var(--panel); box-shadow: 0 10px 30px rgb(0 0 0 / .5); }
+  .model-page .article.has-toc { padding-bottom: 140px; }
 }
