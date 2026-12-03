@@ -50,6 +50,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	s.metrics.InFlight = s.queue.InFlight
 	s.metrics.QueueDepth = s.queue.Depth
 	s.metrics.EngineUp = eng.Ready
+	s.metrics.PromptMode = cfg.PromptMode
 	if b, ok := eng.(interface{ SlotsBusy() int }); ok {
 		s.metrics.SlotsBusy = b.SlotsBusy
 	}

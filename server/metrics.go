@@ -68,6 +68,7 @@ type Metrics struct {
 	Workers    int        // engine workers configured (with slots: workers x slots)
 	WorkersUp  func() int // workers (slots) running with the model loaded
 	SlotsBusy  func() int // requests running in the engines (nil: InFlight)
+	PromptMode string     // exact, fast or fast-prompt ("" not shown)
 }
 
 func NewMetrics() *Metrics {
@@ -170,6 +171,9 @@ func (m *Metrics) Write(w io.Writer) {
 	}
 	gauge("asmllm_requests_in_flight", "Requests admitted to the engines (at most the slots the running engines report).", float64(m.InFlight()))
 	gauge("asmllm_queue_depth", "Requests waiting for the engine.", float64(m.QueueDepth()))
+	if m.PromptMode != "" {
+		fmt.Fprintf(w, "# HELP asmllm_prompt_mode The engine's arithmetic: exact, fast, or fast-prompt (fast kernels while reading a prompt).\n# TYPE asmllm_prompt_mode gauge\nasmllm_prompt_mode{mode=%q} 1\n", m.PromptMode)
+	}
 	gauge("asmllm_engine_up", "1 if at least one engine worker is running and has loaded the model.", b2f(m.EngineUp()))
 	if m.WorkersUp != nil {
 		gauge("asmllm_workers", "Engine workers configured (with slots: workers x slots).", float64(m.Workers))

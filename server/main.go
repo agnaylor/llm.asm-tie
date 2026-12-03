@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,6 +29,8 @@ type Config struct {
 	EnginePath         string
 	EngineRun          string
 	EngineArgs         string
+	Exact              bool   // TIE_EXACT / -exact: never turn on --fast-prompt by itself
+	PromptMode         string // exact, fast or fast-prompt, as chosen at start (choosePromptMode)
 	ModelPath          string
 	ModelName          string
 	Threads            int
@@ -105,6 +108,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.EnginePath, "engine", "ENGINE_PATH", "/asm-llm", "asm-llm binary")
 	str(&c.EngineRun, "engine-run", "ENGINE_RUN", "", "runner prefix for the engine, e.g. 'qemu-aarch64 -cpu max'")
 	str(&c.EngineArgs, "engine-args", "ENGINE_ARGS", "", "extra engine flags, e.g. --fast-prompt (x86 with AMX)")
+	fs.BoolVar(&c.Exact, "exact", envTrue("TIE_EXACT"), "keep the engine's exact mode on Intel CPUs with AMX, where the server otherwise adds --fast-prompt (env TIE_EXACT=1)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
 	str(&c.ModelName, "model-name", "MODEL_NAME", "", "model id served by the API (default qwen3-0.6b; a Llama 3.x or Qwen2 GGUF file: its file name without .gguf)")
 	str(&c.LogFormat, "log-format", "LOG_FORMAT", "text", "log format: text or json")
@@ -388,6 +392,9 @@ func main() {
 		handler = slog.NewJSONHandler(os.Stderr, nil)
 	}
 	log := slog.New(handler)
+	var why string
+	cfg.EngineArgs, cfg.PromptMode, why = choosePromptMode(cfg, runtime.GOARCH, readCPUInfo())
+	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
 
 	tlsConf, reloader, err := newTLSConfig(cfg, log)
 	if err != nil {
