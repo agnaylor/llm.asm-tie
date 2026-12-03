@@ -1198,7 +1198,7 @@ run_tokens:
 .Lclose_eot:
         LDQ     w10, opt_raw
         cbnz    w10, .Lsave_chat_pos
-        LDQ     x10, g_tok_tpl                  // a llama / qwen2 GGUF file: its template's
+        LDQ     x10, g_tok_tpl                  // a llama / qwen2 / granite GGUF file: its template's
         cbnz    x10, .Lclose_tpl                // end of an assistant turn
         add     x10, x21, #2
         ldr     x11, [x24, #CTX_MAX_SEQ]
@@ -1756,7 +1756,7 @@ worker_main:
         str     w10, [x24, #80]
         mov     x1, #76
 2:
-        // a llama / qwen2 GGUF file: 28 more bytes (64 in all), its chat
+        // a llama / qwen2 / granite GGUF file: 28 more bytes (64 in all), its chat
         // template: the kind (gg_tpl_sniff), then its special-token ids in
         // the order they first appear in g_tpl_seq, 0-padded to 6
         LDQ     x10, g_tok_tpl

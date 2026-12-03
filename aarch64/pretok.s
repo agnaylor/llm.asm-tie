@@ -23,7 +23,16 @@
 // is that expression matched at the start of the text: the alternatives in
 // order, each as far as a backtracking matcher takes it (derivation in
 // DESIGN.md, "Pre-tokenizer"). Every position matches some alternative, so
-// the pieces tile the text. Character classes are the tables of unicode.inc
+// the pieces tile the text.
+//
+// With g_tok_gpt2 set (GGUF tokenizer.ggml.pre smollm or refact: SmolLM2,
+// Granite) the text is cut as llama.cpp cuts it for those: every \p{N}
+// alone, then GPT-2's expression on the text between them
+//
+//   's|'t|'re|'ve|'m|'ll|'d | ?\p{L}+ | ?\p{N}+ | ?[^\s\p{L}\p{N}]+ | \s+(?!\S) | \s+
+//
+// so a number ends the text that expression sees: a space before a digit is
+// no prefix of it, and a run of spaces before a digit stays whole. Character classes are the tables of unicode.inc
 // (the reference's own). Text is UTF-8; a byte that starts no valid sequence
 // is a character of its own, in no class. The reference also normalizes to
 // NFC and takes special tokens out of the text first; this does neither.
@@ -36,6 +45,7 @@
         .global pretok_next
         .global g_tok_marks
         .global g_tok_num3
+        .global g_tok_gpt2
 
         .equ    C_OTHER,  0
         .equ    C_LETTER, 1
@@ -234,6 +244,9 @@ pretok_next:
         stp     x23, x24, [sp, #48]
         mov     x19, x0
         add     x20, x0, x1
+        ADDR    x9, g_tok_gpt2
+        ldr     x9, [x9]
+        cbnz    x9, .Lpt_gpt2
 
         // (?i:'s|'t|'re|'ve|'m|'ll|'d)
         ldrb    w9, [x19]
@@ -399,6 +412,111 @@ pretok_next:
         cmp     x21, x19
         b.eq    .Lpt_ret
         sub     x0, x21, x19
+        b       .Lpt_ret
+
+        // ---- smollm / refact: \p{N} alone, else GPT-2's expression up to the next \p{N} ----
+.Lpt_gpt2:
+        mov     x0, x19
+        mov     x1, x20
+        bl      pt_class
+        mov     x21, x0
+        mov     x22, x1
+        mov     x0, x22                         // \p{N}: one character
+        cmp     x21, #C_NUMBER
+        b.eq    .Lpt_ret
+        //  's|'t|'re|'ve|'m|'ll|'d (lower case only)
+        ldrb    w9, [x19]
+        cmp     w9, #'\''
+        b.ne    2f
+        sub     x10, x20, x19
+        cmp     x10, #2
+        b.lo    2f
+        ldrb    w11, [x19, #1]
+        mov     x0, #2
+        cmp     w11, #'s'
+        b.eq    .Lpt_ret
+        cmp     w11, #'t'
+        b.eq    .Lpt_ret
+        cmp     w11, #'m'
+        b.eq    .Lpt_ret
+        cmp     w11, #'d'
+        b.eq    .Lpt_ret
+        cmp     x10, #3
+        b.lo    2f
+        ldrb    w12, [x19, #2]
+        mov     x0, #3
+        mov     w13, #'e'
+        cmp     w11, #'r'
+        ccmp    w12, w13, #0, eq
+        b.eq    .Lpt_ret
+        cmp     w11, #'v'
+        ccmp    w12, w13, #0, eq
+        b.eq    .Lpt_ret
+        mov     w13, #'l'
+        cmp     w11, w13
+        ccmp    w12, w13, #0, eq
+        b.eq    .Lpt_ret
+2:
+        //  ?\p{L}+ |  ?[^\s\p{L}\p{N}]+ : x23 = start of the run, x24 = its class
+        mov     x23, x19
+        mov     x24, x21
+        ldrb    w9, [x19]
+        cmp     w9, #' '
+        b.ne    3f
+        add     x23, x19, #1
+        cmp     x23, x20
+        b.hs    .Lpg_space
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class
+        mov     x24, x0
+3:
+        cmp     x24, #C_LETTER
+        b.eq    4f
+        cmp     x24, #C_OTHER
+        b.ne    .Lpg_space
+4:
+        cmp     x23, x20                        // the run of x24's class
+        b.hs    5f
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class
+        cmp     x0, x24
+        b.ne    5f
+        add     x23, x23, x1
+        b       4b
+5:
+        sub     x0, x23, x19
+        b       .Lpt_ret
+.Lpg_space:
+        // whitespace, x21 its first character's class: over the run,
+        //   \s+(?!\S)  all but the last character when two or more and
+        //              something other than a number or the end follows
+        //   \s+        else all of it
+        mov     x23, x19
+        mov     x24, #0                         // start of the last character
+        mov     x22, #0                         // characters
+6:
+        cmp     x23, x20
+        b.hs    8f
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class
+        cmp     x0, #C_SPACE
+        b.lo    7f
+        mov     x24, x23
+        add     x23, x23, x1
+        add     x22, x22, #1
+        b       6b
+7:
+        cmp     x0, #C_NUMBER
+        b.eq    8f
+        cmp     x22, #2
+        b.lo    8f
+        sub     x0, x24, x19
+        b       .Lpt_ret
+8:
+        sub     x0, x23, x19
 .Lpt_ret:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -413,6 +531,8 @@ g_tok_marks:                                    // 1 = combining marks are lette
         .quad   0
 g_tok_num3:                                     // 1 = numbers in runs of up to three (Llama 3); set at load
         .quad   0
+g_tok_gpt2:                                     // 1 = digits alone, then GPT-2's expression (smollm,
+        .quad   0                               // refact); set at load
 
         .section .rodata
         .include "unicode.inc"

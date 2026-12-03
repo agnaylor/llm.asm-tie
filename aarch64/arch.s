@@ -1,8 +1,10 @@
 // ============================================================================
 // arch.s -- what the model families after Qwen3 / Qwen3.5 change, for GGUF
-// files: Llama 3.x and Mistral v0.3 (general.architecture llama) and Qwen2 /
-// Qwen2.5 and the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
-// DeepSeek-R1-Distill-Qwen).
+// files: Llama 3.x, Mistral v0.3 and SmolLM2 (general.architecture llama),
+// Qwen2 / Qwen2.5 and the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
+// DeepSeek-R1-Distill-Qwen), IBM Granite 3.x (granite: llama's layout with
+// four scales, which gg_plan turns into CTX_EMB_MUL, CTX_ATT_SCALE,
+// CTX_LOGIT_MUL and the RMSNorm epsilon).
 // gg_plan sets CTX_ARCH / CTX_AFLAGS; every .asmbin and every Qwen3 / Qwen3.5
 // GGUF file has both 0 and never comes here.
 //
@@ -18,6 +20,9 @@
 //                    rope_freqs.weight (Llama 3.1+ frequency scaling), once
 //                    the arena has them
 //   rope_pairs       (x0 vec, x1 cos, x2 sin, x3 rot_dim) leaf
+//   arch_emb         (x0 embedding row of dim floats) times CTX_EMB_MUL, if
+//                    set (Granite)
+//   arch_logits      (x0 logits) times CTX_LOGIT_MUL, if set (Granite)
 //
 // The chat templates (arch_tpls) are data: per template the token sequences
 // of a conversation's start, the text before and after a user turn, the end
@@ -32,6 +37,8 @@
         .text
         .global arch_qk
         .global arch_rope_freqs
+        .global arch_emb
+        .global arch_logits
         .global rope_pairs
         .global arch_tpls
         .global g_tok_tpl
@@ -174,6 +181,50 @@ arch_rope_freqs:
         .size arch_rope_freqs, . - arch_rope_freqs
 
 // ----------------------------------------------------------------------------
+// void arch_emb(float *x): x[i] *= CTX_EMB_MUL, i < dim (a multiple of 32),
+// when that is set. void arch_logits(float *z): z[i] *= CTX_LOGIT_MUL, i <
+// vocab size (any number), when that is set. Leaves: x0-x2, x9-x11, v0-v2.
+// ----------------------------------------------------------------------------
+        .type arch_emb, %function
+arch_emb:
+        ADDR    x9, g_ctx
+        ldr     s0, [x9, #CTX_EMB_MUL]
+        fmov    w10, s0
+        cbz     w10, 2f
+        ldr     x1, [x9, #CTX_DIM]
+        b       scale_f32_avx2
+2:
+        ret
+        .size arch_emb, . - arch_emb
+
+        .type arch_logits, %function
+arch_logits:
+        ADDR    x9, g_ctx
+        ldr     s0, [x9, #CTX_LOGIT_MUL]
+        fmov    w10, s0
+        cbz     w10, 3f
+        ldr     x11, [x9, #CTX_VOCAB_SIZE]
+        dup     v0.4s, v0.s[0]
+1:
+        cmp     x11, #4
+        b.lo    2f
+        ldr     q1, [x0]
+        fmul    v1.4s, v1.4s, v0.4s
+        str     q1, [x0], #16
+        sub     x11, x11, #4
+        b       1b
+2:
+        cbz     x11, 3f
+        ldr     s1, [x0]
+        fmul    s1, s1, s0
+        str     s1, [x0], #4
+        sub     x11, x11, #1
+        b       2b
+3:
+        ret
+        .size arch_logits, . - arch_logits
+
+// ----------------------------------------------------------------------------
 // Chat templates. A sequence is items, then 0: 'S' len text: the special
 // token with that text; 'T' len text: text, BPE-encoded as a piece of its
 // own (the reference tokenizer splits at special tokens first). A template:
@@ -216,6 +267,11 @@ arch_tpls:
         // 7 Mistral v0.3: <s>[INST] user [/INST]answer</s>; the text around
         // the user's is one SentencePiece piece with it (tok_tpl_chat)
         .quad   tm_start, tm_pre, tm_suf, tm_close, tm_eos, tm_eos
+        // 8 SmolLM2: ChatML with SmolLM's default system message
+        .quad   ts_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+        // 9 Granite 3.x: its default system message (no tools, no documents);
+        // a space after every <|end_of_text|>, as the file's template writes it
+        .quad   tg_start, tg_pre, tg_suf, tg_close, tg_eot, tg_eot
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -306,6 +362,39 @@ tm_close:
         .byte   0
 tm_eos: TX      "</s>"
 
+ts_start:
+        TS      "<|im_start|>"
+        TT      "system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"
+        TS      "<|im_end|>"
+        TT      "\n"
+        .byte   0
+
+tg_start:
+        TS      "<|start_of_role|>"
+        TT      "system"
+        TS      "<|end_of_role|>"
+        TT      "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
+        TS      "<|end_of_text|>"
+        TT      " "
+        .byte   0
+tg_pre:
+        TS      "<|start_of_role|>"
+        TT      "user"
+        TS      "<|end_of_role|>"
+        .byte   0
+tg_suf:
+        TS      "<|end_of_text|>"
+        TT      " "
+        TS      "<|start_of_role|>"
+        TT      "assistant"
+        TS      "<|end_of_role|>"
+        .byte   0
+tg_close:
+        TS      "<|end_of_text|>"
+        TT      " "
+        .byte   0
+tg_eot: TX      "<|end_of_text|>"
+
         .data
         .balign 8
 g_tpl_force:                                    // tok_tpl_chat: -1: a conversation starts at
@@ -313,7 +402,7 @@ g_tpl_force:                                    // tok_tpl_chat: -1: a conversat
 
         .bss
         .balign 8
-g_tok_tpl:                                      // the kind (1..7, arch_tpls) of the file's template
+g_tok_tpl:                                      // the kind (1..9, arch_tpls) of the file's template
                                                 // in g_tpl_seq; 0: none (Qwen3, Qwen3.5)
         .skip   8
 g_tpl_seq:                                      // 4 sequences of TPL_ITEMS {u64 kind, u64 value}:

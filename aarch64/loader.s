@@ -343,7 +343,11 @@ model_load:
         str     xzr, [x19, #CTX_ROPE_FF]
         str     xzr, [x19, #CTX_LM_PTR]
         str     xzr, [x19, #CTX_TOK_WHOLE]
+        str     xzr, [x19, #CTX_EMB_MUL]        // (CTX_LOGIT_MUL too) no Granite scales
+        str     wzr, [x19, #CTX_ATT_SCALE]
         ADDR    x13, g_tok_num3                 // \p{N} one at a time (pretok.s)
+        str     xzr, [x13]
+        ADDR    x13, g_tok_gpt2                 // Qwen's expression, not GPT-2's (pretok.s)
         str     xzr, [x13]
         ADDR    x13, g_tok_tpl                  // the built-in Qwen template (tokenizer.s)
         str     xzr, [x13]

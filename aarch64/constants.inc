@@ -365,10 +365,14 @@
 .equ CTX_ROPE_FF,           648         // f32[rot_dim / 2] RoPE frequency divisors (Llama 3 rope_freqs), 0: none
 .equ CTX_LM_PTR,            656         // untied LM head (GGUF output.weight), 0: the embedding is the head
 .equ CTX_TOK_WHOLE,         664         // u32[2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe ignore_merges), 0: none
+.equ CTX_EMB_MUL,           672         // f32 bits: the embedding row times this (Granite), 0: as it is
+.equ CTX_LOGIT_MUL,         676         // f32 bits: the logits times this (Granite 1 / logit_scale), 0: as they are
+.equ CTX_ATT_SCALE,         680         // f32 bits: attention scores times this (Granite), 0: 1 / sqrt(head_dim)
 .equ CTX_SIZE,              704
 .equ ARCH_QWEN3,            0           // Qwen3, Qwen3.5 (.asmbin or GGUF)
 .equ ARCH_LLAMA,            1           // GGUF general.architecture llama
 .equ ARCH_QWEN2,            2           // GGUF general.architecture qwen2
+.equ ARCH_GRANITE,          3           // GGUF general.architecture granite
 .equ AF_NO_QKNORM,          1           // no per-head QK RMSNorm
 .equ AF_QKV_BIAS,           2           // q, k, v biases: layer slots 6, 7, 9
 .equ AF_ROPE_PAIRS,         4           // RoPE on adjacent pairs (llama.cpp's q / k row order)

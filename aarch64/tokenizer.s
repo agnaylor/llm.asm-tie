@@ -142,7 +142,23 @@ tok_bpe_piece:
         mov     x0, #0
         ret
 .Lbpe_done:
-        mov     x0, x12
+        // a byte without a token (-1 in the byte table: some GGUF vocabularies,
+        // gg_tokenizer) merges with nothing and is dropped, as llama.cpp and
+        // the reference tokenizer drop it
+        mov     x3, #0                          // read
+        mov     x4, #0                          // written
+7:
+        cmp     x3, x12
+        b.hs    8f
+        ldr     w5, [x2, x3, lsl #2]
+        add     x3, x3, #1
+        cmn     w5, #1
+        b.eq    7b
+        str     w5, [x2, x4, lsl #2]
+        add     x4, x4, #1
+        b       7b
+8:
+        mov     x0, x4
         cbz     x17, 6f
         ldr     x3, [sp], #16
         cmp     x0, x3
@@ -328,7 +344,7 @@ tok_build_chat_prompt:
         b       .Lcp_ret
 
 1:
-        ADDR    x9, g_tok_tpl                   // a llama / qwen2 GGUF file: its template
+        ADDR    x9, g_tok_tpl                   // a llama / qwen2 / granite GGUF file: its template
         ldr     x9, [x9]
         cbz     x9, 11f
         mov     x1, x0
@@ -408,7 +424,7 @@ tok_build_chat_prompt:
         .size tok_build_chat_prompt, . - tok_build_chat_prompt
 
 // ----------------------------------------------------------------------------
-// The template of a llama / qwen2 GGUF file (arch.s, compiled into g_tpl_seq
+// The template of a llama / qwen2 / granite GGUF file (arch.s, compiled into g_tpl_seq
 // by gg_tpl_compile). tok_tpl_seq(x0 sequence 0..3, x1 out, x2 room) -> x0 n:
 // its token ids as they are, its texts through tok_encode_bpe (SentencePiece:
 // each a piece with the space prefix); -1 (TOK_TOO_LONG) when a text does not

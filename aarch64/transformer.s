@@ -1068,12 +1068,17 @@ transformer_forward:
         subs    x9, x9, #64
         b.ne    1b
 2:
-        // att_scale = 1.0f / sqrtf((float)head_dim); gqa_ratio = n_heads / n_kv_heads
+        // att_scale = 1.0f / sqrtf((float)head_dim), or the file's (Granite);
+        // gqa_ratio = n_heads / n_kv_heads
         ldr     x9, [x19, #CTX_HEAD_DIM]
         scvtf   s0, x9
         fsqrt   s0, s0
         fmov    s1, #1.0
         fdiv    s1, s1, s0
+        ldr     w9, [x19, #CTX_ATT_SCALE]
+        cbz     w9, 1f
+        fmov    s1, w9
+1:
         str     s1, [sp, #TF_SCALE]
 
         ldr     x9, [x19, #CTX_N_HEADS]
@@ -1112,6 +1117,8 @@ transformer_forward:
         b       2f
 1:
         bl      dequant_row_q8_0
+        ldr     x0, [x19, #CTX_BUF_X]           // Granite: times its embedding scale (arch.s)
+        bl      arch_emb
 2:
 
         // 2. RoPE cos/sin tables once for this position (rotary dims only)
@@ -1391,6 +1398,8 @@ transformer_forward:
         ldr     x3, [x19, #CTX_VOCAB_SIZE]
         ldr     x4, [x19, #CTX_DIM]
         bl      tp_matmul_q8_0
+        ldr     x0, [x19, #CTX_BUF_LOGITS]      // Granite: over its logit scale (arch.s)
+        bl      arch_logits
 
 .Ltf_done:
         ldp     x19, x20, [sp, #16]
@@ -2063,6 +2072,8 @@ tfb_embed:
         b       3f
 4:
         bl      dequant_row_q8_0
+        ldr     x0, [x19, #CTX_BUF_X]           // Granite: times its embedding scale (arch.s)
+        bl      arch_emb
 3:
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
@@ -2370,6 +2381,9 @@ transformer_forward_batch:
         fmov    s1, #1.0
         fdiv    s1, s1, s0
         fmov    w11, s1
+        ldr     w9, [x19, #CTX_ATT_SCALE]
+        cmp     w9, #0
+        csel    w11, w11, w9, eq
         ldr     x9, [x19, #CTX_N_HEADS]
         ldr     x10, [x19, #CTX_N_KV_HEADS]
         udiv    x9, x9, x10
@@ -2644,6 +2658,17 @@ transformer_forward_batch:
         bl      tfb_mm
         PROF_E 0
         TRC_E   TRC_K_LM
+        ldr     w9, [x19, #CTX_LOGIT_MUL]       // Granite: every sequence's logits over its
+        cbz     w9, 3f                          // logit scale (arch.s)
+        ADDR    x21, tfb_slots
+        ADDR    x9, tfb_n
+        ldr     x22, [x9]
+5:
+        ldr     x0, [x21, #(CTX_BUF_LOGITS - TFB_LO)]
+        bl      arch_logits
+        add     x21, x21, #TFB_SZ
+        subs    x22, x22, #1
+        b.ne    5b
 3:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]

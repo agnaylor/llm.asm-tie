@@ -118,7 +118,8 @@
         .equ    GG_PFX,         400             // bit 0: a qwen3.* key was read, bit 1: a qwen35.* key
         .equ    GG_TPLH,        408             // FNV-1a of the chat template
         .equ    GG_KIDX,        416             // index in gg_keys of the key being read
-        .equ    GG_PRE,         424             // tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other
+        .equ    GG_PRE,         424             // tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
+                                                // 4 smollm / refact
         .equ    GG_TPLK,        432             // the chat template's kind (gg_tpl_sniff, ARCH_TPL_*), 0: none known
         .equ    GG_SPM,         440             // 1: tokenizer.ggml.model llama (SentencePiece), 0: gpt2
         .equ    GG_SC_OFF,      448             // SentencePiece scores: file offset of the first, count
@@ -126,7 +127,8 @@
         .equ    GG_BOS,         464             // tokenizer.ggml.bos_token_id, add_bos_token,
         .equ    GG_ADDBOS,      472             // add_space_prefix (as read; GG_HAVE says which were)
         .equ    GG_ADDSP,       480
-        .equ    GG_SIZE,        496
+        .equ    GG_GSCALE,      496             // granite: embedding, residual, attention, logit scale (f32 bits)
+        .equ    GG_SIZE,        528
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -137,7 +139,7 @@
         .equ    TN_PER_LAYER,   24
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
-        .equ    TN_OUT,         TN_EMB + 2      // output.weight (llama, qwen2: an untied LM head)
+        .equ    TN_OUT,         TN_EMB + 2      // output.weight (llama, qwen2, granite: an untied LM head)
         .equ    TN_ROPEF,       TN_EMB + 3      // rope_freqs.weight (Llama 3 frequency divisors)
         .equ    TN_COUNT,       TN_EMB + 4
         .equ    KEY_REQUIRED,   0x7FFF          // keys 0..14
@@ -145,15 +147,19 @@
         .equ    KEY_ALIAS,      22              // key 22 + i is key i (1..9) under the qwen35 prefix
         .equ    KEY_LLAMA,      31              // key 31 + i is key i (1..9) under the llama prefix
         .equ    KEY_QWEN2,      40              // key 40 + i is key i (1..9) under the qwen2 prefix
-        .equ    KEY_PRE,        50              // tokenizer.ggml.pre (llama, qwen2: required)
-        .equ    KEY_SCALE,      51              // 51, 52: llama / qwen2 .rope.scaling.type (refused unless none)
+        .equ    KEY_PRE,        50              // tokenizer.ggml.pre (llama, qwen2, granite: required)
+        .equ    KEY_SCALE,      51              // 51, 52 (and 57): llama / qwen2 (granite) .rope.scaling.type (refused unless none)
         .equ    KEY_SCORES,     53              // 53..56: a SentencePiece vocabulary (gg_spm_tables)
         .equ    KEY_BOS,        54
         .equ    KEY_ADDBOS,     55
         .equ    KEY_ADDSP,      56
+        .equ    KEY_GROPE,      57              // granite.rope.scaling.type (refused unless none)
+        .equ    KEY_GSCALE,     58              // 58..61: the four granite scales (granite only, required)
+        .equ    KEY_GRANITE,    61              // key 61 + i is key i (1..9) under the granite prefix
         .equ    TOK_BYTE,       6
-        .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2
+        .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite
         .equ    GA_QWEN2,       4
+        .equ    GA_GRANITE,     5
 
 // ----------------------------------------------------------------------------
 // Unwinding. Each entry point saves x19-x28 in a 96-byte frame, notes sp in
@@ -595,7 +601,7 @@ gg_parse:
 7:
         str     x27, [x20, #GG_KIDX]
         mov     x9, #0                          // which prefix the key has: bit 0 qwen3,
-        sub     x10, x27, #1                    // 1 qwen35, 2 llama, 3 qwen2
+        sub     x10, x27, #1                    // 1 qwen35, 2 llama, 3 qwen2, 4 granite
         cmp     x10, #9
         b.hs    71f
         mov     x9, #1
@@ -603,6 +609,12 @@ gg_parse:
 71:
         cmp     x27, #KEY_Q35_FIRST
         b.lo    72f
+        mov     x9, #16
+        cmp     x27, #KEY_GRANITE
+        b.hi    75f
+        cmp     x27, #KEY_GSCALE
+        b.hs    72f
+        mov     x9, #0
         cmp     x27, #KEY_PRE
         b.hs    72f
         mov     x9, #8
@@ -621,6 +633,9 @@ gg_parse:
         b       72f
 74:
         sub     x27, x27, #KEY_LLAMA
+        b       72f
+75:
+        sub     x27, x27, #KEY_GRANITE
 72:
         ldr     x10, [x20, #GG_PFX]
         orr     x10, x10, x9
@@ -632,6 +647,10 @@ gg_parse:
         lsl     x10, x10, x27
         orr     x9, x9, x10
         str     x9, [x20, #GG_HAVE]
+        cmp     x27, #KEY_GSCALE
+        b.hs    .Lkv_gscale
+        cmp     x27, #KEY_GROPE
+        b.eq    .Lkv_ext
         cmp     x27, #KEY_SCORES
         b.hs    .Lkv_spm
         cmp     x27, #KEY_PRE
@@ -674,6 +693,13 @@ gg_parse:
         bl      gg_u32
         add     x9, x20, x27, lsl #3
         str     x0, [x9, #GG_U32]
+        b       .Lkv
+.Lkv_gscale:                                    // granite.embedding_scale ... logit_scale
+        cmp     x28, #6
+        b.ne    .Lkv_type
+        bl      gg_u32
+        add     x9, x20, x27, lsl #3
+        str     x0, [x9, #GG_GSCALE - 8 * KEY_GSCALE]
         b       .Lkv
 .Lkv_string:                                    // general.architecture, tokenizer.ggml.model
         cmp     x28, #8
@@ -726,6 +752,13 @@ gg_parse:
         bl      gg_eq
         mov     x9, #GA_QWEN2
         cbnz    x0, 92f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_granite
+        mov     x3, #7
+        bl      gg_eq
+        mov     x9, #GA_GRANITE
+        cbnz    x0, 92f
         FAIL    gg_e_arch
 92:
         str     x9, [x20, #GG_ARCH]
@@ -735,7 +768,7 @@ gg_parse:
         b.ne    .Lkv_type
         bl      gg_str
         stp     x0, x1, [sp, #-16]!
-        bl      gg_tpl_sniff                    // what the template is (llama / qwen2 files)
+        bl      gg_tpl_sniff                    // what the template is (llama / qwen2 / granite files)
         str     x0, [x20, #GG_TPLK]
         ldp     x0, x1, [sp], #16
         movz    x2, #0x2325
@@ -836,6 +869,20 @@ gg_parse:
         mov     x3, #16
         bl      gg_eq
         mov     x9, #2
+        cbnz    x0, 1f
+        mov     x0, x24                         // SmolLM2, Granite: digits alone, then GPT-2's
+        mov     x1, x25                         // expression (llama.cpp's smollm and refact)
+        ADDR    x2, gg_s_smollm
+        mov     x3, #6
+        bl      gg_eq
+        mov     x9, #4
+        cbnz    x0, 1f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_refact
+        mov     x3, #6
+        bl      gg_eq
+        mov     x9, #4
         cbz     x0, .Lkv
 1:
         str     x9, [x20, #GG_PRE]
@@ -898,10 +945,14 @@ gg_parse:
         b.ne    13f
         movk    x12, #0x7F, lsl #16             // and keys 16..22
 13:
-        cmp     x11, #GA_LLAMA                  // llama, qwen2: key_length may be absent
-        b.lo    14f                             // (head_dim = dim / heads); the
+        cmp     x11, #GA_LLAMA                  // llama, qwen2, granite: key_length may be
+        b.lo    14f                             // absent (head_dim = dim / heads); the
         bic     x12, x12, #(1 << 7)             // pre-tokenizer must be named
         orr     x12, x12, #(1 << KEY_PRE)
+        cmp     x11, #GA_GRANITE                // granite: and its four scales
+        b.ne    141f
+        orr     x12, x12, #(0xF << KEY_GSCALE)
+141:
         ldr     x10, [x20, #GG_SPM]             // SentencePiece: scores, no merges, any
         cbz     x10, 14f                        // pre-tokenizer (llama.cpp reads none)
         bic     x12, x12, #(1 << 13)
@@ -923,6 +974,9 @@ gg_parse:
         b.eq    151f
         mov     x9, #KEY_QWEN2
         cmp     x11, #GA_QWEN2
+        b.eq    151f
+        mov     x9, #KEY_GRANITE
+        cmp     x11, #GA_GRANITE
         b.ne    15f
 151:
         add     x0, x0, x9
@@ -943,7 +997,7 @@ gg_parse:
 139:
         cmp     x11, #GA_LLAMA
         b.lo    140f
-        ldr     x9, [x20, #GG_PRE]              // llama, qwen2: a pre-tokenizer the engine has,
+        ldr     x9, [x20, #GG_PRE]              // llama, qwen2, granite: a pre-tokenizer it has,
         cmp     x9, #3                          // a chat template it knows by its tokens
         b.ne    17f
         FAIL    gg_e_pre
@@ -1031,7 +1085,7 @@ gg_parse:
         str     w9, [x23, #HDR_MAGIC]
         mov     w9, #ASMBIN_VERSION_V2
         str     w9, [x23, #HDR_VERSION]
-        ldr     x9, [x20, #GG_ARCH]             // llama, qwen2 without key_length: dim / heads
+        ldr     x9, [x20, #GG_ARCH]             // llama, qwen2, granite without key_length: dim / heads
         cmp     x9, #GA_LLAMA
         b.lo    18f
         ldr     x9, [x20, #GG_HAVE]
@@ -1080,7 +1134,7 @@ gg_parse:
         mov     x9, #(1 << 40)
         str     x9, [x23, #HDR_LAYER_STRIDE]
         ldr     x9, [x20, #GG_ARCH]
-        cmp     x9, #GA_LLAMA                   // llama, qwen2: the Qwen3 layout without the
+        cmp     x9, #GA_LLAMA                   // llama, qwen2, granite: the Qwen3 layout without the
         b.lo    29f                             // Qwen3 ids; the end-of-turn ids come from the
         ldr     w10, [x23, #HDR_FLAGS]          // template (gg_tpl_compile)
         orr     w10, w10, #HDR_FLAG_GG_ARCH
@@ -1664,7 +1718,7 @@ gg_plan:
         PLAN_VEC 2, x21, 7                      // attn_k_norm
         b       52f
 51:
-        // llama, qwen2: no QK-Norm. q, k, v biases where layer 0 has them
+        // llama, qwen2, granite: no QK-Norm. q, k, v biases where layer 0 has them
         // (qwen2), in slots 6, 7, 9 (AF_QKV_BIAS)
         ADDR    x11, gg_tens                    // layer 0's attn_q.bias record
         ldr     x11, [x11, #21 * TN_SIZE + TN_SEEN]
@@ -1767,11 +1821,14 @@ gg_plan:
         add     sp, sp, #PL_SIZE
         b       gg_ok
 
-        // ---- llama, qwen2: what the forward pass and the tokenizer do otherwise ----
+        // ---- llama, qwen2, granite: what the forward pass and the tokenizer do otherwise ----
 .Lgp_family:
         mov     w10, #ARCH_LLAMA                // llama.cpp's llama q / k rows: RoPE on pairs
         mov     w11, #(AF_NO_QKNORM | AF_ROPE_PAIRS)
         cmp     x9, #GA_LLAMA
+        b.eq    1f
+        mov     w10, #ARCH_GRANITE              // granite: llama's rows too
+        cmp     x9, #GA_GRANITE
         b.eq    1f
         mov     w10, #ARCH_QWEN2                // qwen2: NeoX RoPE as Qwen3
         mov     w11, #AF_NO_QKNORM
@@ -1783,11 +1840,58 @@ gg_plan:
 2:
         str     w10, [x19, #CTX_ARCH]
         str     w11, [x19, #CTX_AFLAGS]
+        cmp     w10, #ARCH_GRANITE
+        b.ne    25f
+        // granite: x = e * es, then x += rs * f(x) per attention and FFN block,
+        // run as y = x / rs: y = e * (es / rs), y += f(y), with eps / rs^2 in
+        // every RMSNorm (each of them reads the residual stream, so each gives
+        // the vector it gives on x); scores times as; logits times 1 / ls
+        add     x12, x20, #GG_GSCALE            // each a positive normal float
+        mov     x13, #4
+24:
+        ldr     x14, [x12], #8
+        mov     w15, #0x00800000
+        cmp     x14, x15
+        b.lo    23f
+        mov     w15, #0x7F800000
+        cmp     x14, x15
+        b.hs    23f
+        subs    x13, x13, #1
+        b.ne    24b
+        ldr     s0, [x20, #GG_GSCALE]           // embedding_scale
+        ldr     s1, [x20, #GG_GSCALE + 8]       // residual_scale
+        ldr     s2, [x20, #GG_GSCALE + 16]      // attention.scale
+        ldr     s3, [x20, #GG_GSCALE + 24]      // logit_scale
+        fcvt    d0, s0
+        fcvt    d1, s1
+        fdiv    d0, d0, d1
+        fcvt    s0, d0
+        str     s0, [x19, #CTX_EMB_MUL]
+        str     s2, [x19, #CTX_ATT_SCALE]
+        fmov    d4, #1.0
+        fcvt    d3, s3
+        fdiv    d3, d4, d3
+        fcvt    s3, d3
+        str     s3, [x19, #CTX_LOGIT_MUL]
+        ldr     s5, [x19, #CTX_RMS_EPS]
+        fcvt    d5, s5
+        fmul    d1, d1, d1
+        fdiv    d5, d5, d1
+        fcvt    s5, d5
+        str     s5, [x19, #CTX_RMS_EPS]
+        b       25f
+23:
+        FAIL    gg_e_gscale
+25:
         ldr     x9, [x20, #GG_PRE]              // llama-bpe: \p{N}{1,3}
         cmp     x9, #1
-        cset    x9, eq
-        ADDR    x10, g_tok_num3
-        str     x9, [x10]
+        cset    x10, eq
+        ADDR    x11, g_tok_num3
+        str     x10, [x11]
+        cmp     x9, #4                          // smollm, refact: digits alone, GPT-2's expression
+        cset    x10, eq
+        ADDR    x11, g_tok_gpt2
+        str     x10, [x11]
         mov     x9, #TN_ROPEF                   // Llama 3 RoPE: frequency divisors
         mov     x10, #TN_SIZE
         ADDR    x11, gg_tens
@@ -3092,6 +3196,9 @@ gg_tokenizer:
         bl      gg_lookup
         add     sp, sp, #16
         tbz     x0, #63, 16f
+        ldr     x9, [x20, #GG_ARCH]             // llama, qwen2, granite: a byte without a token
+        cmp     x9, #GA_LLAMA                   // (SmolLM2 and Granite have none for 0xC0, 0xF5..,
+        b.hs    16f                             // which UTF-8 never has) is dropped: -1 (tok_bpe_piece)
         FAIL    gg_e_nobyte
 16:
         ldr     x9, [x19, #CTX_B2T_PTR]
@@ -3183,7 +3290,7 @@ gg_tokenizer:
 .Lmg_done:
         // ---- the ids the engine has built in must be these tokens (Qwen3;
         // the ids of a Qwen3.5 file are where gg_parse found the texts) ----
-        ldr     x9, [x20, #GG_ARCH]             // llama, qwen2: the template's tokens by
+        ldr     x9, [x20, #GG_ARCH]             // llama, qwen2, granite: the template's tokens by
         cmp     x9, #GA_LLAMA                   // their texts, wherever they are
         b.lo    22f
         bl      gg_whole
@@ -3602,7 +3709,7 @@ gg_spm_post:
 
 // ----------------------------------------------------------------------------
 // gg_tpl_sniff(x0 template text, x1 length) -> x0 = which built-in template
-// stands for it (index + 1 into arch_tpls), or 0. A llama or qwen2 file's
+// stands for it (index + 1 into arch_tpls), or 0. A llama, qwen2 or granite file's
 // template is told by the tokens it writes (gg_tpl_rules, first match), not
 // by its hash: the many fine-tunes on these two bases reword their templates.
 // gg_find(x0 text, x1 length, x2 needle: length byte, bytes) -> x0 = 1 if
@@ -3793,12 +3900,18 @@ gg_tpl_rules:
         .byte   5
         NEEDLE  "<|im_start|>"
         NEEDLE  "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+        .byte   8
+        NEEDLE  "<|im_start|>"
+        NEEDLE  "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
         .byte   6
         NEEDLE  "<|im_start|>"
         NEEDLE  ""
         .byte   7
         NEEDLE  "[INST]"
         NEEDLE  "[/INST]"
+        .byte   9                               // Granite 3.0 / 3.1: the default system message
+        NEEDLE  "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM."
+        NEEDLE  "<|end_of_text|> '"             // and a space after <|end_of_text|>
         .byte   0
         .text
 
@@ -3900,6 +4013,9 @@ gg_s_qwen2:     .ascii  "qwen2"
 gg_s_llamabpe:  .ascii  "llama-bpe"
 gg_s_r1qwen:    .ascii  "deepseek-r1-qwen"
 gg_s_none:      .ascii  "none"
+gg_s_granite:   .ascii  "granite"
+gg_s_smollm:    .ascii  "smollm"
+gg_s_refact:    .ascii  "refact"
 gg_k0:          .asciz  "general.architecture"
 gg_k1:          .asciz  "qwen3.block_count"
 gg_k2:          .asciz  "qwen3.context_length"
@@ -3957,6 +4073,20 @@ gg_k53:         .asciz  "tokenizer.ggml.scores"
 gg_k54:         .asciz  "tokenizer.ggml.bos_token_id"
 gg_k55:         .asciz  "tokenizer.ggml.add_bos_token"
 gg_k56:         .asciz  "tokenizer.ggml.add_space_prefix"
+gg_k57:         .asciz  "granite.rope.scaling.type"
+gg_k58:         .asciz  "granite.embedding_scale"       // keys 58..61: granite only
+gg_k59:         .asciz  "granite.residual_scale"
+gg_k60:         .asciz  "granite.attention.scale"
+gg_k61:         .asciz  "granite.logit_scale"
+gg_k62:         .asciz  "granite.block_count"           // keys 1..9 of a granite file
+gg_k63:         .asciz  "granite.context_length"
+gg_k64:         .asciz  "granite.embedding_length"
+gg_k65:         .asciz  "granite.feed_forward_length"
+gg_k66:         .asciz  "granite.attention.head_count"
+gg_k67:         .asciz  "granite.attention.head_count_kv"
+gg_k68:         .asciz  "granite.attention.key_length"
+gg_k69:         .asciz  "granite.attention.layer_norm_rms_epsilon"
+gg_k70:         .asciz  "granite.rope.freq_base"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
 // header fields: 16 bytes each, the length first
         .balign 16
@@ -4072,8 +4202,9 @@ gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is no
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
-gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen)\n"
-gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral)\n"
+gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact)\n"
+gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite)\n"
+gg_e_gscale:    .asciz  "error: GGUF granite scales must be positive numbers\n"
 gg_e_ropescale: .asciz  "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported\n"
 gg_e_tplspecial: .asciz "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary\n"
 gg_e_outq4:     .asciz  "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head\n"
@@ -4103,7 +4234,9 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
                 .quad   gg_k30, gg_k31, gg_k32, gg_k33, gg_k34, gg_k35, gg_k36, gg_k37, gg_k38, gg_k39
                 .quad   gg_k40, gg_k41, gg_k42, gg_k43, gg_k44, gg_k45, gg_k46, gg_k47, gg_k48, gg_k49
-                .quad   gg_k50, gg_k51, gg_k52, gg_k53, gg_k54, gg_k55, gg_k56, 0
+                .quad   gg_k50, gg_k51, gg_k52, gg_k53, gg_k54, gg_k55, gg_k56, gg_k57, gg_k58, gg_k59
+                .quad   gg_k60, gg_k61, gg_k62, gg_k63, gg_k64, gg_k65, gg_k66, gg_k67, gg_k68, gg_k69
+                .quad   gg_k70, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, 0
