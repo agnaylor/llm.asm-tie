@@ -2262,9 +2262,10 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
 # and flattened to PE32+. Builds on either host (on aarch64: X86_LD=x86_64-linux-gnu-ld).
-# Phases 1 to 4: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock),
-# PCI, virtio-net, ARP / IPv4 / ICMP / DHCP, TCP, HTTP and the chat API; the model-free
-# engine (build/x86/bm/echo) and the asm-llm engine as a guest (build/x86/bm/asmllm).
+# Phases 1 to 5: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock),
+# PCI, virtio-net, ARP / IPv4 / ICMP / DHCP, TCP, HTTP and the chat API, the power button
+# and the metadata token; the model-free engine (build/x86/bm/echo) and the asm-llm
+# engine as a guest (build/x86/bm/asmllm).
 #
 #   make baremetal-x86 [BMX_ENGINE=asmllm]   -> build/x86/bm/echo/BOOTX64.EFI (or .../asmllm/)
 #   make baremetal-image-x86 [BMX_CFG=file] [BMX_ENGINE=asmllm MODEL=x.asmbin] -> .../disk.img (GPT + ESP)
@@ -2276,6 +2277,8 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-console-x86          the asm-llm engine's console bytes against build/asm-llm
 #   make test-baremetal-server-x86           its HTTP answers against the Go front end + build/asm-llm
 #   make test-baremetal-models-x86           Q4_K and Q4_0 models, console bytes
+#   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
+#   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
@@ -2295,7 +2298,8 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
-        test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86
+        test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
+        test-baremetal-power-x86 test-baremetal-md-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
@@ -2367,6 +2371,16 @@ test-baremetal-console-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_D
 test-baremetal-server-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) server $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
 		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
+
+# The stop request: QEMU's system_powerdown (q35's ACPI fixed power button) and the
+# HTTP routes, idle, mid-answer of the real engine, at the console prompt
+test-baremetal-power-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) power $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+		--model $(firstword $(BM_TEST_MODELS))
+
+# The bearer token from a stand-in AWS, Azure and Google metadata service on the host
+test-baremetal-md-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
+	$(PYTHON) $(BM_DIR)/tests/md_test.py $(BMX_TEST_ARGS)
 
 # Q4_K and Q4_0 weights (.asmbin v3 with a layer table), console bytes against the
 # Linux binary (Qwen3.5 needs the engine's QWEN35 build: not in this image). The Q4

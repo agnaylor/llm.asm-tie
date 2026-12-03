@@ -11,6 +11,7 @@ bearer token the API takes, that /healthz stays open, what the console says,
 and that the token never appears on the console.
 
     md_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
+    md_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
 """
 import argparse, base64, http.client, http.server, os, socket, sys, threading
 
@@ -214,11 +215,13 @@ def run_case(args, mport, case):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--efi", required=True)
-    ap.add_argument("--qemu", default="qemu-system-aarch64")
+    ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--mem", default="512M")
+    bm_test.add_arch_args(ap)
     ap.add_argument("--timeout", type=int, default=180)
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
+    bm_test.fix_arch_args(args)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     fails = 0

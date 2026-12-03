@@ -91,7 +91,7 @@ class Machine:
     """One QEMU boot of a disk image built from (efi, cfg text, model)."""
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
-                 pci_serial=False, qmp=False, netdev=None):
+                 pci_serial=False, qmp=False, netdev=None, reboot=False):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         cfgf = os.path.join(self.dir, "llm.cfg")
         with open(cfgf, "w") as f:
@@ -109,7 +109,7 @@ class Machine:
             fw = args.fw
             vars_fd = os.path.join(self.dir, "vars.fd")
             shutil.copy(os.path.join(os.path.dirname(fw), os.path.basename(fw).replace("CODE", "VARS")), vars_fd)
-            boot = ["-M", "q35", "-no-reboot",
+            boot = ["-M", "q35"] + ([] if reboot else ["-no-reboot"]) + [
                     "-drive", "if=pflash,format=raw,readonly=on,file=" + fw,
                     "-drive", "if=pflash,format=raw,file=" + vars_fd]
         else:
@@ -1008,8 +1008,167 @@ def power_events(args, base):
     return fails
 
 
+def cmd_power_x86(args):
+    """The x86 image: QEMU's system_powerdown is q35's ACPI fixed power button (PM1)."""
+    fails = 0
+    base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
+    tok = {"Authorization": "Bearer tok"}
+    for smp in (1, 2):
+        port = free_port()
+        m = Machine(args, base, smp, None, net_port=port, qmp=True)
+        try:
+            s = m.wait_for(b"http: listening")
+            src = [l for l in s.decode("latin1").splitlines() if l.startswith("power:")]
+            st = post(port, "/healthz", None, method="GET")[0]
+            m.powerdown()
+            fails += power_check("%d cores idle, %s" % (smp, src[0] if src else "no source"), m, 20)
+            fails += st != 200 or not src or "ACPI fixed power button" not in src[0]
+        finally:
+            m.close()
+    # the HTTP route: refused without a configured token, wrong method, wrong token, then off
+    port = free_port()
+    m = Machine(args, base, 1, None, net_port=port)
+    try:
+        m.wait_for(b"http: listening")
+        st = post(port, "/v1/internal/poweroff", {})[0]
+        print("%s poweroff route without token= -> %d" % ("ok  " if st == 403 else "FAIL", st))
+        fails += st != 403
+        fails += stays_up("the machine stays up", m, 3)
+    finally:
+        m.close()
+    port = free_port()
+    m = Machine(args, base + "token=tok\nonexit=halt\n", 1, None, net_port=port)
+    try:
+        m.wait_for(b"http: listening")
+        for name, meth, h, want in [("wrong token", "POST", {"Authorization": "Bearer tik"}, 401),
+                                    ("GET", "GET", tok, 405), ("right token", "POST", tok, 200)]:
+            st = post(port, "/v1/internal/poweroff", {} if meth == "POST" else None, headers=h, method=meth)[0]
+            print("%s poweroff route, %s -> %d" % ("ok  " if st == want else "FAIL", name, st))
+            fails += st != want
+        m.asked = time.time()
+        fails += power_check("POST /v1/internal/poweroff (onexit=halt)", m, 20)
+    finally:
+        m.close()
+    # what the image reports, the event a waiting client gets, and the reboot route
+    src = {"source": "pm1", "address": 0x600, "power_button": True}
+    for opt, how, request, action in ((None, "button", "power button", "poweroff"),
+                                      ("pm1:0x600", "button", "power button", "poweroff"),
+                                      (None, "/v1/internal/reboot", "HTTP", "reset"),
+                                      (None, "/v1/internal/poweroff", "HTTP", "poweroff")):
+        port = free_port()
+        cfg = base + "token=tok\n" + ("power=%s\n" % opt if opt else "")
+        m = Machine(args, cfg, 1, None, net_port=port, qmp=True, reboot=action == "reset")
+        name = "%s%s" % ("power=%s, " % opt if opt else "", how)
+        try:
+            m.wait_for(b"http: listening")
+            st, _, data = post(port, "/v1/internal/power", None, headers=tok, method="GET")
+            j = json.loads(data)
+            st2, _, data2 = post(port, "/v1/internal/boot", None, headers=tok, method="GET")
+            ok = st == 200 and all(j.get(k) == v for k, v in src.items()) and j["request"] == "none" and \
+                j["action"] == "none" and json.loads(data2)["power"] == j
+            print("%s %s: /v1/internal/power %s" % ("ok  " if ok else "FAIL", name, data.decode().strip()))
+            fails += not ok
+            ev = {}
+            th = threading.Thread(target=wait_event, args=(port, "tok", ev))
+            th.start()
+            time.sleep(1)
+            ok = "r" not in ev and "e" not in ev
+            if how == "button":
+                m.powerdown()
+            else:
+                ok = ok and post(port, how, {}, headers=tok)[0] == 200
+                m.asked = time.time()
+            th.join(30)
+            e = json.loads(ev["r"][2]) if "r" in ev and ev["r"][0] == 200 else {}
+            ok = ok and e.get("request") == request and e.get("action") == action
+            print("%s %s: the waiting client is told %r" % ("ok  " if ok else "FAIL", name, e or ev))
+            fails += not ok
+            if action == "poweroff":
+                fails += power_check(name, m, 20)
+            else:               # the machine resets and comes up a second time
+                end = time.time() + 180
+                while time.time() < end and m.serial().count(b"http: listening") < 2:
+                    time.sleep(0.2)
+                s = m.serial()
+                up = s.count(b"http: listening") == 2 and b"power: reset" in s and m.proc.poll() is None
+                st = post(port, "/healthz", None, method="GET")[0] if up else 0
+                print("%s %s: reset, listening again %.1f s after the request" %
+                      ("ok  " if up and st == 200 else "FAIL", name, time.time() - m.asked))
+                fails += not (up and st == 200)
+        finally:
+            m.close()
+    # a third waiter is turned away; the event route needs the token
+    port = free_port()
+    m = Machine(args, base + "token=tok\n", 1, None, net_port=port, qmp=True)
+    try:
+        m.wait_for(b"http: listening")
+        evs = [{}, {}]
+        for ev in evs:
+            threading.Thread(target=wait_event, args=(port, "tok", ev), daemon=True).start()
+        time.sleep(1)
+        st = post(port, "/v1/internal/power/event", None, headers=tok, method="GET")[0]
+        print("%s a third connection waiting for the event -> %d" % ("ok  " if st == 503 else "FAIL", st))
+        fails += st != 503
+        st = post(port, "/v1/internal/power/event", None, method="GET")[0]
+        print("%s the event route without the token -> %d" % ("ok  " if st == 401 else "FAIL", st))
+        fails += st != 401
+        m.powerdown()
+        fails += power_check("button with two waiters", m, 20)
+    finally:
+        m.close()
+    # a stop while the client of a large answer has stopped reading
+    port = free_port()
+    m = Machine(args, base + "stop_ms=500\n", 1, None, net_port=port, qmp=True)
+    try:
+        m.wait_for(b"http: listening")
+        text = "".join("line %d of the big message. " % i for i in range(60000))
+        body = json.dumps({"messages": [U(text)], "max_tokens": 4000000, "stream": True}).encode()
+        c = socket.create_connection(("127.0.0.1", port))
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        c.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                  b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        c.recv(1000)
+        time.sleep(2)
+        m.powerdown()
+        fails += power_check("stop with a stalled client, stop_ms=500", m, 20)
+        c.close()
+    finally:
+        m.close()
+    # the console prompt
+    m = Machine(args, "mode=console\nmodel=LLM.CFG\n", 1, None, qmp=True)
+    try:
+        m.wait_for(b"> ")
+        m.powerdown()
+        fails += power_check("at the console prompt", m, 20)
+    finally:
+        m.close()
+    # power=off: the button is ignored;  a port where nothing answers: said, not watched
+    m = Machine(args, base + "power=off\n", 1, None, net_port=free_port(), qmp=True)
+    try:
+        m.wait_for(b"http: listening")
+        m.powerdown()
+        fails += stays_up("power=off: the button is ignored", m, 4)
+    finally:
+        m.close()
+    port = free_port()
+    m = Machine(args, base + "power=pm1:0xb000\n", 1, None, net_port=port, qmp=True)
+    try:
+        s = m.wait_for(b"http: listening")
+        ok = b"power: no PM1 event block at port" in s and post(port, "/healthz", None, method="GET")[0] == 200
+        print("%s power=pm1:0xb000: no PM1 event block there, still serving" % ("ok  " if ok else "FAIL"))
+        fails += not ok
+    finally:
+        m.close()
+    if args.model_efi and args.model:
+        args.efi = args.model_efi
+        fails += power_cut(args)
+    return fails
+
+
 def cmd_power(args):
     """--efi is the echo image; --model-efi with --model adds the cut of a real answer."""
+    if args.arch == "x86":
+        return cmd_power_x86(args)
     fails = 0
     base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
     for mach in POWER_MACHINES:
@@ -1134,7 +1293,7 @@ def power_cut(args):
                     res["e"] = e
             th = threading.Thread(target=ask)
             th.start()
-            time.sleep(1.5)
+            time.sleep(15 if args.arch == "x86" else 1.5)   # x86 under TCG: the answer well under way
             m.powerdown()
             if full is None:                # while it finishes the answer: no new connections
                 time.sleep(0.5)
@@ -1159,7 +1318,8 @@ def power_cut(args):
                     full = n
                     ok = st == 200 and fin == "length" and n > 0
                 else:
-                    ok = st == 200 and fin == "length" and done and 0 < n < full and took < stop_ms / 1000 + 3
+                    slack = 8 if args.arch == "x86" else 3     # x86 under TCG: about 2 s per token
+                    ok = st == 200 and fin == "length" and done and 0 < n < full and took < stop_ms / 1000 + slack
                 print("%s %s: answer ended %.1f s after the stop with %d tokens (uncut: %d)" %
                       ("ok  " if ok else "FAIL", name, took, n, full))
                 fails += not ok
