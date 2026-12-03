@@ -472,7 +472,10 @@ What the clouds' documents say:
   under an Organizations declarative policy it cannot be changed in the
   account [6]. Public AMIs get a deprecation date two years after creation,
   and AWS removes the public sharing of an AMI from which no instance was
-  launched for six months or more [6].
+  launched for six months or more [6]. An account may hold only so many
+  public AMIs per region, deprecated ones included: the Service Quotas
+  quota `ec2` `L-0E3CBAB9` ("Public AMIs"), 5 by default; the total of
+  public and private AMIs is 50,000 [6].
   `publish-aws.sh` checks every region first (read-only): it stops if EBS
   encryption by default is on (the imported or copied snapshot would be
   encrypted) and, unless `UNBLOCK_PUBLIC_AMIS=yes`, if sharing is blocked.
@@ -485,6 +488,29 @@ What the clouds' documents say:
   owner account to `IMG.aws.txt` for the release. `AMI_ID=ami-...` copies
   and publishes an AMI made before with `VISIBILITY=private`, so the
   private AMI can be booted and tried first.
+  Before anything is created it also reads the account's public AMI quota
+  in every region (5 if it cannot be read) and counts the account's public
+  AMIs there, deprecated ones included; if one more does not fit in a
+  region it stops, names the region, the count and the quota, and creates
+  nothing. Each AMI gets a deprecation time `DEPRECATE_AFTER_DAYS` days
+  out (default 365; 0 leaves AWS's two years). A deprecated AMI drops out
+  of default listings but still launches by its id, so an id someone wrote
+  down keeps working; the release's `IMG.aws.txt` lists the ids per
+  version.
+
+  To launch the newest released AMI of a model without an id, look it up
+  by owner and name (the owner is `tie-release`, 035136508051):
+
+  ```bash
+  AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+    --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*' \
+    --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
+  aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
+    --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+  ```
+
+  The name filter is `tie-<row>-v*`; adding `--include-deprecated` also
+  finds AMIs past their deprecation time.
 - **Azure.** A community gallery is public to every Azure user, and its
   prefix, support address, publisher URL and legal agreement URL are shown
   to them. Microsoft gives no support for community images. The gallery,
@@ -499,8 +525,7 @@ What the clouds' documents say:
 To be checked before the first publication, because no document was found
 or read for it here:
 
-- prices per GB-month (gallery versions, Google images) and any quota on
-  public AMIs per region. EBS snapshots in the standard tier are $0.05 per
+- prices per GB-month (gallery versions, Google images). EBS snapshots in the standard tier are $0.05 per
   GB-month (the rate AWS's archive pricing page quotes), billed per
   region that holds a copy;
 - that `import-snapshot` takes this RAW file as it is (AWS lists raw among
@@ -755,7 +780,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied. `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
@@ -803,7 +828,15 @@ Settled:
    the repository variables `DIST_AMI_ROLE_ARN`, `DIST_AMI_BUCKET`
    (`tie-release-import-035136508051-usw2`, objects expire after 7 days)
    and `DIST_AMI_REGIONS` (`us-west-2 us-east-1 eu-west-1`), and attaches
-   `IMG.aws.txt` to the release. The Darkridge Google project and Azure
+   `IMG.aws.txt` to the release. The role's policy allows the import, the
+   registration, the copy, `ec2:ModifyImageAttribute`,
+   `ec2:EnableImageDeprecation`, `ec2:DescribeImages` and the read-only
+   checks in those three regions, `servicequotas:GetServiceQuota` on
+   `ec2/L-0E3CBAB9` only (added 2026-12-03 for the quota check), the bucket's
+   `dist/` prefix, and `iam:PassRole` on `vmimport`. The account's public
+   AMI quota is AWS's default of 5 per region; a raise to 500 was requested
+   on 2026-12-03 in us-west-2, us-east-1 and eu-west-1 and is in AWS's
+   review. The Darkridge Google project and Azure
    subscription for the other clouds.
 6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
    the patch version.

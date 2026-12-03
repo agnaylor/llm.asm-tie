@@ -50,6 +50,18 @@ Larger models: put `qwen3-1.7b` (1.8 GB of weights) or `qwen3-4b` (4.3 GB) in th
 
 Every published image, with its `docker run` line: `curl https://trustedinference.ai/images`. The bare-metal image of each released model is on the [GitHub release](https://github.com/jpr5/llm.asm/releases) as `tie-<model>-v<version>-arm64.img.gz`, with its checksum and signature: how to check it and make a cloud image of it is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#the-raw-image).
 
+On AWS each release is also a public AMI in us-west-2, us-east-1 and eu-west-1. Look up the newest one by owner and name rather than copying an id:
+
+```bash
+AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+  --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*' \
+  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
+aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
+  --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+```
+
+The ids of each version are in the release's `*.aws.txt`; an older id keeps launching after its deprecation date.
+
 Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
 
 Build it natively on an ARM64 Linux host (GNU `as` and `ld` only):
@@ -108,7 +120,7 @@ Both engines also load a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Q
 - **ARM64 engine** (`aarch64/`): Q8_0 inference for AArch64 Linux in pure A64 assembly, with an exact mode that is byte-identical to the x86 engine and a fast mode that picks one of five int8 matmul kernels at startup. Design: [aarch64/DESIGN.md](aarch64/DESIGN.md).
 - **x86-64 engine** (`01-qwen3-inference/`, `shared/`): upstream's engine, with a CPU feature check, a thread count that respects cgroup CPU quotas, load-time model checks and a Qwen3.5 build. See [docs/USAGE.md](docs/USAGE.md#x86-64-engine).
 - **Server** (`server/`): a Go HTTP front end for either engine, driving it through `--worker` mode (on ARM several requests decoded together per engine): OpenAI-compatible chat completions with SSE streaming, `logprobs` and `logit_bias`; `/v1/decide`, which answers yes/no and multiple-choice questions from one forward pass over the prompt instead of generating text ([how, and what it is not](server/README.md#decisions-v1decide)); `/healthz`, `/readyz`, `/metrics`. See [server/README.md](server/README.md). With a [Kev](https://github.com/jaredpalmer/kev) decision model (Kev-0.8B: a LoRA and a trained pointer head on Qwen3.5-0.8B-Base, exported with `--kev`) it also serves `POST /v1/systemone` in the shape of Kev's own server: [server/README.md](server/README.md#kev-decision-models-v1systemone). Kev-0.8B ran on the development host (x86-64 natively, ARM64 under qemu), Kev-4B on Graviton3.
-- **Images** (`Dockerfile`, `docker/`, `deploy/aws/`): one `Dockerfile` builds an `eval` image and a `server` image for linux/amd64 and linux/arm64, also as a single multi-arch tag; ECS task and service files are untested templates. See [docker/README.md](docker/README.md) and [deploy/aws/README.md](deploy/aws/README.md). Each tag `v*` builds, signs and publishes the container images and attaches the signed raw images to the GitHub release; cloud images are made from those by hand: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
+- **Images** (`Dockerfile`, `docker/`, `deploy/aws/`): one `Dockerfile` builds an `eval` image and a `server` image for linux/amd64 and linux/arm64, also as a single multi-arch tag; ECS task and service files are untested templates. See [docker/README.md](docker/README.md) and [deploy/aws/README.md](deploy/aws/README.md). Each tag `v*` builds, signs and publishes the container images and attaches the signed raw images to the GitHub release, and publishes them as public AMIs in three AWS regions; Azure and Google Cloud images are made from the raw images by hand: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 - **Bare-metal image** (`aarch64/baremetal/`, `scripts/baremetal/`): a UEFI application of about 100 KB that boots an ARM64 machine straight into the same engine and serves the same API with no operating system; runs on AWS Graviton (ENA), Azure (Hyper-V netvsc), Google Cloud C4A (gVNIC) and under QEMU. See [docs/BAREMETAL.md](docs/BAREMETAL.md).
 
 The exporter (`scripts/export_weights.py`) is upstream's, extended for sharded checkpoints, streaming and Qwen3.5: [docs/MODELS.md](docs/MODELS.md#exporter).
