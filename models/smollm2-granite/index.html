@@ -137,12 +137,13 @@ runcmd:
 EOF
 az group create --name tie-rg --location westus2
 az vm create --resource-group tie-rg --name tie \
-  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D16ps_v6 \
+  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D4ps_v5 \
   --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys
 az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Standard_D16ps_v6 is an Azure Cobalt 100 (Arm) size, 16 vCPU. Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads.</li>
+      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads.</li>
+      <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
       <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
