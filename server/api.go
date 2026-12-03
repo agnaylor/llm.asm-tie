@@ -336,6 +336,7 @@ type parsedChat struct {
 	stream       bool
 	includeUsage bool
 	logprobs     bool
+	trimSpace    bool // drop the leading space of the reply's first piece (TrimsReplySpace)
 	model        string
 }
 
@@ -457,6 +458,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e := templateError(info); e != nil {
 		return nil, e
 	}
+	if e := messagesError(info, msgs, "messages"); e != nil {
+		return nil, e
+	}
 	if e := parseStop(req.Stop, endTexts(info)); e != nil {
 		return nil, e
 	}
@@ -524,6 +528,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 			Reset: true, Think: think, Logprobs: logprobs, TopN: topN, Bias: bias,
 		},
 		stream: req.Stream, logprobs: logprobs, model: s.cfg.ModelName,
+		trimSpace: info.Arch != nil && info.Arch.TrimsReplySpace(),
 	}
 	if req.StreamOptions != nil {
 		p.includeUsage = req.StreamOptions.IncludeUsage
@@ -616,6 +621,20 @@ func (u *utf8Stream) push(b []byte) string {
 	}
 	u.pending = append(u.pending[:0], u.pending[i:]...)
 	return out.String()
+}
+
+// spaceTrim drops a leading space of the first non-empty piece when on.
+type spaceTrim struct{ on bool }
+
+func (t *spaceTrim) cut(b []byte) []byte {
+	if !t.on || len(b) == 0 {
+		return b
+	}
+	t.on = false
+	if b[0] == ' ' {
+		return b[1:]
+	}
+	return b
 }
 
 // validUTF8 replaces invalid bytes exactly as the streaming path does.
@@ -745,8 +764,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var pending *TokenLogprob
 	entries := []map[string]any{}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
+	trim := spaceTrim{p.trimSpace}
 	done, err := s.eng.Generate(ctx, &p.gen, func(_ uint32, b []byte) error {
-		out = append(out, b...)
+		out = append(out, trim.cut(b)...)
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
@@ -872,12 +892,13 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return b
 	}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
+	trim := spaceTrim{p.trimSpace}
 	done, err := s.eng.Generate(ctx, &p.gen, func(_ uint32, b []byte) error {
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
 		}
-		if text := u.push(b); text != "" {
+		if text := u.push(trim.cut(b)); text != "" {
 			return send(content(text))
 		}
 		return nil

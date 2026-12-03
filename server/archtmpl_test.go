@@ -16,8 +16,8 @@ import (
 )
 
 // Template ids as the engine reports them for real files (READY), per kind:
-// Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct; the DeepSeek-R1-Distill-Qwen
-// ids are those of its vocabulary.
+// Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct, Mistral-7B-Instruct-v0.3;
+// the DeepSeek-R1-Distill-Qwen ids are those of its vocabulary.
 var testArch = map[uint32]struct {
 	vocab, eos1, eos2 uint32
 	ids               []uint32
@@ -28,6 +28,7 @@ var testArch = map[uint32]struct {
 	tplR1Think: {152064, 151643, 151643, []uint32{151646, 151644, 151645, 151648, 151643}},
 	tplQwen25:  {151936, 151645, 151643, []uint32{151644, 151645}},
 	tplChatML:  {151936, 151645, 151643, []uint32{151644, 151645}},
+	tplMistral: {32768, 2, 2, []uint32{1, 3, 4, 2}},
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -119,6 +120,15 @@ var archMsgs = []Message{
 	{"user", "What is the capital of France?"},
 }
 
+// convFor: archMsgs, without the system message for a template that takes
+// none (Mistral).
+func convFor(kind uint32) []Message {
+	if kind == tplMistral {
+		return archMsgs[1:]
+	}
+	return archMsgs
+}
+
 func archInfo(kind uint32) ReadyInfo {
 	ri, err := parseReady(readyArch(kind))
 	if err != nil {
@@ -163,6 +173,10 @@ func TestArchTemplates(t *testing.T) {
 			`[151644]"system\n"" Be brief. "[151645]"\n"[151644]"user\n"" Hi "[151645]"\n"[151644]"assistant\n"` +
 				`"<think>\nx\n</think>\n\nHello. "[151645]"\n"[151644]"user\n""What is the capital of France?"[151645]"\n"` +
 				`[151644]"assistant\n"`},
+		// Mistral: llama.cpp's space in front of each piece of text, in the text
+		{tplMistral,
+			`[1 3]"  What is the capital of France? "[4]`,
+			`[1 3]"   Hi  "[4]" <think>\nx\n</think>\n\nHello. "[2 3]"  What is the capital of France? "[4]`},
 	}
 	for _, c := range cases {
 		info := archInfo(c.kind)
@@ -170,16 +184,25 @@ func TestArchTemplates(t *testing.T) {
 			if got := dumpSegs(BuildPromptFor(info, user, think)); got != c.one {
 				t.Errorf("kind %d, one message:\n got %s\nwant %s", c.kind, got, c.one)
 			}
-			if got := dumpSegs(BuildPromptFor(info, archMsgs, think)); got != c.conv {
+			if got := dumpSegs(BuildPromptFor(info, convFor(c.kind), think)); got != c.conv {
 				t.Errorf("kind %d, conversation:\n got %s\nwant %s", c.kind, got, c.conv)
 			}
 		}
 		// /v1/decide: the last turn open, then closed and the reply started;
 		// together the same as the whole prompt
 		prefix, reply := openPrompt(info, user)
-		if got := dumpSegs(append(prefix, reply...)); got != c.one {
-			t.Errorf("kind %d, open prompt:\n got %s\nwant %s", c.kind, got, c.one)
+		want := c.one
+		if c.kind == tplMistral { // the same text, the user's text open
+			want = `[1 3]"  What is the capital of France?"" "[4]`
 		}
+		if got := dumpSegs(append(prefix, reply...)); got != want {
+			t.Errorf("kind %d, open prompt:\n got %s\nwant %s", c.kind, got, want)
+		}
+	}
+	// Mistral: an empty answer is no text
+	if got := dumpSegs(BuildPromptFor(archInfo(tplMistral), []Message{{"user", "a"}, {"assistant", ""}, {"user", "b"}},
+		false)); got != `[1 3]"  a "[4 2 3]"  b "[4]` {
+		t.Errorf("Mistral, empty answer: %s", got)
 	}
 	// Qwen2.5: a system message replaces the default one; ChatML has none.
 	// DeepSeek-R1: every system message, joined by a blank line.
@@ -279,11 +302,12 @@ func newArchServer(t *testing.T, kind uint32, slots int, mod func(*Config)) *Sup
 // slots; the reply ends with finish_reason stop; a stop that names the
 // model's end of turn is accepted, any other refused.
 func TestArchFakeEngine(t *testing.T) {
-	body, _ := json.Marshal(map[string]any{"messages": []map[string]string{
-		{"role": "system", "content": " Be brief. "}, {"role": "user", "content": " Hi "},
-		{"role": "assistant", "content": "<think>\nx\n</think>\n\nHello. "},
-		{"role": "user", "content": "What is the capital of France?"}}, "max_tokens": 20})
 	for kind := range testArch {
+		var ms []map[string]string
+		for _, m := range convFor(kind) {
+			ms = append(ms, map[string]string{"role": m.Role, "content": m.Content})
+		}
+		body, _ := json.Marshal(map[string]any{"messages": ms, "max_tokens": 20})
 		for _, slots := range []int{1, 2} {
 			sup := newArchServer(t, kind, slots, nil)
 			var eng Engine = sup
@@ -291,7 +315,7 @@ func TestArchFakeEngine(t *testing.T) {
 				eng = NewPool([]poolWorker{sup.View(0), sup.View(1)})
 			}
 			_, ts := newTestServer(t, eng, func(c *Config) { c.MaxBodyBytes = 1 << 16 })
-			want := dumpSegs(BuildPromptFor(archInfo(kind), archMsgs, false))
+			want := dumpSegs(BuildPromptFor(archInfo(kind), convFor(kind), false))
 
 			resp, m := post(t, ts, string(body))
 			if resp.StatusCode != 200 {
@@ -382,5 +406,74 @@ func TestArchDecideAndUnknownKind(t *testing.T) {
 	r, m := post(t, ts, `{"messages":[{"role":"user","content":"hi"}]}`)
 	if r.StatusCode != 500 || errCode(m) != "unsupported_template" {
 		t.Fatalf("unknown kind: %d %v", r.StatusCode, m)
+	}
+}
+
+// Mistral: messages its template refuses; the reply's leading space dropped,
+// streaming and not, its logprobs tokens as the engine sent them; /v1/decide
+// options with a space in front.
+func TestArchMistral(t *testing.T) {
+	eng := archEngine{newFake(" Paris", " is", "!"), archInfo(tplMistral)}
+	_, ts := newTestServer(t, eng, nil)
+	for _, msgs := range []string{
+		`[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}]`,
+		`[{"role":"assistant","content":"Hi"},{"role":"user","content":"Hi"}]`,
+		`[{"role":"user","content":"Hi"},{"role":"user","content":"Hi"}]`,
+	} {
+		r, m := post(t, ts, `{"messages":`+msgs+`}`)
+		if r.StatusCode != 400 || errCode(m) != "invalid_value" {
+			t.Fatalf("%s: %d %v", msgs, r.StatusCode, m)
+		}
+	}
+	r, m := post(t, ts, `{"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"},`+
+		`{"role":"user","content":"Capital of France?"}],"logprobs":true}`)
+	if r.StatusCode != 200 {
+		t.Fatalf("chat: %d %v", r.StatusCode, m)
+	}
+	if got, _ := chatContent(t, m); got != "Paris is!" {
+		t.Fatalf("content %q", got)
+	}
+	lp := m["choices"].([]any)[0].(map[string]any)["logprobs"].(map[string]any)["content"].([]any)
+	if len(lp) != 3 || lp[0].(map[string]any)["token"] != " Paris" {
+		t.Fatalf("logprobs %v", lp)
+	}
+	eng.mu.Lock()
+	got := dumpSegs(eng.last.Segments)
+	eng.mu.Unlock()
+	if want := `[1 3]"  Hi "[4]" Hello"[2 3]"  Capital of France? "[4]`; got != want {
+		t.Fatalf("prompt %s, want %s", got, want)
+	}
+	sr, err := http.Post(ts.URL+"/v1/chat/completions", "application/json",
+		strings.NewReader(`{"messages":[{"role":"user","content":"Hi"}],"stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for _, ev := range readSSE(t, sr.Body) {
+		var c struct {
+			Choices []struct {
+				Delta map[string]string `json:"delta"`
+			} `json:"choices"`
+		}
+		if ev != "[DONE]" && json.Unmarshal([]byte(ev), &c) == nil && len(c.Choices) > 0 {
+			text.WriteString(c.Choices[0].Delta["content"])
+		}
+	}
+	sr.Body.Close()
+	if text.String() != "Paris is!" {
+		t.Fatalf("stream content %q", text.String())
+	}
+	dr, err := http.Post(ts.URL+"/v1/decide", "application/json", strings.NewReader(
+		`{"input":"The sky is green.","questions":[{"prompt":"Is it true?","type":"bool"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr.Body.Close()
+	eng.mu.Lock()
+	sc := eng.lastScore
+	eng.mu.Unlock()
+	if dr.StatusCode != 200 || len(sc.Groups) != 1 || dumpSegs(sc.Groups[0].Cands[0]) != `" yes"` ||
+		dumpSegs(sc.Prefix) != `[1 3]"  \"The sky is green.""\"\n\nIs it true? Answer with exactly one word: yes or no."" "[4]` {
+		t.Fatalf("decide: %d %s %+v", dr.StatusCode, dumpSegs(sc.Prefix), sc.Groups)
 	}
 }

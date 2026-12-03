@@ -142,6 +142,26 @@ func templateError(info ReadyInfo) *apiError {
 		fmt.Sprintf("the engine reports chat template kind %d, which this server cannot render", info.Arch.Kind)}
 }
 
+// messagesError: messages the file's template refuses (Mistral: only user
+// and assistant, in turn).
+func messagesError(info ReadyInfo, msgs []Message, param string) *apiError {
+	if info.Arch == nil {
+		return nil
+	}
+	if msg := info.Arch.messagesError(msgs); msg != "" {
+		return badRequest(param, "invalid_value", "%s", msg)
+	}
+	return nil
+}
+
+// replyLead: what goes in front of reply text sent as a TEXT segment.
+func replyLead(info ReadyInfo) string {
+	if info.Arch == nil {
+		return ""
+	}
+	return info.Arch.ReplyLead()
+}
+
 // endTexts: the texts of the tokens the engine ends a reply at.
 func endTexts(info ReadyInfo) []string {
 	if info.Arch != nil {

@@ -1,7 +1,7 @@
 package main
 
-// Chat templates of Llama 3.x and Qwen2 / Qwen2.5 GGUF files (ARM64 engine,
-// aarch64/arch.s). The engine tells the template by the tokens the file's
+// Chat templates of Llama 3.x, Mistral v0.3 and Qwen2 / Qwen2.5 GGUF files
+// (ARM64 engine, aarch64/arch.s). The engine tells the template by the tokens the file's
 // template writes and reports it in READY: the kind, then the template's
 // special-token ids in the order they first appear in its sequences
 // (conversation start, user prefix, generation prompt, end of an assistant
@@ -14,6 +14,7 @@ package main
 //     (the generation prompt is "<｜Assistant｜><think>\n")
 //   5 Qwen2.5     <|im_start|> <|im_end|> (ChatML with Qwen's default system message)
 //   6 ChatML      <|im_start|> <|im_end|> (no default system message)
+//   7 Mistral     <s> [INST] [/INST] </s> (v0.3, SentencePiece)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -29,6 +30,15 @@ package main
 // right after the start and drops the reasoning (up to the last </think>)
 // from earlier assistant messages; ChatML writes every message as it is,
 // Qwen2.5 with its default system message when the first is not one.
+//
+// Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
+// template with the special tokens split off and a space in front of every
+// piece of text between them, and the engine encodes a TEXT segment as it
+// is, so that space is written here: "[INST]", "  " + content + " ",
+// "[/INST]", " " + answer, "</s>" (an empty answer: no text). Its template
+// takes user and assistant messages only, alternating from a user message
+// (messagesError), and a reply's first piece starts with that space, which
+// the server drops (TrimsReplySpace) as llama.cpp's detokenizer does.
 
 import (
 	"fmt"
@@ -43,6 +53,7 @@ const (
 	tplR1Think = 4
 	tplQwen25  = 5
 	tplChatML  = 6
+	tplMistral = 7
 )
 
 const (
@@ -51,7 +62,8 @@ const (
 )
 
 // archIDs: how many special-token ids READY carries for each kind.
-var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2}
+var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
+	tplMistral: 4}
 
 // ArchTemplate is the chat template of a Llama 3.x / Qwen2 GGUF file, from
 // the engine's READY frame.
@@ -86,8 +98,41 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<|eot_id|>", "<|end_of_text|>"}
 	case tplR1, tplR1Think:
 		return []string{"<｜end▁of▁sentence｜>"}
+	case tplMistral:
+		return []string{"</s>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
+}
+
+// TrimsReplySpace: the first piece of a reply starts with the space
+// SentencePiece writes in front of a piece of text (Mistral); it is dropped.
+func (t *ArchTemplate) TrimsReplySpace() bool { return t.Kind == tplMistral }
+
+// ReplyLead: the text in front of a reply's own text when it is written as
+// a TEXT segment after the generation prompt (/v1/decide's options).
+func (t *ArchTemplate) ReplyLead() string {
+	if t.Kind == tplMistral {
+		return " "
+	}
+	return ""
+}
+
+// messagesError: the messages the template takes. Mistral's raises an
+// exception for any role but user and assistant, and unless they alternate
+// from a user message.
+func (t *ArchTemplate) messagesError(msgs []Message) string {
+	if t.Kind != tplMistral {
+		return ""
+	}
+	for i, m := range msgs {
+		if m.Role != "user" && m.Role != "assistant" {
+			return "this model's chat template takes only user and assistant messages"
+		}
+		if (m.Role == "user") != (i%2 == 0) {
+			return "this model's chat template needs user and assistant messages in turn, from a user message"
+		}
+	}
+	return ""
 }
 
 // segBuilder collects token ids and text pieces into segments.
@@ -178,6 +223,28 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 				b.tok(eos)
 			}
 		}
+	case tplMistral:
+		bos, inst, einst, eos := id[0], id[1], id[2], id[3]
+		b.tok(bos)
+		for i, m := range msgs {
+			if m.Role == "assistant" {
+				if m.Content != "" {
+					b.text(" " + m.Content)
+				}
+				if openLast && i == len(msgs)-1 {
+					break
+				}
+				b.tok(eos)
+				continue
+			}
+			b.tok(inst)
+			if openLast && i == len(msgs)-1 {
+				b.text("  " + m.Content)
+				break
+			}
+			b.text("  " + m.Content + " ")
+			b.tok(einst)
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if t.Kind == tplQwen25 && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -207,6 +274,9 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplQwen25, tplChatML:
 		b.tok(t.IDs[1])
 		b.text("\n")
+	case tplMistral:
+		b.text(" ")
+		b.tok(t.IDs[2])
 	}
 }
 
@@ -223,6 +293,7 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 	case tplR1Think:
 		b.tok(t.IDs[2], t.IDs[3])
 		b.text("\n")
+	case tplMistral: // the user turn's [/INST] starts the reply
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")
