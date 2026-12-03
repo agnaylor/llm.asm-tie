@@ -86,7 +86,7 @@ container:
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
-    speed: "Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
+    speed: "Not measured on Azure. This is the smallest Arm VM a new Azure subscription can start (4 vCPU per region by default); it suits SmolLM2 and Granite 2B, but use 16 vCPU for Granite 8B, whose writing speed is limited by memory bandwidth. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

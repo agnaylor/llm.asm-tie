@@ -62,7 +62,7 @@ container:
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
-    speed: "We measured about 4.3 tok/s writing here (64 tokens in 14.8 s). A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 33.7 tok/s at 16 threads."
+    speed: "This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and it is too small for a 7B model: writing is limited by memory bandwidth, because every token reads the whole 7.7 GB file. We measured 4.3 tok/s writing here (64 tokens in 14.8 s); a c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 33.7 tok/s. Use 16 vCPU or more, and ask Azure to raise the vCPU limit first."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
@@ -82,8 +82,8 @@ endpoints:
 sizing:
   - model: Mistral-7B-Instruct-v0.3, Q8_0
     memory: 10 GB
-    cpus: 16
-    notes: 7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens).
+    cpus: 16 or more
+    notes: "7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens). Writing speed follows memory bandwidth, since each token reads the whole file: 4.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU)."
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
     value: 1.30 to 1.52x as fast
