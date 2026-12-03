@@ -60,6 +60,18 @@ default rel
 
 %include "isa.inc"
 
+; Q8V: the AVX-512 VNNI batched kernel (q8v_batch_range), taken at run time
+; when matmul_isa_init finds the CPU support. Linux builds of the Qwen3
+; engine only: not AVX1, not bare metal, not the Qwen3.5 build (no batch).
+%define Q8V 0
+%if FAST_Q8 && AVX1 == 0
+%ifndef BARE_METAL
+%ifndef QWEN35
+%undef Q8V
+%define Q8V 1
+%endif
+%endif
+%endif
 
 %ifndef Q8_PREFETCH
 %define Q8_PREFETCH prefetcht0
@@ -100,6 +112,11 @@ global q8b_n
 global q8b_out_stride
 global dot_f32_avx2
 global saxpy_f32_avx2
+global matmul_isa_init
+%if Q8V
+global q8v_quant
+global g_q8vnni
+%endif
 
 ; ----------------------------------------------------------------------------
 ; void matmul_set_fp16(uint64 is_fp16)
@@ -1013,6 +1030,15 @@ matmul_q4_dispatch:
 ; q8b_xq + b * Q8B_XQ_STRIDE, q8b_xs + b * Q8B_XS_STRIDE.
 ; ----------------------------------------------------------------------------
 matmul_q8_0_batch_range:
+%if Q8V
+    cmp     dword [rel g_q8vnni], 0
+    je      .avx2
+    test    ecx, 127                    ; whole 128-byte groups only
+    jnz     .avx2
+    test    rcx, rcx
+    jnz     q8v_batch_range
+.avx2:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -1103,6 +1129,431 @@ align 16
     pop     rbp
     pop     rbx
     ret
+
+%if Q8V
+; ----------------------------------------------------------------------------
+; AVX-512 VNNI batched kernel (q8v_batch_range), taken by
+; matmul_q8_0_batch_range while g_q8vnni != 0 and K is a multiple of 128.
+;
+; Per (row, token) it runs ROWDOT's floating-point operations in ROWDOT's
+; order, so every output has the bytes of the AVX2 kernel:
+;   - the 8 int32 lane dots of a block (4 products each) are the same
+;     integers: vpdpbusd of (w + 128) as u8 with x as s8, started from
+;     xc = -128 * (sum of the 4 x bytes), is sum(w * x) per lane, exact.
+;   - one zmm holds two blocks' 8 lanes, so zmm accumulator A of a group of
+;     4 blocks is [acc0 | acc1] of ROWDOT and B is [acc2 | acc3]: the same
+;     vcvtdq2ps, the same s = fl(sw * sx) (vmulps), the same vfmadd231ps per
+;     lane, then ROWDOT's reduction ((acc0+acc1)+(acc2+acc3), two vhaddps,
+;     the high half added last).
+;   - vpsignb maps w = -128 with x < 0 to |x| * -128, not x * w. A tile that
+;     holds a -128 weight byte is computed again with ROWDOT (q8v_fix).
+; Each weight vector is loaded once for up to 4 tokens and each activation
+; vector once per row (tiles of 2 rows x up to 4 tokens). Rows run in blocks
+; of Q8V_RB, token groups inside a block, so a group's activations stay in
+; L1 and a block's rows in L2.
+; Activations: q8b_xq as for the AVX2 kernel; per token q8v_quant also writes
+; q8v_xc (int32 per 4 bytes of x) and q8v_se (sx of the byte's block, f32
+; per 4 bytes), both K bytes long at the same offset as the x byte.
+; In: rdi = W, rdx = out, rcx = K, r8 = r0, r9 = r1 (matmul_q8_0_batch_range).
+; ----------------------------------------------------------------------------
+%define Q8V_STRIDE      (PREFILL_MAX_K + 64)
+%define Q8V_RB          32
+%define Q8V_FRAME       (128 + 4096 + 8)   ; locals, 2 x 512 f32 row scales; 16B aligned
+%define Q8V_SW0         128
+%define Q8V_SW1         (128 + 2048)
+
+; Q8V_SCALES wrow, dst, buf: dst = the row's fp32 block scales (in place for
+; v1 files, else converted from fp16 into the frame buffer at rsp + buf).
+; Clobbers rcx, rdx, r10, xmm0.
+%macro Q8V_SCALES 3
+    lea     %2, [%1 + r15]
+    cmp     qword [rsp + 80], 0
+    je      %%done
+    lea     r10, [rsp + %3]
+    mov     rdx, r15
+    shr     rdx, 5                      ; K / 32 scales (a multiple of 4)
+    xor     ecx, ecx
+%%cv:
+    vcvtph2ps xmm0, qword [%2 + rcx*2]
+    vmovups [r10 + rcx*4], xmm0
+    add     rcx, 4
+    cmp     rcx, rdx
+    jb      %%cv
+    mov     %2, r10
+%%done:
+%endmacro
+
+; Q8V_TILE R, T: R rows (1, 2) x T tokens (1 to 4) over the whole row.
+; In: rax / rbx = weight rows, r8 / r9 = their fp32 scales, r11 = xq of the
+; first token, r12 / r13 = its xc / se, r14 = out of (first token, first row),
+; rbp = out stride, r15 = K, zmm31 = 0x80 bytes, k1 = 0xFF00.
+; Accumulators zmm0..15 (token t, row r: i = r*T + t, A = zmm 2i, B = 2i+1),
+; weights zmm16/17, row scales zmm18/19, products zmm20..27, scales zmm28/29,
+; zmm30 = byte minimum of w + 128 (0: a -128 weight).
+%macro Q8V_TILE 2
+%assign %%n %1 * %2
+%assign %%i 0
+%rep 2 * %%n
+    vpxord  zmm%[%%i], zmm%[%%i], zmm%[%%i]
+%assign %%i %%i + 1
+%endrep
+    vpternlogd zmm30, zmm30, zmm30, 0xFF
+    xor     ecx, ecx                    ; byte offset of the group of 4 blocks
+    xor     edx, edx                    ; its scale offset (ecx / 8)
+    mov     r10, [rsp + 88]
+align 32
+%%grp:
+    prefetcht1 [rax + r10]              ; the next block's rows (Q8V_RB ahead)
+    prefetcht1 [rax + r10 + 64]
+%if %1 == 2
+    prefetcht1 [rbx + r10]
+    prefetcht1 [rbx + r10 + 64]
+%endif
+%assign %%p 0
+%rep 2
+    vpxord  zmm16, zmm31, [rax + rcx + %%p*64]
+    vpminub zmm30, zmm30, zmm16
+    vbroadcastss zmm18, [r8 + rdx + %%p*8]
+    vbroadcastss zmm18{k1}, [r8 + rdx + %%p*8 + 4]
+%if %1 == 2
+    vpxord  zmm17, zmm31, [rbx + rcx + %%p*64]
+    vpminub zmm30, zmm30, zmm17
+    vbroadcastss zmm19, [r9 + rdx + %%p*8]
+    vbroadcastss zmm19{k1}, [r9 + rdx + %%p*8 + 4]
+%endif
+%assign %%t 0
+%rep %2
+%assign %%zx 26 + (%%t & 1) * 2
+%assign %%ze 27 + (%%t & 1) * 2
+    vmovdqu8 zmm%[%%zx], [r11 + rcx + %%t*Q8B_XQ_STRIDE + %%p*64]
+    vmovaps zmm%[%%ze], [r13 + rcx + %%t*Q8V_STRIDE + %%p*64]
+%assign %%r 0
+%rep %1
+%assign %%i %%r * %2 + %%t
+%assign %%zt 20 + (%%i & 3)
+%assign %%zs 24 + (%%i & 1)
+%assign %%zw 16 + %%r
+%assign %%zc 18 + %%r
+%assign %%za 2 * %%i + %%p
+    vmovdqa32 zmm%[%%zt], [r12 + rcx + %%t*Q8V_STRIDE + %%p*64]
+    vpdpbusd zmm%[%%zt], zmm%[%%zw], zmm%[%%zx]
+    vcvtdq2ps zmm%[%%zt], zmm%[%%zt]
+    vmulps  zmm%[%%zs], zmm%[%%zc], zmm%[%%ze]
+    vfmadd231ps zmm%[%%za], zmm%[%%zt], zmm%[%%zs]
+%assign %%r %%r + 1
+%endrep
+%assign %%t %%t + 1
+%endrep
+%assign %%p %%p + 1
+%endrep
+    add     rcx, 128
+    add     rdx, 16
+    add     r10, 128
+    cmp     rcx, r15
+    jb      %%grp
+
+    ; ROWDOT's reduction per (row, token), then the stores
+    mov     r10, r14
+%assign %%t 0
+%rep %2
+%assign %%r 0
+%rep %1
+%assign %%i %%r * %2 + %%t
+%assign %%a 2 * %%i
+%assign %%b 2 * %%i + 1
+    vextractf64x4 ymm28, zmm%[%%a], 1
+    vextractf64x4 ymm29, zmm%[%%b], 1
+    vaddps  ymm%[%%a], ymm%[%%a], ymm28 ; acc0 + acc1
+    vaddps  ymm%[%%b], ymm%[%%b], ymm29 ; acc2 + acc3
+    vaddps  ymm%[%%a], ymm%[%%a], ymm%[%%b]
+    vhaddps ymm%[%%a], ymm%[%%a], ymm%[%%a]
+    vhaddps ymm%[%%a], ymm%[%%a], ymm%[%%a]
+    vextractf128 xmm%[%%b], ymm%[%%a], 1
+    vaddss  xmm%[%%a], xmm%[%%a], xmm%[%%b]
+    vmovss  [r10 + %%r*4], xmm%[%%a]
+%assign %%r %%r + 1
+%endrep
+    add     r10, rbp
+%assign %%t %%t + 1
+%endrep
+
+    vptestnmb k2, zmm30, zmm30
+    kortestq k2, k2
+    jz      %%ok
+    push    rax
+    mov     rdi, rax
+    mov     rsi, [rsp + 8 + 48]         ; t0
+    mov     rdx, r14
+    mov     ecx, %2
+    mov     r8, r15
+    call    q8v_fix
+%if %1 == 2
+    mov     rdi, rbx
+    mov     rsi, [rsp + 8 + 48]
+    lea     rdx, [r14 + 4]
+    mov     ecx, %2
+    mov     r8, r15
+    call    q8v_fix
+%endif
+    pop     rax
+%%ok:
+%endmacro
+
+q8v_batch_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, Q8V_FRAME
+    ; [rsp + 0] W, [rsp + 8] out, [rsp + 16] row stride, [rsp + 24] r1,
+    ; [rsp + 32] first row of the block, [rsp + 40] its end, [rsp + 48] t0,
+    ; [rsp + 56] T, [rsp + 64] row, [rsp + 72] tokens, [rsp + 80] fp16 scales,
+    ; [rsp + 88] Q8V_RB rows of bytes
+    cmp     r9, r8
+    jle     .exit
+    mov     [rsp + 0], rdi
+    mov     [rsp + 8], rdx
+    mov     [rsp + 24], r9
+    mov     [rsp + 32], r8
+    mov     r15, rcx                    ; K
+    mov     eax, [rel g_fp16_scales]
+    mov     [rsp + 80], rax
+    mov     rax, rcx
+    shr     rax, 3                      ; v1: K/32 fp32 scales
+    cmp     qword [rsp + 80], 0
+    je      .stride
+    shr     rax, 1                      ; v2: K/32 fp16 scales
+.stride:
+    add     rax, rcx
+    mov     [rsp + 16], rax
+    imul    rax, rax, Q8V_RB
+    mov     [rsp + 88], rax             ; prefetch distance: one row block
+    mov     rax, [rel q8b_n]
+    mov     [rsp + 72], rax
+    mov     rbp, [rel q8b_out_stride]
+    vpbroadcastb zmm31, [rel q8v_x80]
+    mov     eax, 0xFF00
+    kmovw   k1, eax
+
+.rb_lp:
+    mov     rax, [rsp + 32]
+    cmp     rax, [rsp + 24]
+    jae     .exit
+    add     rax, Q8V_RB
+    cmp     rax, [rsp + 24]
+    cmova   rax, [rsp + 24]
+    mov     [rsp + 40], rax
+    mov     qword [rsp + 48], 0
+.tg_lp:
+    mov     rax, [rsp + 72]
+    sub     rax, [rsp + 48]
+    jbe     .tg_done
+    cmp     rax, 4
+    jbe     .tg_set
+    mov     eax, 4
+.tg_set:
+    mov     [rsp + 56], rax
+    mov     rax, [rsp + 32]
+    mov     [rsp + 64], rax
+.r_lp:
+    mov     rax, [rsp + 64]
+    cmp     rax, [rsp + 40]
+    jae     .r_done
+    mov     rcx, [rsp + 16]
+    imul    rax, rcx
+    add     rax, [rsp + 0]              ; first row
+    lea     rbx, [rax + rcx]            ; second row
+    mov     r14, [rsp + 48]
+    imul    r14, rbp
+    add     r14, [rsp + 8]
+    mov     rcx, [rsp + 64]
+    lea     r14, [r14 + rcx*4]          ; out of (t0, row)
+    mov     rcx, [rsp + 48]
+    imul    r11, rcx, Q8B_XQ_STRIDE
+    lea     rdx, [rel q8b_xq]
+    add     r11, rdx
+    imul    r12, rcx, Q8V_STRIDE
+    lea     rdx, [rel q8v_xc]
+    add     r12, rdx
+    imul    r13, rcx, Q8V_STRIDE
+    lea     rdx, [rel q8v_se]
+    add     r13, rdx
+    mov     rdx, [rsp + 40]
+    sub     rdx, [rsp + 64]
+    cmp     rdx, 2
+    jb      .one_row
+
+    Q8V_SCALES rax, r8, Q8V_SW0
+    Q8V_SCALES rbx, r9, Q8V_SW1
+    mov     rcx, [rsp + 56]
+    cmp     ecx, 4
+    je      .r2t4
+    cmp     ecx, 3
+    je      .r2t3
+    cmp     ecx, 2
+    je      .r2t2
+    Q8V_TILE 2, 1
+    jmp     .two_done
+.r2t2:
+    Q8V_TILE 2, 2
+    jmp     .two_done
+.r2t3:
+    Q8V_TILE 2, 3
+    jmp     .two_done
+.r2t4:
+    Q8V_TILE 2, 4
+.two_done:
+    add     qword [rsp + 64], 2
+    jmp     .r_lp
+
+.one_row:
+    Q8V_SCALES rax, r8, Q8V_SW0
+    mov     rcx, [rsp + 56]
+    cmp     ecx, 4
+    je      .r1t4
+    cmp     ecx, 3
+    je      .r1t3
+    cmp     ecx, 2
+    je      .r1t2
+    Q8V_TILE 1, 1
+    jmp     .one_done
+.r1t2:
+    Q8V_TILE 1, 2
+    jmp     .one_done
+.r1t3:
+    Q8V_TILE 1, 3
+    jmp     .one_done
+.r1t4:
+    Q8V_TILE 1, 4
+.one_done:
+    inc     qword [rsp + 64]
+    jmp     .r_lp
+
+.r_done:
+    mov     rax, [rsp + 56]
+    add     [rsp + 48], rax
+    jmp     .tg_lp
+.tg_done:
+    mov     rax, [rsp + 40]
+    mov     [rsp + 32], rax
+    jmp     .rb_lp
+
+.exit:
+    vzeroupper
+    add     rsp, Q8V_FRAME
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; q8v_fix(rdi = weight row, rsi = first token, rdx = its out, ecx = tokens,
+; r8 = K): ROWDOT for those tokens (a tile with a -128 weight byte).
+q8v_fix:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12, rdx
+    mov     r14, rcx
+    mov     rax, rdi
+    mov     r15, r8
+    mov     r13, r8
+    and     r13, -128
+    lea     r8, [rax + r15]             ; row scales
+    imul    r11, rsi, Q8B_XQ_STRIDE
+    lea     rcx, [rel q8b_xq]
+    add     r11, rcx
+    imul    rbp, rsi, Q8B_XS_STRIDE
+    lea     rcx, [rel q8b_xs]
+    add     rbp, rcx
+    vpbroadcastw ymm15, [rel q8_one16]
+    cmp     dword [rel g_fp16_scales], 0
+    jne     .f16
+.f32:
+    ROWDOT_F32
+    vmovss  [r12], xmm0
+    add     r12, [rel q8b_out_stride]
+    add     r11, Q8B_XQ_STRIDE
+    add     rbp, Q8B_XS_STRIDE
+    dec     r14
+    jnz     .f32
+    jmp     .done
+.f16:
+    ROWDOT_F16
+    vmovss  [r12], xmm0
+    add     r12, [rel q8b_out_stride]
+    add     r11, Q8B_XQ_STRIDE
+    add     rbp, Q8B_XS_STRIDE
+    dec     r14
+    jnz     .f16
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; void q8v_quant(const float *x, uint64 K, uint64 b)
+; quantize_x_q8_0_to into batch slot b (bb_quant); with g_q8vnni also the
+; slot's q8v_xc / q8v_se rows for q8v_batch_range.
+; ----------------------------------------------------------------------------
+q8v_quant:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     r12, rsi                    ; K
+    mov     r13, rdx                    ; b
+    imul    rcx, rdx, Q8B_XS_STRIDE
+    imul    rdx, rdx, Q8B_XQ_STRIDE
+    lea     rax, [rel q8b_xq]
+    add     rdx, rax
+    lea     rax, [rel q8b_xs]
+    add     rcx, rax
+    mov     rbx, rdx                    ; codes
+    mov     r14, rcx                    ; scales
+    call    quantize_x_q8_0_to
+    cmp     dword [rel g_q8vnni], 0
+    je      .done
+    imul    rcx, r13, Q8V_STRIDE
+    lea     rdx, [rel q8v_xc]
+    add     rdx, rcx                    ; xc row
+    lea     rax, [rel q8v_se]
+    add     rcx, rax                    ; se row
+    vpbroadcastb ymm2, [rel q8_one8]
+    vpbroadcastw ymm3, [rel q8v_m128w]
+    xor     eax, eax                    ; byte offset (32 per block)
+    xor     esi, esi                    ; block
+.blk:
+    vpmaddubsw ymm0, ymm2, [rbx + rax]  ; pairs of codes
+    vpmaddwd ymm0, ymm0, ymm3           ; -128 * (sum of 4 codes)
+    vmovdqa [rdx + rax], ymm0
+    vbroadcastss ymm1, [r14 + rsi*4]
+    vmovaps [rcx + rax], ymm1
+    add     rax, 32
+    inc     rsi
+    cmp     rax, r12
+    jb      .blk
+    vzeroupper
+.done:
+    add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
 matmul_q8_0_range_any:
@@ -1452,6 +1903,48 @@ saxpy_f32_avx2:
 .done:
     ret
 
+; ----------------------------------------------------------------------------
+; uint32 matmul_isa_init(uint64 mode)
+; mode 0: use the AVX-512 VNNI batched kernel if the CPU and the OS support
+; it (AVX512F/DQ/BW/VL + AVX512_VNNI, ZMM state in XCR0); mode 1: AVX2 only.
+; Returns 1 when the VNNI kernel is on. Builds without it return 0.
+; ----------------------------------------------------------------------------
+matmul_isa_init:
+    push    rbx
+    xor     r8d, r8d
+%if Q8V
+    test    edi, edi
+    jnz     .set
+    xor     eax, eax
+    cpuid
+    cmp     eax, 7
+    jb      .set
+    mov     eax, 1
+    cpuid
+    test    ecx, 1 << 27                ; OSXSAVE
+    jz      .set
+    mov     eax, 7
+    xor     ecx, ecx
+    cpuid
+    mov     eax, ebx
+    and     eax, 0xC0030000             ; AVX512F(16) DQ(17) BW(30) VL(31)
+    cmp     eax, 0xC0030000
+    jne     .set
+    test    ecx, 1 << 11                ; AVX512_VNNI
+    jz      .set
+    xor     ecx, ecx
+    xgetbv
+    and     eax, 0xE6                   ; SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM
+    cmp     eax, 0xE6
+    jne     .set
+    mov     r8d, 1
+.set:
+    mov     [rel g_q8vnni], r8d
+%endif
+    mov     eax, r8d
+    pop     rbx
+    ret
+
 %if FAST_Q8
 section .rodata
 align 32
@@ -1469,6 +1962,11 @@ q8_min_i8x16: times 16 db -127
 q4_mask0f:    db 0x0F
 q4_eight:     db 8
 q8_one8:      db 1
+%if Q8V
+q8v_x80:      db 0x80
+align 2
+q8v_m128w:    dw -128
+%endif
 align 32
 q4k_sh_sc:    dd 0, 2, 4, 6, 8, 10, 12, 14
 q4k_sh_m:     dd 16, 18, 20, 22, 24, 26, 28, 30
@@ -1503,7 +2001,16 @@ q8b_xq:       resb Q8B_MAX_N * Q8B_XQ_STRIDE
 alignb 64
 q8b_xs:       resb Q8B_MAX_N * Q8B_XS_STRIDE
 %endif
+%if Q8V
+alignb 64
+q8v_xc:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
+alignb 64
+q8v_se:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
+%endif
 %endif
 alignb 8
 q8b_n:          resq 1                  ; 0 = 1-token matmul, else batch size
 q8b_out_stride: resq 1                  ; bytes between tokens' output vectors
+%if Q8V
+g_q8vnni:       resd 1                  ; 1: q8v_batch_range (matmul_isa_init)
+%endif

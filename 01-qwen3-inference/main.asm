@@ -155,6 +155,7 @@ extern model_free
 extern transformer_forward
 extern transformer_prefill
 extern g_prefill_batch
+extern matmul_isa_init
 %if WS_ON
 extern transformer_forward_batch
 extern transformer_decode_batch
@@ -467,9 +468,26 @@ _start:
     lea     rsi, [rel flg_nobatch_prompt]
     call    str_eq
     test    eax, eax
-    jz      .chk_worker
+    jz      .chk_kernel
 .nobatch:
     mov     dword [rel g_prefill_batch], 1   ; per token
+    jmp     .arg_next
+
+.chk_kernel:
+    ; --kernel avx2: the AVX2 matmul kernels even where AVX-512 VNNI is
+    ; there; any other name (the ARM engine's kernel names) keeps the choice
+    mov     rdi, r14
+    lea     rsi, [rel flg_kernel]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_worker
+    inc     rbx
+    cmp     rbx, r12
+    jae     .usage
+    mov     rdi, [r13 + rbx*8]
+    lea     rsi, [rel kn_avx2]
+    call    str_eq
+    mov     [rel opt_isa_avx2], eax
     jmp     .arg_next
 
 .chk_worker:
@@ -594,6 +612,8 @@ _start:
     xor     edi, edi
     call    sys_exit_group
 .no_ptest:
+    mov     edi, [rel opt_isa_avx2]
+    call    matmul_isa_init
     mov     rdi, [rel opt_model]
     test    rdi, rdi
     jz      .usage
@@ -3605,6 +3625,8 @@ flg_slots:      db "--slots", 0
 flg_pretok:     db "--pretok", 0
 flg_nopretok:   db "--no-pretok", 0
 flg_nobatch:    db "--no-batch", 0
+flg_kernel:     db "--kernel", 0
+kn_avx2:        db "avx2", 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0
 flg_help:       db "--help", 0
@@ -3700,6 +3722,7 @@ opt_chat:         resd 1
 opt_has_prompt:   resd 1
 opt_print_toks:   resd 1
 opt_worker:       resd 1
+opt_isa_avx2:     resd 1                  ; --kernel avx2
 opt_slots:        resd 1
 w_nslots:         resd 1                ; worker slots (1 without --slots)
 w_active:         resd 1                ; slots with a request
