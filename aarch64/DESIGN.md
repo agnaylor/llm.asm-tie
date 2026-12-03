@@ -2529,9 +2529,10 @@ cache and the sampler.
   LOGPROBS, bias entries in `sl_bias`) and its own KV block table in the
   `CTX_KV_TABLE` format. Slot 0 is `g_ctx`'s own table and prompt buffer;
   slots 1.. get a table and a prompt buffer from one mapping in `ws_init`,
-  and `kv_reserve` maps blocks for the whole context once, as `model_init`
-  does for `g_ctx` (address space; pages as positions are written). A
-  GENERATE is parsed straight into its slot's prompt buffer.
+  and `kv_reserve` maps the whole context once, as `model_init` does for
+  `g_ctx`: on Linux one mapping per table, head-major over the context
+  (address space; pages as positions are written). A GENERATE is parsed
+  straight into its slot's prompt buffer.
 - Single-sequence code runs for slot s with s's block table written into
   `g_ctx` (`ws_kv_in`); slot 0's is written back afterwards.
 - `ws_step`: each slot reading its prompt reads up to 32 tokens of it, a
@@ -2553,8 +2554,9 @@ cache and the sampler.
   all rows (`bb_matmul`, `matmul_q8_0_batch_range`, which runs the
   single-vector kernel's `ROWDOT` macros per row and token), so each row
   has the bytes of `transformer_forward` for that sequence.
-- When a request ends, `madvise(MADV_DONTNEED)` gives back the pages of
-  every KV block its slot wrote (the next request reads zeros).
+- When a request ends, `kv_discard` gives back the pages of every KV
+  block its slot wrote, in every layer and head (`madvise(MADV_DONTNEED)`:
+  the next request reads zeros).
 - A CANCEL during a SCORE or POINT is accepted with the SCORE's own slot
   number (the ARM engine compares it with slot 0).
 
