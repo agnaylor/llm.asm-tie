@@ -20,18 +20,22 @@ what:
     text-splitting rules it doesn't know. The model id in the API is the file name without `.gguf`.
 variants:
   - name: Llama-3.2-1B-Instruct, Q8_0
+    recipe: llama-3.2-1b
     status: source
     size: 1.32 GB
     notes: "Output matches an independent reference, on Graviton4, AMD EPYC Genoa and Intel Sapphire Rapids, also through the server."
   - name: Qwen2.5-0.5B-Instruct, Q8_0
+    recipe: qwen2.5-0.5b
     status: source
     size: 676 MB
     notes: "Matches the reference, on the same machines."
   - name: Qwen2.5-Coder-1.5B-Instruct
+    recipe: qwen2.5-coder-1.5b
     status: source
     size: "-"
     notes: "Matches the reference on c7a (AMD) and c7i (Intel)."
   - name: DeepSeek-R1-Distill-Qwen-1.5B
+    recipe: deepseek-r1-1.5b
     status: source
     size: "-"
     notes: "Matches the reference on c7a (AMD) and c7i (Intel). It reasons out loud before it answers."
@@ -40,13 +44,39 @@ variants:
     size: "-"
     notes: Being tested. Llama 3.0, 3.1 8B and 3.3 files, and files in K formats (such as Q4_K_M), haven't been run.
 source:
-  text: "Build the engine and the server, then serve the file. On x86-64, `make inference` instead of `make inference-a64`, and `-engine build/asm-llm`."
+  text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs only the GNU assembler and linker. On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
-    curl -L -o models/qwen2.5-0.5b-instruct-q8_0.gguf \
-      https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf
-    build/server/server -engine build/a64/asm-llm -model models/qwen2.5-0.5b-instruct-q8_0.gguf
+  recipes:
+    - id: llama-3.2-1b
+      title: "Llama-3.2-1B-Instruct"
+      text: "bartowski's Q8_0 file. The model id is the file name."
+      code: |-
+        curl -L --create-dirs -o models/Llama-3.2-1B-Instruct-Q8_0.gguf \
+          https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/Llama-3.2-1B-Instruct-Q8_0.gguf
+    - id: qwen2.5-0.5b
+      title: "Qwen2.5-0.5B-Instruct"
+      text: "Qwen's own Q8_0 file."
+      code: |-
+        curl -L --create-dirs -o models/qwen2.5-0.5b-instruct-q8_0.gguf \
+          https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/qwen2.5-0.5b-instruct-q8_0.gguf
+    - id: qwen2.5-coder-1.5b
+      title: "Qwen2.5-Coder-1.5B-Instruct"
+      text: "Qwen's own Q8_0 file."
+      code: |-
+        curl -L --create-dirs -o models/qwen2.5-coder-1.5b-instruct-q8_0.gguf \
+          https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/qwen2.5-coder-1.5b-instruct-q8_0.gguf
+    - id: deepseek-r1-1.5b
+      title: "DeepSeek-R1-Distill-Qwen-1.5B"
+      text: "bartowski's Q8_0 file."
+      code: |-
+        curl -L --create-dirs -o models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf \
+          https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/9cc28b17e86fa2415fcb070f8ee5ec27c965aa61/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the Qwen3 0.6B server image (its own model plus a few MB)

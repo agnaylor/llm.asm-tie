@@ -65,6 +65,18 @@ class Page
     end
   end
 
+  # A row of the Variants table: what the reader can do with it, and the recipe if they build it.
+  VARIANT = { 'shipped' => ['shipped', 'ok'], 'source' => ['build it yourself', nil], 'next' => ['next release', 'warn'],
+              'held' => ['held back', 'off'], 'unshipped' => ['not supported', 'off'] }.freeze
+  def variant_status(v)
+    label, cls = VARIANT.fetch(v['status']) { abort "#{f['slug']}: variant status #{v['status'].inspect}" }
+    ids = ((f['source'] || {})['recipes'] || []).map { |rc| rc['id'] }
+    abort "#{f['slug']}: #{v['name']} is build-it-yourself with no recipe" if v['status'] == 'source' && !v['recipe']
+    abort "#{f['slug']}: no recipe #{v['recipe']}" if v['recipe'] && !ids.include?(v['recipe'])
+    b = %(<span class="badge#{cls ? " #{cls}" : ''}">#{label}</span>)
+    v['recipe'] ? %(#{b} <a class="how" href="#build-#{h v['recipe']}">how</a>) : b
+  end
+
   def image(tag)
     img = r['images'][tag] or abort "#{f['slug']}: image #{tag} not in release.yml"
     img.merge('tag' => tag, 'ref' => "#{r['registry']}:#{tag}")
@@ -79,7 +91,7 @@ class Page
       # A model file that is not baked into an image: the server image runs it from a mounted directory.
       env += "-v $PWD/models:/models:ro -e MODEL_PATH=/models/#{m['file']} "
       env += "-e MODEL_NAME=#{m['model_name']} " if m['model_name']
-      fetch = m['url'] ? "mkdir -p models && curl -L -o models/#{m['file']} #{m['url']}\n" : "# models/#{m['file']}: see From source above\n"
+      fetch = m['url'] ? "mkdir -p models && curl -L -o models/#{m['file']} #{m['url']}\n" : "# models/#{m['file']}: see Build it yourself above\n"
     end
     out = []
     out << {
@@ -231,7 +243,7 @@ def render(tpl, page)
 end
 
 # The "On this page" sidebar: every h2 and h3 that has an id, in page order,
-# placed after the lede (a sticky column on wide screens, a dropdown on narrow ones).
+# placed after the lede (a sticky column on wide screens, a floating "Contents" button on narrow ones).
 def add_toc(html, slug)
   items = html.scan(%r{<h([23]) id="([^"]+)"[^>]*>(.*?)</h\1>}m).map do |lvl, id, inner|
     t = inner.gsub(%r{<span class="badge[^"]*">.*?</span>}m, '').gsub(/<[^>]+>/, '')
@@ -241,7 +253,7 @@ def add_toc(html, slug)
   abort "#{slug}: duplicate heading ids #{dup.join(', ')}" unless dup.empty?
   return html if items.size < 2
   lis = items.map { |l, id, t| %(      <li class="l#{l}"><a href="##{id}">#{CGI.escapeHTML(t)}</a></li>\n) }.join
-  toc = %(  <details class="toc" open>\n    <summary>On this page</summary>\n    <nav aria-label="On this page"><ul>\n#{lis}    </ul></nav>\n  </details>\n)
+  toc = %(  <details class="toc" open>\n    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>\n    <nav aria-label="On this page"><ul>\n#{lis}    </ul></nav>\n  </details>\n)
   html.sub('<main id="main" class="wrap article v">', '<main id="main" class="wrap article v has-toc">')
       .sub(%r{(<p class="lede">.*?</p>\n)}m) { "#{$1}\n#{toc}" }
 end

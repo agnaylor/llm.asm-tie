@@ -21,6 +21,7 @@ what:
     so the server rejects requests that break either rule.
 variants:
   - name: "[Mistral-7B-Instruct-v0.3](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF), Q8_0"
+    recipe: mistral-7b
     status: source
     size: 7.70 GB
     notes: "On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer."
@@ -29,13 +30,18 @@ variants:
     size: "-"
     notes: Refused. In those files `[INST]` is ordinary text, not a special token, so turns can't be marked safely.
 source:
-  text: "On an ARM64 Linux machine. The download link is pinned to the exact file we tested."
+  text: "Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
-    curl -L -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
-      https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
-    build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf -threads 16
+  recipes:
+    - id: mistral-7b
+      title: "Mistral-7B-Instruct-v0.3"
+      text: "bartowski's Q8_0 file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
+          https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the Qwen3 0.6B server image (its own model plus a few MB); the 7.7 GB file downloads separately

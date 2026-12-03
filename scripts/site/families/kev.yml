@@ -47,7 +47,7 @@ variants:
     size: 4.49 GB + 5 MB head
     notes: Built from fixed versions of Kev and its base model; each release checks the model file is identical to the one we scored.
   - name: "[Kev-0.8B](https://huggingface.co/jaredpalmer/kev-0.8b) on Qwen3.5-0.8B-Base"
-    status: unshipped
+    status: held
     size: 814 MB + 2 MB head
     notes: Held back. Its author reports 0.648 / 0.697 accuracy (development / test sets), the weakest Kev.
   - name: Kev-9B, Kev-27B

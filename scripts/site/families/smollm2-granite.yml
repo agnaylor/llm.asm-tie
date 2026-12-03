@@ -21,14 +21,17 @@ what:
     from the file.
 variants:
   - name: "[SmolLM2-1.7B-Instruct](https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF), Q8_0"
+    recipe: smollm2-1.7b
     status: source
     size: 1.82 GB
     notes: "On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: "[granite-3.1-2b-instruct](https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF), Q8_0"
+    recipe: granite-3.1-2b
     status: source
     size: 2.69 GB
     notes: "The same checks, on Graviton4."
   - name: "[granite-3.1-8b-instruct](https://huggingface.co/bartowski/granite-3.1-8b-instruct-GGUF), Q8_0"
+    recipe: granite-3.1-8b
     status: source
     size: 8.68 GB
     notes: "The same checks, on Graviton4."
@@ -37,13 +40,32 @@ variants:
     size: "-"
     notes: Not tested.
 source:
-  text: "On an ARM64 Linux machine. The download link is pinned to the exact file we tested; swap in either Granite file the same way."
+  text: "Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
-    curl -L -o models/SmolLM2-1.7B-Instruct-Q8_0.gguf \
-      https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/1f03464768bfcc0319fc50da8ff5fb20b6417ba2/SmolLM2-1.7B-Instruct-Q8_0.gguf
-    build/server/server -engine build/a64/asm-llm -model models/SmolLM2-1.7B-Instruct-Q8_0.gguf -threads 16
+  recipes:
+    - id: smollm2-1.7b
+      title: "SmolLM2-1.7B-Instruct"
+      text: "bartowski's Q8_0 file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/SmolLM2-1.7B-Instruct-Q8_0.gguf \
+          https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/1f03464768bfcc0319fc50da8ff5fb20b6417ba2/SmolLM2-1.7B-Instruct-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/SmolLM2-1.7B-Instruct-Q8_0.gguf
+    - id: granite-3.1-2b
+      title: "granite-3.1-2b-instruct"
+      text: "bartowski's Q8_0 file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/granite-3.1-2b-instruct-Q8_0.gguf \
+          https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/granite-3.1-2b-instruct-Q8_0.gguf
+    - id: granite-3.1-8b
+      title: "granite-3.1-8b-instruct"
+      text: "bartowski's Q8_0 file."
+      code: |-
+        curl -L --create-dirs -o models/granite-3.1-8b-instruct-Q8_0.gguf \
+          https://huggingface.co/bartowski/granite-3.1-8b-instruct-GGUF/resolve/7a0f633d54069de889707a76353bc28b70361d9f/granite-3.1-8b-instruct-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/granite-3.1-8b-instruct-Q8_0.gguf
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the Qwen3 0.6B server image (its own model plus a few MB); the GGUF file downloads separately
@@ -55,7 +77,7 @@ container:
     url: https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
     model_name: granite-3.1-2b-instruct
   docker_gotchas:
-    - "Needs a release newer than 0.5.4. Until then, build from source as above."
+    - "Needs a release newer than 0.5.4. Until then, build it yourself (above)."
     - "ARM64 hosts only. Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
     - "Azure Container Instances runs x86-64 only, so it can't run these models. Use the Arm VM below."
   vm:

@@ -2,7 +2,7 @@ slug: qwen35
 order: 3
 name: Qwen3.5
 title: Qwen3.5-2B
-summary: The newer Qwen generation, mostly built from layers whose cost doesn't grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it from source.
+summary: The newer Qwen generation, mostly built from layers whose cost doesn't grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it yourself.
 card: 2B runs on both engines. No released images yet.
 lede: >-
   Qwen3.5 is the newer Qwen generation. Three layers in four (Gated DeltaNet) keep a fixed-size memory
@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: "Qwen3.5-2B, Alibaba's newer small model. Apache-2.0."
   Good for: The same jobs as Qwen3, with the newer model.
-  Shipped: Not yet. Build it from source.
+  Shipped: Not yet. Build it yourself.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
 what:
@@ -24,20 +24,36 @@ what:
     ARM64. The exact ARM64 build and the x86 build give identical output.
 variants:
   - name: "[Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B)"
+    recipe: qwen35-2b
     status: source
     size: 2.02 GB (Q8_0)
     notes: Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.
   - name: "[Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B)"
+    recipe: qwen35-4b
     status: source
     size: "-"
     notes: Runs as the base of [Kev-4B](/models/kev/). The chat model itself has not been run.
 source:
-  text: "On an ARM64 Linux machine. Download the model from Hugging Face into `models/qwen3.5-2b` first."
+  text: "Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
-    python3 scripts/export_weights.py --model-dir models/qwen3.5-2b --out models/qwen3.5-2b-q8_0.asmbin
-    build/server/server -engine build/a64/asm-llm -model models/qwen3.5-2b-q8_0.asmbin -model-name qwen3.5-2b
+  recipes:
+    - id: qwen35-2b
+      title: "Qwen3.5-2B"
+      text: "Unsloth's Q8_0 file, the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3.5-2B-Q8_0.gguf \
+          https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/Qwen3.5-2B-Q8_0.gguf -model-name qwen3.5-2b
+    - id: qwen35-4b
+      title: "Qwen3.5-4B"
+      text: "Exports Qwen's checkpoint (needs Python with numpy). The chat model itself hasn't been run."
+      code: |-
+        pip install numpy huggingface_hub
+        hf download Qwen/Qwen3.5-4B --revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a --local-dir models/qwen3.5-4b
+        python3 scripts/export_weights.py --model-dir models/qwen3.5-4b --out models/qwen3.5-4b-q8_0.asmbin
+        build/server/server -engine build/a64/asm-llm -model models/qwen3.5-4b-q8_0.asmbin -model-name qwen3.5-4b
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the Qwen3 0.6B server image (its own model plus a few MB)

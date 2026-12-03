@@ -3,7 +3,7 @@ order: 2
 name: Qwen3
 title: Qwen3 0.6B and 1.7B
 summary: Small Qwen3 chat models, as container images for x86-64 and ARM64, bare-metal images and ready-to-launch AWS images (AMIs). The fastest path from nothing to an answer.
-card: 0.6B and 1.7B ship as containers, bare-metal images and AWS images. 4B from source.
+card: 0.6B and 1.7B ship as containers, bare-metal images and AWS images. Build 4B yourself.
 lede: >-
   Qwen3 is Alibaba's model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has:
   container images, bare-metal images (no operating system) and public AWS images (AMIs). Both answer chat
@@ -35,21 +35,25 @@ variants:
     size: 1.84 GB
     notes: Server and eval images, bare-metal image, AMIs.
   - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B)"
+    recipe: qwen3-4b
     status: source
     size: 4.28 GB
-    notes: Verified on hardware; not in this release's images. Build it from source.
+    notes: Verified on hardware; no published image.
   - name: Qwen3, 4-bit weights (Q4_K, Q4_0)
+    recipe: qwen3-q4
     status: source
     size: 423 MB (0.6B), 1.13 GB (1.7B)
     notes: Tested on Graviton2 to 5 and an Apple M5; not on x86.
   - name: "[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)"
-    status: source
+    recipe: qwen3-embedding
+    status: next
     size: about 640 MB
-    notes: "Turns text into vectors for search, through `/v1/embeddings`. On main, in the next release; build it from source today."
+    notes: "Turns text into vectors for search, through `/v1/embeddings`. On main; images come with the next release."
   - name: "[Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B)"
-    status: source
+    recipe: qwen3-reranker
+    status: next
     size: about 640 MB
-    notes: "Ranks documents by how well they answer a query, through `/v1/rerank`. On main, in the next release; build it from source today."
+    notes: "Ranks documents by how well they answer a query, through `/v1/rerank`. On main; images come with the next release."
   - name: Qwen3-8B and larger
     status: unshipped
     size: "-"
@@ -62,12 +66,41 @@ baremetal:
     qwen3-1.7b-q8_0: Qwen3-1.7B
   instance: c7g.xlarge
 source:
-  text: "On an ARM64 Linux machine (needs only the GNU assembler and linker); on x86-64, `make inference` builds the x86 engine with `nasm`. Download the model from Hugging Face into `models/` first."
+  text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs only the GNU assembler and linker. On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
-    python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
-    build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b
+  recipes:
+    - id: qwen3-4b
+      title: "Qwen3-4B"
+      text: "Exports Qwen's checkpoint to TIE's own format (needs Python with numpy). The run is on ARM64."
+      code: |-
+        pip install numpy huggingface_hub
+        hf download Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c --local-dir models/qwen3-4b
+        python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
+        build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b
+    - id: qwen3-q4
+      title: "Qwen3, 4-bit weights"
+      text: "ARM64 only. Unsloth's Q4_K_M file of 1.7B; ggml-org's `Qwen3-0.6B-Q4_0.gguf` works the same way."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
+          https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf
+        build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b
+    - id: qwen3-embedding
+      title: "Qwen3-Embedding-0.6B"
+      text: "Qwen's own Q8_0 file. Answers `/v1/embeddings`. Both engines."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
+          https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/Qwen3-Embedding-0.6B-Q8_0.gguf -model-name qwen3-embedding-0.6b
+    - id: qwen3-reranker
+      title: "Qwen3-Reranker-0.6B"
+      text: "From Qwen's checkpoint (needs Python with numpy); a GGUF file of the reranker hasn't been run. Answers `/v1/rerank`. Both engines."
+      code: |-
+        pip install numpy huggingface_hub
+        hf download Qwen/Qwen3-Reranker-0.6B --revision e61197ed45024b0ed8a2d74b80b4d909f1255473 --local-dir models/qwen3-reranker-0.6b
+        python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out models/qwen3-reranker-0.6b-q8_0.asmbin
+        build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the model plus a few MB
