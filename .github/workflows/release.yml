@@ -153,7 +153,11 @@ jobs:
           sh scripts/dist/fetch-weights.sh "$ROW"
 
       - name: Build and push the version tag
-        run: sh scripts/dist/build-push.sh "$ROW" "$KIND"
+        # On a re-run the tag may exist: build-push.sh takes it up when an
+        # earlier attempt of this run pushed it or this ref's workflow signed it
+        run: |
+          export CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          sh scripts/dist/build-push.sh "$ROW" "$KIND"
 
       - name: Log in to Docker Hub
         if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'docker.io/')

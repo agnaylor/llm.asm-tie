@@ -17,6 +17,21 @@
 # existing one. The moving tags are set by promote.sh, after signing.
 #   OCI_OUT=file.tar   write an OCI layout archive instead of pushing
 #   FORCE_TAG=1        push although the version tag exists
+#
+# A version tag that exists already is taken up again, without a build, when
+# it is this release's own image, so that a release job that failed after the
+# push (mirror, sign, verify) can be run again: the digest behind the tag is
+# written to KIND.digest and mirror.sh, sign.sh, verify.sh and promote.sh go
+# on with it. That needs both of:
+#   1. its labels on every platform say this build: the same
+#      org.opencontainers.image.revision (commit), .version and model sha256
+#      as now;
+#   2. it was pushed by this workflow run, an earlier attempt of it (label
+#      LABEL_NS.build.run, the run's URL, set in GitHub Actions; a re-run
+#      keeps GITHUB_RUN_ID), or its digest carries a valid signature by the
+#      expected signer (CERT_IDENTITY_REGEXP, or COSIGN_PUBKEY, as verify.sh;
+#      the release workflow sets this ref's exact identity).
+# Any other existing version tag is refused, as before.
 # Needs docker with buildx and a builder that can export a multi-platform
 # image (docker buildx create --use), and a login on $REGISTRY.
 . "$(dirname "$0")/config.sh"
@@ -65,19 +80,71 @@ else
 	sh "$DIST/licenses.sh" "$ROW" "$KIND" "$LIC"
 fi
 
-# 3. never move a version tag
+# the attestation sign.sh attaches, written beside the digest
+model_json() {
+	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"%s"}\n' \
+		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" "$LICENSES" \
+		> "$WORK/$KIND.model.json"
+}
+LICENSES="MIT AND Apache-2.0"
+[ "$KIND" = server ] && LICENSES="MIT AND Apache-2.0 AND BSD-3-Clause"
+RUN_URL=""
+if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+	RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+fi
+
+# take_up DIGEST: is the existing version tag this release's own image? (see the header)
+take_up() {
+	_cfg=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' 2>/dev/null) || { say "# cannot read the image configuration of $IMAGE"; return 1; }
+	_why=$(printf '%s' "$_cfg" | python3 -c '
+import json, sys
+ns, rev, ver, sha, run = sys.argv[1:6]
+d = json.load(sys.stdin)
+cfgs = [d] if "config" in d else [v for v in d.values() if isinstance(v, dict) and "config" in v]
+cfgs = [c for c in cfgs if c.get("os") != "unknown"]    # buildx attestation manifests
+if not cfgs:
+    sys.exit("no platform image")
+want = {"org.opencontainers.image.revision": rev, "org.opencontainers.image.version": ver, ns + ".model.sha256": sha}
+runs = set()
+for c in cfgs:
+    lab = (c.get("config") or {}).get("Labels") or {}
+    for k, v in want.items():
+        if lab.get(k) != v:
+            sys.exit("label %s is %r, this build has %r" % (k, lab.get(k), v))
+    runs.add(lab.get(ns + ".build.run", ""))
+print("run" if run and runs == {run} else "labels")' "$LABEL_NS" "$REVISION" "$VERSION" "$SHA" "$RUN_URL" 2>&1) || { say "# $IMAGE is not this build: $_why"; return 1; }
+	if [ "$_why" = run ]; then
+		say "# $IMAGE was pushed by an earlier attempt of this run ($RUN_URL)"
+		return 0
+	fi
+	command -v cosign >/dev/null 2>&1 || { say "# $IMAGE: same labels, another run, and no cosign here to check a signature"; return 1; }
+	[ -n "${SOURCE_URL:-}" ] || dist_names
+	cert_identity
+	if [ -n "${COSIGN_PUBKEY:-}" ]; then
+		cosign verify --key "$COSIGN_PUBKEY" "$IMAGE_REPO@$1" >/dev/null 2>&1 || { say "# $IMAGE: same labels, but no valid signature by $COSIGN_PUBKEY"; return 1; }
+	else
+		cosign verify --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" --certificate-oidc-issuer "$CERT_ISSUER" "$IMAGE_REPO@$1" >/dev/null 2>&1 ||
+			{ say "# $IMAGE: same labels, but no valid signature by $CERT_IDENTITY_REGEXP"; return 1; }
+	fi
+	say "# $IMAGE is signed by this release's workflow ($CERT_IDENTITY_REGEXP)"
+}
+
+# 3. never move a version tag; take up this release's own one (see the header)
 if [ -z "$OCI_OUT" ] && [ -z "${FORCE_TAG:-}" ]; then
 	if [ -n "$DRY_RUN" ]; then
-		say "+ docker buildx imagetools inspect $IMAGE   # must fail: the tag must not exist yet"
-	elif docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
-		die "$IMAGE exists: a version tag is not moved (new VERSION, or FORCE_TAG=1)"
+		say "+ docker buildx imagetools inspect $IMAGE   # no such tag: build and push. This release's own image (header): no build, take up its digest. Any other: refuse"
+	elif HAVE=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}' 2>/dev/null) && [ -n "$HAVE" ]; then
+		case $HAVE in sha256:*) ;; *) die "$IMAGE exists, and its digest could not be read ('$HAVE')" ;; esac
+		take_up "$HAVE" || die "$IMAGE exists ($HAVE): a version tag is not moved (new VERSION, or FORCE_TAG=1)"
+		printf '%s\n' "$HAVE" > "$WORK/$KIND.digest"
+		model_json
+		say "$IMAGE_REPO@$HAVE taken up as $T_VERSION: not built again"
+		exit 0
 	fi
 fi
 
 # 4. labels and build flags. They pass through make into a shell, so no
 #    value may hold a quote, a $ or a backslash.
-LICENSES="MIT AND Apache-2.0"
-[ "$KIND" = server ] && LICENSES="MIT AND Apache-2.0 AND BSD-3-Clause"
 CREATED=$(git -C "$REPO" show -s --format=%cI HEAD)
 META="$WORK/$KIND.metadata.json"
 FLAGS=""
@@ -100,6 +167,7 @@ label "$LABEL_NS.model.bytes" "$BYTES"
 label "$LABEL_NS.model.format" "$EXT"
 label "$LABEL_NS.model.upstream" "$R_UPSTREAM${R_REVISION:+@$R_REVISION}"
 [ -n "$R_EXTRA" ] && label "$LABEL_NS.model.upstream.extra" "$R_EXTRA"
+[ -n "$RUN_URL" ] && label "$LABEL_NS.build.run" "$RUN_URL"
 flag --build-context; flag "licenses=$LIC"
 flag --build-arg; flag "MODEL_ARCH=$R_ARCH"
 if [ "$R_KIND" = kev ] && [ "$KIND" = server ]; then flag --build-arg; flag "KEV_HEAD=/model/model.asmbin.kev"; fi
@@ -126,7 +194,5 @@ try: print(json.load(open(sys.argv[1])).get("containerimage.digest",""))
 except ValueError: print("")' "$META")
 case $DIGEST in sha256:*) ;; *) die "no containerimage.digest in $META" ;; esac
 printf '%s\n' "$DIGEST" > "$WORK/$KIND.digest"
-printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"%s"}\n' \
-	"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" "$LICENSES" \
-	> "$WORK/$KIND.model.json"
+model_json
 if [ -n "$OCI_OUT" ]; then say "$OCI_OUT: $DIGEST (not pushed)"; else say "$IMAGE_REPO@$DIGEST pushed as $T_VERSION"; fi
