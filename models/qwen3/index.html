@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen3 on TIE · Trusted Inference Engine</title>
+<meta name="description" content="Small Qwen3 chat models with container images for x86-64 and ARM64, bare-metal images and public AMIs. The fastest path from nothing to an answer.">
+<meta property="og:title" content="Qwen3 on TIE">
+<meta property="og:description" content="Small Qwen3 chat models with container images for x86-64 and ARM64, bare-metal images and public AMIs. The fastest path from nothing to an answer.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TIE">
+<meta property="og:url" content="https://trustedinference.ai/models/qwen3/">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=2">
+<meta name="theme-color" content="#13131c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=14">
+<link rel="stylesheet" href="/article.css?v=2">
+<link rel="stylesheet" href="/models.css?v=1">
+</head>
+<body class="model-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header wrap">
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><span><b>TIE</b></span></a>
+  <nav aria-label="Main">
+    <a href="/models/">Models</a>
+    <a href="#get">Get it</a>
+    <a href="#run">Stand it up</a>
+    <a href="#call">Call it</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
+<main id="main" class="wrap article v">
+  <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Qwen3</p>
+  <h1>Qwen3 0.6B and 1.7B</h1>
+  <p class="lede">Qwen3 is Alibaba&#39;s dense model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has: container images, bare-metal images and public AMIs. Both answer chat and decisions.</p>
+
+  <dl class="spec glance">
+    <div><dt>What it is</dt><dd>Qwen3 dense text models, tied embeddings, 151,936-token vocabulary. Apache-2.0.</dd></div>
+    <div><dt>Good for</dt><dd>Classification, routing, extraction and short chat, where a small model is accurate enough.</dd></div>
+    <div><dt>Shipped</dt><dd>0.6B and 1.7B, Q8_0, as server and eval images, bare-metal images and AMIs in three AWS regions.</dd></div>
+    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>.</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2.</dd></div>
+  </dl>
+
+
+  <h2 id="what">What it is</h2>
+  <p>Qwen3-0.6B and 1.7B are the smallest Qwen3 models: 28 layers, grouped-query attention, a 151,936-token vocabulary. TIE exports them to its own <code>.asmbin</code> format with Q8_0 weights, and reads stock Qwen3 GGUF files too.</p>
+  <p>0.6B is the speed pick: about 129 tok/s on a 4-vCPU Graviton3. 1.7B reads about three times the bytes per token and is the better choice when 0.6B&#39;s answers aren&#39;t good enough.</p>
+  <ul class="plain">
+    <li>Yes/no and pick-one decisions through <code>/v1/decide</code>, with a probability per option.</li>
+    <li>Pulling fields out of short documents, routing tickets, tagging messages.</li>
+    <li>Short chat behind an OpenAI client, inside your own network.</li>
+  </ul>
+
+  <h2 id="variants">Variants</h2>
+  <div class="table-scroll wide"><table class="bench">
+    <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a></td><td><span class="badge ok">shipped</span></td><td class="n">643 MB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a></td><td><span class="badge ok">shipped</span></td><td class="n">1.84 GB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-4B">Qwen3-4B</a></td><td><span class="badge">from source</span></td><td class="n">4.28 GB</td><td class="q">Verified on hardware; not in this release&#39;s images. Build it from source.</td></tr>
+      <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td><span class="badge">from source</span></td><td class="n">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Run on Graviton2 to 5 and an Apple M5; not on x86 hardware.</td></tr>
+      <tr><td class="k">Qwen3-8B and larger</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">Untied output head, which the exporter and engines refuse today. In progress.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="get">Get it</h2>
+  <p>Container images, signed with cosign, for linux/amd64 and linux/arm64, release 0.5.4. Mirrored with the same tags and digests at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll wide"><table class="bench">
+    <thead><tr><th>Image</th><th>Kind</th><th>Digest</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code></td><td class="q">server</td><td class="q"><code class="digest">sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe</code></td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0</code></td><td class="q">server</td><td class="q"><code class="digest">sha256:cd37d290348bee2da239fe82c4f5c238da56bb99a14ef1a5d01a74d428b95c3c</code></td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code></td><td class="q">eval (engine only, chat REPL)</td><td class="q"><code class="digest">sha256:4549f18873ff8438d137e5027f9b2474ceaadf87ad0b3503846840f7aa70562b</code></td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0</code></td><td class="q">eval (engine only, chat REPL)</td><td class="q"><code class="digest">sha256:e5f838dc0602baeb834415a1ae4c05b393b21c6e5fd54cd884b8ccb238143c16</code></td></tr>
+    </tbody>
+  </table></div>
+  <p>Bare-metal images, arm64, no operating system, on <a href="https://github.com/jpr5/llm.asm/releases/tag/v0.5.4">the GitHub release</a> with their checksums and Sigstore signatures:</p>
+  <div class="table-scroll wide"><table class="bench">
+    <thead><tr><th>Raw image</th><th>sha256 of the .gz</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz</code></td><td class="q"><code class="digest">81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1</code></td></tr>
+      <tr><td class="k"><code>tie-qwen3-1.7b-q8_0-v0.5.4-arm64.img.gz</code></td><td class="q"><code class="digest">c6a0ca1a2efec95b00479547ba6386278073e2db501a73bb74ac2c8f8a46381e</code></td></tr>
+    </tbody>
+  </table></div>
+  <div class="table-scroll wide"><table class="bench">
+    <thead><tr><th>Public AMI, v0.5.4</th><th>us-west-2</th><th>us-east-1</th><th>eu-west-1</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Qwen3-0.6B</td><td><code>ami-0987ddbc6b3c27511</code></td><td><code>ami-0e60f4f5541bf0541</code></td><td><code>ami-0e930d693db938212</code></td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td><code>ami-063294fcebd183b87</code></td><td><code>ami-0086acab42a36d4ba</code></td><td><code>ami-000a288e64da17bfc</code></td></tr>
+    </tbody>
+  </table></div>
+  <h3>From source</h3>
+  <p>On an ARM64 Linux host (GNU <code>as</code> and <code>ld</code> only); on x86-64, <code>make inference</code> builds the x86 engine with <code>nasm</code>. Download the Hugging Face checkpoint into <code>models/</code> first.</p>
+  <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
+make inference-a64 server
+python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
+build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+
+  <h2 id="run">Stand it up</h2>
+  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
+  <section class="recipe" id="docker">
+    <h3>Docker <span class="badge ok">run by us</span></h3>
+    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>Pin a release with the versioned tag <code>server-qwen3-0.6b-q8_0-v0.5.4</code> or the digest <code>sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe</code>.</li>
+      <li><code>--cpus N</code> caps the engine&#39;s threads too: the server reads the cgroup quota and runs N-1 threads.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>For 1.7B use <code>server-qwen3-1.7b-q8_0</code>. The <code>eval</code> images have the engine only: <code>docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code> for a chat REPL.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe" id="aci">
+    <h3>Azure Container Instances <span class="badge warn">untested as written</span></h3>
+    <p>The quickest way onto Azure. One container, a public IP, billed per second.</p>
+    <div class="cmd multi"><pre class="snippet"><code>az group create --name tie-rg --location westus2
+TOKEN=$(openssl rand -hex 24)
+az container create --resource-group tie-rg --name tie \
+  --image ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0 --os-type Linux \
+  --cpu 4 --memory 2 --ports 8080 --ip-address Public \
+  --secure-environment-variables API_KEY=$TOKEN
+HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>ACI runs x86-64 only, at most 4 vCPU per container. Not measured on ACI or on a 4-vCPU x86 machine.</li>
+      <li>The IP is public and the traffic is plain HTTP, so the token crosses the internet in the clear. For anything real, put it in a VNet (<code>--vnet</code>, <code>--subnet</code>) instead.</li>
+      <li>The first start pulls the whole image (the model plus a few MB); allow a few minutes before <code>/readyz</code> answers.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe" id="azure-vm">
+    <h3>Azure ARM VM running the container <span class="badge warn">untested as written</span></h3>
+    <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+cat &gt; cloud-init.yaml &lt;&lt;EOF
+#cloud-config
+package_update: true
+packages: [docker.io]
+runcmd:
+  - systemctl enable --now docker
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+EOF
+az group create --name tie-rg --location westus2
+az vm create --resource-group tie-rg --name tie \
+  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D4ps_v6 \
+  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys
+az vm open-port --resource-group tie-rg --name tie --port 8080
+HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>Standard_D4ps_v6 is a Cobalt 100 size (4 vCPU). Not measured on Azure. A 4-vCPU Graviton3 (c7g.xlarge) decodes Qwen3-0.6B at about 129 tok/s.</li>
+      <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
+      <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
+      <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe" id="aws-ami">
+    <h3>AWS, bare-metal AMI <span class="badge ok">run by us</span></h3>
+    <p>Public arm64 AMIs, no operating system. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest release of Qwen3-0.6B by name, among AMIs owned by our release account only, so it keeps working as releases ship; to pin one version, use its id from the table above.</p>
+    <div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+  --filters &#39;Name=name,Values=tie-qwen3-0.6b-q8_0-v*&#39; \
+  --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
+TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+aws ec2 run-instances --region us-west-2 --image-id $AMI \
+  --instance-type c7g.xlarge --user-data file://ud.txt \
+  --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>The us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off). The us-east-1 and eu-west-1 copies are the same image.</li>
+      <li>The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
+      <li>User data is not a secret: anyone who can describe the instance can read it.</li>
+      <li>There is no SSH and no shell. To change anything, replace the instance.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe" id="azure-bm">
+    <h3>Azure, bare-metal image <span class="badge warn">untested as written</span></h3>
+    <p>There is no Azure Marketplace image. The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -LO https://github.com/jpr5/llm.asm/releases/download/v0.5.4/tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
+echo &quot;81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1  tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz&quot; | shasum -a 256 -c &amp;&amp; gunzip tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
+git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
+TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img
+./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh
+TOKEN=$TOKEN ./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>The image has booted and served on Azure Standard_D2pls_v5 (Ampere) from our own build. This released file has not been run on Azure.</li>
+      <li>Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.</li>
+      <li>Set <code>SUBSCRIPTION</code>, <code>LOCATION</code>, <code>RG</code> and <code>VM_SIZE</code> in <code>config.sh</code> first. Everything goes into one resource group.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # deletes the resource group</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe" id="gcp-bm">
+    <h3>Google Cloud, bare-metal image <span class="badge warn">untested as written</span></h3>
+    <p>The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it on an Axion (C4A) instance. The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -LO https://github.com/jpr5/llm.asm/releases/download/v0.5.4/tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
+echo &quot;81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1  tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz&quot; | shasum -a 256 -c &amp;&amp; gunzip tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
+git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/gcp
+export PROJECT=your-project
+TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+./0-check.sh c4a-standard-4 &amp;&amp; ./1-prebuilt.sh ../../../../tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img
+USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4
+TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>The image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.</li>
+      <li><code>3-launch.sh</code> gives the instance no external address; the test script reaches it through an IAP tunnel.</li>
+      <li>Metadata is readable by anyone with read access to the instance.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # instances, firewall rule, image, bucket</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+
+  <h2 id="call">Call it</h2>
+  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <section class="endpoint">
+    <h3><code>POST /v1/chat/completions</code> <span class="badge ok">run by us</span></h3>
+    <p>OpenAI chat completions. <code>stream: true</code> gives server-sent events. Existing OpenAI clients work with the base URL <code>http://$HOST:8080/v1</code>.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="endpoint">
+    <h3><code>POST /v1/decide</code> <span class="badge ok">run by us</span></h3>
+    <p>Questions with a fixed set of answers, scored in one pass. <code>bool</code> questions answer yes or no; <code>options</code> lists the allowed answers.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{
+  &quot;input&quot;: &quot;My card was charged twice for the same order and nobody answers my emails. I want my money back.&quot;,
+  &quot;questions&quot;: [
+    {&quot;id&quot;: &quot;refund&quot;, &quot;prompt&quot;: &quot;Is the customer asking for a refund?&quot;, &quot;type&quot;: &quot;bool&quot;},
+    {&quot;id&quot;: &quot;team&quot;,   &quot;prompt&quot;: &quot;Which team should handle this ticket?&quot;, &quot;options&quot;: [&quot;billing&quot;, &quot;shipping&quot;, &quot;technical&quot;]}
+  ]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Qwen3-0.6B&#39;s answer on the x86 engine, trimmed (on ARM the fast build differs in the last digits, for example yes 0.9608):</p>
+    <pre class="snippet out"><code>{&quot;object&quot;: &quot;decision&quot;, &quot;model&quot;: &quot;qwen3-0.6b&quot;,
+ &quot;decisions&quot;: [
+  {&quot;id&quot;: &quot;refund&quot;, &quot;choice&quot;: &quot;yes&quot;, &quot;probabilities&quot;: {&quot;no&quot;: 0.0317, &quot;yes&quot;: 0.9683}, ...},
+  {&quot;id&quot;: &quot;team&quot;, &quot;choice&quot;: &quot;billing&quot;, &quot;probabilities&quot;: {&quot;billing&quot;: 0.5112, &quot;shipping&quot;: 0.0287, &quot;technical&quot;: 0.4601}, ...}
+ ], ...}</code></pre>
+  </section>
+  <section class="endpoint">
+    <h3><code>GET /v1/models, /readyz, /metrics</code> <span class="badge ok">run by us</span></h3>
+    <p>The model id (<code>qwen3-0.6b</code> or <code>qwen3-1.7b</code>), readiness (200 once loaded, no token needed) and Prometheus metrics.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/models -H &quot;Authorization: Bearer $TOKEN&quot;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+
+  <h2 id="sizing">Sizing and speed</h2>
+  <div class="table-scroll wide"><table class="bench">
+    <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Qwen3-0.6B</td><td class="n">1 GB</td><td class="n">4 to 16</td><td class="q">About 0.65 GB resident. 4 vCPU is enough for one stream; more vCPU shortens prompts.</td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td class="n">2.5 GB</td><td class="n">8 to 16</td><td class="q">About 1.8 GB resident.</td></tr>
+    </tbody>
+  </table></div>
+  <div class="table-scroll wide"><table class="bench">
+    <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Decode lead over llama.cpp, 8-bit, best thread count</td><td class="n">0.6B 11 to 22%, 1.7B 6 to 11%</td><td class="q">Graviton2 to Graviton4, .16xlarge instances</td></tr>
+      <tr><td class="k">Decode, 4-vCPU Graviton3 (c7g.xlarge)</td><td class="n">about 129 tok/s (llama.cpp 115)</td><td class="q">Qwen3-0.6B</td></tr>
+      <tr><td class="k">Prompt, 512 / 2,000 tokens, c8g.4xlarge, 16 threads</td><td class="n">0.44 s / 3.4 s</td><td class="q">Qwen3-0.6B</td></tr>
+      <tr><td class="k">16 sequences at once</td><td class="n">1,221 tok/s (llama.cpp 999)</td><td class="q">Graviton3, Qwen3-0.6B</td></tr>
+      <tr><td class="k">Bare-metal AMI, launch to first answer</td><td class="n">15.5 to 22.5 s (Linux with the same engine: 50 s); first answer 0.3 s (0.6B), 0.7 s (1.7B) once serving</td><td class="q">c7g.xlarge</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
+
+  <h2 id="how">How it works and what's non-obvious</h2>
+  <dl class="spec how">
+    <div><dt>8-bit or 4-bit weights</dt><dd>Q8_0 stores each weight in 8 bits with a scale per 32 weights. Against llama.cpp on the same GGUF file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the time; 4- to 6-bit weights 94 to 97%, with perplexity within ±0.5% on every file measured. Against the original float model, Qwen3-1.7B in Q8_0 agrees on the top token 96.7% of the time and in Q4_K 85.8%. 4-bit reads half the bytes per token, so it decodes faster where memory bandwidth is the limit. The released images are Q8_0. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality">MODELS.md</a></dd></div>
+    <div><dt>Threads help prompts longer than they help decode</dt><dd>Reading a prompt is matrix arithmetic and keeps scaling with threads (to 32 and beyond on the 64-vCPU Gravitons). Decoding one token at a time reads every weight once per token, so it is bound by the memory bandwidth the instance gets. Graviton5 on a 16-vCPU c9g.4xlarge stops gaining decode speed at about 8 threads; a c9g.16xlarge has two NUMA nodes, and the engine spreads the weights across both and scales to 16. More threads than usable CPUs makes it slower: the server leaves one CPU free and honours a container&#39;s CPU quota. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">BENCHMARKS.md</a></dd></div>
+    <div><dt>Prompt chunks and time to first response</dt><dd>The engine reads a prompt 32 tokens at a time, so each weight is loaded once per chunk instead of once per token. On a c8g.4xlarge (Qwen3-0.6B, 16 threads) a 512-token prompt takes 0.44 s and a 2,000-token prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Time to first response is mostly this, so trim prompts before you add hardware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr">BENCHMARKS.md</a></dd></div>
+    <div><dt>A long context slows each token</dt><dd>Every new token attends to every token before it, so decode reads the whole KV cache on each step. On a c8g.4xlarge at 16 threads, Qwen3-0.6B decodes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 2,048 tokens (<code>CTX_LEN</code>); raise it only if you need it, since the cache grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">BENCHMARKS.md</a></dd></div>
+    <div><dt>Slots, and what they do under mixed load</dt><dd>One engine runs up to <code>SLOTS</code> requests side by side (default 4) and decodes them together, which reads the weights once for all of them: 16 sequences decode at 1,221 tok/s against llama.cpp&#39;s 999 on a Graviton3. That pays off with short prompts. With mostly long prompts, reading them dominates, and a Graviton4 engine serves about 86 to 120 tok/s however many slots it has. Past the slots, <code>QUEUE_SIZE</code> requests wait; past that the server answers 503. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#slots">server/README.md</a></dd></div>
+    <div><dt>Decisions without generating</dt><dd><code>/v1/decide</code> runs the prompt once and reads the model&#39;s score for each allowed answer at the position where the answer would start. Nothing is sampled, so there is no JSON to parse and no answer outside the set, and each option comes with a probability you can threshold. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide">server/README.md</a></dd></div>
+    <div><dt>Same input, same output</dt><dd>The exact build gives byte-identical output on ARM64 and x86-64, at any thread count and with any number of slots, so an answer changes only when the model file or the request changes. With <code>temperature</code> 0 (the default) the server is greedy and deterministic too.</dd></div>
+  </dl>
+
+  <h2 id="licence">Licence and notices</h2>
+  <p>Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under <code>/licenses</code>.</p>
+  <p>TIE itself is MIT.</p>
+
+  <h2 id="limits">Limits</h2>
+  <ul class="plain">
+    <li>The default context is 2,048 tokens (<code>CTX_LEN</code>, up to the model&#39;s maximum); a prompt holds at most 8,192 tokens.</li>
+    <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
+    <li>Qwen3-8B and larger are not supported yet.</li>
+  </ul>
+
+  <h2 id="docs">More</h2>
+  <ul class="plain">
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen3">Qwen3 in MODELS.md</a></li>
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md">The server and its settings</a></li>
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How the bare-metal image works</a></li>
+  </ul>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span>
+    <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
+  </div>
+</footer>
+<script src="/terminal-hl.js?v=2" defer></script>
+</body>
+</html>

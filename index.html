@@ -41,6 +41,7 @@
       <a href="#trust">Why trust it</a>
       <a href="#decide">Beyond chat</a>
       <a href="#numbers">Benchmarks</a>
+      <a href="/models/">Models</a>
       <a href="#start">Run it</a>
       <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
     </nav>
@@ -140,7 +141,7 @@
  ...}</span>
 <span class="c"># no request left the subnet</span></code></pre>
   </figure>
-  <p>Any chat model answers this way. For harder calls TIE also runs <a href="https://github.com/jaredpalmer/kev">Kev</a>, models trained only to make decisions; on CPU, Kev-4B matches its author's published accuracy.</p>
+  <p>Any chat model answers this way. For harder calls TIE also runs <a href="/models/kev/">Kev</a>, the open-source (Apache-2.0) take on TypeSafe's Jev, with the same <code>/v1/systemone</code> request and response shape. Its author puts Kev-4B within about four points of Jev on new sources, and slightly ahead on the sources it was trained on. On CPU, Kev-4B matches its author's published accuracy.</p>
 
   <h2>It runs on CPU you already pay for</h2>
   <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
@@ -231,7 +232,7 @@
       <h3>Container</h3>
       <p>A small Go server in front of the assembly engine. x86-64 or ARM64, anywhere Docker or Kubernetes runs. TLS and bearer tokens are built in.</p>
 <pre class="snippet"><code>docker run --rm -p 8080:8080 \
-  ghcr.io/jpr5/llm.asm:server-qwen3-0.6b</code></pre>
+  ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
     </div>
     <div class="card">
       <h3>Bare-metal image</h3>
@@ -247,13 +248,14 @@
       <span class="sr-only" role="status" data-copy-status></span>
     </div>
   </div>
-  <p id="models">Stock GGUF files from Hugging Face load as they are, on both engines.</p>
+  <p id="models">Stock GGUF files from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
   <dl class="spec">
     <div><dt>Qwen3</dt><dd>0.6B, 1.7B and 4B, with 8-bit or 4-bit weights and prebuilt container images.</dd></div>
     <div><dt>Qwen3.5</dt><dd>2B. The newer generation, with a longer context. It runs in the bare-metal image.</dd></div>
     <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.</dd></div>
-    <div><dt>Kev</dt><dd>Kev-0.8B and Kev-4B, trained decision models that pick one of a fixed set of options and give a probability for each.</dd></div>
-    <div><dt>Next</dt><dd>Larger Qwen and Llama files, Mistral, Phi-4-mini, Granite and SmolLM, then embeddings and rerankers, Gemma, and small mixture-of-experts models.</dd></div>
+    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its stock GGUF file, on the ARM64 engine.</dd></div>
+    <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.</dd></div>
+    <div><dt>Next</dt><dd>Larger Qwen and Llama files, Phi-4-mini, Granite and SmolLM, embeddings and rerankers, then Gemma and small mixture-of-experts models.</dd></div>
   </dl>
 
   <h2 id="next">What's done and what's next</h2>
@@ -264,7 +266,7 @@
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Container for x86-64 and ARM64</h4><p>TLS and bearer tokens built in.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for ARM64</h4><p>Boots on AWS, Azure and Google Cloud.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>OpenAI-compatible chat and the decision endpoint</h4></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama 3.x, Qwen2.5 and Kev</h4><p>From stock GGUF files, on both engines.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama 3.x, Qwen2.5, Mistral and Kev</h4><p>From stock GGUF files, on both engines; Mistral on ARM64 so far.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Batched decoding in the engine</h4><p>16 sequences together, ahead of llama.cpp at every batch size.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Concurrent requests share one engine</h4><p>Each answer is the same as running alone.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>The ARM speedups on x86-64</h4><p>Attention in chunks and faster prompt reading, with the KV cache fix offered upstream.</p></div></li>
@@ -283,7 +285,7 @@
   <div class="closing wide">
     <h2>Run it in one command</h2>
     <div class="cmd">
-      <pre class="snippet"><code>docker run --rm -p 8080:8080 ghcr.io/jpr5/llm.asm:server-qwen3-0.6b</code></pre>
+      <pre class="snippet"><code>docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
       <button type="button" class="copy" data-copy>Copy</button>
       <span class="sr-only" role="status" data-copy-status></span>
     </div>
