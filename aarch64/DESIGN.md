@@ -2471,15 +2471,18 @@ case it says how many it has. Without the flag nothing changes.
 
 - READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
   slots. An engine without slots (the x86 AVX1 and Qwen3.5 builds, a Q4
-  model, a CPU without i8mm) reports 1.
+  model, a CPU without i8mm) reports 1. With more than one slot the ARM
+  engine adds a feature word (44 or 84 bytes): bit 0 set, SCORE and POINT
+  run in a slot beside the others (below); other bits 0. The x86 engine
+  sends no feature word.
 - The header's reserved field carries the slot, 0..N-1, both ways: a
   GENERATE, CANCEL, SCORE or POINT names its slot, and every frame the
   engine sends for it (TOKEN, LOGPROBS, DONE, ERROR, SCORED, HIDDEN) carries
   the same number. A slot number of N or more is error 1. With one slot the
   field must be 0, as before.
-- Error 13, "slot busy": a GENERATE for a slot that has a request, or a SCORE
-  or POINT while any slot has one (they use slot 0's buffers and the whole
-  pool). Not fatal.
+- Error 13, "slot busy": a GENERATE, SCORE or POINT for a slot that has a
+  request; on the x86 engine also a SCORE or POINT while any slot has one
+  (it runs them alone, on slot 0's buffers and the whole pool). Not fatal.
 - Every GENERATE starts a new conversation at KV position 0, RESET or not,
   and nothing is fed after its last token: the front end sends whole
   conversations anyway (`server/`), and a slot frees as soon as its DONE is
@@ -2509,8 +2512,36 @@ steps run alone or batched. When a request ends, the pages of its KV cache
 are given back (`madvise(MADV_DONTNEED)` on whole 64 KiB blocks), so memory
 follows the requests that are running.
 
+SCORE and POINT in a slot (ARM): the frame is parsed into the slot's own
+prompt buffer, checked as without slots (`rs_check`, `rp_check`), and its
+markers copied into the slot (`sl_marks`, with the candidates' running
+log-probabilities in `sl_lps`; `ws_dbegin`). It then advances in `ws_step`
+like a slot reading its prompt, put first in the same way (`wd_step`). Its
+passes are runs of consecutive tokens: the prefix from position 0; per
+group of a SCORE its own tokens from the end of the prefix, logits at the
+last; per candidate of several tokens one pass per token but the last,
+from the end of its group, each with logits; per MARK of a POINT the tokens
+since the marker before, the final-norm vector at the last. In a run, the
+tokens but the last go through `tfb_prefill` 32 at a time while there are
+two or more of them, one chunk per step (`wd_feed`), and the rest one pass
+each through `transformer_forward` with `compute_logits` 0, then 1 or 2 at
+the last. The output is read at once in the same step (`rs_prep`, `rs_lp`,
+the SCORED and HIDDEN frames of `run_score` and `run_point`), so nothing
+depends on the activation buffers that other slots' chunks borrow between
+steps. Chunks give the bytes of one pass per token ([Prompt
+chunks](#prompt-chunks-tfb_prefill)) and the single passes use `il8mmla`
+as without slots, so the frames are the bytes of the same request alone:
+the order of passes, the KV positions, the float64 sums and the DONE counts
+("prompt tokens" = passes, "generated tokens" = frames) are run_score's and
+run_point's. The passes whose output is read run alone, not as rows of the
+batched step. A CANCEL for the slot (read between steps) ends it with stop
+reason 4, DONE flag bit 1 and KV position 0; every DONE of a SCORE or POINT
+says position 0 and gives the KV pages back. With one slot nothing changes:
+`run_score` and `run_point` run as before, and `w_poll_cancel` accepts a
+CANCEL with the request's slot number (`w_tag`).
+
 Tests: `aarch64/tests/slots_test.py` (`make test-slots-a64`,
-`make test-slots-x86`).
+`make test-slots-x86`); group `decide` runs SCORE and POINT in slots.
 
 ### Slots on the x86 engine
 
@@ -2564,8 +2595,9 @@ cache and the sampler.
 - When a request ends, `kv_discard` gives back the pages of every KV
   block its slot wrote, in every layer and head (`madvise(MADV_DONTNEED)`:
   the next request reads zeros).
-- A CANCEL during a SCORE or POINT is accepted with the SCORE's own slot
-  number (the ARM engine compares it with slot 0).
+- A SCORE or POINT runs alone, with every slot free (error 13 otherwise),
+  and READY has no feature word; a CANCEL during it is accepted with its
+  own slot number, as the ARM engine's `w_poll_cancel` does with one slot.
 
 ### Implementation notes
 
@@ -2575,9 +2607,10 @@ cache and the sampler.
   (64 KiB receive buffer, chat text copy, 256-byte transmit buffer).
 - SCORE: the segment loop of GENERATE also records the GROUP / CAND markers
   with the token offset they stand at (`w_marks`); `run_score` checks the
-  structure and runs it (`rs_forward`, `rs_prep`, `rs_lp`, `rs_state_copy`).
-  POINT: the same segment loop and marker list (`w_mode` 2, MARK in place
-  of CAND); `run_point` checks the structure, runs the passes through
+  structure (`rs_check`) and runs it (`rs_forward`, `rs_prep`, `rs_lp`,
+  `rs_state_copy`). POINT: the same segment loop and marker list (`w_mode`
+  2, MARK in place of CAND); `run_point` checks the structure (`rp_check`),
+  runs the passes through
   `rs_forward` and writes each HIDDEN frame as two writes (24 bytes of
   header and fields from `w_tx`, then the vector straight from the
   residual buffer).

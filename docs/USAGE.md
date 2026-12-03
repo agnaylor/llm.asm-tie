@@ -197,7 +197,7 @@ tokens are those of a single run of the same token list.
 
 ## Worker mode and server
 
-`asm-llm --worker` (both engines) loads the model once and answers framed requests on stdin/stdout. The protocol is specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode". With `--slots N` (2 to 16) the worker runs N requests side by side and decodes them together, each giving the bytes it would give alone: the ARM engine on CPUs with i8mm, the x86 engine in its default build (AVX2), both for Qwen3 with Q8_0 weights. Where batched decode does not apply (Qwen3.5, Q4 matrices, ARM CPUs without i8mm, the x86 AVX1 build) it has one slot. The server sets it from `SLOTS` (default 4).
+`asm-llm --worker` (both engines) loads the model once and answers framed requests on stdin/stdout. The protocol is specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode". With `--slots N` (2 to 16) the worker runs N requests side by side and decodes them together, each giving the bytes it would give alone: the ARM engine on CPUs with i8mm, the x86 engine in its default build (AVX2), both for Qwen3 with Q8_0 weights. Where batched decode does not apply (Qwen3.5, Q4 matrices, ARM CPUs without i8mm, the x86 AVX1 build) it has one slot. With more than one slot the ARM engine also runs SCORE and POINT requests (`/v1/decide`, `/v1/systemone`) in a slot while the others generate, and says so in READY; the x86 engine runs them only with its slots free. The server sets it from `SLOTS` (default 4).
 
 The Go front end in [server/](../server/README.md) supervises a worker and serves an OpenAI-compatible API on port 8080:
 

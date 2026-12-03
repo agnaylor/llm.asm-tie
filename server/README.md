@@ -483,10 +483,11 @@ than the slots the engine reports.
 With several workers a request goes to the one with the fewest busy slots.
 `/v1/systemone` and `/v1/decide` requests run in a slot beside chat
 requests when the engine says it can ([Decisions in a
-slot](#decisions-in-a-slot)). Today's engines cannot: such a request waits
-until no slot of its worker is busy, then runs alone, and new requests for
-that worker wait behind it, so a long chat request delays both. The wait
-ends with the request's timeout or when its client goes away.
+slot](#decisions-in-a-slot)): the ARM engine does wherever it has more than
+one slot. On the x86 engine such a request waits until no slot of its
+worker is busy, then runs alone, and new requests for that worker wait
+behind it, so a long chat request delays both. The wait ends with the
+request's timeout or when its client goes away.
 
 Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in float32:
 Qwen3-0.6B 224 KiB per token (448 MiB at 2,048 tokens), Qwen3-4B 288 KiB
@@ -518,38 +519,30 @@ after the slot count (44 bytes, or 84 for a v3 model), whose bit 0 means
 "SCORE and POINT run in any slot while the other slots generate"; the other
 bits are reserved and ignored. With that bit the server sends them to a
 free slot like a chat request and does not hold the other slots back.
-Without it (every engine so far) it keeps the behaviour above. The answer
-must be the same bytes as with the request alone; the server only routes.
+Without it it keeps the behaviour above. The answer is the same bytes as
+with the request alone; the server only routes.
 
-What the engine needs for it (not built in either engine):
+The ARM engine sets the bit whenever it has more than one slot (Qwen3 with
+Q8_0 weights on a CPU with i8mm); with one slot it sends no feature word.
+In a slot, SCORE and POINT frames:
 
-- Frames: SCORE and POINT with a slot number 0..N-1, error 13 only when
-  that slot is busy (today: when any slot is). SCORED, HIDDEN, DONE and
-  ERROR carry the slot, and CANCEL for the slot ends the request between two
-  passes (stop reason 4, DONE flag bit 1), as for GENERATE. No new frame
-  types.
-- Per-slot state, copied out of the receive and prompt buffers when the
-  frame arrives (the next frame reuses them): the prompt tokens, the marker
-  list (`w_marks`, `w_nmarks`, `w_mode`), a cursor (group, candidate or
-  mark, token), the positions to go back to (end of the prefix, end of the
-  group), the running log-probability of the current candidate (float64,
-  added in token order as now), and the counters and times for DONE.
-- Scheduling in `ws_step`: a decision slot advances like a slot reading
-  its prompt. The prefix and each group's own tokens but the last go
-  through prompt chunks (`tfb_prefill`); the passes whose output is read (a
-  group's last token, every candidate token but the last, every marked
-  token) take one token each, alone through `transformer_forward` or as a
-  row of the batched step. Chunks give the bytes of one token at a time and
-  batched rows the bytes of the single-vector `il8mmla` kernel ([Batched
-  decode](../aarch64/DESIGN.md#batched-decode-prompt-chunks-and-paired-attention)),
-  which is what keeps the scores identical to a request alone.
-- In the batched step, per row: logits or not (SCORE reads them only at
-  the passes above), and for POINT the final-norm vector without the LM head
-  (`compute_logits = 2` of the single-sequence pass). A row's logits are
-  turned into log-probabilities (`rs_prep`, `rs_lp`) before the next step overwrites
-  them.
-- Qwen3 layers only, as slots already are; the DeltaNet state copies of a
-  Qwen3.5 SCORE are global and would have to become per slot.
+- name their slot 0..N-1, and error 13 means that slot is busy. SCORED,
+  HIDDEN, DONE and ERROR carry the slot, and CANCEL for the slot ends the
+  request between two passes (stop reason 4, DONE flag bit 1), as for
+  GENERATE. No new frame types.
+- advance like a slot reading its prompt: the prefix, each group's own
+  tokens and the tokens between marks go through prompt chunks, and the
+  passes whose output is read (a group's last token, every candidate token
+  but the last, every marked token) take one token each through the
+  single-sequence pass. Chunks give the bytes of one token at a time
+  ([Batched decode](../aarch64/DESIGN.md#batched-decode-prompt-chunks-and-paired-attention)),
+  which is what keeps the scores identical to a request alone. How the
+  engine does it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#slots---slots-n).
+
+The x86 engine sends no feature word: with slots it refuses a SCORE or
+POINT with error 13 while any slot is busy, and the server waits for its
+slots to be free. Qwen3.5 has one slot on both engines; its SCORE keeps
+DeltaNet state copies that are not per slot.
 
 ## Workers
 
