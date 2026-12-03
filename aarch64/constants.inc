@@ -368,16 +368,20 @@
 .equ CTX_EMB_MUL,           672         // f32 bits: the embedding row times this (Granite), 0: as it is
 .equ CTX_LOGIT_MUL,         676         // f32 bits: the logits times this (Granite 1 / logit_scale), 0: as they are
 .equ CTX_ATT_SCALE,         680         // f32 bits: attention scores times this (Granite), 0: 1 / sqrt(head_dim)
+.equ CTX_ROPE_AF,           684         // f32 bits: RoPE cos / sin times this (phi3 rope.scaling.attn_factor), 0: none
 .equ CTX_SIZE,              704
 .equ ARCH_QWEN3,            0           // Qwen3, Qwen3.5 (.asmbin or GGUF)
 .equ ARCH_LLAMA,            1           // GGUF general.architecture llama
 .equ ARCH_QWEN2,            2           // GGUF general.architecture qwen2
 .equ ARCH_GRANITE,          3           // GGUF general.architecture granite
+.equ ARCH_PHI3,             4           // GGUF general.architecture phi3 (Phi-4-mini)
 .equ AF_NO_QKNORM,          1           // no per-head QK RMSNorm
 .equ AF_QKV_BIAS,           2           // q, k, v biases: layer slots 6, 7, 9
 .equ AF_ROPE_PAIRS,         4           // RoPE on adjacent pairs (llama.cpp's q / k row order)
 .equ TOK_WHOLE_BITS,        19          // slots of the whole-token hash (CTX_TOK_WHOLE)
 .equ TPL_ITEMS,             12          // items per chat template sequence (arch.s g_tpl_seq)
+.equ TPL_SEQS,              5           // sequences per template: start, user prefix, generation
+                                        // prompt, end of an assistant turn, more tokens (READY)
 .equ LT_BQ_SLOT,            6           // AF_QKV_BIAS: slots of the q, k and v biases
 .equ LT_BK_SLOT,            7
 .equ LT_BV_SLOT,            9

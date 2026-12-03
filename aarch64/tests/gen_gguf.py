@@ -708,7 +708,7 @@ def main():
     gtpl = open(os.path.join(HERE, ARCH_TEMPLATES["granite"]), "rb").read()
     bad_arch = {
         "bad-sm-pre": (dict(pre=b"starcoder"), "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine "
-                       "does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact)"),
+                       "does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)"),
         "bad-gr-arch": (dict(arch=b"granitemoe"), "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture "
                         "is not qwen3 or qwen35)"),
         "bad-gr-noscale": (dict(drop_key="granite.logit_scale"),
@@ -724,7 +724,7 @@ def main():
                         "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported"),
         "bad-gr-template": (dict(template=gtpl.replace(b"<|end_of_text|> '", b"<|end_of_text|>\\n'")),
                             "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, "
-                            "DeepSeek-R1, Mistral, Granite)"),
+                            "DeepSeek-R1, Mistral, Granite, Phi-4-mini)"),
     }
     for name, (kw, line) in bad_arch.items():
         kw.setdefault("arch", b"llama" if name.startswith("bad-sm") else b"granite")

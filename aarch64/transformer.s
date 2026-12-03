@@ -1128,7 +1128,7 @@ transformer_forward:
         ldr     x3, [x19, #CTX_ROT_DIM]
         lsr     x3, x3, #1                      // half of the rotary dims
         ldr     x4, [sp, #TF_POS]
-        bl      compute_rope_cs
+        bl      arch_rope_cs                    // compute_rope_cs, phi3 scaling (arch.s)
 
         // 3. Layer loop
         str     xzr, [sp, #TF_L]
@@ -2409,7 +2409,7 @@ transformer_forward_batch:
         lsr     x3, x3, #1
         ldr     x9, [sp, #TB_POS]
         ldr     x4, [x9, x21, lsl #3]
-        bl      compute_rope_cs
+        bl      arch_rope_cs                    // compute_rope_cs, phi3 scaling (arch.s)
         add     x21, x21, #1
         cmp     x21, x20
         b.lo    1b

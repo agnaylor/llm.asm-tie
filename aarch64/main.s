@@ -1768,7 +1768,7 @@ worker_main:
         stp     wzr, wzr, [x12, #16]
         ADDR    x11, g_tpl_seq
         mov     x13, #0                         // ids written
-        mov     x14, #(4 * TPL_ITEMS)           // items in all (kind 0: none)
+        mov     x14, #(TPL_SEQS * TPL_ITEMS)    // items in all (kind 0: none)
 4:
         ldp     x15, x10, [x11], #16
         cmp     x15, #1

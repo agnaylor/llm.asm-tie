@@ -4,7 +4,7 @@
 // Qwen2 / Qwen2.5 and the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
 // DeepSeek-R1-Distill-Qwen), IBM Granite 3.x (granite: llama's layout with
 // four scales, which gg_plan turns into CTX_EMB_MUL, CTX_ATT_SCALE,
-// CTX_LOGIT_MUL and the RMSNorm epsilon).
+// CTX_LOGIT_MUL and the RMSNorm epsilon), and Phi-4-mini (phi3).
 // gg_plan sets CTX_ARCH / CTX_AFLAGS; every .asmbin and every Qwen3 / Qwen3.5
 // GGUF file has both 0 and never comes here.
 //
@@ -23,10 +23,14 @@
 //   arch_emb         (x0 embedding row of dim floats) times CTX_EMB_MUL, if
 //                    set (Granite)
 //   arch_logits      (x0 logits) times CTX_LOGIT_MUL, if set (Granite)
+//   arch_rope_cs     compute_rope_cs (same arguments), then cos and sin times
+//                    CTX_ROPE_AF when it is set (phi3: rope.scaling.attn_factor,
+//                    llama.cpp's mscale of LongRoPE)
 //
 // The chat templates (arch_tpls) are data: per template the token sequences
 // of a conversation's start, the text before and after a user turn, the end
-// of an assistant turn, and the texts of the two end-of-turn tokens.
+// of an assistant turn, the special tokens a front end needs beyond those
+// (READY only), and the texts of the two end-of-turn tokens.
 // gg_tpl_compile (gguf.s) finds their special tokens in the vocabulary by
 // text and writes g_tpl_seq; tok_tpl_chat (tokenizer.s) emits them.
 // ============================================================================
@@ -40,6 +44,7 @@
         .global arch_emb
         .global arch_logits
         .global rope_pairs
+        .global arch_rope_cs
         .global arch_tpls
         .global g_tok_tpl
         .global g_tpl_seq
@@ -156,6 +161,42 @@ rope_pairs:
         .size rope_pairs, . - rope_pairs
 
 // ----------------------------------------------------------------------------
+// void arch_rope_cs(float *cos, float *sin, const double *inv_freq, uint64
+// half_dim, uint64 pos): compute_rope_cs, then both tables times the float
+// CTX_ROPE_AF unless it is 0 (as ggml: cosf(theta) * mscale).
+// ----------------------------------------------------------------------------
+        .type arch_rope_cs, %function
+arch_rope_cs:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x3
+        bl      compute_rope_cs
+        ADDR    x9, g_ctx
+        ldr     w10, [x9, #CTX_ROPE_AF]
+        cbz     w10, 2f
+        cbz     x21, 2f
+        fmov    s0, w10
+1:
+        ldr     s1, [x19]
+        fmul    s1, s1, s0
+        str     s1, [x19], #4
+        ldr     s2, [x20]
+        fmul    s2, s2, s0
+        str     s2, [x20], #4
+        subs    x21, x21, #1
+        b.ne    1b
+2:
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size arch_rope_cs, . - arch_rope_cs
+
+// ----------------------------------------------------------------------------
 // void arch_rope_freqs(void): inv_freq[i] /= rope_freqs[i] (double), i <
 // rot_dim / 2, when the file has rope_freqs.weight. Leaf.
 // ----------------------------------------------------------------------------
@@ -229,7 +270,8 @@ arch_logits:
 // token with that text; 'T' len text: text, BPE-encoded as a piece of its
 // own (the reference tokenizer splits at special tokens first). A template:
 // .quad start, user prefix, user suffix (the generation prompt), end of an
-// assistant turn, then the texts (len, text) of the two end-of-turn tokens
+// assistant turn, more special tokens (never written by the engine; READY
+// lists them), then the texts (len, text) of the two end-of-turn tokens
 // (CTX_EOS_1, CTX_EOS_2). Index: ARCH_TPL_* - 1 (gg_tpl_sniff).
 // ----------------------------------------------------------------------------
 .macro  TS text
@@ -253,25 +295,28 @@ arch_logits:
 arch_tpls:
         // 1 Llama 3.1 / 3.2 / 3.3: the system header with its dates, as the
         // template writes it with no system message (date_string default)
-        .quad   tl31_start, tl_pre, tl_suf, tl_close, tl_eot, tl_eos
+        .quad   tl31_start, tl_pre, tl_suf, tl_close, tq_none, tl_eot, tl_eos
         // 2 Llama 3.0: begin_of_text only
-        .quad   tl30_start, tl_pre, tl_suf, tl_close, tl_eot, tl_eos
+        .quad   tl30_start, tl_pre, tl_suf, tl_close, tq_none, tl_eot, tl_eos
         // 3 DeepSeek-R1 (distills): <bos><User>...<Assistant>
-        .quad   tr_start, tr_pre, tr_suf, tr_close, tr_eos, tr_eos
+        .quad   tr_start, tr_pre, tr_suf, tr_close, tq_none, tr_eos, tr_eos
         // 4 DeepSeek-R1 with "<think>\n" opening the reply (the later template)
-        .quad   tr_start, tr_pre, tr_suft, tr_close, tr_eos, tr_eos
+        .quad   tr_start, tr_pre, tr_suft, tr_close, tq_none, tr_eos, tr_eos
         // 5 Qwen2.5 (and -Coder): ChatML with Qwen's default system message
-        .quad   tq25_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+        .quad   tq25_start, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
         // 6 ChatML without a system message
-        .quad   tq_none, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+        .quad   tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
         // 7 Mistral v0.3: <s>[INST] user [/INST]answer</s>; the text around
         // the user's is one SentencePiece piece with it (tok_tpl_chat)
-        .quad   tm_start, tm_pre, tm_suf, tm_close, tm_eos, tm_eos
+        .quad   tm_start, tm_pre, tm_suf, tm_close, tq_none, tm_eos, tm_eos
         // 8 SmolLM2: ChatML with SmolLM's default system message
-        .quad   ts_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+        .quad   ts_start, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
         // 9 Granite 3.x: its default system message (no tools, no documents);
         // a space after every <|end_of_text|>, as the file's template writes it
-        .quad   tg_start, tg_pre, tg_suf, tg_close, tg_eot, tg_eot
+        .quad   tg_start, tg_pre, tg_suf, tg_close, tq_none, tg_eot, tg_eot
+        // 10 Phi-4-mini: <|role|>content<|end|>, no newlines, no default
+        // system message; <|system|> for a front end's system message
+        .quad   tq_none, tp_pre, tp_suf, tp_close, tp_more, tp_end, tp_eot
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -395,6 +440,22 @@ tg_close:
         .byte   0
 tg_eot: TX      "<|end_of_text|>"
 
+tp_pre:
+        TS      "<|user|>"
+        .byte   0
+tp_suf:
+        TS      "<|end|>"
+        TS      "<|assistant|>"
+        .byte   0
+tp_close:
+        TS      "<|end|>"
+        .byte   0
+tp_more:
+        TS      "<|system|>"
+        .byte   0
+tp_end: TX      "<|end|>"
+tp_eot: TX      "<|endoftext|>"
+
         .data
         .balign 8
 g_tpl_force:                                    // tok_tpl_chat: -1: a conversation starts at
@@ -402,10 +463,10 @@ g_tpl_force:                                    // tok_tpl_chat: -1: a conversat
 
         .bss
         .balign 8
-g_tok_tpl:                                      // the kind (1..9, arch_tpls) of the file's template
+g_tok_tpl:                                      // the kind (1..10, arch_tpls) of the file's template
                                                 // in g_tpl_seq; 0: none (Qwen3, Qwen3.5)
         .skip   8
-g_tpl_seq:                                      // 4 sequences of TPL_ITEMS {u64 kind, u64 value}:
-        .skip   4 * TPL_ITEMS * 16              // 1 token id, 2 text (len, bytes); kind 0 ends
+g_tpl_seq:                                      // TPL_SEQS sequences of TPL_ITEMS {u64 kind, u64 value}:
+        .skip   TPL_SEQS * TPL_ITEMS * 16       // 1 token id, 2 text (len, bytes); kind 0 ends
 g_spm:                                          // a SentencePiece vocabulary (SPM_*, constants.inc):
         .skip   SPM_SIZE                        // gguf.s gg_spm_post fills it, tokenizer.s reads it
