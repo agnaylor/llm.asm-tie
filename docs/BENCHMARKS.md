@@ -234,6 +234,31 @@ Apple M5 (Linux VM), Qwen3.5-2B:
 | interleaved with llama.cpp, this engine | 32.2 | 96.8 | 112.6 | 120.1 |
 | interleaved with llama.cpp, llama.cpp | 24.9 | 66.0 | 102.0 | 94.3 |
 
+### Qwen3.5 prompts in chunks
+
+Qwen3.5 models read prompts in chunks of 32 tokens, like Qwen3 ([USAGE.md](USAGE.md#prompts-in-chunks-batched-decode)); the output bytes are those of one token at a time (logits of a 700-token prompt and 48 generated tokens identical with chunks, with `--no-batch-prompt` and on the commit before, both models, both machines). c8g.4xlarge (Graviton4) and c7g.4xlarge (Graviton3), 16 vCPU each, ARM fast build, prompts of repeated English prose, 32-token answers, median of 3, prompt tok/s with chunks / one token at a time on the commit before. Decode speed is unchanged (0.93 to 1.12 times, the spread at 8 threads is run to run):
+
+| model | threads | prompt, tokens | Graviton4 | Graviton3 |
+|---|---:|---:|---:|---:|
+| Qwen3.5-2B Q8_0 | 8 | 512 | 392 / 98 | 328 / 90 |
+| Qwen3.5-2B Q8_0 | 8 | 2000 | 361 / 92 | 289 / 89 |
+| Qwen3.5-2B Q8_0 | 16 | 512 | 660 / 138 | 580 / 107 |
+| Qwen3.5-2B Q8_0 | 16 | 2000 | 591 / 133 | 488 / 105 |
+| Kev-4B export | 8 | 512 | 155 / 36 | 130 / 37 |
+| Kev-4B export | 8 | 2000 | 141 / 38 | 120 / 32 |
+| Kev-4B export | 16 | 512 | 266 / 56 | 232 / 44 |
+| Kev-4B export | 16 | 2000 | 245 / 54 | 211 / 43 |
+
+Kev-4B on Kev's `transfer-v4` test suite through `/v1/systemone` (the server's SCORE and POINT requests read their prompts in chunks too), all threads, median engine time per request:
+
+| | Graviton4 | Graviton3 |
+|---|---:|---:|
+| first 150 questions, one token at a time | 1,253 ms | 1,583 ms |
+| first 150 questions, chunks | 428 ms | 515 ms |
+| all 764 questions, chunks | 452 ms | 533 ms |
+
+The answers and logits are the same as one token at a time on every question (150 compared on each machine, and all 764 against the earlier Graviton4 run), so accuracy stays 0.840. Graviton3 is 2.6 s per request in [MODELS.md](MODELS.md#kev-decision-models) with 12 threads and one token at a time. In a 32-token chunk of the Kev export at 16 threads on Graviton4, the DeltaNet head jobs and phases take 7% of the time and the serial part (embeddings, the conv over the chunk's tokens) 4%; the rest is the batched matmuls.
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.
