@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """arch_test.py -- the engine on real llama / qwen2 GGUF files (Llama 3.x,
 Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen) against scripts/arch_ref.py.
+Either engine: the ARM64 builds (make test-arch-a64) or the x86 default build
+(make test-arch-x86); the command line and output they share.
 
   arch_test.py --gguf FILE [--gguf FILE ...] --bin NAME=PATH [--bin ...]
                [--run "qemu-aarch64 -cpu max"] [-t N] [--quick]
@@ -22,7 +24,8 @@ Per file and engine binary:
           (activations rounded to Q8_0 as the engine's kernels do): the same
           most likely token, KL divergence at most --max-kl
   gen     greedy answer to "What is the capital of France?" contains "Paris"
-          (--gen-n, default 96: a DeepSeek-R1 distill thinks first)
+          (--gen-n, default 96: a DeepSeek-R1 distill thinks first); says
+          whether it stopped at an end-of-turn token before --gen-n
 
 --quick runs two tok texts and skips nothing else. Exit status 1 on any
 failure.
@@ -171,9 +174,12 @@ def main():
             same = int(np.argmax(e)) == int(np.argmax(ref_logits))
             report(same and kl <= a.max_kl, "%s %s logits: top token %s (%d), KL %.2e, max diff %.2e of the spread"
                    % (name, bname, "same" if same else "DIFFERENT", int(np.argmax(e)), kl, d))
-            rc, out, err = run(eng + ["-p", CHAT, "-n", str(a.gen_n)], a.timeout)
+            rc, out, err = run(eng + ["-p", CHAT, "-n", str(a.gen_n), "--print-tokens"], a.timeout)
             text = out.decode("utf-8", "replace")
-            report(rc == 0 and "Paris" in text, "%s %s gen: %r" % (name, bname, text.strip()[:160]))
+            gen = [ln for ln in err.split(b"\n") if ln.startswith(b"GEN_TOKENS:")]
+            ngen = len(gen[0].split(b":", 1)[1].split(b",")) if gen and gen[0].strip() != b"GEN_TOKENS:" else 0
+            stop = "stopped at an end-of-turn token after %d" % ngen if ngen < a.gen_n else "%d (-n)" % ngen
+            report(rc == 0 and "Paris" in text, "%s %s gen: %r, %s tokens" % (name, bname, text.strip()[:160], stop))
     print("%s: %d failure(s)" % ("FAIL" if fails else "PASS", fails))
     return 1 if fails else 0
 

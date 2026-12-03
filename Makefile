@@ -2009,6 +2009,16 @@ test-gguf-x86: $(GGUF_X86_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_gguf.py --dir $(GGUF_DIR) --bin $(TARGET) --bin35 $(Q35_TARGET) \
 		$(if $(GGUF_IMAGE),--image)
 
+# Llama 3.x and Qwen2 / Qwen2.5 GGUF files on the x86 engine (default build): the checks of
+# test-arch-a64 (aarch64/tests/arch_test.py against scripts/arch_ref.py), native.
+#   make test-arch-x86 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
+.PHONY: test-arch-x86
+test-arch-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	@test -n "$(strip $(ARCH_GGUF))" || { echo "test-arch-x86: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/arch_test.py $(foreach f,$(ARCH_GGUF),--gguf $(f)) --run "$(X86_RUN)" \
+		--bin x86=$(TARGET) $(ARCH_TEST_FLAGS)
+
 test-gguf-real-x86: $(GGUF_X86_DEP)
 	$(PYTHON) scripts/test_gguf.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
 		--bin $(TARGET) --bin35 $(Q35_TARGET) $(if $(GGUF_IMAGE),--image)
