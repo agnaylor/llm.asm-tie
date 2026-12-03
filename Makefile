@@ -157,7 +157,8 @@ OS_OBJS := \
 	$(OS_BUILD)/matmul.o \
 	$(OS_BUILD)/tokenizer.o \
 	$(OS_BUILD)/transformer.o \
-	$(OS_BUILD)/ctxshift.o
+	$(OS_BUILD)/ctxshift.o \
+	$(OS_BUILD)/usb2ps2.o
 
 # --- Phase 3: Pure x86-64 Mini-GPT Training & Inference Engine (static ELF) ---
 P3_DIR       := 03-minigpt-train
@@ -174,7 +175,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference inference-qwen35 test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check pretok-check clean
+.PHONY: all inference inference-qwen35 test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check qwen3-8b-check pretok-check clean
 
 ifneq ($(HOST_ARCH),aarch64)
 
@@ -294,6 +295,9 @@ $(OS_BUILD)/tokenizer.o: $(SHARED_DIR)/tokenizer.asm $(SHARED_DIR)/constants.inc
 $(OS_BUILD)/ctxshift.o: $(SHARED_DIR)/ctxshift.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
+$(OS_BUILD)/usb2ps2.o: $(SHARED_DIR)/usb2ps2.asm | $(OS_BUILD)
+	$(NASM) $(OS_AFLAGS) $< -o $@
+
 $(OS_BUILD)/transformer.o: $(SHARED_DIR)/transformer.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/sse2_compat.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
@@ -374,6 +378,11 @@ train-check: $(TRAIN_TARGET)
 	wc -l $(P3_DIR)/*.asm $(P3_DIR)/*.inc
 
 check-all: check os-check train-check
+
+# Upstream's Qwen3-8B shape/stride/untied-head contract; no large weights needed.
+# Fails until the exporter takes an untied LM head (it refuses one today).
+qwen3-8b-check:
+	python3 scripts/test_qwen3_8b_geometry.py
 
 # Exporter on fabricated checkpoints (no real weights): single file vs shards,
 # tied lm_head.weight, untied lm_head refused, engine loads the result.

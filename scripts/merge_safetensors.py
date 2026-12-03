@@ -10,6 +10,7 @@ Tensors are copied byte-for-byte in chunks (low RAM); the header is rebuilt with
 fresh data offsets.
 """
 import json
+import os
 import struct
 import sys
 
@@ -21,6 +22,9 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     out_path, shards = sys.argv[1], sys.argv[2:]
+    if os.path.exists(out_path) and any(os.path.samefile(out_path, shard) for shard in shards):
+        print("output must not be an input shard", file=sys.stderr)
+        return 2
 
     tensors = []  # (name, meta, shard_path, shard_data_base)
     for path in shards:

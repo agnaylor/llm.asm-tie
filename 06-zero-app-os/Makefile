@@ -17,6 +17,7 @@ OBJS := \
 	$(BUILD)/avx_asm.o \
 	$(BUILD)/ap_trampoline.o \
 	$(BUILD)/drivers.o \
+	$(BUILD)/usb2ps2.o \
 	$(BUILD)/sandbox.o \
 	$(BUILD)/uasm.o \
 	$(BUILD)/demos.o \
@@ -38,6 +39,9 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 $(BUILD)/%.o: $(SRC_DIR)/%.asm $(SRC_DIR)/constants.inc | $(BUILD)
+	$(NASM) $(AFLAGS) $< -o $@
+
+$(BUILD)/usb2ps2.o: ../shared/usb2ps2.asm | $(BUILD)
 	$(NASM) $(AFLAGS) $< -o $@
 
 $(ELF64): $(OBJS) linker.ld

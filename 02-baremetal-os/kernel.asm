@@ -56,6 +56,7 @@ extern g_smp_total_cpus
 extern g_smp_online_cpus
 
 extern serial_init
+extern usb2ps2_init
 extern serial_putc
 extern vga_clear
 extern fb_init
@@ -156,6 +157,8 @@ kernel_main:
 
     call    timer_init
     call    read_cpu_brand
+    mov     edi, [rel g_tsc_mhz]        ; calibrated by timer_init
+    call    usb2ps2_init                ; USB keyboard (xHCI) through the PS/2 byte path
 
     ; 2. Validate Multiboot 1 magic & extract module + cmdline
     cmp     dword [rel g_mb_magic], MB_BOOTLOADER_MAGIC

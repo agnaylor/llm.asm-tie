@@ -732,6 +732,28 @@ def read_config(model_dir: str) -> dict:
     return c
 
 
+def qwen3_projection_shapes(c: dict):
+    """Return the seven Qwen3 dense projection tensors in on-disk/kernel order.
+
+    Each entry is (checkpoint suffix, expected [rows, columns], Q4 mask bit,
+    imatrix group). Keeping this geometry in one function lets compact tests
+    cover large models such as Qwen3-8B without fabricating multi-gigabyte
+    safetensors checkpoints.
+    """
+    dim, hidden_dim = c["dim"], c["hidden_dim"]
+    q_dim = c["n_heads"] * c["head_dim"]
+    kv_dim = c["n_kv_heads"] * c["head_dim"]
+    return (
+        ("self_attn.q_proj.weight", (q_dim, dim), 0, "qkv"),
+        ("self_attn.k_proj.weight", (kv_dim, dim), 1, "qkv"),
+        ("self_attn.v_proj.weight", (kv_dim, dim), 2, "qkv"),
+        ("self_attn.o_proj.weight", (dim, q_dim), 3, "o"),
+        ("mlp.gate_proj.weight", (hidden_dim, dim), 4, "gate_up"),
+        ("mlp.up_proj.weight", (hidden_dim, dim), 5, "gate_up"),
+        ("mlp.down_proj.weight", (dim, hidden_dim), 6, "down"),
+    )
+
+
 def write_q8_matrix(out, ck: Checkpoint, name: str, expected_shape, scale_dtype: str, tied_check=None,
                     quantize=None):
     """Quantize a [M, K] tensor (per-row split Q8_0, or with quantize(w) ->
@@ -893,6 +915,8 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
         # 3. Transformer layers (fixed 64-byte aligned stride)
         off_layers = pad64(out)
         layer_stride = 0
+        # imatrix keys are grouped: qkv (shared by q/k/v), o, gate_up (gate/up), down
+        proj_bits = qwen3_projection_shapes(c)
         for l in range(n_layers):
             layer_start = pad64(out)
             prefix = f"model.layers.{l}"
@@ -904,23 +928,15 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
             write_f32_vector(out, ck, f"{prefix}.post_attention_layernorm.weight", dim)
 
             # 7 projection matrices in fixed order (Q8_0, or Q4_0 / Q4_K per q4_mask)
-            proj_specs = [
-                (f"{prefix}.self_attn.q_proj.weight", (n_heads * head_dim, dim)),
-                (f"{prefix}.self_attn.k_proj.weight", (n_kv_heads * head_dim, dim)),
-                (f"{prefix}.self_attn.v_proj.weight", (n_kv_heads * head_dim, dim)),
-                (f"{prefix}.self_attn.o_proj.weight", (dim, n_heads * head_dim)),
-                (f"{prefix}.mlp.gate_proj.weight", (hidden_dim, dim)),
-                (f"{prefix}.mlp.up_proj.weight", (hidden_dim, dim)),
-                (f"{prefix}.mlp.down_proj.weight", (dim, hidden_dim)),
-            ]
-            for i, (name, expected_shape) in enumerate(proj_specs):
+            for i, (suffix, expected_shape, bit, grp) in enumerate(proj_bits):
+                name = f"{prefix}.{suffix}"
                 before = out.tell()
                 pad64(out)
                 # q|k|v and gate|up run as single fused matmuls: no padding allowed there
                 if i in (1, 2, 5):
                     assert out.tell() == before, f"{name}: padding would break the fused matmul"
                 write_q8_matrix(out, ck, name, expected_shape, scale_dtype,
-                                quantize=quantizer(bool(q4_mask >> i & 1), f"{l}.{Q4_GROUP_OF[i]}"))
+                                quantize=quantizer(bool(q4_mask >> bit & 1), f"{l}.{grp}"))
 
             layer_end = pad64(out)
             this_stride = layer_end - layer_start
