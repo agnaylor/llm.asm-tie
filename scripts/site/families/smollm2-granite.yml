@@ -81,8 +81,8 @@ container:
     - "ARM64 hosts only. Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
     - "Azure Container Instances runs x86-64 only, so it can't run these models. Use the Arm VM below."
   vm:
-    size: Standard_D16ps_v6
-    vcpu: 16
+    size: Standard_D4ps_v5
+    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
     speed: "Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
 endpoints:
   - path: POST /v1/chat/completions

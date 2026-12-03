@@ -52,14 +52,16 @@ container:
     file: Mistral-7B-Instruct-v0.3-Q8_0.gguf
     url: https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
     model_name: mistral-7b-instruct-v0.3
+  docker_status: tested
+  vm_status: tested
   docker_gotchas:
     - "Needs release 0.5.4 or later. The 0.5.3 engine can't run Mistral."
     - "ARM64 hosts only. Give it at least 10 GB of memory: the model alone takes 7.5 GB."
     - "Azure Container Instances runs x86-64 only, so it can't run this model. Use the Arm VM below."
   vm:
-    size: Standard_D16ps_v6
-    vcpu: 16
-    speed: "Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 33.7 tok/s at 16 threads."
+    size: Standard_D4ps_v5
+    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
+    speed: "We measured about 4.3 tok/s writing here (64 tokens in 14.8 s). A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 33.7 tok/s at 16 threads."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

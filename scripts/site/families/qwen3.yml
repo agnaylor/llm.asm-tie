@@ -105,6 +105,8 @@ container:
   image: server-qwen3-0.6b-q8_0
   image_size: the model plus a few MB
   docker_status: tested
+  aci_status: tested
+  vm_status: tested
   docker_gotchas:
     - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine and no server: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` gives you a chat in the terminal."
   aci:
@@ -112,9 +114,9 @@ container:
     memory: 2
     speed: Not measured on ACI or on a 4-vCPU x86 machine.
   vm:
-    size: Standard_D4ps_v6
-    vcpu: 4
-    speed: Not measured on Azure. A c7g.xlarge (AWS Graviton3, 4 vCPU) writes about 129 tok/s with Qwen3-0.6B.
+    size: Standard_D4ps_v5
+    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
+    speed: Speed not measured on Azure. A c7g.xlarge (AWS Graviton3, 4 vCPU) writes about 129 tok/s with Qwen3-0.6B.
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

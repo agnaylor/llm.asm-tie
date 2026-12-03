@@ -62,16 +62,18 @@ container:
   image: server-kev-4b-q8_0
   image_size: about 4.5 GB
   docker_status: tested
+  aci_status: tested
+  vm_status: tested
   docker_gotchas:
     - "Give it at least 8 GB of memory: the model alone is 4.5 GB."
   aci:
     cpu: 4
     memory: 8
-    speed: Kev-4B on 4 x86 vCPU hasn't been measured. On a c7a.4xlarge (AMD EPYC, 16 vCPU) a request took 4.7 s (median), so expect slower here.
+    speed: We measured 20.8 s for one request here (the first after start). On a c7a.4xlarge (AMD EPYC, 16 vCPU) a request takes 4.7 s (median).
   vm:
-    size: Standard_D16ps_v6
-    vcpu: 16
-    speed: "Not measured on Azure. The closest: a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms per request (median) with this release."
+    size: Standard_D4ps_v5
+    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
+    speed: "We measured 5.6 s per request here (median of 3). A c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms."
 call_intro: Set `HOST` to the address (`localhost` for Docker) and `TOKEN` to the token you gave the server.
 endpoints:
   - path: POST /v1/systemone

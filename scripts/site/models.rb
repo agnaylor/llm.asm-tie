@@ -109,9 +109,10 @@ class Page
     }
     if c['aci']
       out << {
-        'id' => 'aci', 'title' => 'Azure Container Instances', 'status' => 'untested',
+        'id' => 'aci', 'title' => 'Azure Container Instances', 'status' => c['aci_status'] || 'untested',
         'text' => "The quickest way onto Azure. One container, a public IP, billed per second.",
-        'code' => "az group create --name tie-rg --location westus2\n" \
+        'code' => "az provider register --namespace Microsoft.ContainerInstance --wait   # once per subscription\n" \
+                  "az group create --name tie-rg --location westus2\n" \
                   "TOKEN=$(openssl rand -hex 24)\n" \
                   "az container create --resource-group tie-rg --name tie \\\n" \
                   "  --image #{img['ref']} --os-type Linux \\\n" \
@@ -121,14 +122,15 @@ class Page
         'gotchas' => [
           "ACI runs x86-64 only, at most 4 vCPU per container. #{c['aci']['speed']}",
           "The IP is public and the traffic is plain HTTP, so the token crosses the internet in the clear. For anything real, put it in a VNet (`--vnet`, `--subnet`) instead.",
-          "The first start pulls the whole image (#{c['image_size']}); allow a few minutes before `/readyz` answers."
+          "The first start pulls the whole image (#{c['image_size']}); allow a few minutes before `/readyz` answers.",
+          "A new subscription can run 4 vCPU of containers per region, so one of these at a time."
         ],
         'teardown' => 'az group delete --name tie-rg --yes --no-wait'
       }
     end
     if c['vm']
       out << {
-        'id' => 'azure-vm', 'title' => 'Azure ARM VM running the container', 'status' => 'untested',
+        'id' => 'azure-vm', 'title' => 'Azure ARM VM running the container', 'status' => c['vm_status'] || 'untested',
         'text' => "An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.",
         'code' => [
           'TOKEN=$(openssl rand -hex 24)',
@@ -149,7 +151,8 @@ class Page
           'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)'
         ].compact.join("\n"),
         'gotchas' => [
-          "#{c['vm']['size']} is an Azure Cobalt 100 (Arm) size, #{c['vm']['vcpu']} vCPU. #{c['vm']['speed']}",
+          "#{c['vm']['size']}: #{c['vm']['desc']}. #{c['vm']['speed']}",
+          "A new subscription gets 4 vCPU per region and often can't use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.",
           "Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.",
           "`az vm open-port` opens 8080 to the whole internet. Narrow it to your address with an NSG rule (`az network nsg rule update --source-address-prefixes`).",
           "Docker installs and pulls the image after the VM reports running; give it a few minutes."
@@ -189,18 +192,19 @@ class Page
       'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX'
     }
     out << {
-      'id' => 'azure-bm', 'title' => 'Azure, bare-metal image', 'status' => 'untested',
+      'id' => 'azure-bm', 'title' => 'Azure, bare-metal image', 'status' => b['azure_status'] || 'untested',
       'text' => "There is no Azure Marketplace image. The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
       'code' => fetch + \
                 "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
-                "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+                "export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv\n" \
+                "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
                 "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
                 "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
-                "TOKEN=$TOKEN ./5-http-test.sh     # /healthz, /v1/models, a chat",
+                "./5-http-test.sh     # /healthz, /v1/models, a chat",
       'gotchas' => [
-        "The image has booted and served on Azure Standard_D2pls_v5 (Ampere) from our own build. This released file has not been run on Azure.",
+        "We booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
         "Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.",
-        "Set `SUBSCRIPTION`, `LOCATION`, `RG` and `VM_SIZE` in `config.sh` first. Everything goes into one resource group."
+        "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group."
       ],
       'teardown' => './6-cleanup.sh     # deletes the resource group'
     }
