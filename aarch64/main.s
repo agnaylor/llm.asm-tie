@@ -110,6 +110,47 @@
         .equ    WE_BUSY,        13              // --slots: the slot is in use
         .equ    EXIT_WORKER,    5               // exit code after a fatal protocol error
 
+        // worker slots (--slots): an entry of sl_tab ("Worker slots" below);
+        // here because the frame loop reads them before that section
+        .equ    SL_STATE,   0                   // u32 0 free, 1 prompt, 2 generating, 3 SCORE / POINT
+        .equ    SL_DESC,    4                   // u32 its tfb slot (moves)
+        .equ    SL_FLAGS,   8                   // u32 DONE flags
+        .equ    SL_POS,     16
+        .equ    SL_NPROMPT, 24                  // prompt tokens
+        .equ    SL_DONEP,   32                  // prompt tokens read (SCORE / POINT: passes)
+        .equ    SL_NGEN,    40                  // TOKEN (SCORED, HIDDEN) frames
+        .equ    SL_MAXTOK,  48
+        .equ    SL_TOK,     56                  // token to feed next
+        .equ    SL_RNG,     64
+        .equ    SL_TEMP,    72
+        .equ    SL_TOPP,    76
+        .equ    SL_LP,      80                  // 0, or top_n + 1
+        .equ    SL_NBIAS,   84
+        .equ    SL_T0,      88                  // request accepted
+        .equ    SL_T1,      96                  // prompt read, first token picked (prefix read)
+        // SCORE / POINT (state 3): the passes run as runs of prompt tokens
+        // [SL_TI, SL_TEND) from KV position SL_POS, the last one's output
+        // (SL_OUT: 0 none, 1 logits, 2 final-norm vector) read by SL_PHASE
+        .equ    SL_MODE,    104                 // u32 1 SCORE, 2 POINT
+        .equ    SL_PHASE,   108                 // u32 WD_*: what the run is for
+        .equ    SL_NMARKS,  112                 // u32 markers (in sl_marks)
+        .equ    SL_GIDX,    116                 // u32 group, from -1
+        .equ    SL_CIDX,    120                 // u32 candidate or mark within the group
+        .equ    SL_OUT,     124                 // u32
+        .equ    SL_MI,      128                 // marker being worked on
+        .equ    SL_TI,      136                 // next token of the run
+        .equ    SL_TEND,    144                 // end of the run
+        .equ    SL_PFX,     152                 // prefix length
+        .equ    SL_GPOS,    160                 // SCORE: position after the group's own tokens
+        .equ    SL_SZ,      192
+        .equ    WD_PFX,     0                   // phases: the shared prefix
+        .equ    WD_GROUP,   1                   // SCORE: a group's own tokens
+        .equ    WD_CAND,    2                   // SCORE: one pass of a candidate
+        .equ    WD_MARK,    3                   // POINT: the tokens up to a MARK
+        .equ    WS_MARKS_SZ, W_MAX_MARKS * 8
+        .equ    WS_MAX,     16
+        .equ    WS_BIAS_SZ, W_MAX_BIAS * 8
+
         .text
         .global _start
         .global g_chat_pos
@@ -2097,44 +2138,6 @@ worker_main:
 // POINT runs in its slot too (wd_step), read like a prompt, with the bytes
 // of run_score and run_point.
 // ----------------------------------------------------------------------------
-        .equ    SL_STATE,   0                   // u32 0 free, 1 prompt, 2 generating, 3 SCORE / POINT
-        .equ    SL_DESC,    4                   // u32 its tfb slot (moves)
-        .equ    SL_FLAGS,   8                   // u32 DONE flags
-        .equ    SL_POS,     16
-        .equ    SL_NPROMPT, 24                  // prompt tokens
-        .equ    SL_DONEP,   32                  // prompt tokens read (SCORE / POINT: passes)
-        .equ    SL_NGEN,    40                  // TOKEN (SCORED, HIDDEN) frames
-        .equ    SL_MAXTOK,  48
-        .equ    SL_TOK,     56                  // token to feed next
-        .equ    SL_RNG,     64
-        .equ    SL_TEMP,    72
-        .equ    SL_TOPP,    76
-        .equ    SL_LP,      80                  // 0, or top_n + 1
-        .equ    SL_NBIAS,   84
-        .equ    SL_T0,      88                  // request accepted
-        .equ    SL_T1,      96                  // prompt read, first token picked (prefix read)
-        // SCORE / POINT (state 3): the passes run as runs of prompt tokens
-        // [SL_TI, SL_TEND) from KV position SL_POS, the last one's output
-        // (SL_OUT: 0 none, 1 logits, 2 final-norm vector) read by SL_PHASE
-        .equ    SL_MODE,    104                 // u32 1 SCORE, 2 POINT
-        .equ    SL_PHASE,   108                 // u32 WD_*: what the run is for
-        .equ    SL_NMARKS,  112                 // u32 markers (in sl_marks)
-        .equ    SL_GIDX,    116                 // u32 group, from -1
-        .equ    SL_CIDX,    120                 // u32 candidate or mark within the group
-        .equ    SL_OUT,     124                 // u32
-        .equ    SL_MI,      128                 // marker being worked on
-        .equ    SL_TI,      136                 // next token of the run
-        .equ    SL_TEND,    144                 // end of the run
-        .equ    SL_PFX,     152                 // prefix length
-        .equ    SL_GPOS,    160                 // SCORE: position after the group's own tokens
-        .equ    SL_SZ,      192
-        .equ    WD_PFX,     0                   // phases: the shared prefix
-        .equ    WD_GROUP,   1                   // SCORE: a group's own tokens
-        .equ    WD_CAND,    2                   // SCORE: one pass of a candidate
-        .equ    WD_MARK,    3                   // POINT: the tokens up to a MARK
-        .equ    WS_MARKS_SZ, W_MAX_MARKS * 8
-        .equ    WS_MAX,     16
-        .equ    WS_BIAS_SZ, W_MAX_BIAS * 8
 
 // void ws_init(void): w_nslots = 1, or the slots --slots asked for, as far as
 // tfb_init allows (Qwen3 Q8_0 and the il8mmla kernel; otherwise one slot,
