@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Qwen3 on TIE · Trusted Inference Engine</title>
-<meta name="description" content="Small Qwen3 chat models with container images for x86-64 and ARM64, bare-metal images and public AMIs. The fastest path from nothing to an answer.">
+<meta name="description" content="Small Qwen3 chat models, as container images for x86-64 and ARM64, bare-metal images and ready-to-launch AWS images (AMIs). The fastest path from nothing to an answer.">
 <meta property="og:title" content="Qwen3 on TIE">
-<meta property="og:description" content="Small Qwen3 chat models with container images for x86-64 and ARM64, bare-metal images and public AMIs. The fastest path from nothing to an answer.">
+<meta property="og:description" content="Small Qwen3 chat models, as container images for x86-64 and ARM64, bare-metal images and ready-to-launch AWS images (AMIs). The fastest path from nothing to an answer.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/models/qwen3/">
@@ -36,7 +36,7 @@
 <main id="main" class="wrap article v">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Qwen3</p>
   <h1>Qwen3 0.6B and 1.7B</h1>
-  <p class="lede">Qwen3 is Alibaba&#39;s dense model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has: container images, bare-metal images and public AMIs. Both answer chat and decisions.</p>
+  <p class="lede">Qwen3 is Alibaba&#39;s model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has: container images, bare-metal images (no operating system) and public AWS images (AMIs). Both answer chat and decisions.</p>
 
   <details class="toc" open>
     <summary>On this page</summary>
@@ -65,17 +65,17 @@
   </details>
 
   <dl class="spec glance">
-    <div><dt>What it is</dt><dd>Qwen3 dense text models, tied embeddings, 151,936-token vocabulary. Apache-2.0.</dd></div>
+    <div><dt>What it is</dt><dd>Alibaba&#39;s small Qwen3 text models. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>Classification, routing, extraction and short chat, where a small model is accurate enough.</dd></div>
-    <div><dt>Shipped</dt><dd>0.6B and 1.7B, Q8_0, as server and eval images, bare-metal images and AMIs in three AWS regions.</dd></div>
+    <div><dt>Shipped</dt><dd>0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2.</dd></div>
   </dl>
 
 
   <h2 id="what">What it is</h2>
-  <p>Qwen3-0.6B and 1.7B are the smallest Qwen3 models: 28 layers, grouped-query attention, a 151,936-token vocabulary. TIE exports them to its own <code>.asmbin</code> format with Q8_0 weights, and reads stock Qwen3 GGUF files too.</p>
-  <p>0.6B is the speed pick: about 129 tok/s on a 4-vCPU Graviton3. 1.7B reads about three times the bytes per token and is the better choice when 0.6B&#39;s answers aren&#39;t good enough.</p>
+  <p>Qwen3-0.6B and 1.7B are the smallest Qwen3 models. TIE converts them to its own <code>.asmbin</code> format at 8 bits (Q8_0), and loads the standard Qwen3 GGUF files too.</p>
+  <p>0.6B is the speed pick: about 129 tok/s on a c7g.xlarge (AWS Graviton3, 4 vCPU). 1.7B is about three times the size, so it&#39;s slower; pick it when 0.6B&#39;s answers aren&#39;t good enough.</p>
   <ul class="plain">
     <li>Yes/no and pick-one decisions through <code>/v1/decide</code>, with a probability per option.</li>
     <li>Pulling fields out of short documents, routing tickets, tagging messages.</li>
@@ -89,8 +89,8 @@
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a></td><td><span class="badge ok">shipped</span></td><td class="n">643 MB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a></td><td><span class="badge ok">shipped</span></td><td class="n">1.84 GB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-4B">Qwen3-4B</a></td><td><span class="badge">from source</span></td><td class="n">4.28 GB</td><td class="q">Verified on hardware; not in this release&#39;s images. Build it from source.</td></tr>
-      <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td><span class="badge">from source</span></td><td class="n">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Run on Graviton2 to 5 and an Apple M5; not on x86 hardware.</td></tr>
-      <tr><td class="k">Qwen3-8B and larger</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">Untied output head, which the exporter and engines refuse today. In progress.</td></tr>
+      <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td><span class="badge">from source</span></td><td class="n">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Tested on Graviton2 to 5 and an Apple M5; not on x86.</td></tr>
+      <tr><td class="k">Qwen3-8B and larger</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">They have a separate output table, which TIE doesn&#39;t support yet. In progress.</td></tr>
     </tbody>
   </table></div>
 
@@ -121,7 +121,7 @@
     </tbody>
   </table></div>
   <h3 id="source">From source</h3>
-  <p>On an ARM64 Linux host (GNU <code>as</code> and <code>ld</code> only); on x86-64, <code>make inference</code> builds the x86 engine with <code>nasm</code>. Download the Hugging Face checkpoint into <code>models/</code> first.</p>
+  <p>On an ARM64 Linux machine (needs only the GNU assembler and linker); on x86-64, <code>make inference</code> builds the x86 engine with <code>nasm</code>. Download the model from Hugging Face into <code>models/</code> first.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
 make inference-a64 server
 python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
@@ -137,9 +137,9 @@ docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>Pin a release with the versioned tag <code>server-qwen3-0.6b-q8_0-v0.5.4</code> or the digest <code>sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe</code>.</li>
-      <li><code>--cpus N</code> caps the engine&#39;s threads too: the server reads the cgroup quota and runs N-1 threads.</li>
+      <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
-      <li>For 1.7B use <code>server-qwen3-1.7b-q8_0</code>. The <code>eval</code> images have the engine only: <code>docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code> for a chat REPL.</li>
+      <li>For 1.7B use <code>server-qwen3-1.7b-q8_0</code>. The <code>eval</code> images have the engine and no server: <code>docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code> gives you a chat in the terminal.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -179,7 +179,7 @@ az vm create --resource-group tie-rg --name tie \
 az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Standard_D4ps_v6 is a Cobalt 100 size (4 vCPU). Not measured on Azure. A 4-vCPU Graviton3 (c7g.xlarge) decodes Qwen3-0.6B at about 129 tok/s.</li>
+      <li>Standard_D4ps_v6 is an Azure Cobalt 100 (Arm) size, 4 vCPU. Not measured on Azure. A c7g.xlarge (AWS Graviton3, 4 vCPU) writes about 129 tok/s with Qwen3-0.6B.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
       <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
@@ -260,7 +260,7 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     {&quot;id&quot;: &quot;refund&quot;, &quot;prompt&quot;: &quot;Is the customer asking for a refund?&quot;, &quot;type&quot;: &quot;bool&quot;},
     {&quot;id&quot;: &quot;team&quot;,   &quot;prompt&quot;: &quot;Which team should handle this ticket?&quot;, &quot;options&quot;: [&quot;billing&quot;, &quot;shipping&quot;, &quot;technical&quot;]}
   ]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-    <p class="cmd-label">Qwen3-0.6B&#39;s answer on the x86 engine, trimmed (on ARM the fast build differs in the last digits, for example yes 0.9608):</p>
+    <p class="cmd-label">Qwen3-0.6B&#39;s answer on the x86 engine, trimmed (on ARM the last digits differ, for example yes 0.9608):</p>
     <pre class="snippet out"><code>{&quot;object&quot;: &quot;decision&quot;, &quot;model&quot;: &quot;qwen3-0.6b&quot;,
  &quot;decisions&quot;: [
   {&quot;id&quot;: &quot;refund&quot;, &quot;choice&quot;: &quot;yes&quot;, &quot;probabilities&quot;: {&quot;no&quot;: 0.0317, &quot;yes&quot;: 0.9683}, ...},
@@ -277,31 +277,32 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
   <div class="table-scroll wide"><table class="bench">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k">Qwen3-0.6B</td><td class="n">1 GB</td><td class="n">4 to 16</td><td class="q">About 0.65 GB resident. 4 vCPU is enough for one stream; more vCPU shortens prompts.</td></tr>
-      <tr><td class="k">Qwen3-1.7B</td><td class="n">2.5 GB</td><td class="n">8 to 16</td><td class="q">About 1.8 GB resident.</td></tr>
+      <tr><td class="k">Qwen3-0.6B</td><td class="n">1 GB</td><td class="n">4 to 16</td><td class="q">About 0.65 GB in memory. 4 vCPU is enough for one request at a time; more vCPU reads prompts faster.</td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td class="n">2.5 GB</td><td class="n">8 to 16</td><td class="q">About 1.8 GB in memory.</td></tr>
     </tbody>
   </table></div>
   <div class="table-scroll wide"><table class="bench">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
-      <tr><td class="k">Decode lead over llama.cpp, 8-bit, best thread count</td><td class="n">0.6B 11 to 22%, 1.7B 6 to 11%</td><td class="q">Graviton2 to Graviton4, .16xlarge instances</td></tr>
-      <tr><td class="k">Decode, 4-vCPU Graviton3 (c7g.xlarge)</td><td class="n">about 129 tok/s (llama.cpp 115)</td><td class="q">Qwen3-0.6B</td></tr>
-      <tr><td class="k">Prompt, 512 / 2,000 tokens, c8g.4xlarge, 16 threads</td><td class="n">0.44 s / 3.4 s</td><td class="q">Qwen3-0.6B</td></tr>
-      <tr><td class="k">16 sequences at once</td><td class="n">1,221 tok/s (llama.cpp 999)</td><td class="q">Graviton3, Qwen3-0.6B</td></tr>
-      <tr><td class="k">Bare-metal AMI, launch to first answer</td><td class="n">15.5 to 22.5 s (Linux with the same engine: 50 s); first answer 0.3 s (0.6B), 0.7 s (1.7B) once serving</td><td class="q">c7g.xlarge</td></tr>
+      <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">0.6B 11 to 22% faster, 1.7B 6 to 11% faster</td><td class="q">Graviton2 to Graviton4, .16xlarge (64 vCPU)</td></tr>
+      <tr><td class="k">Writing speed, c7g.xlarge (AWS Graviton3, 4 vCPU)</td><td class="n">about 129 tok/s (llama.cpp 115)</td><td class="q">Qwen3-0.6B</td></tr>
+      <tr><td class="k">Reading a 512 / 2,000-token prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">0.44 s / 3.4 s</td><td class="q">Qwen3-0.6B</td></tr>
+      <tr><td class="k">16 requests at once</td><td class="n">1,221 tok/s (llama.cpp 999)</td><td class="q">Graviton3, Qwen3-0.6B</td></tr>
+      <tr><td class="k">Bare-metal AWS image, launch to first answer</td><td class="n">15.5 to 22.5 s (Linux with the same engine: 50 s); once running, a first answer takes 0.3 s (0.6B), 0.7 s (1.7B)</td><td class="q">c7g.xlarge (AWS Graviton3, 4 vCPU)</td></tr>
     </tbody>
   </table></div>
   <p class="note">Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
 
   <h2 id="how">How it works and what's non-obvious</h2>
   <dl class="spec how">
-    <div><dt>8-bit or 4-bit weights</dt><dd>Q8_0 stores each weight in 8 bits with a scale per 32 weights. Against llama.cpp on the same GGUF file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the time; 4- to 6-bit weights 94 to 97%, with perplexity within ±0.5% on every file measured. Against the original float model, Qwen3-1.7B in Q8_0 agrees on the top token 96.7% of the time and in Q4_K 85.8%. 4-bit reads half the bytes per token, so it decodes faster where memory bandwidth is the limit. The released images are Q8_0. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality">MODELS.md</a></dd></div>
-    <div><dt>Threads help prompts longer than they help decode</dt><dd>Reading a prompt is matrix arithmetic and keeps scaling with threads (to 32 and beyond on the 64-vCPU Gravitons). Decoding one token at a time reads every weight once per token, so it is bound by the memory bandwidth the instance gets. Graviton5 on a 16-vCPU c9g.4xlarge stops gaining decode speed at about 8 threads; a c9g.16xlarge has two NUMA nodes, and the engine spreads the weights across both and scales to 16. More threads than usable CPUs makes it slower: the server leaves one CPU free and honours a container&#39;s CPU quota. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">BENCHMARKS.md</a></dd></div>
-    <div><dt>Prompt chunks and time to first response</dt><dd>The engine reads a prompt 32 tokens at a time, so each weight is loaded once per chunk instead of once per token. On a c8g.4xlarge (Qwen3-0.6B, 16 threads) a 512-token prompt takes 0.44 s and a 2,000-token prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Time to first response is mostly this, so trim prompts before you add hardware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr">BENCHMARKS.md</a></dd></div>
-    <div><dt>A long context slows each token</dt><dd>Every new token attends to every token before it, so decode reads the whole KV cache on each step. On a c8g.4xlarge at 16 threads, Qwen3-0.6B decodes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 2,048 tokens (<code>CTX_LEN</code>); raise it only if you need it, since the cache grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">BENCHMARKS.md</a></dd></div>
-    <div><dt>Slots, and what they do under mixed load</dt><dd>One engine runs up to <code>SLOTS</code> requests side by side (default 4) and decodes them together, which reads the weights once for all of them: 16 sequences decode at 1,221 tok/s against llama.cpp&#39;s 999 on a Graviton3. That pays off with short prompts. With mostly long prompts, reading them dominates, and a Graviton4 engine serves about 86 to 120 tok/s however many slots it has. Past the slots, <code>QUEUE_SIZE</code> requests wait; past that the server answers 503. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#slots">server/README.md</a></dd></div>
-    <div><dt>Decisions without generating</dt><dd><code>/v1/decide</code> runs the prompt once and reads the model&#39;s score for each allowed answer at the position where the answer would start. Nothing is sampled, so there is no JSON to parse and no answer outside the set, and each option comes with a probability you can threshold. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide">server/README.md</a></dd></div>
-    <div><dt>Same input, same output</dt><dd>The exact build gives byte-identical output on ARM64 and x86-64, at any thread count and with any number of slots, so an answer changes only when the model file or the request changes. With <code>temperature</code> 0 (the default) the server is greedy and deterministic too.</dd></div>
+    <div><dt>Terms on this page</dt><dd><ul class="plain"><li>GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. <code>.asmbin</code>: TIE&#39;s own format.</li><li>Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate.</li><li>Token: a piece of a word. tok/s: tokens per second.</li><li>Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time.</li><li>Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it.</li><li>llama.cpp: the widely used open-source engine we compare against, on the same file and machine.</li><li>Threads: CPU cores the engine uses.</li><li>Exact build: the same output bytes on every machine. The fast build used on ARM can differ in the last digits.</li></ul></dd></div>
+    <div><dt>8-bit or 4-bit weights</dt><dd>Against llama.cpp on the same file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the time, and 4- to 6-bit weights 94 to 97%, scoring text within ±0.5% of llama.cpp (perplexity). Against the original model, Qwen3-1.7B picks the same top token 96.7% of the time at 8 bits and 85.8% at 4 bits. 4-bit reads half the bytes per token, so it writes faster where memory speed is the limit. The released images use 8 bits. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality">Quality details</a></dd></div>
+    <div><dt>Threads help prompts more than answers</dt><dd>Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU) has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads than CPUs slows it down: the server leaves one CPU free and respects a container&#39;s CPU limit. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">Thread benchmarks</a></dd></div>
+    <div><dt>Prompts are read in chunks</dt><dd>The engine reads a prompt 32 tokens at a time, loading each weight once per chunk instead of once per token. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B at 16 threads reads a 512-token prompt in 0.44 s and a 2,000-token one in 3.4 s, against 1.7 s and 8.9 s one token at a time. This is most of the wait before the first word, so shorten prompts before you add hardware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr">Time to first response</a></dd></div>
+    <div><dt>A long context slows each token</dt><dd>Each new token looks back at every token before it, so writing slows as the context fills. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 2,048 tokens (<code>CTX_LEN</code>). Raise it only if you need to: memory use grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">Long-context benchmarks</a></dd></div>
+    <div><dt>Several requests at once</dt><dd>One engine handles up to <code>SLOTS</code> requests together (default 4) and reads the weights once for all of them: 16 at once write 1,221 tok/s against llama.cpp&#39;s 999 on Graviton3. That helps most with short prompts. With mostly long prompts, reading them dominates, and a Graviton4 engine serves about 86 to 120 tok/s however many slots it has. Extra requests wait in a queue of <code>QUEUE_SIZE</code>; past that the server answers 503 (busy). <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#slots">Slots</a></dd></div>
+    <div><dt>Decisions without generating text</dt><dd><code>/v1/decide</code> reads the prompt once and scores each allowed answer. Nothing is generated, so there is no JSON to parse and no answer outside your list, and every option gets a probability you can set a threshold on. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide">/v1/decide</a></dd></div>
+    <div><dt>Same input, same output</dt><dd>The exact build gives byte-identical output on ARM64 and x86-64, at any thread count and any number of slots, so an answer changes only when the model file or the request does. At <code>temperature</code> 0 (the default) the server always picks the most likely token, so repeated requests match too.</dd></div>
   </dl>
 
   <h2 id="licence">Licence and notices</h2>
@@ -310,7 +311,7 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>The default context is 2,048 tokens (<code>CTX_LEN</code>, up to the model&#39;s maximum); a prompt holds at most 8,192 tokens.</li>
+    <li>The default context is 2,048 tokens; raise it with <code>CTX_LEN</code>, up to the model&#39;s maximum. A prompt can be at most 8,192 tokens.</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
     <li>Qwen3-8B and larger are not supported yet.</li>
   </ul>

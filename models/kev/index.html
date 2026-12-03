@@ -36,7 +36,7 @@
 <main id="main" class="wrap article v">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Kev</p>
   <h1>Kev decision models</h1>
-  <p class="lede"><a href="https://github.com/jaredpalmer/kev">Kev</a> is the open-source (Apache-2.0) take on TypeSafe&#39;s <a href="https://docs.typesafe.ai/api">Jev</a>, with the same <code>/v1/systemone</code> request and response shape. Its author puts Kev-4B within about four points of Jev on new sources, and slightly ahead on the sources it was trained on. It is trained only to make decisions: route this, flag that, how bad is it. You send a state and typed questions; it returns a probability for every allowed answer. Nothing is generated.</p>
+  <p class="lede"><a href="https://github.com/jaredpalmer/kev">Kev</a> is the open-source (Apache-2.0) take on TypeSafe&#39;s <a href="https://docs.typesafe.ai/api">Jev</a>, with the same <code>/v1/systemone</code> request and response shape. Its author measures Kev-4B within about four accuracy points of Jev on kinds of data it wasn&#39;t trained on, and slightly ahead on the kinds it was. It only makes decisions: route this, flag that, how bad is it. You send some text and typed questions; it returns a probability for every allowed answer. Nothing is generated.</p>
 
   <details class="toc" open>
     <summary>On this page</summary>
@@ -62,11 +62,11 @@
   </details>
 
   <dl class="spec glance">
-    <div><dt>What it is</dt><dd>A LoRA adapter and a trained pointer head over a frozen Qwen3.5 base, by Jared Palmer. Apache-2.0.</dd></div>
+    <div><dt>What it is</dt><dd>Qwen3.5-4B with a small trained add-on (a LoRA adapter) and a head that scores your options. By Jared Palmer. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>Routing, triage, classification, escalation, scoring on a fixed scale.</dd></div>
     <div><dt>Shipped</dt><dd>Kev-4B, Q8_0, in <code>ghcr.io/jpr5/tie:server-kev-4b-q8_0</code> (linux/amd64 and linux/arm64).</dd></div>
     <div><dt>Endpoint</dt><dd><code>POST /v1/systemone</code>, in the request and response shape of Kev&#39;s own server.</dd></div>
-    <div><dt>Accuracy</dt><dd>0.840 on Graviton, 0.838 on EPYC, 0.837 on Sapphire Rapids, on Kev&#39;s test suite. Kev publishes 0.838.</dd></div>
+    <div><dt>Accuracy</dt><dd>0.840 on Graviton, 0.838 on AMD EPYC, 0.837 on Intel Sapphire Rapids, on Kev&#39;s test suite. Kev publishes 0.838.</dd></div>
     <div><dt>Bare metal</dt><dd>Not yet. See <a href="#limits">Limits</a>.</dd></div>
   </dl>
 
@@ -76,15 +76,15 @@
     <tbody>
       <tr><td class="k">New sources</td><td class="q">accuracy</td><td class="n">0.857</td><td class="n">0.817</td></tr>
       <tr><td class="k">Trained sources</td><td class="q">accuracy</td><td class="n">0.845</td><td class="n">0.873</td></tr>
-      <tr><td class="k">New sources</td><td class="q">Brier (lower is better)</td><td class="n">0.211</td><td class="n">0.269</td></tr>
-      <tr><td class="k">Decision Index</td><td class="q"></td><td class="n">54.0</td><td class="n">38.0</td></tr>
+      <tr><td class="k">New sources</td><td class="q">Brier score (calibration; lower is better)</td><td class="n">0.211</td><td class="n">0.269</td></tr>
+      <tr><td class="k">Decision Index (from Kev&#39;s README)</td><td class="q"></td><td class="n">54.0</td><td class="n">38.0</td></tr>
     </tbody>
   </table></div>
-  <p class="note">From <a href="https://github.com/jaredpalmer/kev">Kev&#39;s README</a>. Accuracy and Brier are on the development sets: Jev has only been run on those, so its test-set numbers are not available. Kev&#39;s author notes that Jev&#39;s training data is not known, so this is not a controlled comparison. Our own numbers for Kev-4B are under <a href="#sizing">Sizing and speed</a>.</p>
+  <p class="note">From <a href="https://github.com/jaredpalmer/kev">Kev&#39;s README</a>, on the development sets, the only ones Jev has been run on. Kev&#39;s author notes that Jev&#39;s training data is unknown, so this is not a controlled comparison. Our own numbers for Kev-4B are under <a href="#sizing">Sizing and speed</a>.</p>
 
   <h2 id="what">What it is</h2>
-  <p>A request is a state (a ticket, a message, a log line) and named questions of three types: <code>noul</code> (yes/no, as a probability), <code>choice</code> (one of named options) and <code>score</code> (a level on a scale you label). The model reads the state once and each question once, and the head turns its hidden states into a probability per option.</p>
-  <p>TIE builds the model by merging the adapter into the base weights and quantizing to Q8_0, and reads Kev&#39;s head file itself. The engine runs on ARM64 and x86-64; the server does the head arithmetic.</p>
+  <p>A request is a state (a ticket, a message, a log line) and named questions of three types: <code>noul</code> (yes/no, as a probability), <code>choice</code> (one of named options) and <code>score</code> (a level on a scale you label). The model reads the state once and each question once, and the head gives a probability per option.</p>
+  <p>TIE merges the add-on into the base model and stores it at 8 bits (Q8_0). The engine runs on ARM64 and x86-64; the server computes the final scores from Kev&#39;s head file.</p>
   <ul class="plain">
     <li>Ticket and message routing, where the answer is one of a known set of teams.</li>
     <li>Escalation flags, where you want a probability to threshold, not a word to parse.</li>
@@ -95,9 +95,9 @@
   <div class="table-scroll wide"><table class="bench">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-4b">Kev-4B</a> on Qwen3.5-4B-Base</td><td><span class="badge ok">shipped</span></td><td class="n">4.49 GB + 5 MB head</td><td class="q">Pinned to Kev&#39;s and the base model&#39;s revisions; the release build checks its export against the bytes we scored.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-0.8b">Kev-0.8B</a> on Qwen3.5-0.8B-Base</td><td><span class="badge off">not shipped</span></td><td class="n">814 MB + 2 MB head</td><td class="q">Pinned, held. Its author reports 0.648 / 0.697 accuracy (development / test), the weakest Kev.</td></tr>
-      <tr><td class="k">Kev-9B, Kev-27B</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">9B not examined. 27B has full weights and an untied output head, which the engines refuse today.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-4b">Kev-4B</a> on Qwen3.5-4B-Base</td><td><span class="badge ok">shipped</span></td><td class="n">4.49 GB + 5 MB head</td><td class="q">Built from fixed versions of Kev and its base model; each release checks the model file is identical to the one we scored.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/jaredpalmer/kev-0.8b">Kev-0.8B</a> on Qwen3.5-0.8B-Base</td><td><span class="badge off">not shipped</span></td><td class="n">814 MB + 2 MB head</td><td class="q">Held back. Its author reports 0.648 / 0.697 accuracy (development / test sets), the weakest Kev.</td></tr>
+      <tr><td class="k">Kev-9B, Kev-27B</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">9B not examined. 27B ships full weights with a separate output table, which the engines don&#39;t support yet.</td></tr>
     </tbody>
   </table></div>
 
@@ -109,7 +109,7 @@
       <tr><td class="k"><code>ghcr.io/jpr5/tie:server-kev-4b-q8_0</code></td><td class="q">server, /v1/systemone</td><td class="q"><code class="digest">sha256:05cf50a92a75dafb66d270d3d39b10faf9018b10ba2ae06d6e708f32b396ce14</code></td></tr>
     </tbody>
   </table></div>
-  <p class="note">There is no bare-metal image of Kev yet: the model file (4,494,217,152 bytes) is over the 4 GiB limit of the image&#39;s FAT32 disk, and the bare-metal server has no <code>/v1/systemone</code>.</p>
+  <p class="note">There is no bare-metal image of Kev yet: the 4.5 GB model file is over the 4 GiB file-size limit of the image&#39;s disk format (FAT32), and the bare-metal server has no <code>/v1/systemone</code>.</p>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
@@ -121,7 +121,7 @@ docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>Pin a release with the versioned tag <code>server-kev-4b-q8_0-v0.5.4</code> or the digest <code>sha256:05cf50a92a75dafb66d270d3d39b10faf9018b10ba2ae06d6e708f32b396ce14</code>.</li>
-      <li><code>--cpus N</code> caps the engine&#39;s threads too: the server reads the cgroup quota and runs N-1 threads.</li>
+      <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
       <li>Give it at least 8 GB of memory: the model alone is 4.5 GB.</li>
     </ul>
@@ -138,7 +138,7 @@ az container create --resource-group tie-rg --name tie \
   --secure-environment-variables API_KEY=$TOKEN
 HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>ACI runs x86-64 only, at most 4 vCPU per container. Kev-4B on 4 x86 vCPU has not been measured; on a 16-vCPU c7a it took 4.7 s per request (median), so expect slower here.</li>
+      <li>ACI runs x86-64 only, at most 4 vCPU per container. Kev-4B on 4 x86 vCPU hasn&#39;t been measured. On a c7a.4xlarge (AMD EPYC, 16 vCPU) a request took 4.7 s (median), so expect slower here.</li>
       <li>The IP is public and the traffic is plain HTTP, so the token crosses the internet in the clear. For anything real, put it in a VNet (<code>--vnet</code>, <code>--subnet</code>) instead.</li>
       <li>The first start pulls the whole image (about 4.5 GB); allow a few minutes before <code>/readyz</code> answers.</li>
     </ul>
@@ -163,7 +163,7 @@ az vm create --resource-group tie-rg --name tie \
 az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Standard_D16ps_v6 is a Cobalt 100 size (16 vCPU). Not measured on Azure. The nearest measurement is a 16-vCPU Graviton4 (c8g.4xlarge): 1.6 s per request (median) with this release.</li>
+      <li>Standard_D16ps_v6 is an Azure Cobalt 100 (Arm) size, 16 vCPU. Not measured on Azure. The closest: a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms per request (median) with this release.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
       <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
@@ -215,24 +215,25 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <div class="table-scroll wide"><table class="bench">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k">Kev-4B</td><td class="n">8 GB</td><td class="n">16</td><td class="q">Model 4.5 GB; 4.3 GB in use under Docker. Measured on 16-vCPU instances (c8g, c7g, c7a, c7i .4xlarge). One request at a time per engine (side-by-side slots are for Qwen3); <code>WORKERS=2</code> runs two engine processes, each pinned to half the CPUs.</td></tr>
+      <tr><td class="k">Kev-4B</td><td class="n">8 GB</td><td class="n">16</td><td class="q">Model 4.5 GB; 4.3 GB in use under Docker. Measured on 16-vCPU AWS machines (c8g, c7g, c7a, c7i .4xlarge). Each engine takes one request at a time; <code>WORKERS=2</code> runs two engines, each on half the CPUs.</td></tr>
     </tbody>
   </table></div>
   <div class="table-scroll wide"><table class="bench">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
-      <tr><td class="k">Accuracy, Kev&#39;s <code>transfer-v4</code> test suite, 656 clean items</td><td class="n">0.840 (Graviton4, Graviton3), 0.838 (EPYC), 0.837 (Sapphire Rapids)</td><td class="q">Kev publishes 0.838. Same answers on every machine.</td></tr>
-      <tr><td class="k">Time per request, median, release 0.5.4</td><td class="n">452 ms (Graviton4, c8g.4xlarge), 444 ms (Graviton5, c9g.4xlarge), 533 ms (Graviton3, c7g.4xlarge)</td><td class="q">all 764 questions of the suite, 16-vCPU instances, prompts read in chunks on ARM</td></tr>
-      <tr><td class="k">Time per request, median, x86</td><td class="n">4.7 s (c7a.4xlarge), 5.2 s (c7i.4xlarge)</td><td class="q">measured with release 0.5.3; x86 not re-measured since</td></tr>
+      <tr><td class="k">Accuracy on Kev&#39;s test suite (<code>transfer-v4</code>, 656 items)</td><td class="n">0.840 (Graviton4, Graviton3), 0.838 (AMD EPYC), 0.837 (Intel Sapphire Rapids)</td><td class="q">Kev publishes 0.838. Same answers on every machine.</td></tr>
+      <tr><td class="k">Time per request, median, release 0.5.4</td><td class="n">452 ms (c8g.4xlarge, Graviton4), 444 ms (c9g.4xlarge, Graviton5), 533 ms (c7g.4xlarge, Graviton3)</td><td class="q">all 764 questions of the suite, 16-vCPU machines</td></tr>
+      <tr><td class="k">Time per request, median, x86</td><td class="n">4.7 s (c7a.4xlarge, AMD EPYC), 5.2 s (c7i.4xlarge, Intel Sapphire Rapids)</td><td class="q">release 0.5.3; not re-measured since</td></tr>
     </tbody>
   </table></div>
   <p class="note">Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
 
   <h2 id="how">How it works and what's non-obvious</h2>
   <dl class="spec how">
-    <div><dt>Threads help prompts longer than they help decode</dt><dd>Reading a prompt is matrix arithmetic and keeps scaling with threads (to 32 and beyond on the 64-vCPU Gravitons). Decoding one token at a time reads every weight once per token, so it is bound by the memory bandwidth the instance gets. Graviton5 on a 16-vCPU c9g.4xlarge stops gaining decode speed at about 8 threads; a c9g.16xlarge has two NUMA nodes, and the engine spreads the weights across both and scales to 16. More threads than usable CPUs makes it slower: the server leaves one CPU free and honours a container&#39;s CPU quota. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">BENCHMARKS.md</a></dd></div>
-    <div><dt>Prompt chunks and time to first response</dt><dd>The engine reads a prompt 32 tokens at a time, so each weight is loaded once per chunk instead of once per token. On a c8g.4xlarge (Qwen3-0.6B, 16 threads) a 512-token prompt takes 0.44 s and a 2,000-token prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Time to first response is mostly this, so trim prompts before you add hardware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr">BENCHMARKS.md</a></dd></div>
-    <div><dt>Why a trained pointer head, not a chat model asked for JSON</dt><dd>Asking a chat model for JSON means generating tokens, hoping they parse, and mapping free text back onto your options. Kev never generates. It reads the state and each question once, and its head, trained for exactly this, scores every option you listed. The answer is always one of them, it comes with a calibrated probability (the head has a fitted temperature), and the cost is one pass, not a reply. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#kev-decision-models-v1systemone">server/README.md</a></dd></div>
+    <div><dt>Terms on this page</dt><dd><ul class="plain"><li>GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. <code>.asmbin</code>: TIE&#39;s own format.</li><li>Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate.</li><li>Token: a piece of a word. tok/s: tokens per second.</li><li>Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time.</li><li>Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it.</li><li>llama.cpp: the widely used open-source engine we compare against, on the same file and machine.</li><li>Threads: CPU cores the engine uses.</li><li>Exact build: the same output bytes on every machine. The fast build used on ARM can differ in the last digits.</li></ul></dd></div>
+    <div><dt>Threads help prompts more than answers</dt><dd>Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU) has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads than CPUs slows it down: the server leaves one CPU free and respects a container&#39;s CPU limit. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">Thread benchmarks</a></dd></div>
+    <div><dt>Prompts are read in chunks</dt><dd>The engine reads a prompt 32 tokens at a time, loading each weight once per chunk instead of once per token. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B at 16 threads reads a 512-token prompt in 0.44 s and a 2,000-token one in 3.4 s, against 1.7 s and 8.9 s one token at a time. This is most of the wait before the first word, so shorten prompts before you add hardware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr">Time to first response</a></dd></div>
+    <div><dt>Why scoring, not a chat model asked for JSON</dt><dd>Asking a chat model for JSON means generating tokens, hoping they parse, and mapping free text back onto your options. Kev never generates. It reads the state and each question once, and its head, trained for exactly this, scores every option you listed. The answer is always one of them, it comes with a calibrated probability, and the cost is one pass, not a reply. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#kev-decision-models-v1systemone">server/README.md</a></dd></div>
     <div><dt>Requests are short by design</dt><dd>One request holds about 8,000 bytes of state and questions. Long documents need splitting or summarizing first.</dd></div>
   </dl>
 
@@ -243,9 +244,9 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>No bare-metal image yet (FAT32&#39;s 4 GiB file limit; no <code>/v1/systemone</code> in the bare-metal server).</li>
+    <li>No bare-metal image yet (the model is over the image&#39;s 4 GiB file limit, and the bare-metal server has no <code>/v1/systemone</code>).</li>
     <li>About 8,000 bytes of state and questions per request.</li>
-    <li>Numbers are for Q8_0 weights with quantized activations, not Kev&#39;s float32 numbers; the server README measures the difference.</li>
+    <li>Our numbers are for the 8-bit model TIE runs, not Kev&#39;s full-precision original; the server README measures the difference.</li>
     <li><code>/v1/systemone/permute</code> and <code>/v1/systemone/separate</code> from Kev&#39;s server are not implemented.</li>
     <li>Kev-0.8B, Kev-9B and Kev-27B are not shipped.</li>
   </ul>

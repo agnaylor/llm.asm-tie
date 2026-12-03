@@ -159,7 +159,7 @@
   <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
 
   <h2 id="numbers">Faster than llama.cpp on the same hardware</h2>
-  <p>We measure against llama.cpp on the same machines and the same GGUF files. On AWS Graviton2 to Graviton4, TIE generated text faster for every model we measured.</p>
+  <p>We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE generated text faster for every model we measured.</p>
   <div class="bench-sheet wide">
     <p class="bench-key"><span><i class="tie"></i>TIE</span><span><i class="ref"></i>llama.cpp on the same machine</span><span><i class="range"></i>range across what we measured</span></p>
     <div class="brow">
@@ -168,12 +168,12 @@
       <p class="res"><b>4–22%</b> faster</p>
     </div>
     <div class="brow">
-      <div class="what"><h3>Generating text, 4-bit weights</h3><p>Graviton2 to Graviton5, the same models, against llama.cpp's Q4_0 and Q4_K_M</p></div>
+      <div class="what"><h3>Generating text, 4-bit weights</h3><p>Graviton2 to Graviton5, the same models, against llama.cpp's 4-bit formats (Q4_0, Q4_K_M)</p></div>
       <div class="pair" aria-hidden="true"><span class="bar tie" style="width:51.6%;--solid:79.1%"></span><span class="bar ref" style="width:40%"></span></div>
       <p class="res"><b>2–29%</b> faster</p>
     </div>
     <div class="brow">
-      <div class="what"><h3>Sixteen sequences at once</h3><p>Batched decoding, Graviton3 and Graviton4, Qwen3-0.6B</p></div>
+      <div class="what"><h3>Sixteen requests at once</h3><p>Answered together in one batch, Graviton3 and Graviton4, Qwen3-0.6B</p></div>
       <div class="pair" aria-hidden="true"><span class="bar tie" style="width:52.4%;--solid:93.1%"></span><span class="bar ref" style="width:40%"></span></div>
       <p class="res"><b>22–31%</b> faster</p>
     </div>
@@ -188,16 +188,16 @@
       <p class="res"><b>21–45%</b> faster</p>
     </div>
     <div class="brow">
-      <div class="what"><h3>Fresh instance to first answer</h3><p>Bare-metal image against the same engine on Linux, c7g.xlarge. Shorter is better.</p></div>
+      <div class="what"><h3>Fresh instance to first answer</h3><p>Bare-metal image against the same engine on Linux, c7g.xlarge (AWS Graviton3, 4 vCPU). Shorter is better.</p></div>
       <div class="pair" aria-hidden="true"><span class="bar tie" style="width:45%;--solid:68.9%"></span><span class="bar os" style="width:100%"></span></div>
       <p class="res"><b>15.5–22.5 s</b> against 50 s on Linux</p>
     </div>
     <div class="brow plain">
-      <div class="what"><h3>Top speed</h3><p>Qwen3-0.6B with 4-bit weights on Graviton5 (c9g.16xlarge, 16 threads)</p></div>
+      <div class="what"><h3>Top speed</h3><p>Qwen3-0.6B with 4-bit weights on Graviton5 (c9g.16xlarge, 64 vCPU, 16 threads)</p></div>
       <p class="res"><b>398<small> tok/s</small></b>against 338 for llama.cpp</p>
     </div>
     <div class="brow plain">
-      <div class="what"><h3>Same answers</h3><p>Perplexity against llama.cpp on the same GGUF file, nine Qwen3 and Qwen3.5 files</p></div>
+      <div class="what"><h3>Same answers</h3><p>How well each model predicts text (perplexity), against llama.cpp on the same file, nine Qwen3 and Qwen3.5 files</p></div>
       <p class="res"><b>±0.5%</b></p>
     </div>
   </div>
@@ -248,12 +248,12 @@
       <span class="sr-only" role="status" data-copy-status></span>
     </div>
   </div>
-  <p id="models">Stock GGUF files from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
+  <p id="models">Standard model files (GGUF) from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
   <dl class="spec">
     <div><dt>Qwen3</dt><dd>0.6B, 1.7B and 4B, with 8-bit or 4-bit weights and prebuilt container images.</dd></div>
     <div><dt>Qwen3.5</dt><dd>2B. The newer generation, with a longer context. It runs in the bare-metal image.</dd></div>
     <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.</dd></div>
-    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its stock GGUF file, on the ARM64 engine.</dd></div>
+    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, on the ARM64 engine.</dd></div>
     <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.</dd></div>
     <div><dt>Next</dt><dd>Larger Qwen and Llama files, Phi-4-mini, Granite and SmolLM, embeddings and rerankers, then Gemma and small mixture-of-experts models.</dd></div>
   </dl>
@@ -266,10 +266,10 @@
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Container for x86-64 and ARM64</h4><p>TLS and bearer tokens built in.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for ARM64</h4><p>Boots on AWS, Azure and Google Cloud.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>OpenAI-compatible chat and the decision endpoint</h4></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama 3.x, Qwen2.5, Mistral and Kev</h4><p>From stock GGUF files, on both engines; Mistral on ARM64 so far.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Batched decoding in the engine</h4><p>16 sequences together, ahead of llama.cpp at every batch size.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama 3.x, Qwen2.5, Mistral and Kev</h4><p>From standard GGUF files, on both engines; Mistral on ARM64 so far.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Many requests in one batch</h4><p>16 at once, ahead of llama.cpp at every batch size.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Concurrent requests share one engine</h4><p>Each answer is the same as running alone.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>The ARM speedups on x86-64</h4><p>Attention in chunks and faster prompt reading, with the KV cache fix offered upstream.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>The ARM speedups on x86-64</h4><p>Attention in chunks and faster prompt reading, with a memory fix offered back to the original project.</p></div></li>
       </ul>
     </div>
     <div>
