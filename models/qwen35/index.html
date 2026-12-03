@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=1">
+<link rel="stylesheet" href="/models.css?v=2">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -37,6 +37,26 @@
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Qwen3.5</p>
   <h1>Qwen3.5-2B</h1>
   <p class="lede">Qwen3.5 is the newer Qwen generation: most layers are Gated DeltaNet, a linear attention with a recurrent state, and every fourth is full attention. TIE runs Qwen3.5-2B on ARM64 and x86-64. It is also the base under Kev.</p>
+
+  <details class="toc" open>
+    <summary>On this page</summary>
+    <nav aria-label="On this page"><ul>
+      <li class="l2"><a href="#what">What it is</a></li>
+      <li class="l2"><a href="#variants">Variants</a></li>
+      <li class="l2"><a href="#get">Get it</a></li>
+      <li class="l3"><a href="#source">From source</a></li>
+      <li class="l2"><a href="#run">Stand it up</a></li>
+      <li class="l3"><a href="#docker">Docker</a></li>
+      <li class="l2"><a href="#call">Call it</a></li>
+      <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
+      <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
+      <li class="l2"><a href="#sizing">Sizing and speed</a></li>
+      <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
+      <li class="l2"><a href="#licence">Licence and notices</a></li>
+      <li class="l2"><a href="#limits">Limits</a></li>
+      <li class="l2"><a href="#docs">More</a></li>
+    </ul></nav>
+  </details>
 
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Qwen3.5-2B: 24 layers, 6 x (3 Gated DeltaNet + 1 gated attention), 248,320-token vocabulary. Apache-2.0.</dd></div>
@@ -61,7 +81,7 @@
   </table></div>
 
   <h2 id="get">Get it</h2>
-  <h3>From source</h3>
+  <h3 id="source">From source</h3>
   <p>On an ARM64 Linux host. Download the Hugging Face checkpoint into <code>models/qwen3.5-2b</code> first.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
 make inference-a64 server
@@ -70,8 +90,8 @@ build/server/server -engine build/a64/asm-llm -model models/qwen3.5-2b-q8_0.asmb
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
-  <section class="recipe" id="docker">
-    <h3>Docker <span class="badge warn">untested as written</span></h3>
+  <section class="recipe">
+    <h3 id="docker">Docker <span class="badge warn">untested as written</span></h3>
     <p>No Qwen3.5 image is released yet. The Qwen3 server image runs any model file you mount and point <code>MODEL_PATH</code> at, on an ARM64 host: its amd64 engine is the default x86 build, which has no Qwen3.5 code.</p>
     <div class="cmd multi"><pre class="snippet"><code># models/qwen3.5-2b-q8_0.asmbin: see From source above
 TOKEN=$(openssl rand -hex 24)
@@ -89,14 +109,14 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
   <section class="endpoint">
-    <h3><code>POST /v1/chat/completions</code> <span class="badge warn">untested as written</span></h3>
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge warn">untested as written</span></h3>
     <p>OpenAI chat completions, as for every model. The server writes Qwen3.5&#39;s own chat template from the engine&#39;s model description.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;model&quot;:&quot;qwen3.5-2b&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
-    <h3><code>POST /v1/decide</code> <span class="badge warn">untested as written</span></h3>
+    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge warn">untested as written</span></h3>
     <p>Scored decisions, as on the <a href="/models/qwen3/#call">Qwen3 page</a>.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: &quot;The invoice is three weeks overdue.&quot;, &quot;questions&quot;: [{&quot;id&quot;: &quot;late&quot;, &quot;prompt&quot;: &quot;Is a payment late?&quot;, &quot;type&quot;: &quot;bool&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -154,5 +174,6 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=1" defer></script>
 </body>
 </html>

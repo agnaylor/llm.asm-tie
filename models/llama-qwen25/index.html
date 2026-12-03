@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=1">
+<link rel="stylesheet" href="/models.css?v=2">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -37,6 +37,27 @@
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Llama 3.x and Qwen2.5</p>
   <h1>Llama 3.x, Qwen2.5 and R1 distills (GGUF)</h1>
   <p class="lede">TIE loads stock GGUF files of Llama 3.x and Qwen2 / Qwen2.5 as they are, on ARM64 and x86-64, and serves each with the chat template inside the file. There is no TIE export and no image for these: you download the file and point the server at it.</p>
+
+  <details class="toc" open>
+    <summary>On this page</summary>
+    <nav aria-label="On this page"><ul>
+      <li class="l2"><a href="#what">What it is</a></li>
+      <li class="l2"><a href="#variants">Variants</a></li>
+      <li class="l2"><a href="#get">Get it</a></li>
+      <li class="l3"><a href="#source">From source</a></li>
+      <li class="l2"><a href="#run">Stand it up</a></li>
+      <li class="l3"><a href="#docker">Docker</a></li>
+      <li class="l3"><a href="#azure-vm">Azure ARM VM running the container</a></li>
+      <li class="l2"><a href="#call">Call it</a></li>
+      <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
+      <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
+      <li class="l2"><a href="#sizing">Sizing and speed</a></li>
+      <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
+      <li class="l2"><a href="#licence">Licence and notices</a></li>
+      <li class="l2"><a href="#limits">Limits</a></li>
+      <li class="l2"><a href="#docs">More</a></li>
+    </ul></nav>
+  </details>
 
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Llama 3.x (<code>llama</code>) and Qwen2 / Qwen2.5 (<code>qwen2</code>) GGUF files, including Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen.</dd></div>
@@ -63,7 +84,7 @@
   </table></div>
 
   <h2 id="get">Get it</h2>
-  <h3>From source</h3>
+  <h3 id="source">From source</h3>
   <p>Build the engine and the server, then serve the file. On x86-64, <code>make inference</code> instead of <code>make inference-a64</code>, and <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
 make inference-a64 server
@@ -73,8 +94,8 @@ build/server/server -engine build/a64/asm-llm -model models/qwen2.5-0.5b-instruc
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
-  <section class="recipe" id="docker">
-    <h3>Docker <span class="badge ok">run by us</span></h3>
+  <section class="recipe">
+    <h3 id="docker">Docker <span class="badge ok">run by us</span></h3>
     <p>No image carries these files. The Qwen3 server image runs any file you mount and point <code>MODEL_PATH</code> at; its x86-64 and ARM64 engines both read these GGUF files.</p>
     <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/qwen2.5-0.5b-instruct-q8_0.gguf https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf
 TOKEN=$(openssl rand -hex 24)
@@ -90,8 +111,8 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
-  <section class="recipe" id="azure-vm">
-    <h3>Azure ARM VM running the container <span class="badge warn">untested as written</span></h3>
+  <section class="recipe">
+    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge warn">untested as written</span></h3>
     <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -121,7 +142,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
   <section class="endpoint">
-    <h3><code>POST /v1/chat/completions</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">run by us</span></h3>
     <p>Chat with the file&#39;s own template: Llama 3.1+ with its system header, Qwen2.5&#39;s ChatML, DeepSeek-R1&#39;s. The server stops at the template&#39;s end-of-turn token.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
@@ -130,7 +151,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <pre class="snippet out"><code>The capital of France is Paris.</code></pre>
   </section>
   <section class="endpoint">
-    <h3><code>POST /v1/decide</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge ok">run by us</span></h3>
     <p>Scored decisions, as on the <a href="/models/qwen3/#call">Qwen3 page</a>. Check <code>option_mass</code>: it is the share of the model&#39;s next-token probability that fell on your options. In this example Qwen2.5-0.5B put only 6% of it on &quot;yes&quot; and &quot;no&quot;, so its 0.65 for &quot;yes&quot; is weak evidence. Reword the prompt, or use a bigger model, until the mass is high.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: &quot;The invoice is three weeks overdue.&quot;, &quot;questions&quot;: [{&quot;id&quot;: &quot;late&quot;, &quot;prompt&quot;: &quot;Is a payment late?&quot;, &quot;type&quot;: &quot;bool&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -185,5 +206,6 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=1" defer></script>
 </body>
 </html>

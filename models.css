@@ -30,6 +30,7 @@ ul.gotchas code { overflow-wrap: anywhere; }
 .badge.off { color: var(--quiet); }
 .bench td .badge + .badge { margin-left: 6px; }
 code.digest { font-size: 11.5px; word-break: break-all; }
+.model-page .article > .table-scroll { margin-top: 22px; }
 .note, .model-page .article > p.note { font-size: 13.5px; color: var(--quiet); line-height: 1.6; margin-top: 18px; }
 .note .badge { margin: 0 2px; }
 .family-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; margin-top: 28px; }
@@ -46,4 +47,29 @@ a.family:hover { border-color: var(--violet); background: var(--raised); }
 @media (max-width: 640px) {
   .spec.glance > div, .spec.how > div { grid-template-columns: 1fr; gap: 4px; }
   .model-page .site-header nav a:not(.nav-cta):not(:first-child) { display: none; }
+}
+
+/* "On this page": a sticky column on the right on wide screens, a dropdown after the lede on narrow ones. */
+html:has(body.model-page) { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html:has(body.model-page) { scroll-behavior: auto; } }
+.model-page .toc { font-size: 13px; }
+.toc summary { list-style: none; cursor: pointer; color: var(--muted); font-size: 13.5px; font-weight: 500; }
+.toc summary::-webkit-details-marker { display: none; }
+.toc ul { list-style: none; margin: 0; padding: 0; }
+.model-page .toc a { display: block; padding: 5px 0 5px 14px; border-left: 1px solid var(--line); color: var(--quiet); text-decoration: none; line-height: 1.35; transition: color .15s, box-shadow .15s; }
+.model-page .toc li.l3 a { padding-left: 26px; font-size: 12.5px; }
+.model-page .toc a:hover { color: var(--text); }
+.model-page .toc a.active { color: var(--ink); box-shadow: inset 2px 0 0 var(--violet); }
+@media (min-width: 1180px) {
+  .model-page main.article { grid-template-columns: minmax(0, 1fr) minmax(0, 660px) 220px; column-gap: 48px; }
+  .model-page .article > .wide { grid-column: 1 / 3; justify-self: end; }
+  .model-page .article > .toc { grid-column: 3; grid-row: 1 / span 999; align-self: start; position: sticky; top: 28px; max-height: calc(100vh - 56px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-top: 8px; }
+  .toc summary { color: var(--quiet); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 10px; cursor: default; pointer-events: none; }
+}
+@media (max-width: 1179px) {
+  .model-page .article > .toc { margin: 0 0 8px; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); padding: 0 16px; }
+  .toc summary { padding: 12px 0; }
+  .toc summary::after { content: "+"; float: right; color: var(--quiet); }
+  .toc[open] summary::after { content: "\2212"; }
+  .toc[open] nav { padding-bottom: 12px; max-height: 60vh; overflow-y: auto; }
 }
