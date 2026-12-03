@@ -111,6 +111,7 @@
 
         .text
         .global _start
+        .global g_chat_pos
 
 .macro  ADDR reg, sym
         adrp    \reg, \sym
@@ -1041,6 +1042,8 @@ run_tokens:
 .Lclose_eot:
         LDQ     w10, opt_raw
         cbnz    w10, .Lsave_chat_pos
+        LDQ     x10, g_tok_tpl                  // a llama / qwen2 GGUF file: its template's
+        cbnz    x10, .Lclose_tpl                // end of an assistant turn
         add     x10, x21, #2
         ldr     x11, [x24, #CTX_MAX_SEQ]
         cmp     x10, x11
@@ -1055,6 +1058,31 @@ run_tokens:
         mov     x2, #0
         bl      transformer_forward
         add     x21, x21, #1
+        b       .Lsave_chat_pos
+.Lclose_tpl:
+        ADDR    x0, w_close_toks
+        mov     x1, #16
+        bl      tok_tpl_close
+        STQ     x0, w_close_n
+        STQ     xzr, w_close_i
+1:
+        LDQ     x10, w_close_i
+        LDQ     x11, w_close_n
+        cmp     x10, x11
+        b.hs    .Lsave_chat_pos
+        add     x12, x21, #1
+        ldr     x13, [x24, #CTX_MAX_SEQ]
+        cmp     x12, x13
+        b.hs    .Lsave_chat_pos
+        ADDR    x12, w_close_toks
+        ldr     w0, [x12, x10, lsl #2]
+        add     x10, x10, #1
+        STQ     x10, w_close_i
+        mov     x1, x21
+        mov     x2, #0
+        bl      transformer_forward
+        add     x21, x21, #1
+        b       1b
 .Lsave_chat_pos:
         STQ     x21, g_chat_pos
 .Lafter_kv_close:
@@ -1795,11 +1823,22 @@ worker_main:
         add     x1, x28, x26, lsl #2
         mov     x2, #MAX_PROMPT_TOKENS
         sub     x2, x2, x26
+        ldr     w11, [x24, #0]                  // a GGUF template's start: first segment
+        and     x11, x11, #WF_RESET             // of a new conversation (tok_tpl_chat)
+        LDQ     x10, g_chat_pos
+        cmp     x10, #0
+        cset    x10, eq
+        orr     x10, x10, x11
+        cmp     x26, #0
+        csel    x10, x10, xzr, eq
+        STQ     x10, g_tpl_force
         mov     x3, #0                          // raw = 0
         ldr     w4, [x24, #0]
         and     x4, x4, #WF_THINK
         bl      tok_build_chat_prompt
         add     x26, x26, x0
+        mov     x10, #-1
+        STQ     x10, g_tpl_force
         b       .Lw_seg_next
         // SCORE: GROUP / CAND markers, kept with the token offset they stand at
 .Lw_seg_mark:
@@ -3721,6 +3760,9 @@ opt_proc_cg:      .skip 8
 g_hwcap2:         .skip 8
 opt_rng:          .skip 8
 g_chat_pos:       .skip 8
+w_close_n:        .skip 8               // --chat: tokens that end an assistant turn (tok_tpl_close)
+w_close_i:        .skip 8
+w_close_toks:     .skip 64
 opt_temp:         .skip 4
 opt_topp:         .skip 4
 opt_think:        .skip 4

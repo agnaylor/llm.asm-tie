@@ -35,6 +35,7 @@
         .text
         .global pretok_next
         .global g_tok_marks
+        .global g_tok_num3
 
         .equ    C_OTHER,  0
         .equ    C_LETTER, 1
@@ -310,10 +311,31 @@ pretok_next:
         sub     x0, x23, x19
         b       .Lpt_ret
 
-.Lpt_number:                                    // \p{N}
+.Lpt_number:                                    // \p{N} (Llama 3: \p{N}{1,3}, g_tok_num3)
         mov     x0, x22
         cmp     x21, #C_NUMBER
-        b.eq    .Lpt_ret
+        b.ne    .Lpt_punct
+        ADDR    x9, g_tok_num3
+        ldr     x9, [x9]
+        cbz     x9, .Lpt_ret
+        add     x23, x19, x22
+        mov     x24, #2                         // up to two more
+7:
+        cbz     x24, 8f
+        cmp     x23, x20
+        b.hs    8f
+        mov     x0, x23
+        mov     x1, x20
+        bl      pt_class
+        cmp     x0, #C_NUMBER
+        b.ne    8f
+        add     x23, x23, x1
+        sub     x24, x24, #1
+        b       7b
+8:
+        sub     x0, x23, x19
+        b       .Lpt_ret
+.Lpt_punct:
 
         //  ?[^\s\p{L}\p{N}]+[\r\n]*
         mov     x23, x19
@@ -388,6 +410,8 @@ pretok_next:
         .data
         .balign 8
 g_tok_marks:                                    // 1 = combining marks are letters (Qwen3.5); set at load
+        .quad   0
+g_tok_num3:                                     // 1 = numbers in runs of up to three (Llama 3); set at load
         .quad   0
 
         .section .rodata

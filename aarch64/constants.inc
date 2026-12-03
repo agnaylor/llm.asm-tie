@@ -55,6 +55,8 @@
 .equ HDR_FLAG_Q4_LAYERS,    8           // v4, Q4 v3: per-layer projections are Q4 (HDR_Q4_MASK)
 .equ HDR_FLAG_Q4_EMBED,     16          // v4, Q4 v3: tied embedding / LM head is Q4_0
 .equ HDR_FLAG_Q4K,          32          // v4, Q4 v3: the Q4 projections use the Q4_K layout
+.equ HDR_FLAG_GG_ARCH,      64          // set by gg_parse only (the loader clears it in an .asmbin):
+                                        // not a Qwen3 vocabulary, the template ids come from gg_tokenizer
 
 .equ HDR_MAGIC,             0
 .equ HDR_VERSION,           4
@@ -341,7 +343,23 @@
 .equ CTX_Q4_TYPE,           600         // uint32: weight type of the Q4 projections (1 Q4_0, 2 Q4_K)
 .equ CTX_KEY_DIM,           608         // Hk*Dk: the q and k widths of a DeltaNet layer
 .equ CTX_LIN_GROUP,         616         // Hv / Hk: value heads per key head (value head h reads key head h / group)
-.equ CTX_SIZE,              640
+.equ CTX_ARCH,              640         // uint32 ARCH_*: what a GGUF file is (0 for every .asmbin)
+.equ CTX_AFLAGS,            644         // uint32 AF_*: how its attention differs from Qwen3's
+.equ CTX_ROPE_FF,           648         // f32[rot_dim / 2] RoPE frequency divisors (Llama 3 rope_freqs), 0: none
+.equ CTX_LM_PTR,            656         // untied LM head (GGUF output.weight), 0: the embedding is the head
+.equ CTX_TOK_WHOLE,         664         // u32[2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe ignore_merges), 0: none
+.equ CTX_SIZE,              704
+.equ ARCH_QWEN3,            0           // Qwen3, Qwen3.5 (.asmbin or GGUF)
+.equ ARCH_LLAMA,            1           // GGUF general.architecture llama
+.equ ARCH_QWEN2,            2           // GGUF general.architecture qwen2
+.equ AF_NO_QKNORM,          1           // no per-head QK RMSNorm
+.equ AF_QKV_BIAS,           2           // q, k, v biases: layer slots 6, 7, 9
+.equ AF_ROPE_PAIRS,         4           // RoPE on adjacent pairs (llama.cpp's q / k row order)
+.equ TOK_WHOLE_BITS,        19          // slots of the whole-token hash (CTX_TOK_WHOLE)
+.equ TPL_ITEMS,             12          // items per chat template sequence (arch.s g_tpl_seq)
+.equ LT_BQ_SLOT,            6           // AF_QKV_BIAS: slots of the q, k and v biases
+.equ LT_BK_SLOT,            7
+.equ LT_BV_SLOT,            9
 
 // Layer table entry (built by model_init for every file version): absolute
 // pointers of the layer's tensors and the two shapes that depend on its type.

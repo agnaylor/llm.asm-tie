@@ -129,7 +129,12 @@ model_load:
         movz    w10, #0x4747
         movk    w10, #0x4655, lsl #16           // "GGUF"
         cmp     w9, w10
-        b.ne    1f
+        b.eq    21f
+        ldr     w9, [x23, #HDR_FLAGS]           // gg_parse's flag means nothing in an .asmbin
+        bic     w9, w9, #HDR_FLAG_GG_ARCH
+        str     w9, [x23, #HDR_FLAGS]
+        b       1f
+21:
         mov     x9, #1
         str     x9, [x21, #LD_GGUF]
         bl      gg_parse
@@ -334,6 +339,14 @@ model_load:
         str     xzr, [x19, #CTX_LIN_GROUP]
         str     xzr, [x19, #CTX_N_LIN]
         str     xzr, [x19, #CTX_TPL_THINK_NL]
+        str     xzr, [x19, #CTX_ARCH]           // (CTX_AFLAGS too) Qwen3 / Qwen3.5; gg_plan says otherwise
+        str     xzr, [x19, #CTX_ROPE_FF]
+        str     xzr, [x19, #CTX_LM_PTR]
+        str     xzr, [x19, #CTX_TOK_WHOLE]
+        ADDR    x13, g_tok_num3                 // \p{N} one at a time (pretok.s)
+        str     xzr, [x13]
+        ADDR    x13, g_tok_tpl                  // the built-in Qwen template (tokenizer.s)
+        str     xzr, [x13]
         ldr     x9, [x19, #CTX_N_LAYERS]
         str     x9, [x19, #CTX_N_FULL]
         ldr     x9, [x19, #CTX_VOCAB_SIZE]

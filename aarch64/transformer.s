@@ -345,6 +345,7 @@ ctx_alloc_arena:
         ldr     x1, [x19, #CTX_ROT_DIM]
         ldr     s0, [x19, #CTX_ROPE_THETA]
         bl      init_rope_freqs
+        bl      arch_rope_freqs                 // Llama 3 frequency divisors (arch.s)
 
         mov     x0, #0
         b       9f
@@ -848,10 +849,13 @@ model_check:
         cmp     x13, x17
         MC_FAIL hi, me_maxk
         ldr     w17, [x15, #HDR_VOCAB_SIZE]
+        ldr     w8, [x15, #HDR_FLAGS]           // a GGUF file of another family: its template
+        tbnz    w8, #6, 91f                     // ids were checked by gg_tokenizer (HDR_FLAG_GG_ARCH)
         movz    w8, #(TOK_THINK_END & 0xFFFF)
         movk    w8, #(TOK_THINK_END >> 16), lsl #16
         cmp     w17, w8
         MC_FAIL ls, me_vocab
+91:
         ldr     w8, [x15, #HDR_EOS_1]
         cmp     w8, w17
         MC_FAIL hs, me_vocab
@@ -1172,6 +1176,18 @@ transformer_forward:
         bl      tp_matmul_q8_0
 1:
 
+        // Llama 3, Qwen2 (GGUF): no QK-Norm; biases, RoPE of the family (arch.s)
+        ldr     w9, [x19, #CTX_AFLAGS]
+        cbz     w9, 7f
+        ldr     x0, [x19, #CTX_BUF_Q]
+        ldr     x1, [x19, #CTX_BUF_K]
+        ldr     x2, [x19, #CTX_BUF_V]
+        mov     x3, x27
+        ldr     x4, [x19, #CTX_BUF_COS]
+        ldr     x5, [x19, #CTX_BUF_SIN]
+        bl      arch_qk
+        b       .Ltf_kv_store
+7:
         // 3c. QK-Norm (RMSNorm per head over head_dim, in place).
         // do-while like x86 (dec / jnz).
         ldr     x21, [x19, #CTX_BUF_Q]
@@ -1211,6 +1227,7 @@ transformer_forward:
         bl      rope_heads
 
         // 3e. Store K, V at head-major cache[full_ord, kv_h, pos, head_dim]
+.Ltf_kv_store:
         ldr     x9, [sp, #TF_FULL]
         add     x10, x9, #1
         str     x10, [sp, #TF_FULL]
@@ -1363,7 +1380,10 @@ transformer_forward:
 
         ldr     w0, [x19, #CTX_Q4_EMBED]        // LM head uses the embedding weight type
         bl      matmul_set_wq4
+        ldr     x0, [x19, #CTX_LM_PTR]          // an untied head (GGUF output.weight, Q8_0)
+        cbnz    x0, 1f
         ldr     x0, [x19, #CTX_EMB_PTR]
+1:
         ldr     x1, [x19, #CTX_BUF_X]
         ldr     x2, [x19, #CTX_BUF_LOGITS]
         ldr     x3, [x19, #CTX_VOCAB_SIZE]
@@ -1700,6 +1720,17 @@ tfb_phase_one:
 .Lph_qk:
         ldr     x24, [x20, #CTX_HEAD_DIM]
         lsl     x24, x24, #2                    // head_bytes
+        ldr     w9, [x20, #CTX_AFLAGS]          // Llama 3, Qwen2: arch_qk (arch.s)
+        cbz     w9, 6f
+        SLOTP   x0, CTX_BUF_Q
+        SLOTP   x1, CTX_BUF_K
+        SLOTP   x2, CTX_BUF_V
+        mov     x3, x21
+        SLOTP   x4, CTX_BUF_COS
+        SLOTP   x5, CTX_BUF_SIN
+        bl      arch_qk
+        b       .Lph_kv
+6:
         SLOTP   x25, CTX_BUF_Q
         ldr     x26, [x20, #CTX_N_HEADS]
 1:
@@ -1737,6 +1768,7 @@ tfb_phase_one:
         subs    x26, x26, #1
         b.ne    2b
         // K, V at cache[full_ord, kv_h, pos, head_dim]
+.Lph_kv:
         mov     x12, x24
         ldr     x13, [x20, #CTX_MAX_SEQ]
         mul     x13, x13, x12                   // kv_head_stride
@@ -2272,7 +2304,10 @@ transformer_forward_batch:
         PROF_B
         bl      tfb_run
         PROF_E 1
-        ldr     x0, [x19, #CTX_EMB_PTR]         // tied LM head
+        ldr     x0, [x19, #CTX_LM_PTR]          // untied LM head, else the tied one
+        cbnz    x0, 4f
+        ldr     x0, [x19, #CTX_EMB_PTR]
+4:
         ldr     x1, [x19, #CTX_VOCAB_SIZE]
         ldr     x2, [x19, #CTX_DIM]
         mov     x3, #CTX_BUF_LOGITS
