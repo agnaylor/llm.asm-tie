@@ -12,7 +12,7 @@ glance:
   What it is: Alibaba's small Qwen3 text models. Apache-2.0.
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
   Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.
-  Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`."
+  Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
   Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2.
 what:
   - >-
@@ -42,6 +42,14 @@ variants:
     status: source
     size: 423 MB (0.6B), 1.13 GB (1.7B)
     notes: Tested on Graviton2 to 5 and an Apple M5; not on x86.
+  - name: "[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)"
+    status: source
+    size: about 640 MB
+    notes: "Turns text into vectors for search, through `/v1/embeddings`. On main, in the next release; build it from source today."
+  - name: "[Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B)"
+    status: source
+    size: about 640 MB
+    notes: "Ranks documents by how well they answer a query, through `/v1/rerank`. On main, in the next release; build it from source today."
   - name: Qwen3-8B and larger
     status: unshipped
     size: "-"
@@ -100,6 +108,20 @@ endpoints:
         {"id": "refund", "choice": "yes", "probabilities": {"no": 0.0317, "yes": 0.9683}, ...},
         {"id": "team", "choice": "billing", "probabilities": {"billing": 0.5112, "shipping": 0.0287, "technical": 0.4601}, ...}
        ], ...}
+  - path: POST /v1/embeddings
+    status: untested
+    text: "OpenAI embeddings, with Qwen3-Embedding-0.6B loaded: 1,024 numbers per input, unit length; `dimensions` keeps the first N (32 to 1,024). Qwen recommends `Instruct: {task}\\nQuery: {text}` for queries and plain text for documents. On main, not in a release yet."
+    code: |-
+      curl -s http://$HOST:8080/v1/embeddings -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"input": ["Paris is the capital of France.", "Berlin is in Germany."], "dimensions": 1024}'
+  - path: POST /v1/rerank
+    status: untested
+    text: "With Qwen3-Reranker-0.6B loaded: how relevant each document is to a query, best first (`relevance_score`, from 0 to 1). `top_n` keeps the best N; `instruction` replaces the default task. On main, not in a release yet."
+    code: |-
+      curl -s http://$HOST:8080/v1/rerank -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"query": "capital of France", "documents": ["Berlin is in Germany.", "Paris is the capital of France."], "top_n": 1}'
   - path: GET /v1/models, /readyz, /metrics
     status: tested
     text: "The model id (`qwen3-0.6b` or `qwen3-1.7b`), readiness (200 once loaded, no token needed) and Prometheus metrics."
@@ -129,6 +151,12 @@ numbers:
   - what: Bare-metal AWS image, launch to first answer
     value: "15.5 to 22.5 s (Linux with the same engine: 50 s); once running, a first answer takes 0.3 s (0.6B), 0.7 s (1.7B)"
     where: c7g.xlarge (AWS Graviton3, 4 vCPU)
+  - what: Qwen3-Embedding-0.6B against Hugging Face float32, 60 texts
+    value: cosine similarity 0.9985 at least, mean 0.9993
+    where: AWS Graviton3 and 4, c7i (Intel), c7a (AMD)
+  - what: Embeddings per second, 128 / 512-token texts, 16 threads
+    value: 14.6 / 3.0 (llama.cpp 6.1 / 1.1)
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU). On c7i (Intel) llama.cpp is faster; on c7a (AMD) they're level
 how: [terms, q8, threads, chunks, context, slots, decide, exact]
 licence:
   - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
@@ -137,6 +165,7 @@ limits:
   - The default context is 2,048 tokens; raise it with `CTX_LEN`, up to the model's maximum. A prompt can be at most 8,192 tokens.
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
   - Qwen3-8B and larger are not supported yet.
+  - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:
   - label: Qwen3 in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen3
