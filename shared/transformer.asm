@@ -3099,13 +3099,11 @@ transformer_forward_batch:
     or      rdx, rax
     mov     rcx, [rbx + CTX_N_HEADS]
 %if SSE2 == 0
-    ; several sequences: paired heads with an even GQA ratio, as
+    ; an even GQA ratio: each item is two query heads of one KV head, as
     ; transformer_forward (the same bytes as one head at a time)
-    cmp     qword [rsp + 208], 0
-    je      .att_one
     mov     eax, [rsp + 116]
     not     eax
-    and     eax, 1
+    and     eax, 1                      ; 1: pairs
     mov     [rel ga_pair], rax
     jz      .att_one
     shr     rcx, 1
