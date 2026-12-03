@@ -165,7 +165,7 @@ az vm create --resource-group tie-rg --name tie \
 az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. We measured 5.6 s per request here (median of 3). A c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms.</li>
+      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and Kev is slow on it: we measured 5.6 s per request here (median of 3), where a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms. Use 16 vCPU for real use, and ask Azure to raise the vCPU limit first.</li>
       <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>

@@ -130,7 +130,7 @@ az vm create --resource-group tie-rg --name tie \
 az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. We measured about 4.3 tok/s writing here (64 tokens in 14.8 s). A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 33.7 tok/s at 16 threads.</li>
+      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and it is too small for a 7B model: writing is limited by memory bandwidth, because every token reads the whole 7.7 GB file. We measured 4.3 tok/s writing here (64 tokens in 14.8 s); a c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 33.7 tok/s. Use 16 vCPU or more, and ask Azure to raise the vCPU limit first.</li>
       <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
@@ -161,7 +161,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <div class="table-scroll wide"><table class="bench sizing">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k">Mistral-7B-Instruct-v0.3, Q8_0</td><td class="n">10 GB</td><td class="n">16</td><td class="q">7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens).</td></tr>
+      <tr><td class="k">Mistral-7B-Instruct-v0.3, Q8_0</td><td class="n">10 GB</td><td class="n">16 or more</td><td class="q">7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens). Writing speed follows memory bandwidth, since each token reads the whole file: 4.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU).</td></tr>
     </tbody>
   </table></div>
   <div class="table-scroll wide"><table class="bench measure">
