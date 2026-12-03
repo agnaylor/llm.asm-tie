@@ -39,9 +39,9 @@ Status: early. Real models run on all three clouds and match the Linux engine's 
 Run it on a Graviton instance, an Apple silicon Mac or an x86-64 machine with AVX2. The image picks the right engine; Qwen3-0.6B Q8_0 weights are inside:
 
 ```bash
-docker run --rm -it ghcr.io/jpr5/llm.asm:eval-qwen3-0.6b                 # chat
-docker run --rm ghcr.io/jpr5/llm.asm:eval-qwen3-0.6b -p "Hello" -n 64     # one-shot
-docker run --rm -p 8080:8080 ghcr.io/jpr5/llm.asm:server-qwen3-0.6b       # OpenAI-compatible server
+docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b                 # chat
+docker run --rm ghcr.io/jpr5/tie:eval-qwen3-0.6b -p "Hello" -n 64     # one-shot
+docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b       # OpenAI-compatible server
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
