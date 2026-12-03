@@ -80,7 +80,7 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 .toc-btn { display: none; }
 @media (min-width: 960px) {
   .model-page main.article.has-toc { grid-template-columns: minmax(0, 1fr) minmax(0, 660px) clamp(180px, 17vw, 220px) minmax(0, 1fr); column-gap: clamp(24px, 3.4vw, 48px); }
-  .model-page .article.has-toc > .wide { grid-column: 1 / 3; justify-self: end; }
+  .model-page .article.has-toc > .wide { grid-column: 2; justify-self: stretch; width: auto; }
   .model-page .article.has-toc > .toc { grid-column: 3; grid-row: 1 / span 999; align-self: start; position: sticky; top: 28px; max-height: calc(100vh - 56px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin-top: 8px; }
   .toc summary { color: var(--quiet); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; margin: 0 0 10px; cursor: default; pointer-events: none; }
 }
@@ -112,3 +112,7 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 /* Image / What it is: the image name wraps rather than widening the table. */
 .model-page .bench.images td.k { width: 62%; }
 .model-page .bench.images td.k code { overflow-wrap: anywhere; }
+/* Back-to-back tables: each gets its own small heading and air above it. */
+.model-page .article > h3.table-head { margin-top: 48px; margin-bottom: 0; font-size: 15px; color: var(--muted); letter-spacing: 0.01em; }
+.model-page .article > h2 + h3.table-head { margin-top: 24px; }
+.model-page .article > h3.table-head + .table-scroll { margin-top: 14px; }
