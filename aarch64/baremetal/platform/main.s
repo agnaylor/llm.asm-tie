@@ -92,6 +92,7 @@ plat_main:
         b.ne    .Lconsole
         bl      net_start
         cbnz    x0, 3f
+        bl      md_token                        // TIE_TOKEN from the cloud's user data
         bl      http_serve                      // does not return
 3:      KPUTS   "no network: serial console\n"
         mov     w0, #0

@@ -10,9 +10,10 @@
 //   GET  /v1/internal/boot     boot timings and memory use (boot.s)
 //   GET  /v1/internal/power    the stop signal source and the request, if any
 //   GET  /v1/internal/power/event   answered when a stop or reboot is requested
-//   POST /v1/internal/poweroff, /v1/internal/reboot   (only with token= configured)
+//   POST /v1/internal/poweroff, /v1/internal/reboot   (only with a token)
 //
-// With token= in LLM.CFG every /v1/ request needs "Authorization: Bearer".
+// With a token (TIE_TOKEN in the cloud's user data or token= in LLM.CFG,
+// metadata.s) every /v1/ request needs "Authorization: Bearer".
 // Requests are handled one at a time on the boot core: a request that arrives
 // while another is being answered waits in its connection's buffer (up to
 // TCP_MAX_CONN connections; further SYNs are left to the client's retry).
@@ -74,7 +75,7 @@ http_serve:
         ldr     x9, [x19, #CFG_TOKEN]
         ldrb    w9, [x9]
         cbnz    w9, 1f
-        KPUTS   "\nhttp: token= is empty: every /v1/ request is refused"
+        KPUTS   "\nhttp: the token is empty: every /v1/ request is refused"
 1:      KPUTS   "\n"
         mov     w0, #BOOT_LISTEN
         bl      boot_mark
@@ -1100,7 +1101,7 @@ s_reboot:       .asciz "{\"status\":\"rebooting\"}\n"
 s_c_busy:       .asciz "busy"
 s_m_waiters:    .asciz "too many connections wait for the power event"
 s_c_forbidden:  .asciz "forbidden"
-s_m_off:        .asciz "needs token= in LLM.CFG"
+s_m_off:        .asciz "needs a token (TIE_TOKEN in the user data or token= in LLM.CFG)"
 s_ok:           .asciz "ok\n"
 s_ready:        .asciz "ready\n"
 s_nl:           .asciz "\n"

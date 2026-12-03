@@ -6,7 +6,8 @@
 // the packet ("raw": first byte in the low bits). Replies go to the Ethernet
 // address the request came from, so no ARP cache is needed: this host only
 // answers (ARP requests, pings, TCP connections it accepted) and the one
-// thing it starts itself, DHCP, is broadcast.
+// thing it starts itself, DHCP, is broadcast. The one exception is the
+// metadata client (metadata.s), which asks ARP for its next hop.
 // Not done: IP fragments (dropped), IP options on output, UDP checksums on
 // input, IPv6.
 // ============================================================================
@@ -25,7 +26,7 @@
         .equ    DHCP_RENEW,     4
 
         .text
-        .global net_start, net_poll, ip_send, inet_sum, net_put_ip
+        .global net_start, net_poll, ip_send, inet_sum, net_put_ip, parse_ip
         .global g_net_tx, g_net_ip
 
 // ----------------------------------------------------------------------------
@@ -300,7 +301,13 @@ eth_input:
         b.lo    .Ldrop
         ldrh    w9, [x19, #20]
         cmp     w9, #0x0100                     // request
+        b.eq    0f
+        cmp     w9, #0x0200                     // reply: the metadata client asked
         b.ne    .Ldrop
+        mov     x0, x19
+        bl      md_arp_input
+        b       .Ldrop
+0:
         LDG     w21, g_net_ip
         cbz     w21, .Ldrop
         ldr     w9, [x19, #38]                  // target address
@@ -432,7 +439,21 @@ eth_input:
         ldr     w9, [x21, #16]                  // broadcasts get no TCP answer
         cmp     w9, w25
         b.ne    .Ldrop
-        mov     x0, x19
+        LDG     w9, g_md_lport                  // the metadata client's connection
+        cbz     w9, 2f
+        ldrh    w10, [x26, #2]
+        cmp     w9, w10
+        b.ne    2f
+        LDG     w9, g_md_ip
+        ldr     w10, [x21, #12]
+        cmp     w9, w10
+        b.ne    2f
+        mov     x0, x21
+        mov     x1, x26
+        mov     x2, x27
+        bl      md_tcp_input
+        b       .Ldrop
+2:      mov     x0, x19
         mov     x1, x21
         mov     x2, x26
         mov     x3, x27

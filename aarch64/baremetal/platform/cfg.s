@@ -9,6 +9,7 @@
 //   ctx=N                 context length, 0 or absent: the engine's default
 //   port=N                HTTP listen port (default 8080)
 //   token=SECRET          require "Authorization: Bearer SECRET" on /v1/*
+//                         (TIE_TOKEN in the cloud's user data wins, metadata.s)
 //   name=ID               model id reported by the API (default: engine's)
 //   prompt=TEXT           console mode: answer this prompt once and exit
 //   max_tokens=N          default completion length
@@ -27,6 +28,11 @@
 //   sleep_button=off|reboot|ignore   what the sleep button does (power.s)
 //   gvnic=gqi-qpl|gqi-rda|dqo-qpl|dqo-rda
 //                         gVNIC queue format instead of the driver's choice
+//   metadata=auto|off|aws|azure|gcp
+//                         where to look for TIE_TOKEN (metadata.s); auto: the
+//                         cloud of the network card, none for virtio-net
+//   metadata_addr=A.B.C.D[:PORT]
+//                         metadata service address instead of 169.254.169.254:80
 // ============================================================================
 
         .include "bm.inc"
@@ -130,6 +136,8 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "stop_ms"
         .asciz  "sleep_button"
         .asciz  "gvnic"
+        .asciz  "metadata"
+        .asciz  "metadata_addr"
 s_def_model:    .asciz "MODEL.BIN"
 s_def_mode:     .asciz "server"
 s_def_port:     .asciz "8080"
