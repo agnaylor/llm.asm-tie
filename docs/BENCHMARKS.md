@@ -485,6 +485,23 @@ Each kernel now reads the prompt in chunks of 32 tokens, with the same output by
 
 `r2pf512`, `r1legacy` and `r1none` were checked only on a loaded machine, where they went from 149 to 221, 88 to 197 and 118 to 277 tok/s.
 
+On Graviton, quiet machines, the same comparison: c6g.4xlarge (Graviton2, no i8mm, default kernel `il16sdot`) and c7g.4xlarge (Graviton3), Qwen3-0.6B Q8_0, 5 interleaved rounds, median prompt tok/s, chunks off / on. The time to first token for the prompt is prompt length divided by these figures.
+
+| machine | build or kernel | prompt | 4 threads | 8 threads | 16 threads |
+|---|---|---:|---:|---:|---:|
+| c6g | fast (`il16sdot`) | 512 | 98.9 / 191.4 | 161.5 / 373.4 | 192.8 / 642.8 |
+| c6g | fast (`il16sdot`) | 2000 | 56.7 / 105.9 | 95.3 / 202.2 | 133.7 / 358.6 |
+| c6g | exact | 512 | 55.3 / 67.3 | 101.5 / 133.3 | 154.6 / 260.5 |
+| c6g | exact | 2000 | 38.4 / 53.0 | 69.6 / 105.0 | 113.0 / 201.4 |
+| c7g | `il16sdot` (forced) | 512 | 136.0 / 281.8 | 221.7 / 502.6 | 235.8 / 879.7 |
+| c7g | `il16sdot` (forced) | 2000 | 86.6 / 150.8 | 145.0 / 280.4 | 179.2 / 475.8 |
+| c7g | exact | 512 | 87.5 / 116.5 | 148.1 / 212.6 | 213.7 / 391.7 |
+| c7g | exact | 2000 | 64.0 / 86.2 | 109.5 / 159.5 | 162.3 / 283.6 |
+| c7g | `il8mmla` (default) | 512 | 135.4 / 388.9 | 211.7 / 709.4 | 233.7 / 1014.7 |
+| c7g | `il8mmla` (default) | 2000 | 86.1 / 172.9 | 140.9 / 339.3 | 178.7 / 508.7 |
+
+On Graviton3 the default `il8mmla` already read prompts in chunks before this change; it stays ahead of `il16sdot` with chunks (10 to 40% on prompts, decode within about 3%), so the default kernel is unchanged. Decode speed is the same with chunks on or off on both machines.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
