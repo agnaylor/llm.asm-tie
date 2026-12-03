@@ -164,6 +164,7 @@ licence:
 limits:
   - The default context is 2,048 tokens; raise it with `CTX_LEN`, up to the model's maximum. A prompt can be at most 8,192 tokens.
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
+  - "The bare-metal images are ARM64 only for now. An x86-64 one serves the same API under QEMU (with the stop button and the token from the cloud's user data) but has no cloud network card yet, so it can't run on AWS, Azure or Google Cloud."
   - Qwen3-8B and larger are not supported yet.
   - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:
