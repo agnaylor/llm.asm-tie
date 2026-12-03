@@ -3268,6 +3268,45 @@ transformer_forward_batch:
     mov     [rsp + 240], rax
     mov     rax, [rel bb_att_items]
     mov     [rsp + 248], rax
+%if SSE2 == 0
+%ifndef BARE_METAL
+    ; A prompt chunk (positions pos0 .. pos0+B-1 of g_ctx's sequence) gets
+    ; row contexts too, so that its attention is one job over every row's
+    ; items (ga_rows) instead of one job per row: the same items, so the
+    ; same bytes. Without the scratch mapping it stays row by row.
+    cmp     qword [rsp + 208], 0
+    jne     .rows_set
+    mov     rcx, [rsp + 136]
+    lea     rdi, [rel bb_ppos]
+    lea     rsi, [rel bb_pkv]
+    mov     rax, [rsp + 0]
+    mov     rdx, [rbx + CTX_KV_TABLE]
+    xor     r8d, r8d
+.rows_pos:
+    mov     [rdi + r8 * 8], rax
+    mov     [rsi + r8 * 8], rdx
+    inc     rax
+    inc     r8
+    cmp     r8, rcx
+    jb      .rows_pos
+    mov     [rel bb_pos], rdi
+    mov     [rel bb_kv], rsi
+    mov     rdi, rcx
+    call    bb_rows_init
+    xor     eax, eax
+    mov     [rel bb_pos], rax
+    mov     [rel bb_kv], rax
+    xchg    rax, [rel bb_att_items]
+    test    rax, rax
+    jz      .rows_set
+    mov     [rsp + 248], rax
+    lea     rax, [rel bb_ppos]
+    mov     [rsp + 208], rax
+    lea     rax, [rel bb_pkv]
+    mov     [rsp + 216], rax
+.rows_set:
+%endif
+%endif
 
     mov     rax, [rbx + CTX_HEAD_DIM]
     vcvtsi2ss xmm0, xmm0, rax
@@ -4714,6 +4753,12 @@ g_kv_free_blocks: resq 1               ; blocks currently on the free list
 bb_n:  resq 1                           ; tokens in the current batched forward
 bb_pos: resq 1                          ; transformer_decode_batch: positions per row
 bb_kv: resq 1                           ; ... KV block tables per row
+%if SSE2 == 0
+%ifndef BARE_METAL
+bb_ppos: resq PREFILL_BATCH_MAX         ; a prompt chunk's positions (bb_rows_init)
+bb_pkv: resq PREFILL_BATCH_MAX          ; ... its KV block table, per row
+%endif
+%endif
 bb_logits: resq 1                       ; ... logits rows
 bb_att_items: resq 1                    ; ... attention items of all rows (bb_rows_init), or 0
 bb_frame: resq 1                        ; transformer_forward_batch's frame (its jobs read it)
