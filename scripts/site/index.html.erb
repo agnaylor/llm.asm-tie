@@ -43,10 +43,11 @@
       <p class="family-meta"><%= h fam['card'] %></p>
     </a>
 <% end -%>
-    <div class="family off">
-      <h2>Embeddings</h2>
-      <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>. In progress, not shipped.</p>
-    </div>
+    <a class="family" href="/models/qwen3/#post-v1-embeddings">
+      <h2>Embeddings and reranking</h2>
+      <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>, and Qwen3-Reranker behind <code>/v1/rerank</code>. Covered on the Qwen3 page.</p>
+      <p class="family-meta">On main, in the next release. No release images yet: build from source.</p>
+    </a>
   </div>
   <p class="note">Every container image: <code>curl -L trustedinference.ai/images</code>. Bare-metal images and checksums: <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>.</p>
 </main>
