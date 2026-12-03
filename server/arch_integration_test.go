@@ -80,11 +80,23 @@ func startArch(t *testing.T, e itEnv, slots int) (*Supervisor, *httptest.Server)
 
 func archFile(t *testing.T, e itEnv) {
 	const q = "What is the capital of France?"
-	const n = 24
+	n := 24
 	want, wantPrompt, wantGen := e.cli(t, "-p", q, "-n", strconv.Itoa(n))
+	if wantGen >= n && !strings.Contains(want, "Paris") {
+		// a reasoning model (DeepSeek-R1 distill) thinks first, and under
+		// greedy decoding may not reach an answer: compare a longer run cut at
+		// the limit
+		n = 256
+		want, wantPrompt, wantGen = e.cli(t, "-p", q, "-n", strconv.Itoa(n))
+	}
 	t.Logf("CLI: %q (%d prompt, %d generated tokens)", want, wantPrompt, wantGen)
-	if !strings.Contains(want, "Paris") || wantGen >= n {
-		t.Fatalf("CLI answer %q, %d tokens", want, wantGen)
+	finished := wantGen < n
+	wantFinish := "length"
+	if finished {
+		wantFinish = "stop"
+		if !strings.Contains(want, "Paris") {
+			t.Fatalf("CLI answer %q, %d tokens", want, wantGen)
+		}
 	}
 
 	// without slots: the CLI's tokens and answer, ended at the end of turn
@@ -111,7 +123,7 @@ func archFile(t *testing.T, e itEnv) {
 	got, finish := chatContent(t, m)
 	u := m["usage"].(map[string]any)
 	t.Logf("server: %q %s %v", got, finish, u)
-	if got != validUTF8([]byte(want)) || finish != "stop" {
+	if got != validUTF8([]byte(want)) || finish != wantFinish {
 		t.Fatalf("content %q finish %s\nCLI     %q", got, finish, want)
 	}
 	if int(u["prompt_tokens"].(float64)) != wantPrompt || int(u["completion_tokens"].(float64)) != wantGen {
@@ -156,10 +168,12 @@ func archFile(t *testing.T, e itEnv) {
 	}
 	r.Body.Close()
 	t.Logf("server, 2 slots, streaming: %q %s %v", text.String(), finish, usage)
-	if r.StatusCode != 200 || !strings.Contains(text.String(), "Paris") || finish != "stop" {
+	if r.StatusCode != 200 || finish != wantFinish || finished && !strings.Contains(text.String(), "Paris") {
 		t.Fatalf("stream: %d %q finish %q", r.StatusCode, text.String(), finish)
 	}
-	if usage == nil || int(usage["prompt_tokens"].(float64)) != wantPrompt || int(usage["completion_tokens"].(float64)) >= n {
+	if usage == nil || int(usage["prompt_tokens"].(float64)) != wantPrompt ||
+		finished && int(usage["completion_tokens"].(float64)) >= n ||
+		!finished && int(usage["completion_tokens"].(float64)) != n {
 		t.Fatalf("stream usage %v, CLI prompt %d", usage, wantPrompt)
 	}
 }
