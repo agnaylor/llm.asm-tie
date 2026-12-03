@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=5">
+<link rel="stylesheet" href="/models.css?v=6">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -146,6 +146,7 @@
 
   <h2 id="sizing">Sizing and speed</h2>
 <% if f['sizing'] -%>
+  <h3 id="sizing-needs" class="table-head">What it needs</h3>
   <div class="table-scroll wide"><table class="bench sizing">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
@@ -156,6 +157,7 @@
   </table></div>
 <% end -%>
 <% if f['numbers'] -%>
+  <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
