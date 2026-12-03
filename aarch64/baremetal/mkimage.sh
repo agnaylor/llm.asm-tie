@@ -1,6 +1,7 @@
 #!/bin/sh
 # mkimage.sh -- GPT disk image with one EFI system partition (FAT):
-#   \EFI\BOOT\BOOTAA64.EFI   the bare-metal image
+#   \EFI\BOOT\BOOTAA64.EFI   the bare-metal image (BOOT_NAME=BOOTX64.EFI for
+#                            the x86-64 image, x86/baremetal/)
 #   \LLM.CFG                 configuration (see platform/cfg.s)
 #   \<model file>            payload named by model= in LLM.CFG (optional)
 #   \LICENSES\*              the files of $LICENSES_DIR, if that is set: licence
@@ -25,7 +26,7 @@ trap 'rm -f "$part"' EXIT
 truncate -s "${mib}M" "$part"
 mkfs.fat -F 32 -n LLMASM "$part" >/dev/null
 mmd -i "$part" ::/EFI ::/EFI/BOOT
-mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTAA64.EFI
+mcopy -i "$part" "$efi" "::/EFI/BOOT/${BOOT_NAME:-BOOTAA64.EFI}"
 mcopy -i "$part" "$cfg" ::/LLM.CFG
 [ -n "$model" ] && mcopy -i "$part" "$model" "::/$name"
 if [ -n "${LICENSES_DIR:-}" ]; then
