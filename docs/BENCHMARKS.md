@@ -343,6 +343,21 @@ Reranking, 16 documents of 128 tokens and a 16-token query per request, document
 
 The x86 rows are with SCORE and POINT prompt runs through the batched prefill; before it, the x86 engine read them one token at a time and managed 1.1 and 0.9 documents per second on c7i, 1.0 and 0.8 on c7a. c7i is slower at 16 threads than at 8 (8 cores, 2 threads each; c7a has 16 cores). Batches of 16 inputs or documents of 512 tokens were not measured: the server packs a batch into engine requests by their 64 KiB size, not by tokens, so 16 × 512 tokens went to the engine as one request and the engine refused it against the 4096-token context the runs used (HTTP 400, `context_length_exceeded`).
 
+## Graviton4, SmolLM2 and Granite 3.x
+
+Stock Q8_0 GGUF files (bartowski's), c8g.4xlarge (Graviton4, 16 vCPU), fast build, median of 3; llama.cpp b12855's `llama-bench`, the faster of flash attention off and on. Prompts of about 512 and 2048 tokens; decode with that much context in the cache. tok/s, TIE / llama.cpp:
+
+| model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
+|---|---:|---:|---:|---:|---:|
+| SmolLM2-1.7B-Instruct | 8 | 292 / 237 | 175 / 138 | 69.8 / 75.6 | 52.9 / 42.9 |
+| SmolLM2-1.7B-Instruct | 16 | 484 / 412 | 284 / 250 | 115.1 / 112.5 | 81.0 / 70.0 |
+| granite-3.1-2b-instruct | 8 | 213 / 148 | 146 / 86 | 55.5 / 49.8 | 35.7 / 28.8 |
+| granite-3.1-2b-instruct | 16 | 368 / 260 | 254 / 156 | 81.9 / 73.0 | 56.5 / 46.5 |
+| granite-3.1-8b-instruct | 8 | 74.5 / 55.2 | 56.4 / 37.3 | 18.0 / 16.3 | 14.0 / 11.0 |
+| granite-3.1-8b-instruct | 16 | 130 / 100 | 100 / 67.9 | 27.6 / 26.2 | 22.0 / 19.2 |
+
+SmolLM2-1.7B at 8 threads with an empty context is the one case where llama.cpp decodes faster (0.92×). Every ratio, the 512-context decode and the checks: [MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf).
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.

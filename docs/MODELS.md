@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build); the ARM64 engine also reads Mistral v0.3 GGUF files ([Mistral v0.3](#mistral-v03-gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build); the ARM64 engine also reads Mistral v0.3 GGUF files ([Mistral v0.3](#mistral-v03-gguf)), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)).
 
 ## Qwen3
 
@@ -148,7 +148,7 @@ The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is 
 | | |
 |---|---|
 | Container | GGUF version 3: header, key / value table, tensor table. Another version is refused as any file that is no model (`error: failed to load .asmbin model`) |
-| Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`: [below](#llama-3x-and-qwen25-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
+| Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`, `granite`: [below](#llama-3x-and-qwen25-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
 | Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_0, Q5_0, the IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
 | Tokenizer | built at load from `tokenizer.ggml.tokens`, `token_type` and `merges` (`tokenizer.ggml.model` must be `gpt2`): the same tables an export has. Qwen3: the nine tokens of the chat template must be at the ids the engine has built in. Qwen3.5: their ids are taken from the vocabulary (the first token with each text) |
 | Chat template | not interpreted. The engine's built-in Qwen template is used, and a file whose `tokenizer.chat_template` is not a known Qwen template (by its hash) is refused. Known: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes) and the one in Qwen's Qwen3-Embedding-0.6B-GGUF files (4116 bytes: tool responses found with `startswith` / `endswith` in the reversed loop, nothing the built-in template renders); for `qwen35`, the template in Unsloth's Qwen3.5-2B file. A template known for one architecture is refused in a file of the other |
@@ -410,6 +410,43 @@ On the real file (`bartowski/Mistral-7B-Instruct-v0.3-GGUF`, Q8_0), Graviton4:
 | 16 | decode, 2048 context | 27.3 | 23.9 | 1.14 |
 
 Resident memory 7.5 GB for the model. Not run: the x86 engine (it does not read llama-SentencePiece files), Graviton2/3/5.
+
+## SmolLM2 and Granite 3.x (GGUF)
+
+ARM64 engine only (the x86 engine refuses them), GGUF only; how the engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#smollm2-and-granite-3x).
+
+| | SmolLM2 (`llama`) | Granite 3.x (`granite`) |
+|---|---|---|
+| Attention | as Llama 3.x; as many KV heads as heads; RoPE base 130000 | as Llama 3.x, scores times `granite.attention.scale` instead of 1 / sqrt(head dim) |
+| Scales | none | the embedding times `granite.embedding_scale`, each attention and MLP output times `granite.residual_scale` before it is added, logits divided by `granite.logit_scale`; all four keys required |
+| LM head | tied | tied |
+| Pre-tokenizer | `smollm`: every digit alone, then GPT-2's expression | `refact`: the same |
+| Chat template | ChatML with SmolLM's default system message | Granite 3.0 / 3.1: its default system message (no tools, no documents), a space after each `<\|end_of_text\|>` |
+| End of turn | `<\|im_end\|>`, `<\|endoftext\|>` | `<\|end_of_text\|>` |
+
+A byte value the vocabulary has no token for (SmolLM2: 21 of them, Granite: 14, mostly bytes UTF-8 never uses) is dropped, as llama.cpp drops it.
+
+Checked under emulation, without the real weights (the sandbox had the first 25 MB of `SmolLM2-1.7B-Instruct-Q8_0.gguf` and `granite-3.1-2b-instruct-Q8_0.gguf`: every key, the vocabulary, the merges, the tensor table). `make test-arch-tok-a64` builds a small random model with each file's vocabulary, merges, template and (Granite) scales and runs `arch_test.py --synth` on it, exact and fast build: the raw-text ids of 109 texts (the six of `test-arch-a64`, ten for the digit split and missing bytes, the 93 hand-written cases of `pretok_test.py`) equal `scripts/arch_ref.py`'s, which equal Hugging Face `tokenizers`' (Digits, ByteLevel, BPE on the same vocabulary); the chat prompt equals the file's own template rendered with jinja2; READY carries kind 8 / 9 and the right ids; logits within 0.8% of the reference's spread (Granite: 0.1%); two slots give the bytes of single runs. `test-gguf-a64` does the same on smaller made-up files (one with a vocabulary of 4099, no multiple of 4) and checks nine refusals; there the Granite scales are chosen so that a wrong attention scale, epsilon, embedding scale or RoPE order moves the logits past the test's bound, and each of those faults was put into the engine once to see the test fail.
+
+On the real files (Q8_0, bartowski's conversions: `SmolLM2-1.7B-Instruct`, `granite-3.1-2b-instruct`, `granite-3.1-8b-instruct`), Graviton4:
+
+- `make test-arch-a64` (r8g.4xlarge, 16 threads), exact and fast build: READY, raw ids and chat ids match `scripts/arch_ref.py`, whose ids equal Hugging Face's on 16 texts; logits have the same top token, KL 6.3e-6 to 4.2e-5; the greedy answer to "What is the capital of France?" starts "The capital of France is Paris." and stops at the end-of-turn token.
+- Prompt ids against llama.cpp b12855's `llama-tokenize`: 98 raw texts and 7 chat renders. Granite 2B and 8B: all match. SmolLM2: 104 of 105; a user message that starts with spaces gets `\n` and the spaces as two tokens where llama.cpp, which tokenizes the whole rendered prompt, merges them into one (`<|im_start|>user\n  spaced out  `).
+- `test-server-arch-a64`: the server, one slot and two slots with streaming, gives the same answer as the CLI for all three.
+- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, fast build, median of 3; llama.cpp the faster of flash attention off and on; prompts of about 512 and 2048 tokens):
+
+| model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 512 | decode, 2048 |
+|---|---:|---:|---:|---:|---:|---:|
+| SmolLM2-1.7B | 8 | 1.23 | 1.27 | 0.92 | 1.19 | 1.23 |
+| SmolLM2-1.7B | 16 | 1.17 | 1.14 | 1.02 | 1.16 | 1.16 |
+| Granite 3.1 2B | 8 | 1.44 | 1.71 | 1.12 | 1.29 | 1.24 |
+| Granite 3.1 2B | 16 | 1.42 | 1.63 | 1.12 | 1.16 | 1.21 |
+| Granite 3.1 8B | 8 | 1.35 | 1.51 | 1.10 | 1.18 | 1.27 |
+| Granite 3.1 8B | 16 | 1.31 | 1.47 | 1.05 | 1.08 | 1.15 |
+
+Ratios are TIE / llama.cpp. At 16 threads TIE decodes SmolLM2-1.7B at 115 tok/s, Granite 2B at 82 and Granite 8B at 27.6 (empty context); prompts of about 2048 tokens run at 284, 254 and 100 tok/s. Resident memory with `-c 4096`: 1.8 GB, 2.6 GB and 8.5 GB.
+
+Not run: the x86 engine (it refuses both), Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
 
 ## Format versions
 

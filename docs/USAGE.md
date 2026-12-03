@@ -62,6 +62,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
 - `--dump-all-logits <path>` writes the logits of every prompt position (used by `scripts/eval_quant.py`).
 - `-m model.gguf` loads a stock Qwen3, Llama 3.x or Qwen2 / Qwen2.5 GGUF file (default build) or Qwen3.5 GGUF file (Qwen3.5 build) with the ARM64 engine's checks and error lines (`shared/gguf.asm`): the `.asmbin` of the model is built in memory and run as a mapped `.asmbin`. A tensor group whose type changes from layer to layer, and every Q4_K matrix of a Qwen3.5 file, runs as Q8_0 ([MODELS.md](MODELS.md#on-the-x86-64-engine)).
+- SmolLM2 and Granite 3.x GGUF files run on the ARM64 engine only ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)); the x86 engine refuses them with one line.
 - The regex pre-tokenizer of the Qwen tokenizers (`shared/pretok.asm`, tables in `shared/unicode.inc`), on by default; `--no-pretok` turns it off. Upstream's tokenizer has no such step, so with the default a prompt can get other token ids than upstream's engine gives it. The bare-metal x86 kernel is unchanged.
 
 ## Exact and fast mode

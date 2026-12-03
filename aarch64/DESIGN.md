@@ -2417,18 +2417,22 @@ For an `.asmbin` v3 model 40 more bytes follow (76 in all): u32 ids of
 if THINK appends `<think>\n` to a CHAT segment's template. A front end
 that builds its own template needs them; token ids in requests are still
 accepted up to the vocabulary size.
-For a Llama 3.x, Mistral or Qwen2 GGUF file ("Llama 3.x and Qwen2" below) 28 more
+For a llama (Llama 3.x, Mistral, SmolLM2), qwen2 or granite GGUF file
+("Llama 3.x and Qwen2" and "SmolLM2 and Granite 3.x" below) 28 more
 bytes follow instead (64 in all): u32 the chat template's kind
 (`gg_tpl_sniff`: 1 Llama 3.1+, 2 Llama 3.0, 3 DeepSeek-R1, 4 DeepSeek-R1
 with `<think>\n` after `<｜Assistant｜>`, 5 Qwen2.5's ChatML with its default
-system message, 6 ChatML without one, 7 Mistral v0.3), then six u32: the template's special
+system message, 6 ChatML without one, 7 Mistral v0.3, 8 SmolLM2's ChatML
+with its default system message, 9 Granite 3.0 / 3.1), then six u32: the template's special
 tokens in the order they first appear in its sequences (start, user prefix,
 generation prompt, end of an assistant turn), 0 after the last. Kinds 1 and
 2: `<|begin_of_text|>`, `<|start_header_id|>`, `<|end_header_id|>`,
 `<|eot_id|>`; 3: `<｜begin▁of▁sentence｜>`, `<｜User｜>`, `<｜Assistant｜>`,
 `<｜end▁of▁sentence｜>`; 4: the same with `<think>` before
-`<｜end▁of▁sentence｜>`; 5 and 6: `<|im_start|>`, `<|im_end|>`; 7: `<s>`,
-`[INST]`, `[/INST]`, `</s>`. EOS 1 and
+`<｜end▁of▁sentence｜>`; 5, 6 and 8: `<|im_start|>`, `<|im_end|>`; 7: `<s>`,
+`[INST]`, `[/INST]`, `</s>`; 9: `<|start_of_role|>`, `<|end_of_role|>`,
+`<|end_of_text|>` (token 0 in Granite's vocabulary, so there the third id
+is 0). EOS 1 and
 EOS 2 are the template's end-of-turn ids. The server builds the template
 from them (`server/archtmpl.go`). With `--slots` the slot count follows
 (68 bytes); the lengths 36, 76 and 64 with or without the slot count (and
@@ -3178,6 +3182,57 @@ plain text, as for the other families (llama.cpp with special-token parsing
 on would take it as the control token). Not done: USER_DEFINED tokens are
 not split off raw text (llama.cpp does; Mistral v0.3 has none); the server
 assumes `add_space_prefix` (Mistral v0.3 has no key, so the default holds).
+
+## SmolLM2 and Granite 3.x
+
+SmolLM2 is a `llama` file: the path above, with a tied embedding, as many
+KV heads as heads and no `rope_freqs.weight`. What is new is its
+pre-tokenizer and template. Granite (`general.architecture` = `granite`,
+GA_GRANITE 5, CTX_ARCH 3) is llama's layout (q / k rows in llama.cpp's
+order: `AF_ROPE_PAIRS`) with four more keys, all required, each a positive
+normal float or the file is refused.
+
+- Keys: `granite.*` dimension keys are aliases of keys 1..9 (62..70);
+  `granite.embedding_scale`, `residual_scale`, `attention.scale`,
+  `logit_scale` are keys 58..61 (`GG_GSCALE`); `granite.rope.scaling.type`
+  (key 57) is refused unless `none`. A key under another family's prefix makes the
+  file malformed, as before.
+- Scales (`gg_plan`). The model is x = e * es, then x += rs * f(x) for each
+  attention and MLP block, scores q.k * as, logits z / ls. The engine runs
+  y = x / rs instead: y = e * (es / rs) and y += f(y). Every RMSNorm reads
+  the residual stream, and norm(y) with epsilon eps / rs^2 equals norm(x)
+  with eps, so each block sees the vector it would see on x and the final
+  norm gives the same vector: the residual scale costs nothing per token.
+  `CTX_EMB_MUL` = es / rs (`arch_emb` after each embedding row:
+  transformer_forward and `tfb_embed`), `CTX_RMS_EPS` = eps / rs^2,
+  `CTX_ATT_SCALE` = as in place of 1 / sqrt(head_dim) (transformer_forward
+  and transformer_forward_batch), `CTX_LOGIT_MUL` = 1 / ls (`arch_logits`
+  after the LM head, per sequence in the batched step). POINT vectors are
+  the final norm's, as for every model.
+- Pre-tokenizer: `tokenizer.ggml.pre` `smollm` or `refact` (GG_PRE 4) sets
+  `g_tok_gpt2`, llama.cpp's expression pair for both: every `\p{N}` alone,
+  then GPT-2's `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`
+  on the text between numbers (the Hugging Face files: Digits with
+  individual digits, then ByteLevel). A number ends that text, so a space
+  before a digit is a piece of its own and a run of spaces before a digit
+  is not split. Contractions are lower case only; combining marks are
+  punctuation. No `ignore_merges`.
+- Vocabulary: SmolLM2 has no token for 21 byte values and Granite for 14
+  (0xC0, 0xC1, 0xF5..0xFF, which UTF-8 never has, and a few others). For a
+  llama, qwen2 or granite file such a byte gets -1 in the byte table and
+  `tok_bpe_piece` drops it, as llama.cpp and the reference tokenizer do;
+  a Qwen3 file still needs all 256.
+- Templates (`gg_tpl_rules`): 8, `<|im_start|>` and SmolLM's default system
+  message ("You are a helpful AI assistant named SmolLM, trained by Hugging
+  Face"), before plain ChatML; 9, "Knowledge Cutoff Date: April 2024. You
+  are Granite, developed by IBM." with a space after `<|end_of_text|>`:
+  `<|start_of_role|>system<|end_of_role|>` and that message with " You are a
+  helpful AI assistant." (no tools, no documents), then
+  `<|start_of_role|>role<|end_of_role|>` content `<|end_of_text|> ` per
+  turn. Both end a turn at their EOS token (`<|im_end|>` / `<|endoftext|>`,
+  `<|end_of_text|>`). A Granite template without that sentence, or with a
+  newline after `<|end_of_text|>`, matches neither and is refused; only the
+  granite-3.1-2b-instruct template has been seen.
 
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
 
