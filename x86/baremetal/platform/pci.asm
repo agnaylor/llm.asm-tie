@@ -17,7 +17,7 @@ extern acpi_find, plat_map_mmio, kputs, kputu, kputx
 section .text
 global pci_find, pci_bar, pci_bar_size, pci_enable, pci_bdf, pci_dump
 
-; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8.
+; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8, r9.
 pci_ecam:
     mov     rax, [rel g_pci_ecam]
     test    rax, rax
@@ -30,9 +30,34 @@ pci_ecam:
     jb      .none
     movzx   ecx, byte [rax + 54]        ; first bus
     movzx   edx, byte [rax + 55]        ; last bus
+    mov     r8, [rax + 44]              ; base of segment 0
+    ; more entries with the same base and segment widen the bus range: an
+    ; EC2 x86 instance splits segment 0 in two (buses 1-0x23, 0x24-0x2a, the
+    ; ENA function on bus 0x27)
+    mov     r9d, [rax + 4]
+    add     r9, rax                     ; end of the table
+    lea     rsi, [rax + 60]
+.more:
+    lea     rdi, [rsi + 16]
+    cmp     rdi, r9
+    ja      .ranged
+    cmp     [rsi], r8                   ; same base
+    jne     .next
+    cmp     word [rsi + 8], 0           ; segment 0
+    jne     .next
+    movzx   edi, byte [rsi + 10]
+    cmp     edi, ecx
+    cmovb   ecx, edi
+    movzx   edi, byte [rsi + 11]
+    cmp     edi, edx
+    cmova   edx, edi
+.next:
+    add     rsi, 16
+    jmp     .more
+.ranged:
+    mov     rax, r8
     mov     [rel g_pci_bus0], rcx
     mov     [rel g_pci_busn], rdx
-    mov     rax, [rax + 44]             ; base of segment 0
     mov     [rel g_pci_ecam], rax
     push    rax
     sub     rdx, rcx
