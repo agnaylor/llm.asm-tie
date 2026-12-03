@@ -7,6 +7,8 @@
 ;   - Lock-free cache-line-isolated completion array (tp_done_arr[tid * 64]):
 ;     each worker signals completion with a plain TSO release store to its own
 ;     64-byte cache line — eliminating cross-CCX atomic contention on EPYC!
+;     The dword after it is the generation the worker started (contention
+;     latch, .yield_tid).
 ;   - Hybrid spin-then-futex wakeup with Dekker fence: zero kernel syscalls
 ;     during active generation, zero idle CPU burn when paused.
 ;   - Deterministic 4-row-aligned static partitioning: outputs are BIT-FOR-BIT
@@ -145,7 +147,7 @@ tp_init:
     jae     .clr_done
     mov     rdx, rcx
     shl     rdx, 6                      ; tid * 64 bytes
-    mov     dword [rax + rdx], 0
+    mov     qword [rax + rdx], 0        ; done and started generations
     inc     rcx
     jmp     .clr_lp
 .clr_done:
@@ -247,6 +249,10 @@ tp_init:
     cmp     dword [rel tp_stop], 0
     jne     .worker_exit
     mov     r13d, eax                   ; latch new generation
+    lea     rcx, [rel tp_done_arr]      ; started: next to its done slot
+    mov     rdx, r12
+    shl     rdx, 6
+    mov     [rcx + rdx + 4], eax
 
     ; Deterministic balanced row/head slice [r0, r1) for tid = r12
     mov     rcx, [rel tp_M]
@@ -459,6 +465,7 @@ tp_matmul_q8_0:
     lea     rdi, [rel tp_done_arr]
     mov     r8, 1
     mov     r9d, [rel tp_wait_spin]
+    xor     r10d, r10d                  ; this job counted toward the latch
 .wait_tid:
     cmp     r8, rbx
     jae     .all_done
@@ -473,8 +480,19 @@ tp_matmul_q8_0:
     dec     r9d
     jmp     .spin_tid
 .yield_tid:
+    ; Contended mode latches after CONTEND_LATCH_YIELDS jobs in which a
+    ; worker had not even started when the spin ran out (it was not
+    ; scheduled: more busy threads than CPUs). A worker that is running and
+    ; only slower than this thread (long batched matmuls, an SMT sibling)
+    ; does not count: latching then would put every worker to sleep on the
+    ; futex between all later jobs.
     cmp     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     je      .do_yield
+    test    r10d, r10d
+    jnz     .do_yield
+    cmp     dword [rdi + rdx + 4], r12d
+    je      .do_yield
+    mov     r10d, 1
     inc     dword [rel tp_yields]
     cmp     dword [rel tp_yields], CONTEND_LATCH_YIELDS
     jb      .do_yield
