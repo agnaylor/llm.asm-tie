@@ -111,7 +111,7 @@
 <% end -%>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
 <% recipes.each do |rc| -%>
   <section class="recipe">
     <h3 id="<%= h(rc['id'] || slug(rc['title'])) %>"><%= h rc['title'] %> <%= badge(rc['status']) %></h3>
