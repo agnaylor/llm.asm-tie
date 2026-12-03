@@ -1,9 +1,5 @@
-Decision model: Kev (@KEV_NAME@) by Jared Palmer
+Decision model: Kev (@KEV_NAME@) by Jared Palmer, its LoRA adapter and pointer head
   Source: https://github.com/jaredpalmer/kev  https://huggingface.co/@KEV_UPSTREAM@ @KEV_REVISION@
   License: Apache License 2.0 (APACHE-2.0.TXT)
   Copyright 2026 Jared Palmer
   The source carries no NOTICE file.
-  Kev's model card lists the public datasets its adapter and head were
-  trained on and says that per-source licences are recorded in its suite
-  manifests. Those manifests are not part of the released checkpoint and
-  were not reviewed for this image.

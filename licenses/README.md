@@ -18,7 +18,8 @@ What the fragments state, and where it was read:
 - Qwen3 (`Qwen/Qwen3-0.6B`, `-1.7B`, `-4B` on Hugging Face): each
   repository has a `LICENSE` file, the Apache License 2.0 with the
   appendix line "Copyright 2024 Alibaba Cloud", and no `NOTICE` file.
-- Qwen3.5 (`Qwen/Qwen3.5-2B`, `Qwen/Qwen3.5-0.8B-Base`): the same with
+- Qwen3.5 (`Qwen/Qwen3.5-2B`, `Qwen/Qwen3.5-0.8B-Base`,
+  `Qwen/Qwen3.5-4B-Base`): the same with
   "Copyright 2026 Alibaba Cloud"; no `NOTICE` file.
 - Unsloth's GGUF repositories (`unsloth/Qwen3-1.7B-GGUF`,
   `unsloth/Qwen3.5-2B-GGUF`): the card says `license: apache-2.0` and links
@@ -28,6 +29,11 @@ What the fragments state, and where it was read:
   with "Copyright 2026 Jared Palmer"; no `NOTICE` file. The Hugging Face
   repository `jaredpalmer/kev-0.8b` has no licence file, only
   `license: apache-2.0` in its card.
+- Kev's training data (`notices/kev-data.txt`): the datasets of Kev's
+  model card with the licence or terms of each at its source, the
+  attributions of the CC BY 4.0 ones, and the statement that no training
+  or evaluation data is in the image. Nothing from Kev's `evals/` is
+  shipped.
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte

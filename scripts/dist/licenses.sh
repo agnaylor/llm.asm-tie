@@ -27,13 +27,18 @@ L="$REPO/licenses"
 : "${EXTRA_UPSTREAM:=$R_EXTRA}"
 : "${EXTRA_REVISION:=}"
 
+case $R_QUANT in
+q8_0) QUANT_DESC="to 8 bits (Q8_0)" ;;
+q4_*) QUANT_DESC="to 4 bits ($(printf '%s' "$R_QUANT" | tr a-z A-Z))" ;;
+*) QUANT_DESC="($(printf '%s' "$R_QUANT" | tr a-z A-Z))" ;;
+esac
 rev() { if [ -n "$1" ]; then printf '(revision %s)' "$1"; else printf '(revision not recorded)'; fi; }
 fill() {  # fill FRAGMENT: the notice fragment with its @FIELDS@ replaced
 	sed -e "s|@COPYRIGHT_NOTICE@|$COPYRIGHT_NOTICE|g" \
 	    -e "s|@MODEL_UPSTREAM@|$R_UPSTREAM|g" -e "s|@MODEL_REVISION@|$(rev "$MODEL_REVISION")|g" \
 	    -e "s|@GGUF_UPSTREAM@|$EXTRA_UPSTREAM|g" -e "s|@GGUF_REVISION@|$(rev "$EXTRA_REVISION")|g" \
 	    -e "s|@KEV_UPSTREAM@|$EXTRA_UPSTREAM|g" -e "s|@KEV_REVISION@|$(rev "$EXTRA_REVISION")|g" \
-	    -e "s|@KEV_NAME@|$R_MODEL|g" -e "s|@QUANT@|$(printf '%s' "$R_QUANT" | tr a-z A-Z)|g" \
+	    -e "s|@KEV_NAME@|$R_MODEL|g" -e "s|@QUANT@|$(printf '%s' "$R_QUANT" | tr a-z A-Z)|g" -e "s|@QUANT_DESC@|$QUANT_DESC|g" \
 	    "$L/notices/$1.txt"
 }
 case "$COPYRIGHT_NOTICE$EXTRA_UPSTREAM$MODEL_REVISION$EXTRA_REVISION" in
@@ -56,7 +61,7 @@ notice() {
 	gguf)   [ -n "$EXTRA_UPSTREAM" ] || die "row $ROW: the GGUF repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill gguf ;;
 	kev)    [ -n "$EXTRA_UPSTREAM" ] && [ "$EXTRA_UPSTREAM" != unknown ] || die "row $ROW: the Kev repository is not known (EXTRA_UPSTREAM=)"
-	        say ""; fill kev; say ""; fill changes-kev ;;
+	        say ""; fill kev; say ""; fill changes-kev; say ""; fill kev-data ;;
 	*) die "row $ROW: unknown kind $R_KIND" ;;
 	esac
 }

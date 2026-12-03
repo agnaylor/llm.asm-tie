@@ -2,6 +2,7 @@ Changes made to the weights (Apache License 2.0, section 4(b)):
   The model file in this image is a modified form of both works named
   above, produced by scripts/export_weights.py --kev of this project: Kev's
   LoRA adapter was merged into the Qwen3.5 base weights in float32, the
-  result was quantized (@QUANT@) and written in the .asmbin layout; Kev's
-  pointer head was rewritten from head.pt into the .kev file beside it.
-  No training or fine-tuning was done.
+  result was quantized @QUANT_DESC@ and written in the .asmbin layout; Kev's
+  pointer head was repackaged from head.pt into the .kev file beside it.
+  No training or fine-tuning was done. Neither Alibaba Cloud nor Jared
+  Palmer has endorsed this image or this project.

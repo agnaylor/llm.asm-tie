@@ -579,6 +579,16 @@ check "build-push kev: Kev revision label" grep -qx "label io.github.jpr5.tie.mo
 check "build-push kev: head as KEV_HEAD" calls_have "KEV_HEAD=/model/model.asmbin.kev"
 check "build-push kev: attestation names both revisions" grep -q "\"upstream_revision\":\"$BASEC\".*\"extra_upstream_revision\":\"$KEVC\"" "$WORK/server.model.json"
 check "build-push kev: notice names the Kev commit" grep -qF "jaredpalmer/kev-4b (revision $KEVC)" "$WORK/licenses-server/NOTICE.TXT"
+NT="$WORK/licenses-server/NOTICE.TXT"
+check "kev notice: the base and its copyright" grep -qF "Qwen/Qwen3.5-4B-Base (revision $BASEC)" "$NT"
+check "kev notice: Jared Palmer's copyright" grep -qx "  Copyright 2026 Jared Palmer" "$NT"
+check "kev notice: the changes, 8-bit" grep -qF "quantized to 8 bits (Q8_0)" "$NT"
+check "kev notice: not endorsed" grep -qF "Neither Alibaba Cloud nor Jared" "$NT"
+check "kev notice: training data notice" grep -qF "No training or evaluation data is included in this image." "$NT"
+check "kev notice: the datasets of the card" sh -c "for d in Yelp/yelp_review_full SetFit/amazon_reviews_multi_en fancyzhx/ag_news stanfordnlp/imdb SetFit/sst5 CogComp/trec google/boolq fancyzhx/dbpedia_14 nyu-mll/multi_nli legacy-datasets/banking77 bigcode/commitpackft nvidia/Aegis-AI-Content-Safety-Dataset-2.0 davidheineman/consumer-finance-complaints-large CodeReviewer FlakeFlagger; do grep -qF \"\$d\" '$NT' || exit 1; done"
+check "kev notice: CC BY credits" sh -c "grep -q 'BANKING77: Casanueva et al.' '$NT' && grep -q 'CodeReviewer: Li et al.' '$NT' && grep -q 'FlakeFlagger: Alshammari, Morris, Hilton and Bell' '$NT' && grep -q 'Aegis 2.0 (now Nemotron Content Safety Dataset V2): Ghosh et al.' '$NT'"
+check "kev notice: the Apache text beside it" [ -s "$WORK/licenses-server/APACHE-2.0.TXT" ]
+check "kev notice: no field left unfilled" sh -c "! grep -q '@[A-Z_]*@' '$NT'"
 runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" "$ROW" eval
 check "build-push kev: no eval image" rc_not0
 
