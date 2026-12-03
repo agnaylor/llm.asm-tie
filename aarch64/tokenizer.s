@@ -33,16 +33,30 @@
 .endm
 
 // ----------------------------------------------------------------------------
-// uint64 tok_encode_bpe(const uint8 *text, uint64 len, uint32 *out_toks, uint64 max_toks)
+// The byte-level BPE of one piece: tok_encode_bpe's arguments and result.
 // Leaf function: x9 = b2t, x10 = ht, x11 = ht_mask, x2 = toks, x12 = n,
-// x13 = best_rank, x14 = best_idx, x15 = best_merged, x16 = FIB_MULT_64.
+// x13 = best_rank, x14 = best_idx, x15 = best_merged, x16 = FIB_MULT_64,
+// x17 = the caller's out_toks when toks is tok_work, else 0.
+// The merges start from one token per byte, in out_toks when the piece has no
+// more bytes than max_toks. A longer piece is merged in tok_work
+// (TOK_WORK_SLOTS) by the same loop, and its tokens are copied to out_toks if
+// they fit: the same ids as with room for every byte, since the merges never
+// look at the room. -1 (TOK_TOO_LONG) when they do not fit (or the piece is
+// longer than tok_work). Same on x86 (shared/tokenizer.asm).
 // ----------------------------------------------------------------------------
         .type tok_bpe_piece, %function
 tok_bpe_piece:
-        cmp     x1, x3
-        csel    x1, x1, x3, ls                  // len = min(len, max_toks)
         cbz     x1, .Lbpe_ret_zero
-
+        mov     x17, #0                         // merged in out_toks
+        cmp     x1, x3
+        b.ls    0f
+        mov     x4, #TOK_WORK_SLOTS
+        cmp     x1, x4
+        b.hi    .Lbpe_too_long
+        str     x3, [sp, #-16]!                 // max_toks
+        mov     x17, x2                         // out_toks
+        ADDR    x2, tok_work                    // toks: tok_work
+0:
         ADDR    x8, g_ctx
         ldr     x9, [x8, #CTX_B2T_PTR]          // uint32 byte_to_tok[256]
         ldr     x10, [x8, #CTX_HT_PTR]          // MergeEntry[524288]
@@ -127,6 +141,22 @@ tok_bpe_piece:
         ret
 .Lbpe_done:
         mov     x0, x12
+        cbz     x17, 6f
+        ldr     x3, [sp], #16
+        cmp     x0, x3
+        b.hi    .Lbpe_too_long
+        mov     x4, #0                          // tok_work -> out_toks
+5:
+        cmp     x4, x0
+        b.hs    6f
+        ldr     w5, [x2, x4, lsl #2]
+        str     w5, [x17, x4, lsl #2]
+        add     x4, x4, #1
+        b       5b
+6:
+        ret
+.Lbpe_too_long:
+        mov     x0, #-1
         ret
         .size tok_bpe_piece, . - tok_bpe_piece
 
@@ -194,7 +224,8 @@ tok_whole:
 // The text cut into the pieces of the reference tokenizer's pre-tokenizer
 // (pretok.s), each encoded by itself: merges do not cross a piece. With
 // --no-pretok (g_tok_pretok = 0) the text is one piece, as upstream's
-// tokenizer has it. Same on x86 (shared/tokenizer.asm).
+// tokenizer has it. Same on x86 (shared/tokenizer.asm). All of the text or
+// nothing: x0 = -1 (TOK_TOO_LONG) when its tokens do not fit in max_toks.
 // ----------------------------------------------------------------------------
         .type tok_encode_bpe, %function
 tok_encode_bpe:
@@ -213,8 +244,6 @@ tok_encode_bpe:
         mov     x23, #0                         // tokens so far
 1:
         cbz     x20, 2f
-        cmp     x23, x22
-        b.hs    2f
         mov     x0, x19
         mov     x1, x20
         bl      pretok_next
@@ -223,6 +252,8 @@ tok_encode_bpe:
         mov     x1, x24
         bl      tok_whole                       // llama-bpe: a piece that is a token
         tbnz    x0, #63, 3f
+        cmp     x23, x22                        // room for it?
+        b.hs    5f
         str     w0, [x21, x23, lsl #2]
         add     x23, x23, #1
         b       4f
@@ -230,13 +261,16 @@ tok_encode_bpe:
         mov     x0, x19
         mov     x1, x24
         add     x2, x21, x23, lsl #2
-        sub     x3, x22, x23
+        sub     x3, x22, x23                    // room left (0 when full: any piece is too long)
         bl      tok_bpe_piece
+        tbnz    x0, #63, 5f
         add     x23, x23, x0
 4:
         add     x19, x19, x24
         sub     x20, x20, x24
         b       1b
+5:
+        mov     x23, #-1                        // TOK_TOO_LONG
 2:
         mov     x0, x23
         ldp     x19, x20, [sp, #16]
@@ -251,6 +285,7 @@ tok_encode_bpe:
 //                              uint64 max_toks, int raw_mode, int think_mode)
 // x0 = prompt, x1 = out_toks, x2 = max_toks, x3 = raw_mode, x4 = think_mode
 // (raw / think tested as full 64-bit values, as x86 `test r15, r15`).
+// x0 = tokens written, or -1 (TOK_TOO_LONG) when the prompt does not fit.
 // ----------------------------------------------------------------------------
         .type tok_build_chat_prompt, %function
 tok_build_chat_prompt:
@@ -304,6 +339,7 @@ tok_build_chat_prompt:
         add     x2, x20, #12
         sub     x3, x21, #16
         bl      tok_encode_bpe
+        tbnz    x0, #63, .Lcp_ret               // TOK_TOO_LONG
         add     x9, x0, #3                      // current count
         ADDR    x12, g_ctx
 
@@ -356,11 +392,13 @@ tok_build_chat_prompt:
 // ----------------------------------------------------------------------------
 // The template of a llama / qwen2 GGUF file (arch.s, compiled into g_tpl_seq
 // by gg_tpl_compile). tok_tpl_seq(x0 sequence 0..3, x1 out, x2 room) -> x0 n:
-// its token ids as they are, its texts through tok_encode_bpe.
+// its token ids as they are, its texts through tok_encode_bpe (-1 when a
+// text does not fit).
 // tok_tpl_chat(x0 text, x1 length, x2 out, x3 max_toks) -> x0 n: the start of
 // the conversation (when it starts at position 0, or g_tpl_force says so),
 // the user prefix, the text, the generation prompt. The text gets the room
-// that is left after 32 tokens for the generation prompt.
+// that is left after 32 tokens for the generation prompt. -1 (TOK_TOO_LONG)
+// when the text, or a sequence, does not fit.
 // ----------------------------------------------------------------------------
         .type tok_tpl_seq, %function
 tok_tpl_seq:
@@ -390,8 +428,11 @@ tok_tpl_seq:
         add     x2, x20, x22, lsl #2
         sub     x3, x21, x22
         bl      tok_encode_bpe
+        tbnz    x0, #63, 8f
         add     x22, x22, x0
         b       1b
+8:
+        mov     x22, x0                         // TOK_TOO_LONG
 9:
         mov     x0, x22
         ldp     x21, x22, [sp, #32]
@@ -425,12 +466,14 @@ tok_tpl_chat:
         mov     x1, x21
         mov     x2, x22
         bl      tok_tpl_seq
+        tbnz    x0, #63, 9f
         add     x23, x23, x0
 2:
         mov     x0, #1                          // user prefix
         add     x1, x21, x23, lsl #2
         sub     x2, x22, x23
         bl      tok_tpl_seq
+        tbnz    x0, #63, 9f
         add     x23, x23, x0
         sub     x3, x22, x23                    // the text: room - 32, or nothing
         subs    x3, x3, #32
@@ -439,12 +482,15 @@ tok_tpl_chat:
         mov     x1, x20
         add     x2, x21, x23, lsl #2
         bl      tok_encode_bpe
+        tbnz    x0, #63, 9f
         add     x23, x23, x0
         mov     x0, #2                          // generation prompt
         add     x1, x21, x23, lsl #2
         sub     x2, x22, x23
         bl      tok_tpl_seq
+        tbnz    x0, #63, 9f
         add     x0, x23, x0
+9:
         ldr     x23, [sp, #48]
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
@@ -482,6 +528,11 @@ tok_write_stdout:
 1:
         ret
         .size tok_write_stdout, . - tok_write_stdout
+
+        .bss
+        .balign 64
+tok_work:                                       // tok_bpe_piece: a piece longer than its room
+        .skip   TOK_WORK_SLOTS * 4
 
         .data
         .balign 8

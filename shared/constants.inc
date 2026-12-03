@@ -226,6 +226,11 @@
 %define WORKER_STACK_SIZE   65536
 %define MAX_PROMPT_TOKENS   8192
 %define MAX_GEN_TOKENS      8192
+; BPE starts with one token per byte: a piece of text longer than the room for
+; its tokens is merged in a buffer of this many slots (tokenizer.asm), as many
+; as the longest argument Linux passes (MAX_ARG_STRLEN, 128 KiB with its NUL)
+%define TOK_WORK_SLOTS      131072
+%define TOK_TOO_LONG        -1          ; tok_encode_bpe: the tokens do not fit
 
 ; --- Runtime Context Struct (g_ctx, CTX_SIZE bytes in .bss) ---
 %define CTX_MMAP_BASE       0

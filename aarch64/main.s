@@ -626,6 +626,7 @@ _start:
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
+        tbnz    x0, #63, .Lerr_prompt_long      // TOK_TOO_LONG
         mov     x19, x0                         // n_prompt
         b       .Lhave_prompt
 
@@ -682,6 +683,7 @@ _start:
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
+        tbnz    x0, #63, .Lerr_prompt_long      // TOK_TOO_LONG
         cbz     x0, .Lchat_loop
         bl      run_tokens
 
@@ -774,7 +776,11 @@ _start:
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
         cbz     x0, .Lchat_loop
+        tbnz    x0, #63, .Lchat_long            // TOK_TOO_LONG (not with a line of g_line_buf)
         bl      run_tokens
+        b       .Lchat_loop
+.Lchat_long:
+        PUTS    2, msg_err_prompt_long
         b       .Lchat_loop
 
 .Lshutdown:
@@ -804,6 +810,11 @@ _start:
 
 .Lerr_prompt:
         PUTS    2, msg_err_prompt
+        mov     x0, #3
+        bl      sys_exit_group
+
+.Lerr_prompt_long:
+        PUTS    2, msg_err_prompt_long
         mov     x0, #3
         bl      sys_exit_group
 
@@ -1142,6 +1153,9 @@ run_tokens:
         ADDR    x0, w_close_toks
         mov     x1, #16
         bl      tok_tpl_close
+        tbz     x0, #63, 2f                     // TOK_TOO_LONG: not with the built-in
+        mov     x0, #0                          // templates (arch.s), whose ends fit in 16
+2:
         STQ     x0, w_close_n
         STQ     xzr, w_close_i
 1:
@@ -1336,6 +1350,7 @@ batch_bench:
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
+        tbnz    x0, #63, .Lerr_prompt_long      // TOK_TOO_LONG
         mov     x19, x0                         // n_prompt
         cbz     x19, .Lerr_prompt
         LDQ     x24, opt_batch
@@ -1956,9 +1971,13 @@ worker_main:
         ldr     w4, [x24, #0]
         and     x4, x4, #WF_THINK
         bl      tok_build_chat_prompt
-        add     x26, x26, x0
         mov     x10, #-1
         STQ     x10, g_tpl_force
+        tbz     x0, #63, 1f                     // TOK_TOO_LONG: a GGUF template gives the
+        mov     w0, #WE_PROMPT_LEN              // text less room than the 16 above
+        b       .Lw_err
+1:
+        add     x26, x26, x0
         b       .Lw_seg_next
         // SCORE: GROUP / CAND markers, kept with the token offset they stand at
 .Lw_seg_mark:
@@ -4321,6 +4340,7 @@ msg_think_on:   .asciz "[mode] think=1\n"
 msg_think_off:  .asciz "[mode] think=0\n"
 msg_err_model:  .asciz "error: failed to load .asmbin model\n"
 msg_err_prompt: .asciz "error: empty prompt\n"
+msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in 8192 (MAX_PROMPT_TOKENS)\n"
 msg_kernel_lbl: .asciz ", kernel="
 msg_q4kernel_lbl: .asciz ", q4="
 msg_err_q4build: .asciz "error: --q4-kernel needs the default fast build (run-time kernel selection)\n"

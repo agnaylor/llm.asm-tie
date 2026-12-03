@@ -42,7 +42,8 @@ extern g_chat_pos
 ; The text cut into the pieces of the reference tokenizer's pre-tokenizer
 ; (pretok.asm), each encoded by itself: merges do not cross a piece. With
 ; --no-pretok (g_tok_pretok = 0), and in the bare-metal kernel, the text is
-; one piece.
+; one piece. All of the text or nothing: rax = TOK_TOO_LONG (-1) when its
+; tokens do not fit in max_toks.
 ; ----------------------------------------------------------------------------
 tok_encode_bpe:
 %ifndef BARE_METAL
@@ -62,8 +63,6 @@ tok_encode_bpe:
 .pt_lp:
     test    rbp, rbp
     jz      .pt_done
-    cmp     r14, r13
-    jae     .pt_done
     mov     rdi, rbx
     mov     rsi, rbp
     call    pretok_next
@@ -76,6 +75,8 @@ tok_encode_bpe:
     call    tok_whole
     test    rax, rax
     js      .pt_bpe
+    cmp     r14, r13                    ; room for it?
+    jae     .pt_full
     mov     [r12 + r14*4], eax
     inc     r14
     jmp     .pt_next
@@ -85,13 +86,19 @@ tok_encode_bpe:
     mov     rsi, r15
     lea     rdx, [r12 + r14*4]
     mov     rcx, r13
-    sub     rcx, r14
+    sub     rcx, r14                    ; room left (0 when full: any piece is too long)
     call    tok_bpe_piece
+    test    rax, rax
+    js      .pt_long
     add     r14, rax
 .pt_next:
     add     rbx, r15
     sub     rbp, r15
     jmp     .pt_lp
+.pt_full:
+    mov     rax, TOK_TOO_LONG
+.pt_long:
+    mov     r14, rax                    ; TOK_TOO_LONG
 .pt_done:
     mov     rax, r14
     pop     r15
@@ -104,6 +111,11 @@ tok_encode_bpe:
 %endif
 
 ; The byte-level BPE of one piece: same arguments and result.
+; The merges start from one token per byte, in out_toks when the piece has no
+; more bytes than max_toks. A longer piece is merged in tok_work (TOK_WORK_SLOTS)
+; by the same loop, and its tokens are copied to out_toks if they fit: the same
+; ids as with room for every byte, since the merges never look at the room.
+; TOK_TOO_LONG when they do not fit (or the piece is longer than tok_work).
 tok_bpe_piece:
     push    rbx
     push    rbp
@@ -111,19 +123,31 @@ tok_bpe_piece:
     push    r13
     push    r14
     push    r15
+    sub     rsp, 24
+    mov     qword [rsp], 0              ; 0: merged in out_toks
+    mov     [rsp + 8], rdx              ; out_toks
+    mov     [rsp + 16], rcx             ; max_toks
 
-    cmp     rsi, rcx
-    jbe     .len_ok
-    mov     rsi, rcx
-.len_ok:
     test    rsi, rsi
     jz      .ret_zero
-
+    mov     r15, rdx                    ; tokens: out_toks
+    cmp     rsi, rcx
+    jbe     .len_ok
+%ifdef BARE_METAL
+    mov     rsi, rcx                    ; the kernel's lines (1 KiB) never get here
+    test    rsi, rsi
+    jz      .ret_zero
+%else
+    cmp     rsi, TOK_WORK_SLOTS
+    ja      .too_long
+    lea     r15, [rel tok_work]         ; tokens: tok_work
+    mov     qword [rsp], 1
+%endif
+.len_ok:
     lea     r12, [rel g_ctx]
     mov     r8,  [r12 + CTX_B2T_PTR]    ; uint32 byte_to_tok[256]
     mov     r13, [r12 + CTX_HT_PTR]     ; MergeEntry[524288]
     mov     r14, [r12 + CTX_HT_MASK]    ; 524287
-    mov     r15, rdx                    ; out_toks
     mov     rbx, rsi                    ; n = len
 
     ; Step 1: map each raw UTF-8 byte -> single-byte base token ID
@@ -211,7 +235,21 @@ tok_bpe_piece:
     jmp     .exit
 .done:
     mov     rax, rbx
+%ifndef BARE_METAL
+    cmp     qword [rsp], 0
+    je      .exit
+    cmp     rax, [rsp + 16]
+    ja      .too_long
+    mov     rdi, [rsp + 8]              ; tok_work -> out_toks
+    mov     rsi, r15
+    mov     rcx, rax
+    rep     movsd
+    jmp     .exit
+.too_long:
+    mov     rax, TOK_TOO_LONG
+%endif
 .exit:
+    add     rsp, 24
     pop     r15
     pop     r14
     pop     r13
@@ -224,7 +262,8 @@ tok_bpe_piece:
 ; uint64 tok_build_chat_prompt(const char *prompt, uint32 *out_toks,
 ;                              uint64 max_toks, int raw_mode, int think_mode)
 ; rdi = prompt, rsi = out_toks, rdx = max_toks, rcx = raw_mode, r8 = think_mode
-; Returns total number of tokens written to out_toks.
+; Returns total number of tokens written to out_toks, or TOK_TOO_LONG (-1)
+; when the prompt does not fit.
 ; ----------------------------------------------------------------------------
 tok_build_chat_prompt:
     push    rbx
@@ -289,6 +328,8 @@ tok_build_chat_prompt:
     lea     rdx, [r13 + 12]
     lea     rcx, [r14 - 16]
     call    tok_encode_bpe
+    test    rax, rax
+    js      .done                       ; TOK_TOO_LONG
     lea     rcx, [rax + 3]              ; current count
 
     ; Suffix: <|im_end|> \n <|im_start|> assistant \n (5 tokens)
@@ -420,12 +461,14 @@ tok_whole:
 ; The template of a llama / qwen2 GGUF file (arch.asm, compiled into
 ; g_tpl_seq by gguf.asm gg_tpl_compile).
 ;   tok_tpl_seq(rdi sequence 0..3, rsi out, rdx room) -> rax n: its token
-;     ids as they are, its texts through tok_encode_bpe
+;     ids as they are, its texts through tok_encode_bpe (TOK_TOO_LONG when
+;     a text does not fit)
 ;   tok_tpl_chat(rdi text, rsi length, rdx out, rcx max_toks) -> rax n: the
 ;     start of the conversation (when it starts at position 0, or
 ;     g_tpl_force says so), the user prefix, the text, the generation
 ;     prompt. The text gets the room left after 32 tokens for the
-;     generation prompt.
+;     generation prompt. TOK_TOO_LONG when the text, or a sequence, does
+;     not fit.
 ;   tok_tpl_close(rdi out, rsi room) -> rax n: the end of an assistant turn
 ; ----------------------------------------------------------------------------
 tok_tpl_seq:
@@ -460,8 +503,12 @@ tok_tpl_seq:
     mov     rcx, r13
     sub     rcx, r14
     call    tok_encode_bpe
+    test    rax, rax
+    js      .long
     add     r14, rax
     jmp     .item
+.long:
+    mov     r14, rax                    ; TOK_TOO_LONG
 .done:
     mov     rax, r14
     pop     r15
@@ -495,6 +542,8 @@ tok_tpl_chat:
     mov     rsi, r13
     mov     rdx, r14
     call    tok_tpl_seq
+    test    rax, rax
+    js      .chat_ret
     add     r15, rax
 .prefix:
     mov     edi, 1                      ; user prefix
@@ -502,23 +551,31 @@ tok_tpl_chat:
     mov     rdx, r14
     sub     rdx, r15
     call    tok_tpl_seq
+    test    rax, rax
+    js      .chat_ret
     add     r15, rax
     mov     rcx, r14                    ; the text: room - 32, or nothing
     sub     rcx, r15
     sub     rcx, 32
-    jbe     .no_text
+    ja      .text_room
+    xor     ecx, ecx                    ; (any text is then too long)
+.text_room:
     mov     rdi, rbx
     mov     rsi, r12
     lea     rdx, [r13 + r15*4]
     call    tok_encode_bpe
+    test    rax, rax
+    js      .chat_ret
     add     r15, rax
-.no_text:
     mov     edi, 2                      ; generation prompt
     lea     rsi, [r13 + r15*4]
     mov     rdx, r14
     sub     rdx, r15
     call    tok_tpl_seq
+    test    rax, rax
+    js      .chat_ret
     add     rax, r15
+.chat_ret:
     pop     r15
     pop     r14
     pop     r13
@@ -559,4 +616,8 @@ section .data
 align 8
 ; 1 = pre-tokenize as the reference does (the default; --no-pretok / --pretok)
 g_tok_pretok:   dq 1
+
+section .bss
+alignb 64
+tok_work:       resd TOK_WORK_SLOTS     ; tok_bpe_piece: a piece longer than its room
 %endif

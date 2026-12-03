@@ -242,6 +242,7 @@
 .equ WORKER_STACK_SIZE,     65536
 .equ MAX_PROMPT_TOKENS,     8192
 .equ MAX_GEN_TOKENS,        8192
+.equ TOK_WORK_SLOTS,        131072  // BPE buffer for a piece longer than its room (shared/constants.inc)
 
 // --- Prompt-chunk trace (A64_TRACE build only: trace.s, threads.s, transformer.s) ---
 .equ TRC_KINDS,             16      // per thread: busy ticks[16], then rows[16]
