@@ -473,11 +473,12 @@ request body each.
 to N requests side by side and decodes them together, one batched step per
 token in which each weight matrix is read once for all of them. A request
 joins at the next step and leaves when it ends, so short and long answers
-mix. Its answer is byte for byte what it would be alone. It needs the ARM
-engine's batched decode: Qwen3 with Q8_0 weights on a CPU with i8mm
-(Graviton3 and later). Elsewhere (the x86 engine, Qwen3.5, 4-bit weights,
-Graviton2) the engine says it has one slot and the server runs one request
-at a time, admitting no more than the slots the engine reports.
+mix. Its answer is byte for byte what it would be alone. It needs batched
+decode, Qwen3 with Q8_0 weights: the ARM engine on a CPU with i8mm
+(Graviton3 and later), or the x86 engine's default build (AVX2). Elsewhere
+(Qwen3.5, 4-bit weights, Graviton2, the x86 AVX1 build) the engine says it
+has one slot and the server runs one request at a time, admitting no more
+than the slots the engine reports.
 
 With several workers a request goes to the one with the fewest busy slots.
 `/v1/systemone` and `/v1/decide` requests run in a slot beside chat
@@ -493,7 +494,8 @@ per token. The pages are given back when its request ends, so memory
 follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
 the model plus `SLOTS` full caches fit.
 
-On 12 CPUs of a Graviton3 with Qwen3-0.6B Q8_0 and 64-token answers:
+On 12 CPUs of a Graviton3 with Qwen3-0.6B Q8_0 and 64-token answers (the
+x86 engine's slots have not been measured yet):
 
 | setting | one client | at full load |
 |---|---|---|

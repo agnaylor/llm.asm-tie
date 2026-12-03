@@ -2446,13 +2446,14 @@ exits 0 (`tp_shutdown`, `model_free`). A write error on stdout exits 5.
 ### Slots (`--slots N`)
 
 `--slots N` (2..16) lets one worker run N requests side by side. It needs
-batched decode (`tfb_init`: Qwen3 layers, Q8_0 weights, a CPU with i8mm);
-otherwise the worker has one slot, and in every case it says how many it
-has. Without the flag nothing changes.
+batched decode (ARM: `tfb_init`: Qwen3 layers, Q8_0 weights, a CPU with
+i8mm; x86: the default build, Qwen3 layers, Q8_0 weights, see "Slots on
+the x86 engine" below); otherwise the worker has one slot, and in every
+case it says how many it has. Without the flag nothing changes.
 
 - READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
-  slots. An engine without slots (the x86 engine, which accepts the flag)
-  reports 1.
+  slots. An engine without slots (the x86 AVX1 and Qwen3.5 builds, a Q4
+  model, a CPU without i8mm) reports 1.
 - The header's reserved field carries the slot, 0..N-1, both ways: a
   GENERATE, CANCEL, SCORE or POINT names its slot, and every frame the
   engine sends for it (TOKEN, LOGPROBS, DONE, ERROR, SCORED, HIDDEN) carries
@@ -2490,7 +2491,54 @@ steps run alone or batched. When a request ends, the pages of its KV cache
 are given back (`madvise(MADV_DONTNEED)` on whole 64 KiB blocks), so memory
 follows the requests that are running.
 
-Tests: `aarch64/tests/slots_test.py` (`make test-slots-a64`).
+Tests: `aarch64/tests/slots_test.py` (`make test-slots-a64`,
+`make test-slots-x86`).
+
+### Slots on the x86 engine
+
+`01-qwen3-inference/main.asm` (`ws_*`) and `shared/transformer.asm`
+(`transformer_decode_batch`), in the default build (FAST_Q8=1, AVX2) for
+Qwen3 with Q8_0 weights; the AVX1, FAST_Q8=0 and Qwen3.5 builds and a Q4
+model report one slot. The protocol and the scheduling are the ARM
+engine's above; the data differ, because the x86 batched path already
+keeps per-row activations in the 32-row `CTX_BB_*` buffers of prompt
+chunks, so between forward passes the only per-sequence state is the KV
+cache and the sampler.
+
+- A slot (`sl_tab`, `SL_*`) is a request (its prompt buffer, prompt tokens
+  read, KV position, tokens generated, max_tokens, the token to feed next,
+  DONE flags and times), its sampler state (temperature, top_p, generator,
+  LOGPROBS, bias entries in `sl_bias`) and its own KV block table in the
+  `CTX_KV_TABLE` format. Slot 0 is `g_ctx`'s own table and prompt buffer;
+  slots 1.. get a table and a prompt buffer from one mapping in `ws_init`,
+  and `kv_reserve` maps blocks for the whole context once, as `model_init`
+  does for `g_ctx` (address space; pages as positions are written). A
+  GENERATE is parsed straight into its slot's prompt buffer.
+- Single-sequence code runs for slot s with s's block table written into
+  `g_ctx` (`ws_kv_in`); slot 0's is written back afterwards.
+- `ws_step`: each slot reading its prompt reads up to 32 tokens of it, a
+  `transformer_forward_batch` chunk of all but its last token (one token at
+  a time with `--no-batch`); its last token goes through
+  `transformer_forward` for logits and the first token is picked. Then one
+  generating slot runs `transformer_forward`, two or more one
+  `transformer_decode_batch`. Each slot's token is picked from its logits
+  row with its own sampler state, put into the globals that
+  `pick_next_token` and `w_emit_logprobs` read.
+- `transformer_decode_batch(tokens, pos[], B, kv_tables[], logits)` is
+  `transformer_forward_batch` with row b at its own position `pos[b]` in
+  the sequence whose block table is `kv_tables[b]`: RoPE tables per row,
+  the KV store into that table, attention (`ga_attend`, paired heads with
+  an even GQA ratio, as `transformer_forward`) with `CTX_KV_TABLE`,
+  `CTX_BUF_Q` and `CTX_BUF_ATT_OUT` pointed at row b, and every row's final
+  RMSNorm and LM head (one batched matmul into `logits + b * vocab * 4`).
+  The four layer matmuls and the LM head read each weight matrix once for
+  all rows (`bb_matmul`, `matmul_q8_0_batch_range`, which runs the
+  single-vector kernel's `ROWDOT` macros per row and token), so each row
+  has the bytes of `transformer_forward` for that sequence.
+- When a request ends, `madvise(MADV_DONTNEED)` gives back the pages of
+  every KV block its slot wrote (the next request reads zeros).
+- A CANCEL during a SCORE or POINT is accepted with the SCORE's own slot
+  number (the ARM engine compares it with slot 0).
 
 ### Implementation notes
 

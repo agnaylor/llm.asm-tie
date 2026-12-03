@@ -157,6 +157,7 @@ Reported in #66 on a Xeon Gold 5418Y (single-DIMM, memory-bandwidth bound): huge
 | `--no-batch`, `--no-batch-prompt` | off | Read the prompt one token at a time ([docs/USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode)) |
 | `--print-tokens` | off | Print `PROMPT_TOKENS:` and `GEN_TOKENS:` CSV lines to stderr |
 | `--worker` | off | Framed stdin/stdout worker for the HTTP front end `server/` (both engines; protocol in `aarch64/DESIGN.md`) |
+| `--slots <n>` | 1 | With `--worker`: run up to `n` (2..16) requests side by side, decoded together (default build, Qwen3 with Q8_0 weights; otherwise one slot, which READY reports) |
 | `-h`, `--help` | - | Print usage and exit |
 
 ---

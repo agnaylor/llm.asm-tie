@@ -25,6 +25,7 @@ Run as `make <target>`. On x86-64 they run the A64 binaries under `qemu-aarch64`
 | `test-worker-a64` | the worker protocol, with the scoring requests (`SCORE`, log-probabilities and logit bias of `GENERATE`) against the CLI's logits |
 | `test-batch-a64` | batched decode (`--batch B`) against single runs of each sequence, and prompts read in chunks against one token at a time (fast build) |
 | `test-slots-a64` | worker slots (`--slots N`): requests sent side by side, together and staggered, against the same requests one at a time (TOKEN and LOGPROBS bytes, stop, counts); CANCEL of one slot during its prompt and while it generates; busy slot, slot out of range, SCORE while slots run, EOF; one slot for Q4 and Qwen3.5 models (fast build) |
+| `test-slots-x86` | the same against the x86 engine (default build), with prompts and replies past 512 positions, 16 slots at once, joins while others read long prompts, SCORE and POINT on a slot other than 0, a fuzz pass of frames for random slots; `REAL_MODEL=` adds a real Qwen3 model |
 | `test-server` | the HTTP front end with the A64 engine |
 | `check-a64-clang` | every A64 source assembles with clang |
 | `test-bigfile` | a model file larger than 4 GiB (sparse) on the x86 engine, exact mode and every fast kernel |
