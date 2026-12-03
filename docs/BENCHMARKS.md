@@ -291,6 +291,40 @@ Stock Qwen3.5 GGUF files. The Q8_0 file (unsloth `Qwen3.5-2B-Q8_0.gguf`) already
 
 and on c9g.16xlarge 395 / 160 at 16 threads, 711 / 177 at 32 and 1,107 / 169 at 64 (512 tokens); on c6g.4xlarge (Graviton2) 109 / 71 at 8 threads and 211 / 98 at 16 (512 tokens), 103 / 65 and 201 / 94 (2000 tokens). Decode is unchanged (84 to 90 tok/s on c9g.4xlarge, 47 to 71 on c6g.4xlarge).
 
+## Embeddings and reranking, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B
+
+Through the server against llama.cpp b12855's `llama-server` (`--embedding --pooling last`, `--reranking`) on the same machine and thread count, one request at a time, Q8_0 on both sides: TIE's `.asmbin` export; for llama.cpp, Qwen's `Qwen3-Embedding-0.6B-Q8_0.gguf` and its own conversion of the reranker. Embeddings and the x86 reranking rows: TIE on main ac05032 with the embedding and reranking commits; the Graviton reranking rows: the same commits on the previous main, f77b2bd.
+
+Embeddings per second, TIE / llama.cpp, inputs of 16, 128 and 512 tokens, one input or a batch of 16 per request:
+
+| machine | threads | 16, one | 16, batch | 128, one | 128, batch | 512, one |
+|---|---:|---:|---:|---:|---:|---:|
+| Graviton4 (c8g.4xlarge) | 8 | 59.2 / 54.6 | 59.7 / 56.3 | 9.0 / 4.9 | 9.1 / 4.9 | 1.8 / 0.6 |
+| Graviton4 (c8g.4xlarge) | 16 | 84.8 / 82.0 | 93.1 / 75.0 | 14.6 / 6.1 | 15.1 / 6.2 | 3.0 / 1.1 |
+| Graviton3 (c7g.4xlarge) | 8 | 52.6 / 51.3 | 53.9 / 53.2 | 7.7 / 4.3 | 7.7 / 4.4 | 1.5 / 0.5 |
+| Graviton3 (c7g.4xlarge) | 16 | 75.0 / 81.2 | 81.4 / 77.6 | 13.1 / 5.6 | 13.4 / 5.6 | 2.7 / 1.0 |
+| c7i.4xlarge | 8 | 36.1 / 44.8 | 35.9 / 46.3 | 6.1 / 9.0 | 6.3 / 9.3 | 1.5 / 2.3 |
+| c7i.4xlarge | 16 | 32.4 / 52.0 | 33.2 / 56.8 | 6.9 / 10.0 | 6.7 / 10.1 | 1.6 / 2.7 |
+| c7a.4xlarge | 8 | 33.8 / 38.5 | 34.5 / 39.5 | 6.7 / 6.3 | 6.7 / 6.3 | 1.6 / 1.4 |
+| c7a.4xlarge | 16 | 39.8 / 59.3 | 41.2 / 61.7 | 11.0 / 10.5 | 11.2 / 10.4 | 2.7 / 2.7 |
+
+On Graviton TIE is 1.8 to 3.0 times llama.cpp from 128 tokens on, and 0.92 to 1.24 at 16 tokens. On x86 it is not ahead: 0.6 to 0.8 of llama.cpp on c7i at every size; on c7a 1.0 to 1.1 from 128 tokens and 0.67 to 0.88 at 16.
+
+Reranking, 16 documents of 128 tokens and a 16-token query per request, documents per second:
+
+| machine | threads | TIE | llama.cpp | ratio |
+|---|---:|---:|---:|---:|
+| Graviton4 (c8g.4xlarge) | 8 | 7.1 | 1.9 | 3.7 |
+| Graviton4 (c8g.4xlarge) | 16 | 11.8 | 3.7 | 3.2 |
+| Graviton3 (c7g.4xlarge) | 8 | 6.1 | 1.7 | 3.6 |
+| Graviton3 (c7g.4xlarge) | 16 | 10.5 | 3.3 | 3.2 |
+| c7i.4xlarge | 8 | 5.9 | 5.0 | 1.2 |
+| c7i.4xlarge | 16 | 5.2 | 6.2 | 0.8 |
+| c7a.4xlarge | 8 | 5.5 | 3.5 | 1.5 |
+| c7a.4xlarge | 16 | 8.7 | 6.6 | 1.3 |
+
+The x86 rows are with SCORE and POINT prompt runs through the batched prefill; before it, the x86 engine read them one token at a time and managed 1.1 and 0.9 documents per second on c7i, 1.0 and 0.8 on c7a. c7i is slower at 16 threads than at 8 (8 cores, 2 threads each; c7a has 16 cores). Batches of 16 inputs or documents of 512 tokens were not measured: the server packs a batch into engine requests by their 64 KiB size, not by tokens, so 16 × 512 tokens went to the engine as one request and the engine refused it against the 4096-token context the runs used (HTTP 400, `context_length_exceeded`).
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.

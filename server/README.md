@@ -25,6 +25,8 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/chat/completions` | OpenAI chat completions, `stream` false or true (SSE `data:` chunks, then `data: [DONE]`) |
 | `POST /v1/decide` | answers questions about an input from the model's scores for a fixed set of options, without generating text: [Decisions](#decisions-v1decide) |
 | `POST /v1/systemone` | typed questions about a state, answered by a Kev decision model (a trained pointer head, no generation), in the request and response shape of Kev's own server: [Kev decision models](#kev-decision-models-v1systemone). Only with `-kev-head` |
+| `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
+| `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a Llama 3.x or Qwen2 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
@@ -128,6 +130,25 @@ A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and
 Qwen2.5-0.5B-Instruct Q8_0 files under emulation). `/v1/decide` writes its
 prompt in the same template. `/v1/systemone` is for Kev models only.
+
+## Embeddings and reranking (`/v1/embeddings`, `/v1/rerank`)
+
+Serve [Qwen3-Embedding-0.6B or Qwen3-Reranker-0.6B](../docs/MODELS.md#embeddings-and-reranking-qwen3-embedding-qwen3-reranker) as any other model; neither generates text.
+
+```bash
+curl -s localhost:8080/v1/embeddings -H 'Content-Type: application/json' \
+  -d '{"input": ["Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: capital of France", "Paris is the capital of France."], "dimensions": 1024}'
+# {"object":"list","data":[{"object":"embedding","index":0,"embedding":[...]},...],"model":"...","usage":{"prompt_tokens":34,"total_tokens":34}}
+
+curl -s localhost:8080/v1/rerank -H 'Content-Type: application/json' \
+  -d '{"query": "capital of France", "documents": ["Berlin is in Germany.", "Paris is the capital of France."], "top_n": 1}'
+# {"object":"list","model":"...","results":[{"index":1,"relevance_score":0.99...}],"usage":{"prompt_tokens":...,"total_tokens":...}}
+```
+
+- **Embeddings:** every input runs on its own (no shared prefix) as a POINT request: its text or token ids, then `<|endoftext|>`, whose final-norm hidden vector is the embedding (Qwen3-Embedding's last-token pooling). The server normalises it to unit length; `dimensions` cuts it to the first N values and normalises again. Up to 2048 inputs a request; they go to the engine in as few frames as fit 64 KiB each. Qwen recommends `Instruct: {task}\nQuery: {text}` for queries and the plain text for documents; the server sends what it is given.
+- **Reranking:** the model card's prompt, with the query part as the shared prefix (read once per frame) and each document a group with the candidates `yes` and `no`; `relevance_score` is P(yes) / (P(yes) + P(no)). `instruction` replaces the card's default task ("Given a web search query, retrieve relevant passages that answer the query"). Up to 1024 documents; `top_n` keeps the best N; `return_documents` echoes each text. A model without Qwen3's vocabulary answers 404 `not_a_reranker`.
+- A batch is split into engine requests by size (64 KiB each), not by tokens. If the inputs or documents of one engine request together exceed the engine's context (`-ctx`), the request fails with 400 `context_length_exceeded`; send fewer or shorter ones per request (seen with 16 inputs of 512 tokens at `-ctx 4096`).
+- Both run in a slot like `/v1/decide`, behind the same bearer token, body limit and queue. Neither route checks that the model is an embedding or reranker model: on a chat model they answer, but the numbers mean nothing.
 
 ## Decisions (`/v1/decide`)
 

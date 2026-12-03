@@ -234,6 +234,15 @@ make server
 build/server/server -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
 ```
 
+### Embeddings and reranking
+
+With Qwen3-Embedding-0.6B the server answers `POST /v1/embeddings` (OpenAI's shape), with Qwen3-Reranker-0.6B `POST /v1/rerank` (query, documents, `top_n`); see [server/README.md](../server/README.md#embeddings-and-reranking-v1embeddings-v1rerank) and [MODELS.md](MODELS.md#embeddings-and-reranking-qwen3-embedding-qwen3-reranker). From the CLI, `--embed FILE` writes the L2-normalised embedding of the prompt (with `<|endoftext|>` appended) as float32 values and generates nothing:
+
+```bash
+python3 scripts/export_weights.py --model-dir Qwen3-Embedding-0.6B --out qwen3-embedding-0.6b-q8_0.asmbin
+build/asm-llm -m qwen3-embedding-0.6b-q8_0.asmbin --raw -p "Paris is the capital of France." --embed vec.f32
+```
+
 ### Decisions instead of text
 
 For yes/no checks, routing and classification the server has a second way to ask: `POST /v1/decide` runs the prompt through the model once and reads the model's scores for a fixed set of options at the position where the answer would start. Nothing is generated. It works with the stock Qwen3 and Qwen3.5 weights, on both engines, behind the same bearer token and TLS as the other `/v1` routes.

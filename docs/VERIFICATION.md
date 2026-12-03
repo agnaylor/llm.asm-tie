@@ -165,6 +165,21 @@ Graviton3 (c7g.4xlarge), llama.cpp b12855 (commit 9a278b0), `scripts/quality/` (
 | Real Kev-4B through `/v1/systemone`, fast ARM engine, 12 threads, all 764 questions of `transfer-v4` | Graviton3 (c7g.4xlarge) | accuracy 0.840 on the 656 unmodified items against Kev's published 0.838 (0.823 on all 764); Brier score 0.224 against Kev's 0.242 (the difference is not explained); the same top option as a float32 reference on all 19 items sampled, logits within 0.20; median 2.6 s per request |
 | Real Kev-4B through `/v1/systemone`, x86 engine, all 764 questions of `transfer-v4`, scored as on Graviton3 | c7a, c7i | accuracy 0.838 (c7a) and 0.837 (c7i) against Kev's published 0.838; median 4.7 s and 5.2 s per request |
 
+## Embeddings and reranking: POINT, SCORE, `/v1/embeddings`, `/v1/rerank`
+
+| Check | Where | Result |
+|---|---|---|
+| `go test`: `/v1/embeddings` (string, strings, token ids, base64, `dimensions`, inputs over several frames, 13 bad requests) and `/v1/rerank` (order, `top_n`, the card's prompt, frames, 10 bad requests) against a fake engine | development host | pass |
+| `--embed` on a synthetic Qwen3 file: x86 engine at 1 and 2 threads, exact A64 under qemu at 1 and 3 threads | development host | same bytes across threads on each engine; cosine 0.9999999 between the engines |
+| `/v1/embeddings` through the server on the same file, x86 engine and A64 under qemu: one input at a time against a batch | development host | same bytes |
+| x86 SCORE and POINT with prompt runs through the batched prefill, against one token at a time: `/v1/embeddings` (3 inputs up to 400 tokens) and `/v1/decide` on a synthetic file | development host | same bytes, same token counts; 3.1x faster on the decide request |
+| Qwen3-Reranker-0.6B, `.asmbin` Q8_0, 32 query/document pairs against Hugging Face transformers in float32 (the card's prompt) | Graviton4, Graviton3, c7i, c7a | score within 0.048 (mean 0.0054) on ARM, 0.046 (mean 0.0052) on x86; the same order of documents for all 8 queries; one document at a time = the batch; 8 and 16 threads the same bytes |
+| The same pairs through llama.cpp b12855 `llama-server --reranking`, its own Q8_0 conversion | same | within 0.031 to 0.074 of the reference (mean 0.004 to 0.006); the same orders |
+| Qwen3-Embedding-0.6B, 60 texts (13 languages besides English, code, instruction-prefixed queries, one-character inputs, emoji, odd whitespace) against Hugging Face transformers in float32, last-token pooling: the `.asmbin` Q8_0 export and Qwen's `Qwen3-Embedding-0.6B-Q8_0.gguf` and `-f16.gguf` | Graviton4, Graviton3, c7i, c7a | cosine 0.9985 at least, mean 0.9993, on each file and machine (the f16 file gives the export's vectors); one input at a time = the batch; 1 thread = all threads; the CLI's `--embed` = the server; `dimensions` 256 = the reference cut and normalised; token counts = the tokenizer's |
+| The same texts through llama.cpp b12855 `llama-embedding` on Qwen's Q8_0 file | same | cosine 0.9986 at least, mean 0.9993 |
+| The `.asmbin` export of each checkpoint at the pinned revision | Graviton4, Graviton3, c7i, c7a | the same sha256 on every machine (the pin files of the release rows) |
+| x86 suites on main ac05032 with these commits: `test-worker-x86`, `test-server-x86`, `test-slots-x86`, `test-gguf-x86`, `test-long-prompt-x86`, end-to-end against recorded output | c7i | pass |
+
 ## Server under load
 
 Graviton3, Qwen3-0.6B Q8_0, `server/cmd/loadgen` on CPUs of its own, 64-token answers (`scripts/load/`).
