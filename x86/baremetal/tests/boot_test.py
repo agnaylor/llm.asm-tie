@@ -18,6 +18,8 @@ import argparse
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,7 +33,8 @@ def clean(raw):
 
 
 class Boot:
-    def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max"):
+    def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max", netdev=None,
+                 nicdev="virtio-net-pci"):
         self.args = args
         self.dir = tempfile.mkdtemp(prefix="bmx-")
         cfgf = os.path.join(self.dir, "llm.cfg")
@@ -52,7 +55,11 @@ class Boot:
              "-drive", "if=pflash,format=raw,file=" + self.vars,
              "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
              "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-             "-nic", "none", "-display", "none", "-monitor", "none", "-no-reboot"]
+             "-display", "none", "-monitor", "none", "-no-reboot"]
+        if netdev:          # a virtio-net card on the given backend (id n0)
+            q += ["-netdev", netdev, "-device", nicdev + ",netdev=n0"]
+        else:
+            q += ["-nic", "none"]
         if stdin:
             q += ["-serial", "stdio"]
             self.p = subprocess.Popen(q, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -106,6 +113,85 @@ class Boot:
             self.p.kill()
             self.p.wait()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+# ---- the wire for the network cases: QEMU's virtio-net card on a UDP socket
+# (-netdev socket,udp=...), one Ethernet frame per datagram ----
+MY_MAC = bytes.fromhex("020000000002")
+MY_IP = socket.inet_aton("10.0.2.2")
+IMG_IP = socket.inet_aton("10.0.2.15")
+NET_CFG = "mode=server\nip=10.0.2.15/24\ngw=10.0.2.2\n"
+
+
+def csum(data):
+    if len(data) % 2:
+        data += b"\0"
+    s = sum(struct.unpack("!%dH" % (len(data) // 2), data))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+
+
+class Wire:
+    def __init__(self):
+        self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.s.bind(("127.0.0.1", 0))
+        self.port = self.s.getsockname()[1]
+        q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        q.bind(("127.0.0.1", 0))
+        self.qemu_port = q.getsockname()[1]
+        q.close()
+        self.img_mac = None
+
+    def netdev(self):
+        return "socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (self.port, self.qemu_port)
+
+    def send(self, f):
+        self.s.sendto(f.ljust(60, b"\0"), ("127.0.0.1", self.qemu_port))
+
+    def frames(self, timeout):
+        end = time.time() + timeout
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                return
+            self.s.settimeout(left)
+            try:
+                yield self.s.recv(4096)
+            except socket.timeout:
+                return
+
+    def arp(self, target=IMG_IP, timeout=2.0):
+        req = b"\xff" * 6 + MY_MAC + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1) + \
+            MY_MAC + MY_IP + b"\0" * 6 + target
+        self.send(req)
+        for f in self.frames(timeout):
+            if f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x02" and f[28:32] == target \
+                    and f[0:6] == MY_MAC and f[32:38] == MY_MAC and f[38:42] == MY_IP:
+                self.img_mac = f[22:28]
+                return f
+        return None
+
+    def ping(self, ident, seq, payload, bad_ip_sum=False, timeout=2.0):
+        """an echo request -> the reply frame, checked, or None"""
+        icmp = struct.pack("!BBHHH", 8, 0, 0, ident, seq) + payload
+        icmp = icmp[:2] + struct.pack("!H", csum(icmp)) + icmp[4:]
+        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(icmp), seq, 0x4000, 64, 1, 0) + MY_IP + IMG_IP
+        c = csum(ip) ^ (0x0101 if bad_ip_sum else 0)
+        ip = ip[:10] + struct.pack("!H", c) + ip[12:]
+        self.send(self.img_mac + MY_MAC + b"\x08\x00" + ip + icmp)
+        for f in self.frames(timeout):
+            if f[12:14] != b"\x08\x00" or f[23] != 1:
+                continue
+            ihl = (f[14] & 15) * 4
+            total = struct.unpack("!H", f[16:18])[0]
+            ipf, rep = f[14:14 + ihl], f[14 + ihl:14 + total]
+            if rep[0] != 0 or struct.unpack("!HH", rep[4:8]) != (ident, seq):
+                continue
+            ok = (f[0:6] == MY_MAC and f[6:12] == self.img_mac and ipf[12:16] == IMG_IP
+                  and ipf[16:20] == MY_IP and csum(ipf) == 0 and csum(rep) == 0 and rep[8:] == payload)
+            return f if ok else b"bad"
+        return None
 
 
 FAILS = []
@@ -225,13 +311,59 @@ def main():
     if want("maxtokens"):
         boot_case(args, "max_tokens=2", prompt + "max_tokens=2\n", smp=2,
                   want=["[generate]\nHELLO FROM THE X86 IMAGE, POOL A\n[done status=0 stop=2 prompt=39 completion=2]"])
+    if want("dhcp"):
+        # QEMU's user network has a DHCP server (10.0.2.2 hands out 10.0.2.15);
+        # the transitional card QEMU gives by default, then a modern-only one
+        for name, dev in (("dhcp", "virtio-net-pci"), ("dhcp, modern-only card", "virtio-net-pci,disable-legacy=on")):
+            b = Boot(args, "trace=1\n", smp=2, stdin=True, netdev="user,id=n0", nicdev=dev)
+            try:
+                ok = b.wait_for("Ctrl-D powers off", args.timeout)
+                t = b.text()
+                check(name + ": address from the DHCP server", ok and
+                      "net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" in t
+                      and "dhcp: message type 5 for 10.0.2.15" in t, t[-2500:])
+                b.send(b"\x04")
+                check(name + ": Ctrl-D powers off", b.wait_exit(60) and b.p.returncode == 0, b.text()[-500:])
+                if args.verbose:
+                    print(b.text())
+            finally:
+                b.close()
+    if want("ping"):
+        # a peer on a QEMU socket network: ARP, echo requests of several sizes,
+        # one with a broken IP checksum (dropped), ARP for another address
+        w = Wire()
+        b = Boot(args, NET_CFG, smp=2, stdin=True, netdev=w.netdev(), nicdev="virtio-net-pci,disable-legacy=on")
+        try:
+            ok = b.wait_for("Ctrl-D powers off", args.timeout)
+            check("ping: static address up", ok and "net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2"
+                  in b.text(), b.text()[-2000:])
+            check("ping: ARP request answered", w.arp() is not None, b.text()[-500:])
+            if w.img_mac:
+                for i, size in enumerate((0, 56, 1000, 1372)):
+                    payload = bytes((i * 7 + k) & 0xFF for k in range(size))
+                    r = w.ping(0x4242, i + 1, payload)
+                    check("ping: %d-byte echo answered, checksums and payload right" % size,
+                          r not in (None, b"bad"), repr(r)[:200])
+                check("ping: a broken IP checksum gets no answer",
+                      w.ping(0x4242, 50, b"x" * 32, bad_ip_sum=True, timeout=1.0) is None)
+                check("ping: ARP for another address gets no answer",
+                      w.arp(socket.inet_aton("10.0.2.16"), timeout=1.0) is None)
+                r = w.ping(0x4242, 51, b"after" * 8)
+                check("ping: still answering after them", r not in (None, b"bad"), repr(r)[:200])
+            b.send(b"\x04")
+            check("ping: Ctrl-D powers off", b.wait_exit(60) and b.p.returncode == 0, b.text()[-500:])
+            if args.verbose:
+                print(b.text())
+        finally:
+            b.close()
+            w.s.close()
     if want("repl"):
         # server mode without a network card: boot summary, then the console prompt
         b = Boot(args, "", smp=2, stdin=True)
         try:
             ok = b.wait_for("> ", args.timeout)
             text = b.text()
-            check("server mode falls back to the console", ok and "no network: serial console" in text
+            check("server mode falls back to the console", ok and "net: no supported network card" in text and "no network: serial console" in text
                   and "boot ms since entry: " in text, text[-2000:])
             b.send(b"two lines\r")
             ok = b.wait_for("[done status=0 stop=1 prompt=9 completion=1]\n> ", 60)
