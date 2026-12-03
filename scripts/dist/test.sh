@@ -483,7 +483,7 @@ open(out, "wb").write(b"export")
 open(out + ".kev", "wb").write(b"head")
 EOF
 HF=https://huggingface.co
-BASEC=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+BASEC=1001bb4d826a52d1f399e183466143f4da7b741b   # the revision models.tsv pins for kev-4b
 KEVC=cccccccccccccccccccccccccccccccccccccccc
 pin() {  # pin REPO COMMIT FILE: a pin line for what the stand-in curl writes
 	printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(printf '%s\n' "$HF/$1/resolve/$2/$3" | sha256sum | cut -d ' ' -f 1)"
@@ -498,6 +498,15 @@ goodpins() {
 }
 fw() { runs env GITHUB_ENV="$T/ghenv" sh "$D/fetch-weights.sh" kev-4b-q8_0; }
 KW="$R/build/dist/kev-4b-q8_0/weights/kev-4b-q8_0.asmbin"
+
+for r in kev-4b-q8_0 kev-0.8b-q8_0; do
+	reset; runs sh "$D/fetch-weights.sh" --dry-run "$r"
+	check "fetch-weights: the pin file of $r is valid" rc_is 0
+	check "fetch-weights: $r: the export is pinned" out_has "check sha256 [0-9a-f]\{64\} of .*/$r.asmbin\$"
+	check "fetch-weights: $r: no download in a dry run" calls_lack "curl"
+done
+reset; runs sh "$D/fetch-weights.sh" --dry-run kev-4b-q8_0
+check "fetch-weights: kev-4b: the export's head file is pinned" out_has "check sha256 d2049279.* of .*/kev-4b-q8_0.asmbin.kev\$"
 
 reset; rm -f "$KP"; fw
 check "fetch-weights kev: no pin file: status 3" rc_is 3
@@ -519,6 +528,19 @@ reset; goodpins; printf 'export\t-\tkev-4b-q8_0.asmbin\t%s\n' "$(printf 'export'
 check "fetch-weights kev: export pin that matches" rc_is 0
 reset; goodpins; printf 'export\t-\tkev-4b-q8_0.asmbin\t%064d\n' 0 >> "$KP"; fw
 check "fetch-weights kev: export pin that does not match: refused" rc_not0
+
+reset; goodpins; printf 'export\t-\tkev-4b-q8_0.asmbin.kev\t%064d\n' 0 >> "$KP"; fw
+check "fetch-weights kev: head pin that does not match: refused" rc_not0
+check "fetch-weights kev: says which file" out_has "kev-4b-q8_0.asmbin.kev: sha256 is"
+
+reset; goodpins; printf 'Qwen/Qwen3.5-4B-Base\t%s\ttokenizer_config.json\t-\n' "$BASEC" >> "$KP"; fw
+check "fetch-weights kev: a file without sha256 and no export pin: refused" rc_not0
+check "fetch-weights kev: no export pin: refused before any download" calls_lack "curl"
+
+reset; goodpins; printf 'Qwen/Qwen3.5-4B-Base\t%s\ttokenizer_config.json\t-\n' "$BASEC" >> "$KP"
+printf 'export\t-\tkev-4b-q8_0.asmbin\t%s\n' "$(printf 'export' | sha256sum | cut -d ' ' -f 1)" >> "$KP"; fw
+check "fetch-weights kev: a file without sha256 under an export pin" rc_is 0
+check "fetch-weights kev: that file downloaded at its commit" calls_have "$HF/Qwen/Qwen3.5-4B-Base/resolve/$BASEC/tokenizer_config.json"
 
 reset; goodpins; sed -i "3s/[0-9a-f]*\$/$(printf '%064d' 0)/" "$KP"; fw
 check "fetch-weights kev: wrong sha256: refused" rc_not0
@@ -545,7 +567,7 @@ reset; goodpins
 runs sh "$D/fetch-weights.sh" --dry-run kev-4b-q8_0
 check "fetch-weights kev --dry-run" rc_is 0
 check "fetch-weights kev --dry-run: no download" calls_lack "curl"
-rm -f "$KP"
+git -C "$R" checkout -q -- scripts/dist/pins   # the pin files of the tree again
 
 # --- build-push.sh: a Kev row names both revisions -----------------------------
 reset; ROW=kev-4b-q8_0; WORK="$R/build/dist/$ROW"

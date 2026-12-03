@@ -11,4 +11,4 @@ qwen3-4b-q4_k_m	qwen3-4b	q4_k_m	gguf	qwen3	Qwen/Qwen3-4B	unpinned	unsloth/Qwen3-
 qwen3.5-2b-q8_0	qwen3.5-2b	q8_0	export	qwen35	Qwen/Qwen3.5-2B	unpinned	-	linux/amd64,linux/arm64	server,eval,raw	hold
 qwen3.5-2b-q4_k_m	qwen3.5-2b	q4_k_m	gguf	qwen35	Qwen/Qwen3.5-2B	unpinned	unsloth/Qwen3.5-2B-GGUF	linux/arm64	server,eval,raw	hold
 kev-0.8b-q8_0	kev-0.8b	q8_0	kev	qwen35	Qwen/Qwen3.5-0.8B-Base	dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68	jaredpalmer/kev-0.8b	linux/amd64,linux/arm64	server	hold
-kev-4b-q8_0	kev-4b	q8_0	kev	qwen35	Qwen/Qwen3.5-4B-Base	unpinned	jaredpalmer/kev-4b	linux/amd64,linux/arm64	server	hold
+kev-4b-q8_0	kev-4b	q8_0	kev	qwen35	Qwen/Qwen3.5-4B-Base	1001bb4d826a52d1f399e183466143f4da7b741b	jaredpalmer/kev-4b	linux/amd64,linux/arm64	server	yes

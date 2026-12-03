@@ -25,9 +25,14 @@
 #   REPOSITORY  COMMIT  FILE  SHA256
 # REPOSITORY is the row's upstream (the base, from models.tsv) or its
 # extra_upstream (the Kev checkpoint); COMMIT the full 40-hex commit id;
-# FILE a plain name in that repository's top directory. One optional line
-#   export  -  ROW.asmbin  SHA256
-# pins the exported file as well.
+# FILE a plain name in that repository's top directory. Optional lines
+#   export  -  ROW.asmbin      SHA256
+#   export  -  ROW.asmbin.kev  SHA256
+# pin the exported files. SHA256 may be "-" for a file Hugging Face stores
+# without an LFS checksum (config.json and the like): it is then pinned by
+# the commit alone, which the pin file allows only when it also pins the
+# exported ROW.asmbin, so every byte that goes into the export is checked
+# through the export's checksum.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: fetch-weights.sh [--dry-run] ROW"
 row "$1"
@@ -74,18 +79,26 @@ kev:*)
 	need_tool curl
 	SRC="$WORK/src"
 	DEST="$WORK/weights/$ROW.asmbin"
-	EXPORT_SHA=""
+	EXPORT_SHA=""; KEVHEAD_SHA=""; UNHASHED=""
 	_tab=$(printf '\t')
 	# check every line before anything is downloaded
 	NBASE=0; NKEV=0; BASE_COMMIT=""; KEV_COMMIT=""
 	while IFS=$_tab read -r P_REPO P_COMMIT P_FILE P_SHA P_MORE; do
 		case $P_REPO in ""|"#"*) continue ;; esac
 		[ -z "$P_MORE" ] || die "$PINS: more than four fields in the line of $P_FILE"
-		case $P_SHA in *[!0-9a-f]*|"") die "$PINS: $P_FILE: sha256 is not 64 hex digits" ;; esac
-		[ ${#P_SHA} -eq 64 ] || die "$PINS: $P_FILE: sha256 is not 64 hex digits"
+		if [ "$P_SHA" = - ] && [ "$P_REPO" != export ]; then
+			UNHASHED="$UNHASHED $P_FILE"
+		else
+			case $P_SHA in *[!0-9a-f]*|"") die "$PINS: $P_FILE: sha256 is not 64 hex digits" ;; esac
+			[ ${#P_SHA} -eq 64 ] || die "$PINS: $P_FILE: sha256 is not 64 hex digits"
+		fi
 		if [ "$P_REPO" = export ]; then
-			[ "$P_FILE" = "$ROW.asmbin" ] || die "$PINS: the export line names $P_FILE, not $ROW.asmbin"
-			EXPORT_SHA=$P_SHA; continue
+			case $P_FILE in
+			"$ROW.asmbin") EXPORT_SHA=$P_SHA ;;
+			"$ROW.asmbin.kev") KEVHEAD_SHA=$P_SHA ;;
+			*) die "$PINS: an export line names $P_FILE, not $ROW.asmbin or $ROW.asmbin.kev" ;;
+			esac
+			continue
 		fi
 		case $P_COMMIT in *[!0-9a-f]*|"") die "$PINS: $P_FILE: commit is not 40 hex digits" ;; esac
 		[ ${#P_COMMIT} -eq 40 ] || die "$PINS: $P_FILE: commit is not 40 hex digits"
@@ -100,6 +113,7 @@ kev:*)
 		fi
 	done < "$PINS"
 	[ "$NBASE" -gt 0 ] && [ "$NKEV" -gt 0 ] || die "$PINS: needs files of both $R_UPSTREAM and $R_EXTRA"
+	[ -z "$UNHASHED" ] || [ -n "$EXPORT_SHA" ] || die "$PINS: files without a sha256 ($UNHASHED ) need the export line of $ROW.asmbin"
 	[ -z "$R_REVISION" ] || [ "$R_REVISION" = "$BASE_COMMIT" ] || die "$PINS: $R_UPSTREAM at $BASE_COMMIT, models.tsv says $R_REVISION"
 	# the revisions, for the notice (licenses.sh) and the labels and attestation (build-push.sh)
 	say "MODEL_REVISION=$BASE_COMMIT"
@@ -113,17 +127,18 @@ kev:*)
 		if [ "$P_REPO" = "$R_UPSTREAM" ]; then D="$SRC/base"; else D="$SRC/kev"; fi
 		URL="$HF_ENDPOINT/$P_REPO/resolve/$P_COMMIT/$P_FILE"
 		if [ -n "$DRY_RUN" ]; then
-			say "+ curl -fsSL --retry 5 -o $D/$P_FILE $URL   # then check sha256 $P_SHA"
+			if [ "$P_SHA" = - ]; then say "+ curl -fsSL --retry 5 -o $D/$P_FILE $URL   # pinned by the commit (and the export's sha256)"
+			else say "+ curl -fsSL --retry 5 -o $D/$P_FILE $URL   # then check sha256 $P_SHA"; fi
 			continue
 		fi
-		if [ -f "$D/$P_FILE" ] && [ "$(sha256_of "$D/$P_FILE")" = "$P_SHA" ]; then continue; fi
+		if [ "$P_SHA" != - ] && [ -f "$D/$P_FILE" ] && [ "$(sha256_of "$D/$P_FILE")" = "$P_SHA" ]; then continue; fi
 		if [ -n "${HF_TOKEN:-}" ]; then
 			curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$D/$P_FILE.part" "$URL"
 		else
 			curl -fsSL --retry 5 --retry-delay 5 -o "$D/$P_FILE.part" "$URL"
 		fi
 		GOT=$(sha256_of "$D/$P_FILE.part")
-		[ "$GOT" = "$P_SHA" ] || die "$URL: sha256 is $GOT, expected $P_SHA"
+		[ "$P_SHA" = - ] || [ "$GOT" = "$P_SHA" ] || die "$URL: sha256 is $GOT, expected $P_SHA"
 		mv "$D/$P_FILE.part" "$D/$P_FILE"
 	done < "$PINS"
 	run python3 "$REPO/scripts/export_weights.py" --model-dir "$SRC/base" --kev "$SRC/kev" --out "$DEST"
@@ -133,9 +148,14 @@ kev:*)
 			GOT=$(sha256_of "$DEST")
 			[ "$GOT" = "$EXPORT_SHA" ] || die "$DEST: sha256 is $GOT, the pin file says $EXPORT_SHA"
 		fi
+		if [ -n "$KEVHEAD_SHA" ]; then
+			GOT=$(sha256_of "$DEST.kev")
+			[ "$GOT" = "$KEVHEAD_SHA" ] || die "$DEST.kev: sha256 is $GOT, the pin file says $KEVHEAD_SHA"
+		fi
 		rm -rf "${SRC:?}"
 	else
 		[ -z "$EXPORT_SHA" ] || say "+ check sha256 $EXPORT_SHA of $DEST"
+		[ -z "$KEVHEAD_SHA" ] || say "+ check sha256 $KEVHEAD_SHA of $DEST.kev"
 		say "+ rm -rf $SRC"
 	fi
 	done_with "$DEST" ;;

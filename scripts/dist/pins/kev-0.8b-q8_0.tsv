@@ -1,0 +1,11 @@
+# Kev-0.8B: Qwen3.5-0.8B-Base with the Kev 1.0 adapter and head (fetch-weights.sh, docs/DISTRIBUTION.md "Kev rows").
+# sha256 of the LFS files from the Hugging Face API; "-": no LFS checksum, pinned by the commit and the export below.
+# The export is the file of docs/MODELS.md (Kev decision models).
+Qwen/Qwen3.5-0.8B-Base	dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68	config.json	-
+Qwen/Qwen3.5-0.8B-Base	dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68	tokenizer.json	-
+Qwen/Qwen3.5-0.8B-Base	dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68	tokenizer_config.json	-
+Qwen/Qwen3.5-0.8B-Base	dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68	model.safetensors	c2b1e5a17d9c1e27685d92ed9b382911ebb99955ecd89052d1721241adfbab6c
+jaredpalmer/kev-0.8b	bf75a6a8848ea6960ff2ed108d9ed44c2941174f	adapter_config.json	-
+jaredpalmer/kev-0.8b	bf75a6a8848ea6960ff2ed108d9ed44c2941174f	adapter_model.safetensors	9b908623acb162118575f4e7a94524f9c139c335be4bfb74d6cfceca01e1885a
+jaredpalmer/kev-0.8b	bf75a6a8848ea6960ff2ed108d9ed44c2941174f	head.pt	f400bd12802b2b105ae45d6b03774a158a3db4fccff42413734ddca2e5c920b6
+export	-	kev-0.8b-q8_0.asmbin	6f348552c50c5a609f9f52f3da8e9aa6339ca9843e3f44917b8298a1cebcca09
