@@ -8,7 +8,7 @@
   var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var types = [
     ['.article > h2', 'head'], ['.article > .lede', 'lede'], ['.article > .demo-window', 'window'],
-    ['.article > .matrix-wrap', 'matrix'], ['.article > .spec', 'list'], ['.article > .bench-sheet', 'list'], ['.article > .closing', 'list'], ['.article > .cards', 'list'], ['.article > .status', 'status'], ['.article > .choose', 'status']
+    ['.article > .matrix-wrap', 'matrix'], ['.article > .spec', 'list'], ['.article > .bench-sheet', 'list'], ['.article > .stats', 'list'], ['.article > .images', 'window'], ['.article > .closing', 'list'], ['.article > .cards', 'list'], ['.article > .status', 'status'], ['.article > .choose', 'status']
   ];
   var els = [];
   types.forEach(function (t) {

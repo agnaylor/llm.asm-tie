@@ -223,6 +223,7 @@ section.v-sec { display: block; padding: 0; }
 .brow .bar.os { background: var(--edge-strong); }
 .brow .res { font-size: 14px; line-height: 1.3; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 .brow .res b { display: block; font-size: 24px; font-weight: 450; letter-spacing: -0.03em; color: var(--ink); white-space: nowrap; }
+.brow .res b small { font-size: 12px; letter-spacing: 0; color: var(--violet); margin-left: 5px; }
 @media (max-width: 720px) {
   .brow, .brow.plain { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 0; }
   .brow .res { text-align: left; }
@@ -255,6 +256,7 @@ section.v-sec { display: block; padding: 0; }
 /* models: a name and what is true of it */
 .article > .spec > div { grid-template-columns: 132px minmax(0, 1fr); gap: 4px 28px; padding: 16px 0; }
 .article > .spec dd { color: var(--muted); font-size: 15px; line-height: 1.6; }
+.article > .spec.trust > div { grid-template-columns: 168px minmax(0, 1fr); }
 @media (max-width: 560px) {
   .article > .spec > div { grid-template-columns: minmax(0, 1fr); }
 }
@@ -340,3 +342,36 @@ section.v-sec { display: block; padding: 0; }
 /* reduced motion: no movement, a short fade only */
 .motion.calm [data-reveal] { opacity: 0; }
 .motion.calm [data-reveal].in { opacity: 1; transition: opacity .4s ease-out; }
+
+/* v1-style stat tiles after the benchmark sheet */
+.article > .stats { margin-top: 44px; }
+.article > .stats.two { grid-template-columns: repeat(2, 1fr); }
+@media (max-width: 560px) { .article > .stats.two { grid-template-columns: 1fr; } }
+
+/* the image list command under the two forms */
+.article > .images { margin-top: 28px; }
+.images-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 14px; color: var(--muted); }
+.images-head b { font-weight: 500; color: var(--ink); }
+.article > .images .cmd { margin-top: 12px; width: 100%; }
+.article > .images .cmd .snippet { font-size: 12.5px; }
+
+/* the utilization box: as wide as its content, centred, with the same 40px
+   margin on every side; the grid is as tall as the two figures beside it */
+.article > .demo-window.wide.fit { width: fit-content; max-width: 100%; }
+.v .util { grid-template-columns: auto auto; justify-content: center; align-items: center; gap: 56px; padding: 40px; min-height: 0; }
+.v .util-grid { grid-template-columns: repeat(10, 24px); gap: 5px; }
+.v .util-grid i { width: 24px; height: 24px; }
+.v .util-nums { grid-template-columns: auto; gap: 28px; }
+@media (max-width: 600px) {
+  .article > .demo-window.wide.fit { --c: min(24px, calc((100vw - 136px) / 10)); width: calc(var(--c) * 10 + 45px + 50px); }
+  .fit .demo-chrome span { white-space: normal; }
+  .v .util { grid-template-columns: minmax(0, 1fr); justify-items: stretch; gap: 24px; padding: 24px; }
+  .v .util-grid { grid-template-columns: repeat(10, var(--c)); }
+  .v .util-grid i { width: var(--c); height: var(--c); }
+  .v .util-nums { grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  .v .util-num span { max-width: none; }
+  .v .util-num strong { font-size: 44px; letter-spacing: -2px; }
+}
+
+.article > .lede.center { text-align: center; justify-self: center; }
+@media (max-width: 820px) { .article > .lede.center br { display: none; } }

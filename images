@@ -1,0 +1,13 @@
+TIE images (ghcr.io/jpr5/llm.asm), amd64 and arm64
+
+server-qwen3-0.6b   OpenAI-compatible server, Qwen3-0.6B, 8-bit
+  docker run --rm -p 8080:8080 ghcr.io/jpr5/llm.asm:server-qwen3-0.6b
+server-qwen3-1.7b   OpenAI-compatible server, Qwen3-1.7B, 8-bit
+  docker run --rm -p 8080:8080 ghcr.io/jpr5/llm.asm:server-qwen3-1.7b
+server-qwen3-4b     OpenAI-compatible server, Qwen3-4B, 8-bit
+  docker run --rm -p 8080:8080 ghcr.io/jpr5/llm.asm:server-qwen3-4b
+eval-qwen3-0.6b     command-line engine, Qwen3-0.6B, 8-bit
+eval-qwen3-1.7b     command-line engine, Qwen3-1.7B, 8-bit
+eval-qwen3-4b       command-line engine, Qwen3-4B, 8-bit
+
+All of them: https://github.com/jpr5/llm.asm/pkgs/container/llm.asm
