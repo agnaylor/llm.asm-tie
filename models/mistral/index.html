@@ -82,19 +82,19 @@
 
   <h2 id="get">Get it</h2>
   <h3 id="source">Build it yourself</h3>
-  <p>Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want.</p>
+  <p>Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
 make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-mistral-7b">Mistral-7B-Instruct-v0.3 <span class="badge warn">untested as written</span></h4>
+  <h4 id="build-mistral-7b">Mistral-7B-Instruct-v0.3 <span class="badge ok">verified</span></h4>
   <p>bartowski&#39;s Q8_0 file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
   https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
 build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge ok">run by us</span></h3>
+    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
     <p>No image includes this model. Use the Qwen3 server image, mount the file and point <code>MODEL_PATH</code> at it. ARM64 hosts only.</p>
     <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
 TOKEN=$(openssl rand -hex 24)
@@ -111,7 +111,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">run by us</span></h3>
+    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">verified</span></h3>
     <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -142,7 +142,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
   <section class="endpoint">
-    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
     <p>User and assistant turns, alternating, starting with the user. A system message is rejected (400).</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \

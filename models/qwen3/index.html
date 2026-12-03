@@ -111,36 +111,38 @@
   </table></div>
   <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the same images are in us-west-2, us-east-1 and eu-west-1; the AWS command below finds the newest.</p>
   <h3 id="source">Build it yourself</h3>
-  <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs only the GNU assembler and linker. On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
+  <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (<code>build-essential</code> on Ubuntu), and Go 1.22 or newer for the server (<code>golang-go</code>). On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
 make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-qwen3-4b">Qwen3-4B <span class="badge warn">untested as written</span></h4>
+  <h4 id="build-qwen3-4b">Qwen3-4B <span class="badge ok">verified</span></h4>
   <p>Exports Qwen&#39;s checkpoint to TIE&#39;s own format (needs Python with numpy). The run is on ARM64.</p>
-  <div class="cmd multi"><pre class="snippet"><code>pip install numpy huggingface_hub
+  <div class="cmd multi"><pre class="snippet"><code>python3 -m venv .venv &amp;&amp; . .venv/bin/activate
+pip install numpy huggingface_hub
 hf download Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c --local-dir models/qwen3-4b
 python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
 build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-qwen3-q4">Qwen3, 4-bit weights <span class="badge warn">untested as written</span></h4>
+  <h4 id="build-qwen3-q4">Qwen3, 4-bit weights <span class="badge ok">verified</span></h4>
   <p>ARM64 only. Unsloth&#39;s Q4_K_M file of 1.7B; ggml-org&#39;s <code>Qwen3-0.6B-Q4_0.gguf</code> works the same way.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
   https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf
 build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-qwen3-embedding">Qwen3-Embedding-0.6B <span class="badge warn">untested as written</span></h4>
+  <h4 id="build-qwen3-embedding">Qwen3-Embedding-0.6B <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 file. Answers <code>/v1/embeddings</code>. Both engines.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
   https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf
 build/server/server -engine build/a64/asm-llm -model models/Qwen3-Embedding-0.6B-Q8_0.gguf -model-name qwen3-embedding-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-qwen3-reranker">Qwen3-Reranker-0.6B <span class="badge warn">untested as written</span></h4>
+  <h4 id="build-qwen3-reranker">Qwen3-Reranker-0.6B <span class="badge ok">verified</span></h4>
   <p>From Qwen&#39;s checkpoint (needs Python with numpy); a GGUF file of the reranker hasn&#39;t been run. Answers <code>/v1/rerank</code>. Both engines.</p>
-  <div class="cmd multi"><pre class="snippet"><code>pip install numpy huggingface_hub
+  <div class="cmd multi"><pre class="snippet"><code>python3 -m venv .venv &amp;&amp; . .venv/bin/activate
+pip install numpy huggingface_hub
 hf download Qwen/Qwen3-Reranker-0.6B --revision e61197ed45024b0ed8a2d74b80b4d909f1255473 --local-dir models/qwen3-reranker-0.6b
 python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out models/qwen3-reranker-0.6b-q8_0.asmbin
 build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge ok">run by us</span></h3>
+    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
@@ -154,7 +156,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="aci">Azure Container Instances <span class="badge ok">run by us</span></h3>
+    <h3 id="aci">Azure Container Instances <span class="badge ok">verified</span></h3>
     <p>The quickest way onto Azure. One container, a public IP, billed per second.</p>
     <div class="cmd multi"><pre class="snippet"><code>az provider register --namespace Microsoft.ContainerInstance --wait   # once per subscription
 az group create --name tie-rg --location westus2
@@ -173,7 +175,7 @@ HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">run by us</span></h3>
+    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">verified</span></h3>
     <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -200,7 +202,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="aws-ami">AWS, bare-metal AMI <span class="badge ok">run by us</span></h3>
+    <h3 id="aws-ami">AWS, bare-metal AMI <span class="badge ok">verified</span></h3>
     <p>Public arm64 AMIs, no operating system. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest release of Qwen3-0.6B by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of <code>v*</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
   --filters &#39;Name=name,Values=tie-qwen3-0.6b-q8_0-v*&#39; \
@@ -262,14 +264,14 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
   <section class="endpoint">
-    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
     <p>OpenAI chat completions. <code>stream: true</code> gives server-sent events. Existing OpenAI clients work with the base URL <code>http://$HOST:8080/v1</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
-    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge ok">verified</span></h3>
     <p>Questions with a fixed set of answers, scored in one pass. <code>bool</code> questions answer yes or no; <code>options</code> lists the allowed answers.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; -d &#39;{
@@ -300,7 +302,7 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
   -d &#39;{&quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
-    <h3 id="get-v1-models-readyz-metrics"><code>GET /v1/models, /readyz, /metrics</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="get-v1-models-readyz-metrics"><code>GET /v1/models, /readyz, /metrics</code> <span class="badge ok">verified</span></h3>
     <p>The model id (<code>qwen3-0.6b</code> or <code>qwen3-1.7b</code>), readiness (200 once loaded, no token needed) and Prometheus metrics.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/models -H &quot;Authorization: Bearer $TOKEN&quot;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>

@@ -112,9 +112,9 @@
   <p class="note">There is no bare-metal image of Kev yet: the 4.5 GB model file is over the 4 GiB file-size limit of the image&#39;s disk format (FAT32), and the bare-metal server has no <code>/v1/systemone</code>.</p>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge ok">run by us</span></h3>
+    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-kev-4b-q8_0
@@ -128,7 +128,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="aci">Azure Container Instances <span class="badge ok">run by us</span></h3>
+    <h3 id="aci">Azure Container Instances <span class="badge ok">verified</span></h3>
     <p>The quickest way onto Azure. One container, a public IP, billed per second.</p>
     <div class="cmd multi"><pre class="snippet"><code>az provider register --namespace Microsoft.ContainerInstance --wait   # once per subscription
 az group create --name tie-rg --location westus2
@@ -147,7 +147,7 @@ HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">run by us</span></h3>
+    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">verified</span></h3>
     <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -177,7 +177,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address (<code>localhost</code> for Docker) and <code>TOKEN</code> to the token you gave the server.</p>
   <section class="endpoint">
-    <h3 id="post-v1-systemone"><code>POST /v1/systemone</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="post-v1-systemone"><code>POST /v1/systemone</code> <span class="badge ok">verified</span></h3>
     <p>Kev&#39;s own request, unchanged. <code>noul</code> is a yes/no probability, <code>choice</code> picks one of the named criteria, <code>score</code> is a level on the scale you give. The model id can be anything Kev&#39;s clients send.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/systemone -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;content-type: application/json&#39; -d &#39;{
@@ -204,12 +204,12 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
  &quot;usage&quot;: {&quot;input_tokens&quot;: 101, &quot;output_tokens&quot;: 0}, &quot;latency_ms&quot;: ...}</code></pre>
   </section>
   <section class="endpoint">
-    <h3 id="get-v1-models"><code>GET /v1/models</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="get-v1-models"><code>GET /v1/models</code> <span class="badge ok">verified</span></h3>
     <p>The model, plus a <code>models</code> list in Kev&#39;s shape (<code>kev-latest</code>).</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/models -H &quot;Authorization: Bearer $TOKEN&quot;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
-    <h3 id="get-readyz"><code>GET /readyz</code> <span class="badge ok">run by us</span></h3>
+    <h3 id="get-readyz"><code>GET /readyz</code> <span class="badge ok">verified</span></h3>
     <p>200 once the model is loaded, 503 before. No token needed; use it for health checks.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s -o /dev/null -w &#39;%{http_code}\n&#39; http://$HOST:8080/readyz</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
