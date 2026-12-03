@@ -728,7 +728,9 @@ One row by hand, in order:
 
 `.github/workflows/release.yml` does the container part (build matrix,
 push, mirror, sign with OIDC, verify, promote on a tag) and the raw images
-([The raw image](#the-raw-image)). It starts only from the Actions tab or
+([The raw image](#the-raw-image)); on a tag, with `DIST_AMI_ROLE_ARN` set,
+the raw job also runs `publish-aws.sh` through that role into
+`DIST_AMI_REGIONS` and attaches `IMG.aws.txt`. It starts only from the Actions tab or
 from a tag `v*`, and every job is skipped unless the repository variables
 `DIST_PROJECT`, `DIST_OWNER`, `DIST_REGISTRY` and `DIST_COPYRIGHT_NOTICE`
 are set, so a fork does nothing. On a tag it builds the rows of `DIST_ROWS`
@@ -789,9 +791,20 @@ Settled:
    approval). No Docker Hub for now.
 3. **Signing identity**: keyless, through the release workflow.
 4. **Licences**: see questions 1 to 4 and 7 above.
-5. **Cloud images**: AWS us-east-1, us-west-2 and eu-west-1, with the
-   account's block on public AMIs lifted in those regions; the Darkridge
-   Google project and Azure subscription.
+5. **Cloud images**: AWS us-east-1, us-west-2 and eu-west-1, from the
+   account `tie-release` (035136508051), a member of the Darkridge
+   organization that holds nothing but the AMIs. It exists because EBS
+   encryption by default is on in the Darkridge account in us-west-2:
+   there, import and copy make encrypted snapshots, and an AMI with an
+   encrypted snapshot cannot be public. In `tie-release` encryption by
+   default stays off and the block on public AMIs is lifted in the three
+   regions. On a tag the release workflow makes the AMIs there through the
+   role `tie-release-ami` (OIDC; tags `v*` of `jpr5/llm.asm` only), with
+   the repository variables `DIST_AMI_ROLE_ARN`, `DIST_AMI_BUCKET`
+   (`tie-release-import-035136508051-usw2`, objects expire after 7 days)
+   and `DIST_AMI_REGIONS` (`us-west-2 us-east-1 eu-west-1`), and attaches
+   `IMG.aws.txt` to the release. The Darkridge Google project and Azure
+   subscription for the other clouds.
 6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
    the patch version.
 
