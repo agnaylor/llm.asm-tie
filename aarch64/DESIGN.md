@@ -3022,8 +3022,9 @@ own code.
   matrices). An `.asmbin` has no pieces. gate | up stay one matrix: when
   one of the two is Q4_K and the other is not, a Qwen3 file is refused as
   before and in a Qwen3.5 file the Q4_K one becomes Q8_0 (`MF_GG_Q4K_Q8`),
-  as does a Q4_K embedding of a Qwen3.5 file (a Qwen3 file with one is
-  refused). Items that are not the file's bytes
+  as does a Q4_K embedding of a Qwen3.5 file, or of a file whose untied
+  `output.weight` is the LM head (the embedding is then only looked up:
+  Mistral's Q4_K_M file); a tied one is refused. Items that are not the file's bytes
   (`ld_add_citem`, `gg_item`): ssm_conv1d transposed to tap-major, and
   ssm_alpha / ssm_beta decoded to float32 from whatever type they have.
 - Matrix loop: a run has a format (`SEG_FMT`: `.asmbin` rows or an `MF_GG_*`)

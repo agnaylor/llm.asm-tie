@@ -1460,13 +1460,20 @@ gg_tensor:
         ldurb   w22, [x12, #-1]                 // MF_*
         cmp     x22, #MF_GG_Q4_K
         b.ne    112f
-        mov     x13, #TN_EMB                    // the embedding has no Q4_K kernel: in a Qwen3.5
-        cmp     x19, x13                        // file to Q8_0 (a Qwen3 file: refused by gg_plan)
-        b.ne    112f
-        ADDR    x13, g_ctx
+        mov     x13, #TN_EMB                    // the embedding has no Q4_K kernel: to Q8_0 in a
+        cmp     x19, x13                        // Qwen3.5 file, and where an untied output.weight is
+        b.ne    112f                            // the LM head (the embedding is then a lookup only);
+        ADDR    x13, g_ctx                      // a tied one is refused by gg_plan
         ldr     x13, [x13, #CTX_VERSION]
         cmp     x13, #ASMBIN_VERSION_V3
-        b.ne    112f
+        b.eq    113f
+        ADDR    x13, gg_tens
+        mov     x14, #TN_OUT
+        mov     x15, #TN_SIZE
+        madd    x13, x14, x15, x13
+        ldr     x13, [x13, #TN_SEEN]
+        cbz     x13, 112f
+113:
         mov     x22, #MF_GG_Q4K_Q8
 112:
         ADDR    x12, gg_fmt_tab
