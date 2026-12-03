@@ -9,11 +9,11 @@ Site: [trustedinference.ai](https://trustedinference.ai).
 
 TIE grew out of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm): Qwen3 inference in x86-64 assembly, its `.asmbin` weight format and exporter, and an experimental bare-metal OS. TIE adds the ARM64 engine, stock GGUF loading, the OpenAI-compatible HTTP server, multi-arch container images, and the bootable cloud image with its own drivers and network stack. The server and the container images run the x86-64 engine as well as the ARM64 one (the x86-64 bare-metal image is in progress), so both architectures ship from one project. The repository keeps its original name.
 
-Either way the engine is one static binary of about 80 KB with no libc and no runtime dependencies, small enough to read end to end.
+Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-64) with no libc and no runtime dependencies, small enough to read end to end.
 
 **For enterprises**
 
-- **Almost nothing to audit.** The bare-metal image is about 35,000 lines of assembly, comments included, and that's everything between the cloud's firmware and the model. No kernel, no libc, no Python, no ML framework, no GPU stack, no shell, nothing to patch but the image.
+- **Almost nothing to audit.** The bare-metal image is about 38,000 lines of assembly, comments included, and that's everything between the cloud's firmware and the model. No kernel, no libc, no Python, no ML framework, no GPU stack, no shell, nothing to patch but the image.
 - **Paid for out of compute you already have.** It runs on CPUs: nodes you've already provisioned, or an ordinary instance. No per-token bill.
 - **Stays in your network.** No outside API, so no third-party outage, rate limit, price change or data-retention terms. Works air-gapped.
 
@@ -48,7 +48,7 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 
 Larger models: put `qwen3-1.7b` (1.8 GB of weights) or `qwen3-4b` (4.3 GB) in the tag in place of `qwen3-0.6b`.
 
-The server answers one request at a time and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
+Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
 
 Build it natively on an ARM64 Linux host (GNU `as` and `ld` only):
 

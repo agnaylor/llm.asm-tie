@@ -5,7 +5,7 @@ supervised child process and serves an OpenAI-compatible API. Either engine
 works: the AArch64 port or the original x86-64 build; both speak the same
 worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
 "Worker mode", and the server passes both the same flags (`-m`, `-c`, `-t`,
-`--worker`).
+`--worker`, and `--slots` when `SLOTS` is more than 1).
 
 ```bash
 make server                     # build/server/server, build/server/server-linux-{arm64,amd64}

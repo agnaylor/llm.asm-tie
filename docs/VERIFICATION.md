@@ -246,7 +246,6 @@ Deployment and platforms:
 
 Server:
 
-- Batching of concurrent requests: the server does not do it yet; batched decode ran as the engine's `--batch` benchmark only.
 - Several engines (`WORKERS`) on anything but Graviton3 with Qwen3-0.6B; with Qwen3.5 models; the memory cap with a model close to the machine's memory.
 - Load on x86 hardware, with Qwen3.5, Q4 or GGUF models other than Qwen3-0.6B Q8_0, through TLS, behind a load balancer.
 - `/v1/decide`: how good or how well calibrated its answers are beyond the fourteen prompts; real Qwen3.5 weights.

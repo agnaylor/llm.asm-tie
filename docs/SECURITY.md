@@ -28,7 +28,7 @@ with an error line; it is not treated as an attacker's input beyond that.
 | authentication | bearer token (`token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level, memory readable, writable and executable | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
-| requests at once | one; 8 connections | one in the engine, `QUEUE_SIZE` waiting, then 503 |
+| requests at once | one; 8 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
 ## What is defended
 
@@ -92,7 +92,9 @@ line and exit status 2 (`scripts/test_model_check.py`,
   SYN cookies: a flood of SYNs, or eight connections opened again every
   30 s, keeps other clients out for as long as it lasts. Up to two
   connections may wait on `/v1/internal/power/event` indefinitely.
-- **One request at a time per engine.** A long generation delays everything behind
+- **One request at a time in the image, a few per engine in the container.**
+  The image runs one request at a time, and an engine of the container at
+  most `SLOTS` (one where it has no slots). A long generation delays everything behind
   it, the health routes of the image included (the image answers nothing
   while it sends an answer to a slow reader, for up to 10 s per
   connection). There is no per-client rate limit or fairness in either

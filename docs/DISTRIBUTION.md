@@ -434,7 +434,7 @@ Container images, read from the `Dockerfile` (no image was built here):
   machine; the bare-metal EFI binary and the x86 Qwen3.5 engine hold none
   either (`strings`, searched for home directories, account names and
   token patterns).
-- Size: the weights, plus the engine (about 45 KB), the server and about
+- Size: the weights, plus the engine (about 95 KB on arm64, 45 KB on amd64), the server and about
   25 KB of licence files.
 
 To confirm on the first real build:

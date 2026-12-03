@@ -387,7 +387,7 @@ Not covered, for both architectures: NFC normalization of the text (the referenc
 
 ## Memory
 
-The loader reads the weights into memory once, in the layout the selected kernel uses, so the resident size is about the file size for every kernel, plus the KV cache as the context fills, plus a few MB. The file is not mapped (except the tokenizer's merge table).
+The loader reads the weights into memory once, in the layout the selected kernel uses, so the resident size is about the file size for every kernel, plus the KV cache as the context fills, plus a few MB. With prompts read in chunks (Qwen3, Q8_0 weights, the default) the 31 extra chunk sequences each have an arena of activation buffers, without a KV cache: at most one 2 MiB huge page each for Qwen3-0.6B at `-c 2048` (`make test-rss-a64` checks the bound). Slots 1 to 15 of them also get a KV cache each, as large as the model's own; it stays unmapped until a worker's `--slots` uses it, and each busy slot then adds its KV cache as its context fills. The file is not mapped (except the tokenizer's merge table).
 
 | | Qwen3-0.6B | Qwen3-1.7B | Qwen3-4B |
 |---|---:|---:|---:|

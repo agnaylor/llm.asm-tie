@@ -41,13 +41,13 @@ Binary sizes:
 
 | Binary | Size |
 |---|---:|
-| AArch64, fast | 78,384 B |
-| AArch64, exact | 65,976 B |
-| x86-64 (worker mode, CPU check, quota cap, model checks, Q4 kernels, pre-tokenizer, scoring) | 37,496 B |
-| x86-64, Qwen3.5 build | 41,392 B |
+| AArch64, fast | 94,792 B |
+| AArch64, exact | 74,664 B |
+| x86-64 (worker mode, CPU check, quota cap, model checks, Q4 kernels, pre-tokenizer, scoring) | 44,976 B |
+| x86-64, Qwen3.5 build | 44,936 B |
 | x86-64, upstream | 18,144 B |
 
-Both AArch64 binaries read v1, v2 and both v3 layouts. The sizes are from GNU binutils 2.42 and nasm 2.16 on the development host; other assemblers give slightly different sizes.
+Both AArch64 binaries read v1, v2 and both v3 layouts. The sizes are from GNU binutils 2.40 and nasm 2.16.01 (Debian bookworm, as in the `Dockerfile`); the upstream row is from an earlier measurement. Other assemblers give slightly different sizes.
 
 ## x86-64 engine
 
@@ -56,7 +56,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - The CPU feature check, the cgroup CPU quota in the automatic thread count and the load-time model checks began here and are upstream's now (pull requests #48, #49, #57); the text and order of their messages are upstream's. Here the quota also sets the spin budgets when `-t` is given, and the model checks cover Q4 and Qwen3.5 files ([MODELS.md](MODELS.md#limits-checked-at-load)).
 - Upstream's `AVX1=1` build (Sandy Bridge, Ivy Bridge: `make inference os AVX1=1`, `make isa-check AVX1=1`) and `SSE2=1` build of its bare-metal OS (`make BUILD=build-sse2 SSE2=1 os`) work as upstream describes ([01-qwen3-inference/README.md](../01-qwen3-inference/README.md)). An `AVX1=1` engine runs Q8_0 files (v1, v2), with the pre-tokenizer; it has no Q4 kernels (a Q4 file is a bad header there) and there is no `AVX1=1` Qwen3.5 build.
 - A `--worker` mode, see [Worker mode and server](#worker-mode-and-server).
-- `--no-batch-prompt`, the ARM engine's name for `--no-batch`, see [Prompts in chunks](#prompts-in-chunks-batched-decode).
+- `--no-batch-prompt`, the same as `--no-batch` (both engines accept both names), see [Prompts in chunks](#prompts-in-chunks-batched-decode).
 - A Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) from an upstream pull request, see [MODELS.md](MODELS.md#qwen35).
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
 - `--dump-all-logits <path>` writes the logits of every prompt position (used by `scripts/eval_quant.py`).

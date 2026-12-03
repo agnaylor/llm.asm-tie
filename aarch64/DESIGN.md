@@ -25,8 +25,8 @@ two share the CLI, the worker protocol, the server and the container images.
 - Output identical at every thread count, in every build.
 - Baseline ISA: ARMv8.2-A + NEON + dotprod (`sdot`) + LSE atomics. No SVE,
   no SME, no FP16 arithmetic (`fcvtl` half->single is base NEON). i8mm
-  (`smmla`) is used only by one run-time selected kernel, and only when
-  `HWCAP2_I8MM` is set.
+  (`smmla`) is used only by the run-time selected `il8mmla` kernel and its
+  batched kernel (`q8b_range`), and only when `HWCAP2_I8MM` is set.
 - Source must assemble with BOTH `aarch64-linux-gnu-as` and clang's
   integrated assembler (`clang --target=aarch64-linux-gnu -c`). Plain `.s`
   files, GAS `.macro` / `.equ`; no C preprocessor.
@@ -47,12 +47,17 @@ and low 64 bits of v8-v15):
     aarch64/tokenizer.s     <- shared/tokenizer.asm
     aarch64/transformer.s   <- shared/transformer.asm
     aarch64/main.s          <- 01-qwen3-inference/main.asm
+    aarch64/pretok.s        <- shared/pretok.asm (pre-tokenizer)
+    aarch64/unicode.inc     <- shared/unicode.inc (generated class tables, pretok.s)
     aarch64/test_math.s     <- 01-qwen3-inference/test_math.asm
+    aarch64/loader.s        streaming model loader (.asmbin, GGUF through gguf.s)
+    aarch64/gguf.s          GGUF container for the loader
     aarch64/q8il.inc        interleaved weight copies, copy table (matmul.s)
     aarch64/q8sel.inc       run-time kernel selection, NUMA copy (matmul.s)
     aarch64/q4.inc          Q4_0 / Q4_K kernels, exact and fast (matmul.s)
     aarch64/q4il.inc        interleaved Q4 copies and kernels (matmul.s)
     aarch64/tests/          test harnesses, drivers, golden-vector tooling
+    aarch64/baremetal/      the bare-metal UEFI image (engine/, platform/, tests/)
 
 Makefile targets (top-level Makefile, next to the x86 targets):
 `inference-a64` -> `build/a64/asm-llm`, `test-math-a64`, `check-a64`,
@@ -1805,8 +1810,13 @@ printed as `[prof] ...` with the timer frequency.
 
 Batched against single runs: `--batch B` output against single runs of the
 same token lists, on synthetic models and real Qwen3-0.6B Q8_0, B = 2 to 16,
-1 to 4 threads, under qemu. Prompt chunks and paired attention: every e2e
-suite, since they change no bytes.
+1 to 4 threads, under qemu (`make test-batch-a64`). Prompt chunks: the same
+test reads long token lists in chunks and one token at a time, with every
+Q8 kernel of the fast build and with the exact build, and requires the
+chunks to be used (`--print-prompt-chunks`) and the same tokens and logits;
+every e2e suite runs with them on. Paired attention: every e2e suite, since
+it changes no bytes. Worker slots against one request at a time:
+`make test-slots-a64`.
 
 ## Measured performance
 
@@ -2209,7 +2219,8 @@ Both engines implement it (x86: `01-qwen3-inference/main.asm`, tested by
 `make test-worker-x86`). `asm-llm -m MODEL [-t N] [-c CTX] --worker` turns
 the binary into a
 long-lived worker that a front end (`server/`) drives over stdin/stdout with
-binary frames, one request at a time. The flag is additive: without it the
+binary frames, one request at a time, or with `--slots N` up to N side by
+side ("Slots (`--slots N`)" below). The flag is additive: without it the
 CLI and REPL are unchanged (all e2e cases byte-identical; the usage text does
 not mention the flag, because changing it would change the usage cases).
 In worker mode `-p`, `-n`, `--chat`, `--think`, `--raw`, `--tokens`,
