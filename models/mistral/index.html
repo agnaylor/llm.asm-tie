@@ -132,7 +132,7 @@ az vm create --resource-group tie-rg --name tie \
 az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and it is too small for a 7B model: writing is limited by memory bandwidth, because every token reads the whole 7.7 GB file. We measured 4.3 tok/s writing here (64 tokens in 14.8 s); a c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 33.7 tok/s. Use 16 vCPU or more, and ask Azure to raise the vCPU limit first.</li>
+      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. The smallest Arm VM a new Azure subscription can start (a free trial is capped at 4 vCPU per region and can&#39;t raise that until it&#39;s upgraded to pay-as-you-go). Writing is limited by memory bandwidth: every token reads the whole 7.7 GB file. Measured here, 4 threads: TIE writes 6.3 tok/s (llama.cpp 6.0) and reads a prompt at 16.5 tok/s (llama.cpp 24.0); a 64-token answer to a short question took 14.8 s end to end. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 33.7 tok/s. Use 16 vCPU or more for a 7B model.</li>
       <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
@@ -164,7 +164,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <div class="table-scroll wide"><table class="bench sizing">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k">Mistral-7B-Instruct-v0.3, Q8_0</td><td class="n">10 GB</td><td class="n">16 or more</td><td class="q">7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens). Writing speed follows memory bandwidth, since each token reads the whole file: 4.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU).</td></tr>
+      <tr><td class="k">Mistral-7B-Instruct-v0.3, Q8_0</td><td class="n">10 GB</td><td class="n">16 or more</td><td class="q">7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens). Writing speed follows memory bandwidth, since each token reads the whole file: 6.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU).</td></tr>
     </tbody>
   </table></div>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
@@ -173,6 +173,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <tbody>
       <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.30 to 1.52x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens</td></tr>
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">1.00 to 1.22x; 33.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">Writing and reading vs llama.cpp on the smallest Azure Arm VM</td><td class="n">writing 1.05x (6.3 vs 6.0 tok/s), reading a prompt 0.69x (16.5 vs 24.0 tok/s)</td><td class="q">Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads, llama.cpp b12855</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">29 texts and 6 chat conversations</td></tr>
     </tbody>
   </table></div>
