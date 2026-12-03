@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net/http"
 	"runtime"
 	"strings"
@@ -73,5 +74,20 @@ func TestNoGoroutineLeakOnDisconnect(t *testing.T) {
 			buf := make([]byte, 1<<20)
 			t.Fatalf("round %d: %d goroutines, %d before\n%s", round, n, base, buf[:runtime.Stack(buf, true)])
 		}
+	}
+}
+
+// A request whose context ended before it got its slot is not sent to the
+// engine at all.
+func TestEndedRequestNotStarted(t *testing.T) {
+	sup, _ := newSlotSupervisor(t, "slots:2", 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	d, err := sup.View(0).Generate(ctx, simpleReq(5), func(uint32, []byte) error {
+		t.Error("token from a request that had ended")
+		return nil
+	})
+	if d != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %+v %v, want context.Canceled and no DONE", d, err)
 	}
 }

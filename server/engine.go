@@ -649,6 +649,9 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 		defer s.busy.Add(-1)
 		break
 	}
+	if err := ctx.Err(); err != nil { // gone while it waited: do not start it
+		return nil, err
+	}
 	var lastTok time.Time
 	if p == nil || !s.ready.Load() {
 		return nil, errEngineUnavailable
