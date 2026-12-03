@@ -182,8 +182,9 @@ matmul, with the same output as one token at a time. The x86 engine does it
 for Qwen3 models with Q8_0 weights (upstream pull request #80); `FAST_Q8=0`,
 Qwen3.5 and Q4 weights read one token at a time. The ARM fast build (every
 kernel: `il8mmla`, `il16sdot`, `r2pf512`, `r1legacy`, `r1none`) and the ARM
-exact build do it for Qwen3 models with Q8_0 weights, all but the prompt's
-last token; Qwen3.5 and Q4 matrices read one token at a time. `--no-batch`
+exact build do it for Qwen3 models with Q8_0, Q4_0 or Q4_K weights (every
+Q4 kernel: `q4il`, `q4r1`), all but the prompt's last token; Qwen3.5 reads
+one token at a time. `--no-batch`
 or `--no-batch-prompt` turns it off; both engines take both names, in worker
 mode too.
 

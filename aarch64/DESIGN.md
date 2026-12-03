@@ -1677,7 +1677,7 @@ slot 0 being the model's own arena and slots 1.. arenas of their own from
 `ctx_alloc_arena`. `tfb_swap(s)` puts slot s into `g_ctx`, so single-sequence
 code runs on that sequence unchanged. Supported: Qwen3 layers (type 0),
 Q8_0 weights, the fused `W_proj`, the `il8mmla` kernel (prompt chunks: any
-Q8 kernel); anything else makes
+Q8 kernel, and Q4_0 / Q4_K weights too); anything else makes
 `tfb_init` fail and the caller falls back to one sequence at a time.
 
 ### One step (`transformer_forward_batch`)
@@ -1722,6 +1722,22 @@ token, as x86's `matmul_q8_0_batch_range`, so the bytes are those of one
 token at a time (the exact build stays byte-identical to x86). `--batch`
 and `--slots` still need `il8mmla` (`q8b_supported`); prompt chunks ask
 `q8b_pf_supported`.
+
+### Prompt chunks with Q4 matrices
+
+The Q4 kernels (`q4r1`, `q4il` and the exact ones) read chunks through
+`q8b_plain` as well. `q8b_quant_plain` also writes each token's block sums
+(`q8_xsum`, `q8_xi8` arithmetic) to `q8b_pxsum` / `q8b_pxi8` + s*K/8, and each
+Q4 kernel has an `_x` entry that takes the token's codes, scales, float sums
+and integer sums in x7, x8, x16, x17 (`q4_kxdesc`; `q8_hit_xfn` /
+`q8_miss_xfn` are indexed by weight type, the exact build goes through
+`q4_plain_dispatch`). `transformer_forward_batch` sets the weight type before
+each batched matmul, as `transformer_forward` does, and `tfb_embed` reads a
+Q4_0 embedding. In a model with Q4 matrices every input is quantized on its
+own, so where `il8mmla` is the Q8 kernel its Q8_0 matrices run its
+one-vector entry through `q8b_plain` instead of `q8b_range` (`q8b_pf_q4`,
+called by `tfb_setup`). The bytes are again those of one token at a time.
+`--batch` and `--slots` still refuse Q4 matrices.
 
 ### Prompt chunks (`tfb_prefill`)
 
@@ -1812,7 +1828,8 @@ Batched against single runs: `--batch B` output against single runs of the
 same token lists, on synthetic models and real Qwen3-0.6B Q8_0, B = 2 to 16,
 1 to 4 threads, under qemu (`make test-batch-a64`). Prompt chunks: the same
 test reads long token lists in chunks and one token at a time, with every
-Q8 kernel of the fast build and with the exact build, and requires the
+Q8 kernel and every Q4 kernel (Q4_0 and Q4_K files) of the fast build and
+with the exact build, and requires the
 chunks to be used (`--print-prompt-chunks`) and the same tokens and logits;
 every e2e suite runs with them on. Paired attention: every e2e suite, since
 it changes no bytes. Worker slots against one request at a time:
