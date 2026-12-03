@@ -168,10 +168,13 @@ type Hidden struct {
 }
 
 // ReadyInfo is the engine's READY frame. Tmpl is set when the engine loaded an
-// .asmbin v3 model (Qwen3.5), whose READY frame carries its template ids.
+// .asmbin v3 model (Qwen3.5), whose READY frame carries its template ids;
+// Arch when it loaded a Llama 3.x or Qwen2 GGUF file, whose READY frame
+// carries its template's kind and special-token ids.
 type ReadyInfo struct {
 	Version, Vocab, MaxSeq, MaxPrompt, MaxGen, EOS1, EOS2, Threads, Pool uint32
 	Tmpl                                                                 *TemplateIDs
+	Arch                                                                 *ArchTemplate
 	Slots                                                                uint32 // requests at once (--slots); 1 without
 	Features                                                             uint32 // readyScoreInSlot; 0 when READY has no feature word
 }
@@ -418,27 +421,29 @@ func readFrame(r io.Reader) (frame, error) {
 	return frame{typ: h[5], slot: binary.LittleEndian.Uint16(h[6:8]), payload: p}, nil
 }
 
-// parseReady reads the 36-byte READY payload, or the 76-byte one of a v3
+// parseReady reads the 36-byte READY payload, the 76-byte one of a v3
 // model: 10 more u32 (ids of <|im_start|>, <|im_end|>, <think>, </think>,
 // "user", "assistant", "\n", "\n\n"; the sampling limit; 1 if thinking
-// appends "<think>\n" to the prompt). An engine started with --slots adds
-// one u32 at the end (40 or 80 bytes): its slots. An engine with features
-// adds one more u32 after that (44 or 84 bytes): bit 0 readyScoreInSlot,
+// appends "<think>\n" to the prompt), or the 64-byte one of a Llama 3.x /
+// Qwen2 GGUF file: 7 more u32 (its chat template's kind, then its special
+// tokens' ids, ArchTemplate). An engine started with --slots adds one u32
+// at the end (40, 80 or 68 bytes): its slots. An engine with features adds
+// one more u32 after that (44, 84 or 72 bytes): bit 0 readyScoreInSlot,
 // other bits ignored.
 func parseReady(p []byte) (ReadyInfo, error) {
 	slots, features := uint32(1), uint32(0)
-	if len(p) == 44 || len(p) == 84 {
+	if len(p) == 44 || len(p) == 84 || len(p) == 72 {
 		features = binary.LittleEndian.Uint32(p[len(p)-4:])
 		p = p[:len(p)-4]
 	}
-	if len(p) == 40 || len(p) == 80 {
+	if len(p) == 40 || len(p) == 80 || len(p) == 68 {
 		slots = binary.LittleEndian.Uint32(p[len(p)-4:])
 		p = p[:len(p)-4]
 		if slots < 1 || slots > 64 {
 			return ReadyInfo{}, fmt.Errorf("READY with %d slots", slots)
 		}
 	}
-	if len(p) != 36 && len(p) != 76 {
+	if len(p) != 36 && len(p) != 76 && len(p) != 64 {
 		return ReadyInfo{}, fmt.Errorf("READY payload %d bytes", len(p))
 	}
 	u := func(i int) uint32 { return binary.LittleEndian.Uint32(p[4*i:]) }
@@ -447,6 +452,15 @@ func parseReady(p []byte) (ReadyInfo, error) {
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
 			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0}
+	}
+	if len(p) == 64 {
+		ri.Arch = &ArchTemplate{Kind: u(9)}
+		for i := range ri.Arch.IDs {
+			ri.Arch.IDs[i] = u(10 + i)
+		}
+		if err := ri.Arch.check(ri.Vocab); err != nil {
+			return ri, err
+		}
 	}
 	if ri.Version != protoVersion {
 		return ri, fmt.Errorf("engine speaks protocol %d, want %d", ri.Version, protoVersion)

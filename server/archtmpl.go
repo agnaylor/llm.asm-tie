@@ -1,0 +1,248 @@
+package main
+
+// Chat templates of Llama 3.x and Qwen2 / Qwen2.5 GGUF files (ARM64 engine,
+// aarch64/arch.s). The engine tells the template by the tokens the file's
+// template writes and reports it in READY: the kind, then the template's
+// special-token ids in the order they first appear in its sequences
+// (conversation start, user prefix, generation prompt, end of an assistant
+// turn), 0-padded to six:
+//
+//   1 Llama 3.1+  <|begin_of_text|> <|start_header_id|> <|end_header_id|> <|eot_id|>
+//   2 Llama 3.0   the same
+//   3 DeepSeek-R1 <｜begin▁of▁sentence｜> <｜User｜> <｜Assistant｜> <｜end▁of▁sentence｜>
+//   4 DeepSeek-R1 <｜begin▁of▁sentence｜> <｜User｜> <｜Assistant｜> <think> <｜end▁of▁sentence｜>
+//     (the generation prompt is "<｜Assistant｜><think>\n")
+//   5 Qwen2.5     <|im_start|> <|im_end|> (ChatML with Qwen's default system message)
+//   6 ChatML      <|im_start|> <|im_end|> (no default system message)
+//
+// Special tokens go as token ids, every other piece of the template (role
+// names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
+// which the engine encodes on its own as the CLI does with the template's
+// text pieces. For one user message this gives the tokens of the CLI's
+// `asm-llm -p TEXT`. Message contents are text, so a special token's text in
+// a message is never that token.
+//
+// What each kind does with the messages follows the published templates:
+// Llama trims every content and puts the first system message into the
+// system header (3.1+; the date is the template's default, as the engine
+// writes it); DeepSeek-R1 puts the system messages (joined by a blank line)
+// right after the start and drops the reasoning (up to the last </think>)
+// from earlier assistant messages; ChatML writes every message as it is,
+// Qwen2.5 with its default system message when the first is not one.
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+)
+
+const (
+	tplLlama31 = 1
+	tplLlama30 = 2
+	tplR1      = 3
+	tplR1Think = 4
+	tplQwen25  = 5
+	tplChatML  = 6
+)
+
+const (
+	llama31SystemText = "\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n"
+	qwen25SystemText  = "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+)
+
+// archIDs: how many special-token ids READY carries for each kind.
+var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2}
+
+// ArchTemplate is the chat template of a Llama 3.x / Qwen2 GGUF file, from
+// the engine's READY frame.
+type ArchTemplate struct {
+	Kind uint32
+	IDs  [6]uint32
+}
+
+// Known: the server can render this kind.
+func (t *ArchTemplate) Known() bool { _, ok := archIDs[t.Kind]; return ok }
+
+// check: a known kind has exactly its ids, each a token of the vocabulary.
+// An unknown kind is accepted here (a newer engine); requests then fail.
+func (t *ArchTemplate) check(vocab uint32) error {
+	n, ok := archIDs[t.Kind]
+	if !ok {
+		return nil
+	}
+	for i, id := range t.IDs {
+		if (i < n) != (id != 0) || (vocab != 0 && id >= vocab) {
+			return fmt.Errorf("READY template kind %d with ids %v", t.Kind, t.IDs)
+		}
+	}
+	return nil
+}
+
+// EndTexts: the texts of the tokens that end a reply (the engine stops at
+// them and does not send them).
+func (t *ArchTemplate) EndTexts() []string {
+	switch t.Kind {
+	case tplLlama31, tplLlama30:
+		return []string{"<|eot_id|>", "<|end_of_text|>"}
+	case tplR1, tplR1Think:
+		return []string{"<｜end▁of▁sentence｜>"}
+	}
+	return []string{"<|im_end|>", "<|endoftext|>"}
+}
+
+// segBuilder collects token ids and text pieces into segments.
+type segBuilder struct {
+	segs []Segment
+	toks []uint32
+}
+
+func (b *segBuilder) tok(ids ...uint32) { b.toks = append(b.toks, ids...) }
+
+func (b *segBuilder) text(s string) {
+	if s == "" {
+		return
+	}
+	b.flush()
+	b.segs = append(b.segs, Segment{Kind: segText, Text: []byte(s)})
+}
+
+func (b *segBuilder) flush() {
+	if len(b.toks) > 0 {
+		b.segs = append(b.segs, Segment{Kind: segTokens, Tokens: b.toks})
+		b.toks = nil
+	}
+}
+
+func (b *segBuilder) done() []Segment {
+	b.flush()
+	return b.segs
+}
+
+// render writes the messages; with openLast the last one (a user message) is
+// left open: nothing closes it, so more text can follow in the same turn.
+func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
+	id := t.IDs
+	switch t.Kind {
+	case tplLlama31, tplLlama30:
+		bos, sh, eh, eot := id[0], id[1], id[2], id[3]
+		b.tok(bos)
+		if t.Kind == tplLlama31 {
+			sys := ""
+			if len(msgs) > 0 && msgs[0].Role == "system" {
+				sys, msgs = strings.TrimSpace(msgs[0].Content), msgs[1:]
+			}
+			b.tok(sh)
+			b.text("system")
+			b.tok(eh)
+			b.text(llama31SystemText)
+			b.text(sys)
+			b.tok(eot)
+		}
+		for i, m := range msgs {
+			b.tok(sh)
+			b.text(m.Role)
+			b.tok(eh)
+			b.text("\n\n")
+			if openLast && i == len(msgs)-1 {
+				b.text(strings.TrimLeftFunc(m.Content, unicode.IsSpace))
+				break
+			}
+			b.text(strings.TrimSpace(m.Content))
+			b.tok(eot)
+		}
+	case tplR1, tplR1Think:
+		bos, user, asst, eos := id[0], id[1], id[2], id[3]
+		if t.Kind == tplR1Think {
+			eos = id[4]
+		}
+		b.tok(bos)
+		var sys []string
+		for _, m := range msgs {
+			if m.Role == "system" {
+				sys = append(sys, m.Content)
+			}
+		}
+		b.text(strings.Join(sys, "\n\n"))
+		for _, m := range msgs {
+			switch m.Role {
+			case "user":
+				b.tok(user)
+				b.text(m.Content)
+			case "assistant":
+				c := m.Content
+				if j := strings.LastIndex(c, "</think>"); j >= 0 {
+					c = c[j+len("</think>"):]
+				}
+				b.tok(asst)
+				b.text(c)
+				b.tok(eos)
+			}
+		}
+	default: // ChatML
+		ims, ime := id[0], id[1]
+		if t.Kind == tplQwen25 && (len(msgs) == 0 || msgs[0].Role != "system") {
+			b.tok(ims)
+			b.text(qwen25SystemText)
+			b.tok(ime)
+			b.text("\n")
+		}
+		for i, m := range msgs {
+			b.tok(ims)
+			b.text(m.Role + "\n")
+			b.text(m.Content)
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(ime)
+			b.text("\n")
+		}
+	}
+}
+
+// closeUser ends an open user turn (render with openLast).
+func (t *ArchTemplate) closeUser(b *segBuilder) {
+	switch t.Kind {
+	case tplLlama31, tplLlama30:
+		b.tok(t.IDs[3])
+	case tplQwen25, tplChatML:
+		b.tok(t.IDs[1])
+		b.text("\n")
+	}
+}
+
+// generationPrompt starts the assistant's reply.
+func (t *ArchTemplate) generationPrompt(b *segBuilder) {
+	switch t.Kind {
+	case tplLlama31, tplLlama30:
+		b.tok(t.IDs[1])
+		b.text("assistant")
+		b.tok(t.IDs[2])
+		b.text("\n\n")
+	case tplR1:
+		b.tok(t.IDs[2])
+	case tplR1Think:
+		b.tok(t.IDs[2], t.IDs[3])
+		b.text("\n")
+	default:
+		b.tok(t.IDs[0])
+		b.text("assistant\n")
+	}
+}
+
+// Prompt renders a whole conversation and the generation prompt.
+func (t *ArchTemplate) Prompt(msgs []Message) []Segment {
+	var b segBuilder
+	t.render(&b, msgs, false)
+	t.generationPrompt(&b)
+	return b.done()
+}
+
+// OpenPrompt renders the messages with the last (user) message left open,
+// and the segments that close it and start the reply.
+func (t *ArchTemplate) OpenPrompt(msgs []Message) (prefix, reply []Segment) {
+	var b, r segBuilder
+	t.render(&b, msgs, true)
+	t.closeUser(&r)
+	t.generationPrompt(&r)
+	return b.done(), r.done()
+}

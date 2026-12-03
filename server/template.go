@@ -17,7 +17,11 @@ package main
 // which the engine reports in its READY frame (BuildPromptFor); with thinking
 // enabled their prompt ends in "<think>\n".
 
-import "strings"
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
 
 const (
 	tokImStart    = 151644
@@ -72,7 +76,13 @@ func BuildPrompt(msgs []Message, think bool) []Segment {
 // frame. A v3 frame has no id for "system", so that role name is sent as
 // text for the engine to encode. For one user message this gives the tokens
 // of the CLI's `asm-llm -p TEXT`, with and without --think.
+//
+// A Llama 3.x / Qwen2 GGUF file has a template of its own (archtmpl.go); it
+// has no thinking switch (DeepSeek-R1 distills always think).
 func BuildPromptFor(info ReadyInfo, msgs []Message, think bool) []Segment {
+	if info.Arch != nil {
+		return info.Arch.Prompt(msgs)
+	}
 	if info.Tmpl == nil {
 		return BuildPrompt(msgs, think)
 	}
@@ -105,6 +115,39 @@ func templateFor(info ReadyInfo) (*TemplateIDs, uint32) {
 		return &qwen3IDs, tokSystem
 	}
 	return info.Tmpl, 0
+}
+
+// openPrompt renders the messages with the last (user) message left open,
+// and the segments that close it and start the reply with thinking off.
+func openPrompt(info ReadyInfo, msgs []Message) (prefix, reply []Segment) {
+	if info.Arch != nil {
+		return info.Arch.OpenPrompt(msgs)
+	}
+	ids, system := templateFor(info)
+	prefix, toks := renderMessages(ids, system, msgs, true)
+	if len(toks) > 0 {
+		prefix = append(prefix, Segment{Kind: segTokens, Tokens: toks})
+	}
+	reply = []Segment{{Kind: segTokens, Tokens: append([]uint32{ids.ImEnd, ids.NL}, generationPrompt(ids, false)...)}}
+	return prefix, reply
+}
+
+// templateError: the engine loaded a file whose template kind this server
+// does not know (a newer engine).
+func templateError(info ReadyInfo) *apiError {
+	if info.Arch == nil || info.Arch.Known() {
+		return nil
+	}
+	return &apiError{http.StatusInternalServerError, "server_error", "unsupported_template", "",
+		fmt.Sprintf("the engine reports chat template kind %d, which this server cannot render", info.Arch.Kind)}
+}
+
+// endTexts: the texts of the tokens the engine ends a reply at.
+func endTexts(info ReadyInfo) []string {
+	if info.Arch != nil {
+		return info.Arch.EndTexts()
+	}
+	return []string{"<|im_end|>", "<|endoftext|>"}
 }
 
 // renderMessages renders the turns; toks are the ids not yet in a segment.

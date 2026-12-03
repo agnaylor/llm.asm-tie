@@ -30,6 +30,10 @@ func fakeWorker(mode string) {
 		fakeSlotWorker(mode)
 		return
 	}
+	if strings.HasPrefix(mode, "arch:") {
+		fakeArchWorker(mode)
+		return
+	}
 	le := binary.LittleEndian
 	out := bufio.NewWriter(os.Stdout)
 	send := func(typ byte, p []byte) {

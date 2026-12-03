@@ -14,6 +14,8 @@ package main
 //   {option}                                               scored, never generated
 //
 // ("one of these" in place of "one word" when an option has a blank in it.)
+// A Llama 3.x / Qwen2 GGUF file: the same turns in its own template
+// (archtmpl.go), its generation prompt in place of the assistant header.
 // The input stands in quotation marks so that an input which is itself a
 // question or an instruction reads as the thing asked about. No system
 // message is added: on Qwen3-0.6B an instruction there changed no answer for
@@ -89,6 +91,9 @@ func (s *Server) parseDecide(req *decideRequest) (*parsedDecide, *apiError) {
 	if e := s.checkModel(req.Model); e != nil {
 		return nil, e
 	}
+	if e := templateError(s.eng.Info()); e != nil {
+		return nil, e
+	}
 	var msgs []Message
 	switch {
 	case req.Input != nil && len(req.Messages) > 0:
@@ -153,15 +158,10 @@ func (s *Server) parseDecide(req *decideRequest) (*parsedDecide, *apiError) {
 	// the input opens a quotation that every question closes
 	msgs = append([]Message(nil), msgs...)
 	msgs[len(msgs)-1].Content = `"` + msgs[len(msgs)-1].Content
-	ids, system := templateFor(s.eng.Info())
-	prefix, toks := renderMessages(ids, system, msgs, true)
-	if len(toks) > 0 {
-		prefix = append(prefix, Segment{Kind: segTokens, Tokens: toks})
-	}
+	prefix, reply := openPrompt(s.eng.Info(), msgs)
 	p := &parsedDecide{questions: qs, score: ScoreRequest{Prefix: prefix}}
 	for _, q := range qs {
-		own := []Segment{{Kind: segText, Text: []byte(questionText(q))},
-			{Kind: segTokens, Tokens: append([]uint32{ids.ImEnd, ids.NL}, generationPrompt(ids, false)...)}}
+		own := append([]Segment{{Kind: segText, Text: []byte(questionText(q))}}, reply...)
 		g := ScoreGroup{Own: own}
 		for _, o := range q.Options {
 			g.Cands = append(g.Cands, []Segment{{Kind: segText, Text: []byte(o)}})

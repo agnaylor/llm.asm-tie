@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -453,8 +454,11 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if req.N != nil && *req.N != 1 {
 		return nil, badRequest("n", "invalid_value", "only n = 1 is supported")
 	}
-	if !isNullOrEmpty(req.Stop) {
-		return nil, badRequest("stop", "unsupported_parameter", "stop sequences are not supported")
+	if e := templateError(info); e != nil {
+		return nil, e
+	}
+	if e := parseStop(req.Stop, endTexts(info)); e != nil {
+		return nil, e
 	}
 	if !isNullOrEmpty(req.Tools) {
 		return nil, badRequest("tools", "unsupported_parameter", "tools are not supported")
@@ -531,6 +535,29 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		return nil, badRequest("messages", "context_length_exceeded", "the prompt is too long")
 	}
 	return p, nil
+}
+
+// parseStop: OpenAI's stop, a string or an array of strings. The engine ends
+// a reply at the model's end-of-turn tokens, so a stop that lists only their
+// texts changes nothing and is accepted; any other stop is refused.
+func parseStop(raw json.RawMessage, ends []string) *apiError {
+	if isNullOrEmpty(raw) {
+		return nil
+	}
+	var list []string
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		list = []string{one}
+	} else if json.Unmarshal(raw, &list) != nil {
+		return badRequest("stop", "unsupported_parameter", "stop sequences are not supported")
+	}
+	for _, st := range list {
+		if !slices.Contains(ends, st) {
+			return badRequest("stop", "unsupported_parameter",
+				"stop sequences are not supported; the reply ends at the model's end of turn (%s)", strings.Join(ends, ", "))
+		}
+	}
+	return nil
 }
 
 func finishReason(stop uint32) string {
