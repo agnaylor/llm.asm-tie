@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -430,5 +431,65 @@ func TestScoreInSlot(t *testing.T) {
 				t.Fatalf("score and point ended before the long request: %v, want %v", before, c.inSlot)
 			}
 		})
+	}
+}
+
+func metricValue(t *testing.T, s *Server, name string) float64 {
+	t.Helper()
+	var sb strings.Builder
+	s.metrics.Write(&sb)
+	for _, line := range strings.Split(sb.String(), "\n") {
+		if v, ok := strings.CutPrefix(line, name+" "); ok {
+			f, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}
+	}
+	t.Fatalf("no metric %s", name)
+	return 0
+}
+
+func TestSlotMetrics(t *testing.T) {
+	sup, pool := newSlotSupervisor(t, "slots:3", 3)
+	s, ts := newTestServer(t, pool, nil)
+	var wg sync.WaitGroup
+	chat := func(n int) {
+		defer wg.Done()
+		resp, _ := post(t, ts, fmt.Sprintf(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":%d}`, n))
+		if resp.StatusCode != 200 {
+			t.Errorf("chat: %d", resp.StatusCode)
+		}
+	}
+	wg.Add(2)
+	go chat(60)
+	waitFor(t, "the first chat", func() bool { return sup.SlotsBusy() == 1 })
+	go chat(40)
+	waitFor(t, "the second chat", func() bool { return sup.SlotsBusy() == 2 })
+	if v := metricValue(t, s, "asmllm_slots_busy"); v != 2 {
+		t.Fatalf("slots busy %v", v)
+	}
+	if v := metricValue(t, s, "asmllm_slot_joins_total"); v != 1 {
+		t.Fatalf("joins %v", v)
+	}
+	resp, err := http.Post(ts.URL+"/v1/decide", "application/json",
+		strings.NewReader(`{"input":"x","questions":[{"id":"a","type":"bool"}]}`))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("decide: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	wg.Wait()
+	if v := metricValue(t, s, "asmllm_slots_busy"); v != 0 {
+		t.Fatalf("slots busy at the end %v", v)
+	}
+	if v := metricValue(t, s, "asmllm_step_seconds_count"); v < 90 {
+		t.Fatalf("steps %v, want one per token after the first (98)", v)
+	}
+	if v := metricValue(t, s, "asmllm_slot_wait_seconds_count"); v != 3 {
+		t.Fatalf("slot waits %v, want 3", v)
+	}
+	if v := metricValue(t, s, "asmllm_slot_wait_seconds_sum"); v < 0.1 {
+		t.Fatalf("slot wait %v s: the decide waited for the chats", v)
 	}
 }

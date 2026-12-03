@@ -57,6 +57,9 @@ type Metrics struct {
 	tps          *histogram
 	decisions    uint64
 	decide       *histogram
+	joins        uint64
+	step         *histogram
+	slotWait     *histogram
 
 	InFlight   func() int
 	QueueDepth func() int
@@ -64,6 +67,7 @@ type Metrics struct {
 	Restarts   func() uint64
 	Workers    int        // engine workers configured (with slots: workers x slots)
 	WorkersUp  func() int // workers (slots) running with the model loaded
+	SlotsBusy  func() int // requests running in the engines (nil: InFlight)
 }
 
 func NewMetrics() *Metrics {
@@ -74,6 +78,8 @@ func NewMetrics() *Metrics {
 		decode:   newHistogram(secs...),
 		tps:      newHistogram(1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500),
 		decide:   newHistogram(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
+		step:     newHistogram(0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1),
+		slotWait: newHistogram(0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300),
 	}
 }
 
@@ -113,6 +119,31 @@ func (m *Metrics) Decision(d *Done, questions int) {
 	m.decide.observe(float64(d.PrefillNS+d.DecodeNS) / 1e9)
 }
 
+// SlotJoin counts a request that started while another slot of its engine
+// was busy: it joined a running batch.
+func (m *Metrics) SlotJoin() {
+	m.mu.Lock()
+	m.joins++
+	m.mu.Unlock()
+}
+
+// Step records the time between two tokens of one request: the time of the
+// engine's step, which with slots advances every generating slot by one.
+func (m *Metrics) Step(secs float64) {
+	m.mu.Lock()
+	m.step.observe(secs)
+	m.mu.Unlock()
+}
+
+// SlotWait records how long a request on an engine with slots waited for
+// its turn after it had a slot: behind a decision that runs alone, or, for
+// such a decision, for the other slots to finish.
+func (m *Metrics) SlotWait(secs float64) {
+	m.mu.Lock()
+	m.slotWait.observe(secs)
+	m.mu.Unlock()
+}
+
 func (m *Metrics) Write(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -144,6 +175,12 @@ func (m *Metrics) Write(w io.Writer) {
 		gauge("asmllm_workers", "Engine workers configured (with slots: workers x slots).", float64(m.Workers))
 		gauge("asmllm_workers_up", "Engine workers (slots) running with the model loaded.", float64(m.WorkersUp()))
 	}
+	busy := m.InFlight
+	if m.SlotsBusy != nil {
+		busy = m.SlotsBusy
+	}
+	gauge("asmllm_slots_busy", "Requests running in the engines' slots now (with one slot per engine: requests running).", float64(busy()))
+	counter("asmllm_slot_joins_total", "Requests that started while another slot of their engine was busy (joined a running batch).", m.joins)
 	counter("asmllm_engine_restarts_total", "Engine worker restarts.", m.Restarts())
 	counter("asmllm_prompt_tokens_total", "Prompt tokens processed.", m.promptTokens)
 	counter("asmllm_generated_tokens_total", "Tokens generated.", m.genTokens)
@@ -153,4 +190,6 @@ func (m *Metrics) Write(w io.Writer) {
 	m.tps.write(w, "asmllm_decode_tokens_per_second", "Decode throughput per request (requests with at least 2 tokens).")
 	counter("asmllm_decisions_total", "Questions answered by /v1/decide and /v1/systemone.", m.decisions)
 	m.decide.write(w, "asmllm_decide_seconds", "Engine time per /v1/decide or /v1/systemone request (all its questions).")
+	m.step.write(w, "asmllm_step_seconds", "Time between two generated tokens of a request, as the server receives them: one engine step.")
+	m.slotWait.write(w, "asmllm_slot_wait_seconds", "Engines with slots: time a request waited for its turn behind a decision that runs alone, or a decision waited for the slots to finish.")
 }

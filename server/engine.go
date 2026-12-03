@@ -276,6 +276,8 @@ type Supervisor struct {
 	stopped  chan struct{}
 	stopOnce sync.Once
 	onChange atomic.Pointer[func()] // called when readiness changes
+	metrics  atomic.Pointer[Metrics]
+	busy     atomic.Int32 // requests running in the engine
 }
 
 func NewSupervisor(cfg SupervisorConfig, reaper *Reaper, log *slog.Logger) *Supervisor {
@@ -291,6 +293,13 @@ func (s *Supervisor) Ready() bool { return s.ready.Load() }
 // stops being ready (for the queue, whose capacity follows the slots the
 // running engine reports).
 func (s *Supervisor) OnChange(f func()) { s.onChange.Store(&f) }
+
+// UseMetrics makes the supervisor record slot joins, step times and slot
+// waits in m.
+func (s *Supervisor) UseMetrics(m *Metrics) { s.metrics.Store(m) }
+
+// SlotsBusy is the number of requests running in the engine.
+func (s *Supervisor) SlotsBusy() int { return int(s.busy.Load()) }
 
 func (s *Supervisor) setReady(v bool) {
 	s.ready.Store(v)
@@ -329,10 +338,11 @@ func (v *SlotView) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Don
 func (v *SlotView) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
 	return v.s.point(ctx, v.i, req)
 }
-func (v *SlotView) Ready() bool       { return v.s.Ready() && v.i < v.s.Slots() }
-func (v *SlotView) OnChange(f func()) { v.s.OnChange(f) }
-func (v *SlotView) Owner() any        { return v.s }
-func (v *SlotView) Info() ReadyInfo   { return v.s.Info() }
+func (v *SlotView) Ready() bool           { return v.s.Ready() && v.i < v.s.Slots() }
+func (v *SlotView) OnChange(f func())     { v.s.OnChange(f) }
+func (v *SlotView) Owner() any            { return v.s }
+func (v *SlotView) UseMetrics(m *Metrics) { v.s.UseMetrics(m) }
+func (v *SlotView) Info() ReadyInfo       { return v.s.Info() }
 func (v *SlotView) Restarts() uint64 {
 	if v.i == 0 {
 		return v.s.Restarts()
@@ -609,12 +619,17 @@ func (s *Supervisor) write(p *workerProc, data []byte, slot int) error {
 func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []byte, h handlers) (*Done, error) {
 	onToken, onLogprobs, onScored, onHidden := h.onToken, h.onLogprobs, h.onScored, h.onHidden
 	var p *workerProc
+	m := s.metrics.Load()
+	t0 := time.Now()
 	for {
 		s.mu.Lock()
 		p = s.cur
 		s.mu.Unlock()
 		exclusive := s.cfg.Slots <= 1 || (decision && (p == nil || !p.info.ScoresInSlot()))
 		if err := s.gate.lock(ctx, exclusive); err != nil {
+			if m != nil && s.cfg.Slots > 1 {
+				m.SlotWait(time.Since(t0).Seconds())
+			}
 			return nil, err
 		}
 		s.mu.Lock()
@@ -625,8 +640,16 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 			continue
 		}
 		defer s.gate.unlock(exclusive)
+		if n := s.busy.Add(1); m != nil && s.cfg.Slots > 1 {
+			m.SlotWait(time.Since(t0).Seconds())
+			if n > 1 {
+				m.SlotJoin()
+			}
+		}
+		defer s.busy.Add(-1)
 		break
 	}
+	var lastTok time.Time
 	if p == nil || !s.ready.Load() {
 		return nil, errEngineUnavailable
 	}
@@ -680,6 +703,12 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 				if onToken == nil {
 					s.fail(p)
 					return nil, errors.New("TOKEN frame in a SCORE request")
+				}
+				if now := time.Now(); m != nil {
+					if !lastTok.IsZero() {
+						m.Step(now.Sub(lastTok).Seconds())
+					}
+					lastTok = now
 				}
 				if !cancelled {
 					if err := onToken(id, b); err != nil {

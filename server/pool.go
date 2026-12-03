@@ -51,6 +51,35 @@ func (p *Pool) Capacity() int {
 	return len(p.ws)
 }
 
+// SlotsBusy is the number of requests running in the engines: what each
+// engine reports, or for workers that report nothing, the ones taken.
+func (p *Pool) SlotsBusy() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	seen := map[any]bool{}
+	for i, o := range p.owner {
+		if b, ok := o.(interface{ SlotsBusy() int }); ok {
+			if !seen[o] {
+				seen[o] = true
+				n += b.SlotsBusy()
+			}
+		} else if p.busy[i] {
+			n++
+		}
+	}
+	return n
+}
+
+// UseMetrics passes m to the workers that record slot metrics.
+func (p *Pool) UseMetrics(m *Metrics) {
+	for _, w := range p.ws {
+		if u, ok := w.(interface{ UseMetrics(*Metrics) }); ok {
+			u.UseMetrics(m)
+		}
+	}
+}
+
 // OnChange registers f to be called whenever a worker's readiness changes.
 func (p *Pool) OnChange(f func()) {
 	for _, w := range p.ws {

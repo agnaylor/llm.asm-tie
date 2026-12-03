@@ -49,6 +49,12 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	s.metrics.InFlight = s.queue.InFlight
 	s.metrics.QueueDepth = s.queue.Depth
 	s.metrics.EngineUp = eng.Ready
+	if b, ok := eng.(interface{ SlotsBusy() int }); ok {
+		s.metrics.SlotsBusy = b.SlotsBusy
+	}
+	if u, ok := eng.(interface{ UseMetrics(*Metrics) }); ok {
+		u.UseMetrics(s.metrics)
+	}
 	if p, ok := eng.(*Pool); ok {
 		s.metrics.Workers = p.Slots()
 		s.metrics.WorkersUp = p.Up

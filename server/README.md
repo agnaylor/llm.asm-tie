@@ -723,6 +723,18 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 request). Their forward passes count as prompt tokens. Code 499 counts
 requests whose client went away.
 
+Slots: `asmllm_slots_busy` (requests running in the engines now; with one
+slot per engine the requests running), `asmllm_slot_joins_total`
+(requests that started while another slot of their engine was busy, that
+is, joined a running batch), histogram `asmllm_step_seconds` (time
+between two generated tokens of a request as the server receives them:
+one engine step, which with slots advances every generating slot by one
+token, so it grows with the batch), histogram `asmllm_slot_wait_seconds`
+(engines with slots only: how long a request waited for its turn after it
+had a slot, behind a decision that runs alone, or a decision for the other
+slots to finish; [Slots](#slots)). `asmllm_workers_up` counts the slots the
+running engines report, and `asmllm_requests_in_flight` never exceeds it.
+
 ## Tested
 
 ### Decide on the real model
