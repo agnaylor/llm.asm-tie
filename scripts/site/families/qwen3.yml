@@ -66,21 +66,24 @@ baremetal:
     qwen3-1.7b-q8_0: Qwen3-1.7B
   instance: c7g.xlarge
 source:
-  text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs only the GNU assembler and linker. On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
+  text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (`build-essential` on Ubuntu), and Go 1.22 or newer for the server (`golang-go`). On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
   recipes:
     - id: qwen3-4b
       title: "Qwen3-4B"
+      status: tested
       text: "Exports Qwen's checkpoint to TIE's own format (needs Python with numpy). The run is on ARM64."
       code: |-
+        python3 -m venv .venv && . .venv/bin/activate
         pip install numpy huggingface_hub
         hf download Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c --local-dir models/qwen3-4b
         python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
         build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b
     - id: qwen3-q4
       title: "Qwen3, 4-bit weights"
+      status: tested
       text: "ARM64 only. Unsloth's Q4_K_M file of 1.7B; ggml-org's `Qwen3-0.6B-Q4_0.gguf` works the same way."
       code: |-
         curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
@@ -88,6 +91,7 @@ source:
         build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b
     - id: qwen3-embedding
       title: "Qwen3-Embedding-0.6B"
+      status: tested
       text: "Qwen's own Q8_0 file. Answers `/v1/embeddings`. Both engines."
       code: |-
         curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
@@ -95,8 +99,10 @@ source:
         build/server/server -engine build/a64/asm-llm -model models/Qwen3-Embedding-0.6B-Q8_0.gguf -model-name qwen3-embedding-0.6b
     - id: qwen3-reranker
       title: "Qwen3-Reranker-0.6B"
+      status: tested
       text: "From Qwen's checkpoint (needs Python with numpy); a GGUF file of the reranker hasn't been run. Answers `/v1/rerank`. Both engines."
       code: |-
+        python3 -m venv .venv && . .venv/bin/activate
         pip install numpy huggingface_hub
         hf download Qwen/Qwen3-Reranker-0.6B --revision e61197ed45024b0ed8a2d74b80b4d909f1255473 --local-dir models/qwen3-reranker-0.6b
         python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out models/qwen3-reranker-0.6b-q8_0.asmbin

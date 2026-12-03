@@ -40,13 +40,14 @@ variants:
     size: "-"
     notes: Not tested.
 source:
-  text: "Build the engine and the server once on an ARM64 Linux machine (it needs only the GNU assembler and linker), then follow the recipe for the model you want."
+  text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
   recipes:
     - id: smollm2-1.7b
       title: "SmolLM2-1.7B-Instruct"
+      status: tested
       text: "bartowski's Q8_0 file, pinned to the one we tested."
       code: |-
         curl -L --create-dirs -o models/SmolLM2-1.7B-Instruct-Q8_0.gguf \
@@ -54,6 +55,7 @@ source:
         build/server/server -engine build/a64/asm-llm -model models/SmolLM2-1.7B-Instruct-Q8_0.gguf
     - id: granite-3.1-2b
       title: "granite-3.1-2b-instruct"
+      status: tested
       text: "bartowski's Q8_0 file, pinned to the one we tested."
       code: |-
         curl -L --create-dirs -o models/granite-3.1-2b-instruct-Q8_0.gguf \
@@ -61,6 +63,7 @@ source:
         build/server/server -engine build/a64/asm-llm -model models/granite-3.1-2b-instruct-Q8_0.gguf
     - id: granite-3.1-8b
       title: "granite-3.1-8b-instruct"
+      status: tested
       text: "bartowski's Q8_0 file."
       code: |-
         curl -L --create-dirs -o models/granite-3.1-8b-instruct-Q8_0.gguf \

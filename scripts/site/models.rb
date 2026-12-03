@@ -58,7 +58,7 @@ class Page
 
   def badge(status)
     case status
-    when 'tested' then %(<span class="badge ok">run by us</span>)
+    when 'tested' then %(<span class="badge ok">verified</span>)
     when 'untested' then %(<span class="badge warn">untested as written</span>)
     when 'unshipped' then %(<span class="badge off">not shipped</span>)
     else ''
