@@ -20,10 +20,11 @@ import argparse, os, random, shlex, struct, subprocess, sys, tempfile, time, sel
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from worker_test import (frame, generate_payload, score_payload, point_payload, seg_tokens, seg_text, seg_chat,
                          template_segments, mutate, T_GENERATE, T_CANCEL, T_SCORE, T_POINT, T_READY, T_TOKEN,
-                         T_DONE, T_ERROR, T_LOGPROBS, T_SCORED, T_HIDDEN, S_EOS, S_MAX, S_CANCEL, D_KV_DISCARDED,
-                         E_FRAME, EXIT_WORKER)
+                         T_DONE, T_ERROR, T_LOGPROBS, T_SCORED, T_HIDDEN, S_EOS, S_MAX, S_CANCEL, S_SCORED,
+                         S_POINTED, D_KV_DISCARDED, E_FRAME, EXIT_WORKER)
 
 E_BUSY = 13
+FEAT_SCORE_IN_SLOT = 1
 FAILS = []
 
 
@@ -50,6 +51,13 @@ class SlotWorker:
         f = self.read()
         assert f and f[0] == T_READY, "no READY"
         self.ready = f[2]
+        # 36 / 76 bytes, + u32 slots with --slots, + u32 features with more than one
+        n = len(self.ready)
+        self.features = struct.unpack("<I", self.ready[-4:])[0] if n in (44, 84) else 0
+        self.slots = struct.unpack("<I", self.ready[(-8 if n in (44, 84) else -4):][:4])[0] if n in (40, 44, 80, 84) else 1
+
+    def scores_in_slot(self):
+        return self.slots > 1 and self.features & FEAT_SCORE_IN_SLOT != 0
 
     def send(self, data):
         self.p.stdin.write(data)
@@ -164,8 +172,8 @@ def equal_model(cfg, model, sets):
         check(any(r.get("stop") == S_EOS for r in ref), "no request ended at EOS")
     for slots, threads in sets:
         w = SlotWorker(cfg, model, slots, threads)
-        check(w.ready[-4:] == struct.pack("<I", slots) and len(w.ready) == 40,
-              "READY slots field (%d slots)" % slots)
+        check(w.slots == slots and len(w.ready) in (40, 44), "READY slots field (%d slots)" % slots)
+        check(len(w.ready) == 40 or w.features == FEAT_SCORE_IN_SLOT, "READY features %#x" % w.features)
         # all at once, as many as there are slots
         n = min(slots, len(reqs))
         for i in range(n):
@@ -233,20 +241,32 @@ def g_cancel(cfg):
     # the slots work after a cancel
     w.gen(2, [seg_text(b"hello world")], max_tokens=40)
     same("after a cancel", w.collect([2])[2], ref)
-    # busy slot, slot out of range, SCORE while busy
+    # busy slot, slot out of range, SCORE while busy: refused, or run in its
+    # own slot by an engine that says so in READY (then a SCORE for the busy
+    # slot is refused)
+    in_slot = w.scores_in_slot()
     w.gen(0, [seg_text(long_text)], max_tokens=30)
     w.gen(0, [seg_text(b"x")], max_tokens=3)
     w.send(frame(T_SCORE, score_payload([seg_text(b"a")], [([], [[seg_tokens([5])]])]), reserved=1))
+    if in_slot:
+        w.send(frame(T_SCORE, score_payload([seg_text(b"a")], [([], [[seg_tokens([5])]])]), reserved=0))
     w.gen(3, [seg_text(b"x")], max_tokens=3)
-    errs, got_done = [], False
-    while len(errs) < 3 or not got_done:
+    errs, dones, scored = [], set(), 0
+    want_dones = {0, 1} if in_slot else {0}
+    want_errs = [(0, E_BUSY), (0, E_BUSY), (0, E_FRAME)] if in_slot else [(0, E_BUSY), (1, E_BUSY), (0, E_FRAME)]
+    while len(errs) < 3 or dones != want_dones:
         t, s, p = w.read()
         if t == T_ERROR:
             errs.append((s, struct.unpack("<I", p[:4])[0]))
         elif t == T_DONE:
-            check(s == 0, "DONE for slot %d" % s)
-            got_done = True
-    check(sorted(errs) == sorted([(0, E_BUSY), (1, E_BUSY), (0, E_FRAME)]), "errors: %r" % errs)
+            check(s in want_dones, "DONE for slot %d" % s)
+            check(s != 1 or struct.unpack("<I", p[:4])[0] == S_SCORED, "SCORE in slot 1: DONE %r" % p[:4])
+            dones.add(s)
+        elif t == T_SCORED:
+            check(s == 1, "SCORED for slot %d" % s)
+            scored += 1
+    check(sorted(errs) == sorted(want_errs), "errors: %r" % errs)
+    check(scored == (1 if in_slot else 0), "SCORED frames: %d" % scored)
     # EOF with slots running: DONE (cancelled) for each, exit 0
     w.gen(0, [seg_text(long_text)], max_tokens=300)
     w.gen(1, [seg_text(b"hello")], max_tokens=300)

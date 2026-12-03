@@ -74,6 +74,7 @@
         .equ    W_LP_BYTES,     255             // longest token text in a LOGPROBS frame
         .equ    W_SCORE_FIXED,  16              // fixed part of a SCORE or POINT payload
         .equ    W_MAX_MARKS,    1024            // GROUP + CAND segments of one SCORE
+        .equ    W_FEAT_SCORE_IN_SLOT, 1         // READY feature word: SCORE and POINT in a slot
         .equ    WF_RESET,       1               // GENERATE flags
         .equ    WF_THINK,       2
         .equ    WF_SEED,        4
@@ -1602,6 +1603,11 @@ worker_main:
         LDQ     w10, w_nslots
         str     w10, [x11, x1]
         add     x1, x1, #4
+        cmp     w10, #1                         // more than one: the feature word,
+        b.ls    3f                              // SCORE and POINT run in a slot
+        mov     w10, #W_FEAT_SCORE_IN_SLOT
+        str     w10, [x11, x1]
+        add     x1, x1, #4
 3:
         mov     w0, #WT_READY
         bl      w_send_tx
@@ -1991,9 +1997,17 @@ worker_main:
         // group's own prompt tokens, and per candidate a CAND marker and its
         // tokens ----
 .Lw_score:
-        mov     w0, #WE_BUSY                    // slots: only when all are free
-        LDQ     w10, w_active
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.ls    23f
+        LDQ     w0, w_slot                      // slots: a free slot, its buffers
+        bl      ws_slot_ptr
+        ldr     w10, [x0, #SL_STATE]
+        mov     w0, #WE_BUSY
         cbnz    w10, .Lw_err
+        LDQ     w0, w_slot
+        bl      ws_swap_in
+23:
         mov     w0, #WE_FIELD
         cmp     x19, #W_SCORE_FIXED
         b.lo    .Lw_err
@@ -2018,6 +2032,24 @@ worker_main:
         ldr     x28, [x23, #CTX_BUF_PROMPT]
         b       .Lw_seg
 .Lw_score_run:
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.ls    24f
+        mov     x0, x26                         // slots: check it, start it in its
+        LDQ     w10, w_mode                     // slot, back to the loop
+        cmp     w10, #2
+        b.eq    25f
+        bl      rs_check
+        b       26f
+25:
+        bl      rp_check
+26:
+        cbnz    x0, .Lw_err
+        LDQ     w0, w_slot
+        mov     x1, x26
+        bl      ws_dbegin
+        b       .Lw_loop
+24:
         STQ     wzr, w_stop
         STQ     wzr, w_flags
         STQ     wzr, w_exit
@@ -2061,15 +2093,17 @@ worker_main:
 // step (tfb_step: each weight matrix read once for all of them). Every
 // GENERATE starts at KV position 0. The slots' sampling state (temperature,
 // top_p, generator, bias, logprobs) is put into the globals that
-// pick_next_token and w_emit_logprobs read, around each call.
+// pick_next_token and w_emit_logprobs read, around each call. A SCORE or
+// POINT runs in its slot too (wd_step), read like a prompt, with the bytes
+// of run_score and run_point.
 // ----------------------------------------------------------------------------
-        .equ    SL_STATE,   0                   // u32 0 free, 1 prompt, 2 generating
+        .equ    SL_STATE,   0                   // u32 0 free, 1 prompt, 2 generating, 3 SCORE / POINT
         .equ    SL_DESC,    4                   // u32 its tfb slot (moves)
         .equ    SL_FLAGS,   8                   // u32 DONE flags
         .equ    SL_POS,     16
-        .equ    SL_NPROMPT, 24
-        .equ    SL_DONEP,   32                  // prompt tokens read
-        .equ    SL_NGEN,    40
+        .equ    SL_NPROMPT, 24                  // prompt tokens
+        .equ    SL_DONEP,   32                  // prompt tokens read (SCORE / POINT: passes)
+        .equ    SL_NGEN,    40                  // TOKEN (SCORED, HIDDEN) frames
         .equ    SL_MAXTOK,  48
         .equ    SL_TOK,     56                  // token to feed next
         .equ    SL_RNG,     64
@@ -2078,8 +2112,27 @@ worker_main:
         .equ    SL_LP,      80                  // 0, or top_n + 1
         .equ    SL_NBIAS,   84
         .equ    SL_T0,      88                  // request accepted
-        .equ    SL_T1,      96                  // prompt read, first token picked
-        .equ    SL_SZ,      128
+        .equ    SL_T1,      96                  // prompt read, first token picked (prefix read)
+        // SCORE / POINT (state 3): the passes run as runs of prompt tokens
+        // [SL_TI, SL_TEND) from KV position SL_POS, the last one's output
+        // (SL_OUT: 0 none, 1 logits, 2 final-norm vector) read by SL_PHASE
+        .equ    SL_MODE,    104                 // u32 1 SCORE, 2 POINT
+        .equ    SL_PHASE,   108                 // u32 WD_*: what the run is for
+        .equ    SL_NMARKS,  112                 // u32 markers (in sl_marks)
+        .equ    SL_GIDX,    116                 // u32 group, from -1
+        .equ    SL_CIDX,    120                 // u32 candidate or mark within the group
+        .equ    SL_OUT,     124                 // u32
+        .equ    SL_MI,      128                 // marker being worked on
+        .equ    SL_TI,      136                 // next token of the run
+        .equ    SL_TEND,    144                 // end of the run
+        .equ    SL_PFX,     152                 // prefix length
+        .equ    SL_GPOS,    160                 // SCORE: position after the group's own tokens
+        .equ    SL_SZ,      192
+        .equ    WD_PFX,     0                   // phases: the shared prefix
+        .equ    WD_GROUP,   1                   // SCORE: a group's own tokens
+        .equ    WD_CAND,    2                   // SCORE: one pass of a candidate
+        .equ    WD_MARK,    3                   // POINT: the tokens up to a MARK
+        .equ    WS_MARKS_SZ, W_MAX_MARKS * 8
         .equ    WS_MAX,     16
         .equ    WS_BIAS_SZ, W_MAX_BIAS * 8
 
@@ -2425,8 +2478,8 @@ ws_finish:
         .size ws_finish, . - ws_finish
 
 // void ws_cancel(x0 slot): CANCEL; during the prompt its KV cache is
-// discarded (DONE flag bit 1, position 0), as in run_tokens. A free slot:
-// nothing to do.
+// discarded (DONE flag bit 1, position 0), as in run_tokens, and always
+// during a SCORE or POINT, as in run_score. A free slot: nothing to do.
         .type ws_cancel, %function
 ws_cancel:
         stp     x29, x30, [sp, #-32]!
@@ -2437,12 +2490,14 @@ ws_cancel:
         mov     x20, x0
         ldr     w10, [x20, #SL_STATE]
         cbz     w10, 9f
-        cmp     w10, #1
-        b.ne    1f
-        ldr     w10, [x20, #SL_FLAGS]
-        orr     w10, w10, #WD_KV_DISCARDED
-        str     w10, [x20, #SL_FLAGS]
+        cmp     w10, #2
+        b.eq    1f
+        ldr     w11, [x20, #SL_FLAGS]
+        orr     w11, w11, #WD_KV_DISCARDED
+        str     w11, [x20, #SL_FLAGS]
         str     xzr, [x20, #SL_POS]
+        cmp     w10, #3                         // SCORE / POINT: its prefix time stays
+        b.eq    1f
         bl      sys_clock_ns
         str     x0, [x20, #SL_T1]
 1:
@@ -2479,6 +2534,411 @@ ws_cancel_all:
         ret
         .size ws_cancel_all, . - ws_cancel_all
 
+// void ws_dbegin(x0 slot, x1 prompt tokens): the SCORE or POINT of w_mode
+// and w_marks (checked; its tokens in the slot's prompt buffer, the slot's
+// buffers in g_ctx) becomes the slot's request. Its first run is the shared
+// prefix from KV position 0; that run's last pass gives logits when the
+// first group of a SCORE adds no tokens (as run_score).
+        .type ws_dbegin, %function
+ws_dbegin:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x21, x1
+        bl      ws_slot_ptr
+        mov     x20, x0
+        LDQ     w12, w_nmarks                   // the markers, out of w_marks (2 or more)
+        str     w12, [x20, #SL_NMARKS]
+        ADDR    x13, w_marks
+        ADDR    x14, sl_marks
+        mov     x15, #WS_MARKS_SZ
+        madd    x14, x19, x15, x14
+1:
+        ldr     x15, [x13], #8
+        str     x15, [x14], #8
+        subs    w12, w12, #1
+        b.ne    1b
+        LDQ     w10, w_mode
+        str     w10, [x20, #SL_MODE]
+        ADDR    x13, w_marks
+        ldr     w11, [x13, #4]                  // prefix length
+        str     x11, [x20, #SL_PFX]
+        str     xzr, [x20, #SL_TI]
+        str     x11, [x20, #SL_TEND]
+        ldr     w12, [x13, #12]
+        cmp     w11, w12
+        cset    w12, eq
+        cmp     w10, #1
+        csel    w12, w12, wzr, eq
+        str     w12, [x20, #SL_OUT]
+        mov     w10, #WD_PFX
+        str     w10, [x20, #SL_PHASE]
+        mov     w10, #-1
+        str     w10, [x20, #SL_GIDX]
+        str     wzr, [x20, #SL_CIDX]
+        str     xzr, [x20, #SL_MI]
+        str     xzr, [x20, #SL_GPOS]
+        str     x21, [x20, #SL_NPROMPT]
+        str     xzr, [x20, #SL_DONEP]
+        str     xzr, [x20, #SL_POS]
+        str     xzr, [x20, #SL_NGEN]
+        str     wzr, [x20, #SL_FLAGS]
+        bl      sys_clock_ns
+        str     x0, [x20, #SL_T0]
+        str     x0, [x20, #SL_T1]
+        mov     w10, #3
+        str     w10, [x20, #SL_STATE]
+        LDQ     w10, w_active
+        add     w10, w10, #1
+        STQ     w10, w_active
+        mov     x0, #0
+        bl      tfb_swap
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ws_dbegin, . - ws_dbegin
+
+// x0 = 1 when the run of slot x0 (its buffers in g_ctx, placed first) is
+// done, the output of its last pass in g_ctx; 0 after one chunk of it. As a
+// prompt in ws_step: the run's tokens but the last in chunks while there are
+// two or more of them, the rest one pass each (SL_OUT at the last).
+        .type wd_feed, %function
+wd_feed:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ADDR    x19, g_ctx
+1:
+        ldr     x21, [x20, #SL_TI]
+        ldr     x22, [x20, #SL_TEND]
+        cmp     x21, x22
+        b.hs    8f
+        ADDR    x10, tfb_pf_max
+        ldr     x10, [x10]
+        cbz     x10, 2f
+        sub     x12, x22, x21
+        sub     x12, x12, #1
+        cmp     x12, #2
+        b.lo    2f
+        cmp     x12, x10
+        csel    x22, x10, x12, hi               // the chunk
+        ldr     x0, [x19, #CTX_BUF_PROMPT]
+        add     x0, x0, x21, lsl #2
+        mov     x1, x22
+        ldr     x2, [x20, #SL_POS]
+        bl      tfb_prefill
+        add     x21, x21, x22
+        str     x21, [x20, #SL_TI]
+        ldr     x10, [x20, #SL_POS]
+        add     x10, x10, x22
+        str     x10, [x20, #SL_POS]
+        ldr     x10, [x20, #SL_DONEP]
+        add     x10, x10, x22
+        str     x10, [x20, #SL_DONEP]
+        mov     x0, #0
+        b       9f
+2:
+        ldr     x10, [x19, #CTX_BUF_PROMPT]
+        ldr     w0, [x10, x21, lsl #2]
+        ldr     x1, [x20, #SL_POS]
+        add     x10, x21, #1
+        cmp     x10, x22
+        ldr     w2, [x20, #SL_OUT]
+        csel    x2, x2, xzr, eq
+        bl      transformer_forward
+        add     x21, x21, #1
+        str     x21, [x20, #SL_TI]
+        ldr     x10, [x20, #SL_POS]
+        add     x10, x10, #1
+        str     x10, [x20, #SL_POS]
+        ldr     x10, [x20, #SL_DONEP]
+        add     x10, x10, #1
+        str     x10, [x20, #SL_DONEP]
+        cmp     x21, x22
+        b.lo    1b
+8:
+        mov     x0, #1
+9:
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size wd_feed, . - wd_feed
+
+// void wd_step(x0 slot; its buffers in g_ctx, placed first): one step of a
+// SCORE or POINT in a slot. A chunk of its run, or the rest of the run and
+// then what the run's last pass is for, in run_score's and run_point's order
+// and arithmetic, and the markers after it up to the next run (or DONE).
+// x19 slot, x20 slot entry, x21 its markers, x22 prompt buffer, x23 its
+// log-probabilities, x24 marker index, x25 kind / index, x26 token offset,
+// x27 end of the marker's tokens
+        .type wd_step, %function
+wd_step:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        mov     x19, x0
+        bl      ws_slot_ptr
+        mov     x20, x0
+        ADDR    x21, sl_marks
+        mov     x10, #WS_MARKS_SZ
+        madd    x21, x19, x10, x21
+        ADDR    x23, sl_lps
+        madd    x23, x19, x10, x23
+        ADDR    x10, g_ctx
+        ldr     x22, [x10, #CTX_BUF_PROMPT]
+        STQ     w19, w_tag
+        mov     x0, x19
+        bl      wd_feed
+        cbz     x0, .Lwd_ret
+        ldr     x24, [x20, #SL_MI]
+        ldr     w10, [x20, #SL_PHASE]
+        cmp     w10, #WD_GROUP
+        b.eq    .Lwd_group
+        cmp     w10, #WD_CAND
+        b.eq    .Lwd_cand
+        cmp     w10, #WD_MARK
+        b.eq    .Lwd_mark
+        bl      sys_clock_ns                    // the prefix is read
+        str     x0, [x20, #SL_T1]
+        b       .Lwd_enter
+
+        // ---- SCORE group read: every candidate's first token from its logits ----
+.Lwd_group:
+        ldr     x10, [x20, #SL_POS]
+        str     x10, [x20, #SL_GPOS]
+        bl      rs_prep
+        add     x25, x24, #1
+1:
+        ldr     w10, [x20, #SL_NMARKS]
+        cmp     x25, x10
+        b.hs    2f
+        add     x9, x21, x25, lsl #3
+        ldp     w10, w11, [x9]
+        cmp     w10, #SEG_CAND
+        b.ne    2f
+        ldr     w0, [x22, x11, lsl #2]
+        bl      rs_lp
+        str     d0, [x23, x25, lsl #3]
+        add     x25, x25, #1
+        b       1b
+2:
+        add     x24, x24, #1
+        b       .Lwd_enter
+
+        // ---- SCORE candidate pass at token t: ln p of token t + 1 ----
+.Lwd_cand:
+        bl      rs_prep
+        ldr     x26, [x20, #SL_TI]
+        ldr     w0, [x22, x26, lsl #2]
+        bl      rs_lp
+        ldr     d1, [x23, x24, lsl #3]
+        fadd    d1, d1, d0
+        str     d1, [x23, x24, lsl #3]
+        bl      .Lwd_end_of
+        add     x10, x26, #1
+        cmp     x10, x27
+        b.hs    3f
+        str     x10, [x20, #SL_TEND]            // the next token, one pass
+        b       .Lwd_ret
+3:
+        bl      .Lwd_send_scored                // its last token is not fed
+        add     x24, x24, #1
+        b       .Lwd_enter
+
+        // ---- POINT: the vector at the token before the MARK ----
+.Lwd_mark:
+        mov     x0, x20
+        bl      wd_hidden
+        add     x24, x24, #1
+
+        // ---- marker x24: set up its run, or answer it from what is there ----
+.Lwd_enter:
+        str     x24, [x20, #SL_MI]
+        ldr     w10, [x20, #SL_NMARKS]
+        cmp     x24, x10
+        b.hs    .Lwd_end
+        add     x9, x21, x24, lsl #3
+        ldp     w25, w26, [x9]                  // kind, token offset
+        bl      .Lwd_end_of
+        ldr     w10, [x20, #SL_MODE]
+        cmp     w10, #2
+        b.eq    .Lwd_enter_p
+        cmp     w25, #SEG_GROUP
+        b.ne    .Lwd_enter_c
+        ldr     w10, [x20, #SL_GIDX]            // group: its own tokens after the
+        add     w10, w10, #1                    // prefix, logits at the last
+        str     w10, [x20, #SL_GIDX]
+        str     wzr, [x20, #SL_CIDX]
+        ldr     x10, [x20, #SL_PFX]
+        str     x10, [x20, #SL_POS]
+        str     x26, [x20, #SL_TI]
+        str     x27, [x20, #SL_TEND]
+        mov     w10, #1
+        str     w10, [x20, #SL_OUT]
+        mov     w10, #WD_GROUP
+        str     w10, [x20, #SL_PHASE]
+        cmp     x26, x27                        // none (the first group only):
+        b.eq    .Lwd_group                      // the prefix's last pass gave them
+        b       .Lwd_ret
+.Lwd_enter_c:
+        sub     x10, x27, x26                   // candidate of one token: its
+        cmp     x10, #1                         // score is there already
+        b.hi    4f
+        bl      .Lwd_send_scored
+        add     x24, x24, #1
+        b       .Lwd_enter
+4:
+        ldr     x10, [x20, #SL_GPOS]            // more: one pass per token but
+        str     x10, [x20, #SL_POS]             // the last, from the end of the group
+        str     x26, [x20, #SL_TI]
+        add     x10, x26, #1
+        str     x10, [x20, #SL_TEND]
+        mov     w10, #1
+        str     w10, [x20, #SL_OUT]
+        mov     w10, #WD_CAND
+        str     w10, [x20, #SL_PHASE]
+        b       .Lwd_ret
+.Lwd_enter_p:
+        cmp     w25, #SEG_GROUP
+        b.ne    5f
+        ldr     w10, [x20, #SL_GIDX]            // group: back to the end of the prefix
+        add     w10, w10, #1
+        str     w10, [x20, #SL_GIDX]
+        str     wzr, [x20, #SL_CIDX]
+        ldr     x10, [x20, #SL_PFX]
+        str     x10, [x20, #SL_POS]
+        str     x26, [x20, #SL_TI]
+        add     x24, x24, #1
+        b       .Lwd_enter
+5:
+        str     x26, [x20, #SL_TEND]            // MARK: the tokens up to it, the
+        mov     w10, #2                         // last through the final norm
+        str     w10, [x20, #SL_OUT]
+        mov     w10, #WD_MARK
+        str     w10, [x20, #SL_PHASE]
+        b       .Lwd_ret
+
+.Lwd_end:                                       // all answered: DONE, KV position 0
+        str     xzr, [x20, #SL_POS]
+        ldr     w10, [x20, #SL_MODE]
+        cmp     w10, #2
+        mov     w1, #WS_SCORED
+        mov     w11, #WS_POINTED
+        csel    w1, w11, w1, eq
+        mov     x0, x19
+        bl      ws_finish
+.Lwd_ret:
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #96
+        ret
+
+// x27 = end of marker x24's tokens: the next marker's offset, or the last
+// token (local to wd_step; x9 x10 x11)
+.Lwd_end_of:
+        ldr     x27, [x20, #SL_NPROMPT]
+        add     x10, x24, #1
+        ldr     w11, [x20, #SL_NMARKS]
+        cmp     x10, x11
+        b.hs    1f
+        add     x9, x21, x10, lsl #3
+        ldr     w27, [x9, #4]
+1:
+        ret
+
+// SCORED for candidate marker x24 (local to wd_step; keeps x19..x28)
+// {u32 group, u32 candidate, u32 n_tokens, u32 first token, f64 log-probability}
+.Lwd_send_scored:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      .Lwd_end_of
+        add     x9, x21, x24, lsl #3
+        ldr     w11, [x9, #4]                   // first token
+        ADDR    x12, w_tx
+        ldr     w10, [x20, #SL_GIDX]
+        str     w10, [x12, #8]
+        ldr     w10, [x20, #SL_CIDX]
+        str     w10, [x12, #12]
+        add     w10, w10, #1
+        str     w10, [x20, #SL_CIDX]
+        sub     x10, x27, x11
+        str     w10, [x12, #16]
+        ldr     w10, [x22, x11, lsl #2]
+        str     w10, [x12, #20]
+        ldr     x10, [x23, x24, lsl #3]
+        str     x10, [x12, #24]
+        mov     w0, #WT_SCORED
+        mov     x1, #24
+        bl      w_send_tx
+        ldr     x10, [x20, #SL_NGEN]
+        add     x10, x10, #1
+        str     x10, [x20, #SL_NGEN]
+        ldp     x29, x30, [sp], #16
+        ret
+        .size wd_step, . - wd_step
+
+// void wd_hidden(x0 slot entry; its buffers in g_ctx, w_tag its slot): the
+// HIDDEN frame of a POINT in a slot, as run_point's: {u32 group, u32 mark,
+// u32 dim, u32 position, dim x f32 from the residual buffer}
+        .type wd_hidden, %function
+wd_hidden:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        ADDR    x20, g_ctx
+        ADDR    x12, w_tx
+        ldr     x11, [x20, #CTX_DIM]
+        lsl     x13, x11, #2
+        add     w10, w13, #16
+        str     w10, [x12]
+        mov     w10, #(W_VERSION | (WT_HIDDEN << 8))
+        LDQ     w14, w_tag
+        orr     w10, w10, w14, lsl #16
+        str     w10, [x12, #4]
+        ldr     w10, [x19, #SL_GIDX]
+        str     w10, [x12, #8]
+        ldr     w10, [x19, #SL_CIDX]
+        str     w10, [x12, #12]
+        add     w10, w10, #1
+        str     w10, [x19, #SL_CIDX]
+        str     w11, [x12, #16]
+        ldr     x10, [x19, #SL_POS]
+        sub     x10, x10, #1
+        str     w10, [x12, #20]
+        mov     x0, #1
+        mov     x1, x12
+        mov     x2, #24
+        bl      sys_write_all
+        cbnz    x0, w_write_failed
+        mov     x0, #1
+        ldr     x1, [x20, #CTX_BUF_X]
+        ldr     x2, [x20, #CTX_DIM]
+        lsl     x2, x2, #2
+        bl      sys_write_all
+        cbnz    x0, w_write_failed
+        ldr     x10, [x19, #SL_NGEN]
+        add     x10, x10, #1
+        str     x10, [x19, #SL_NGEN]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size wd_hidden, . - wd_hidden
+
 // void ws_step(void): every slot reading its prompt reads one chunk of it
 // (or its last tokens, then picks its first token); then every generating
 // slot advances one token, all of them in one batched step.
@@ -2502,6 +2962,8 @@ ws_step:
         bl      ws_slot_ptr
         mov     x20, x0
         ldr     w10, [x20, #SL_STATE]
+        cmp     w10, #3
+        b.eq    .Lws_pf_dec
         cmp     w10, #1
         b.ne    .Lws_pf_next
         mov     x0, x19                         // tfb_prefill takes the sequence
@@ -2554,6 +3016,15 @@ ws_step:
         mov     x1, x0
         mov     x0, x19
         bl      ws_after
+        b       .Lws_pf_swap
+.Lws_pf_dec:                                    // SCORE / POINT: placed as a prompt,
+        mov     x0, x19                         // its next run or part of one
+        mov     x1, #0
+        bl      ws_place
+        mov     x0, x19
+        bl      ws_swap_in
+        mov     x0, x19
+        bl      wd_step
 .Lws_pf_swap:
         mov     x0, #0
         bl      tfb_swap
@@ -2872,6 +3343,98 @@ w_poll_cancel:
         .size w_poll_cancel, . - w_poll_cancel
 
 // ----------------------------------------------------------------------------
+// uint64 rs_check(uint64 n_tokens in x0) -> x0 = 0, or the WE_* code: the
+// markers of the SCORE in w_marks and its tokens in the prompt buffer of
+// g_ctx follow the rules (structure, lengths, candidate ids).
+// ----------------------------------------------------------------------------
+        .type rs_check, %function
+rs_check:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     x23, x0
+        ADDR    x24, g_ctx
+        ADDR    x19, w_marks
+        LDQ     w20, w_nmarks
+        ldr     x22, [x24, #CTX_BUF_PROMPT]
+        // ---- validation: GROUP (CAND+) (GROUP (CAND+))* ----
+        mov     w0, #WE_SEGMENT
+        cmp     x20, #2
+        b.lo    .Lrc_ret
+        ldr     w10, [x19]
+        cmp     w10, #SEG_GROUP
+        b.ne    .Lrc_ret
+        ldr     w26, [x19, #4]                  // prefix length
+        mov     x25, #0
+        mov     x12, #0                         // prefix + the group's own tokens
+.Lrc_v:
+        cmp     x25, x20
+        b.hs    .Lrc_v_done
+        add     x9, x19, x25, lsl #3
+        ldp     w10, w11, [x9]                  // kind, first token
+        mov     x13, x23                        // end of its tokens
+        add     x14, x25, #1
+        cmp     x14, x20
+        b.hs    1f
+        ldr     w13, [x9, #12]
+1:
+        sub     x15, x13, x11                   // token count
+        cmp     w10, #SEG_GROUP
+        b.ne    .Lrc_v_cand
+        mov     w0, #WE_SEGMENT
+        cmp     x14, x20                        // a group needs a candidate
+        b.hs    .Lrc_ret
+        ldr     w16, [x9, #8]
+        cmp     w16, #SEG_CAND
+        b.ne    .Lrc_ret
+        add     x12, x26, x15
+        cbnz    x15, 2f
+        cbnz    x25, .Lrc_ret                   // only the first group may add nothing
+2:
+        mov     w0, #WE_EMPTY
+        cbz     x12, .Lrc_ret
+        mov     w0, #WE_PROMPT_LEN
+        ldr     x16, [x24, #CTX_MAX_SEQ]
+        cmp     x12, x16
+        b.hi    .Lrc_ret
+        b       .Lrc_v_next
+.Lrc_v_cand:
+        mov     w0, #WE_EMPTY
+        cbz     x15, .Lrc_ret
+        mov     w0, #WE_PROMPT_LEN              // all but its last token are fed
+        add     x16, x12, x15
+        sub     x16, x16, #1
+        ldr     x17, [x24, #CTX_MAX_SEQ]
+        cmp     x16, x17
+        b.hi    .Lrc_ret
+        mov     w0, #WE_TOKEN                   // ids the engine can generate
+        ldr     x17, [x24, #CTX_SAMPLE_N]
+3:
+        cmp     x11, x13
+        b.hs    .Lrc_v_next
+        ldr     w16, [x22, x11, lsl #2]
+        cmp     x16, x17
+        b.hs    .Lrc_ret
+        add     x11, x11, #1
+        b       3b
+.Lrc_v_next:
+        add     x25, x25, #1
+        b       .Lrc_v
+.Lrc_v_done:
+        mov     x0, #0
+.Lrc_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size rs_check, . - rs_check
+
+// ----------------------------------------------------------------------------
 // uint64 run_score(uint64 n_tokens in x0) -> x0 = 0 (ran, DONE fields
 // stored) or a WE_* code (nothing ran).
 // SCORE: one forward pass per prompt token, no generation. The prompt buffer
@@ -2898,70 +3461,10 @@ run_score:
         LDQ     w20, w_nmarks
         ldr     x22, [x24, #CTX_BUF_PROMPT]
 
-        // ---- validation: GROUP (CAND+) (GROUP (CAND+))* ----
-        mov     w0, #WE_SEGMENT
-        cmp     x20, #2
-        b.lo    .Lrs_ret
-        ldr     w10, [x19]
-        cmp     w10, #SEG_GROUP
-        b.ne    .Lrs_ret
+        mov     x0, x23
+        bl      rs_check
+        cbnz    x0, .Lrs_ret
         ldr     w26, [x19, #4]                  // prefix length
-        mov     x25, #0
-        mov     x12, #0                         // prefix + the group's own tokens
-.Lrs_v:
-        cmp     x25, x20
-        b.hs    .Lrs_v_done
-        add     x9, x19, x25, lsl #3
-        ldp     w10, w11, [x9]                  // kind, first token
-        mov     x13, x23                        // end of its tokens
-        add     x14, x25, #1
-        cmp     x14, x20
-        b.hs    1f
-        ldr     w13, [x9, #12]
-1:
-        sub     x15, x13, x11                   // token count
-        cmp     w10, #SEG_GROUP
-        b.ne    .Lrs_v_cand
-        mov     w0, #WE_SEGMENT
-        cmp     x14, x20                        // a group needs a candidate
-        b.hs    .Lrs_ret
-        ldr     w16, [x9, #8]
-        cmp     w16, #SEG_CAND
-        b.ne    .Lrs_ret
-        add     x12, x26, x15
-        cbnz    x15, 2f
-        cbnz    x25, .Lrs_ret                   // only the first group may add nothing
-2:
-        mov     w0, #WE_EMPTY
-        cbz     x12, .Lrs_ret
-        mov     w0, #WE_PROMPT_LEN
-        ldr     x16, [x24, #CTX_MAX_SEQ]
-        cmp     x12, x16
-        b.hi    .Lrs_ret
-        b       .Lrs_v_next
-.Lrs_v_cand:
-        mov     w0, #WE_EMPTY
-        cbz     x15, .Lrs_ret
-        mov     w0, #WE_PROMPT_LEN              // all but its last token are fed
-        add     x16, x12, x15
-        sub     x16, x16, #1
-        ldr     x17, [x24, #CTX_MAX_SEQ]
-        cmp     x16, x17
-        b.hi    .Lrs_ret
-        mov     w0, #WE_TOKEN                   // ids the engine can generate
-        ldr     x17, [x24, #CTX_SAMPLE_N]
-3:
-        cmp     x11, x13
-        b.hs    .Lrs_v_next
-        ldr     w16, [x22, x11, lsl #2]
-        cmp     x16, x17
-        b.hs    .Lrs_ret
-        add     x11, x11, #1
-        b       3b
-.Lrs_v_next:
-        add     x25, x25, #1
-        b       .Lrs_v
-.Lrs_v_done:
         // DeltaNet layers: room for two copies of the recurrent state
         ldr     x10, [x24, #CTX_DN_ZERO_BYTES]
         cbz     x10, 1f
@@ -3168,6 +3671,86 @@ run_score:
 
 
 // ----------------------------------------------------------------------------
+// uint64 rp_check(uint64 n_tokens in x0) -> x0 = 0, or the WE_* code: the
+// markers of the POINT in w_marks follow the rules, the vector fits a frame.
+// ----------------------------------------------------------------------------
+        .type rp_check, %function
+rp_check:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     x23, x0
+        ADDR    x24, g_ctx
+        ADDR    x19, w_marks
+        LDQ     w20, w_nmarks
+        mov     w0, #WE_FIELD                   // a HIDDEN frame must fit
+        ldr     x10, [x24, #CTX_DIM]
+        lsl     x10, x10, #2
+        add     x10, x10, #16
+        cmp     x10, #W_MAX_PAYLOAD
+        b.hi    .Lpk_ret
+        mov     w0, #WE_SEGMENT
+        cmp     x20, #2
+        b.lo    .Lpk_ret
+        ldr     w10, [x19]
+        cmp     w10, #SEG_GROUP
+        b.ne    .Lpk_ret
+        ldr     w26, [x19, #4]                  // prefix length
+        mov     w0, #WE_PROMPT_LEN              // the prefix leaves room for a token
+        ldr     x16, [x24, #CTX_MAX_SEQ]
+        cmp     x26, x16
+        b.hs    .Lpk_ret
+        mov     x25, #0
+        mov     x12, x26                        // token offset of the marker before
+        mov     x13, x26                        // token offset of the group
+        mov     w14, #SEG_MARK                  // kind of the marker before
+.Lpk_v:
+        cmp     x25, x20
+        b.hs    .Lpk_v_done
+        add     x9, x19, x25, lsl #3
+        ldp     w10, w11, [x9]                  // kind, token offset
+        mov     w0, #WE_SEGMENT
+        cmp     w10, #SEG_GROUP
+        b.ne    1f
+        cmp     w14, #SEG_MARK                  // the group before ended with a MARK
+        b.ne    .Lpk_ret
+        cmp     x11, x12                        // and has no token after it
+        b.ne    .Lpk_ret
+        mov     x13, x11
+        b       2f
+1:
+        cmp     x11, x12                        // a MARK reports a token of its own
+        b.ls    .Lpk_ret
+        mov     w0, #WE_PROMPT_LEN              // prefix + the group's tokens fit
+        sub     x15, x11, x13
+        add     x15, x15, x26
+        cmp     x15, x16
+        b.hi    .Lpk_ret
+2:
+        mov     x12, x11
+        mov     w14, w10
+        add     x25, x25, #1
+        b       .Lpk_v
+.Lpk_v_done:
+        mov     w0, #WE_SEGMENT
+        cmp     w14, #SEG_MARK
+        b.ne    .Lpk_ret
+        cmp     x12, x23                        // no token after the last MARK
+        b.ne    .Lpk_ret
+        mov     x0, #0
+.Lpk_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size rp_check, . - rp_check
+
+// ----------------------------------------------------------------------------
 // uint64 run_point(uint64 n_tokens in x0) -> x0 = 0 (ran, DONE fields
 // stored) or a WE_* code (nothing ran).
 // POINT: the shared prefix once from KV position 0, then per GROUP its
@@ -3194,60 +3777,10 @@ run_point:
         LDQ     w20, w_nmarks
         ldr     x22, [x24, #CTX_BUF_PROMPT]
 
-        mov     w0, #WE_FIELD                   // a HIDDEN frame must fit
-        ldr     x10, [x24, #CTX_DIM]
-        lsl     x10, x10, #2
-        add     x10, x10, #16
-        cmp     x10, #W_MAX_PAYLOAD
-        b.hi    .Lrp_ret
-        mov     w0, #WE_SEGMENT
-        cmp     x20, #2
-        b.lo    .Lrp_ret
-        ldr     w10, [x19]
-        cmp     w10, #SEG_GROUP
-        b.ne    .Lrp_ret
+        mov     x0, x23
+        bl      rp_check
+        cbnz    x0, .Lrp_ret
         ldr     w26, [x19, #4]                  // prefix length
-        mov     w0, #WE_PROMPT_LEN              // the prefix leaves room for a token
-        ldr     x16, [x24, #CTX_MAX_SEQ]
-        cmp     x26, x16
-        b.hs    .Lrp_ret
-        mov     x25, #0
-        mov     x12, x26                        // token offset of the marker before
-        mov     x13, x26                        // token offset of the group
-        mov     w14, #SEG_MARK                  // kind of the marker before
-.Lrp_v:
-        cmp     x25, x20
-        b.hs    .Lrp_v_done
-        add     x9, x19, x25, lsl #3
-        ldp     w10, w11, [x9]                  // kind, token offset
-        mov     w0, #WE_SEGMENT
-        cmp     w10, #SEG_GROUP
-        b.ne    1f
-        cmp     w14, #SEG_MARK                  // the group before ended with a MARK
-        b.ne    .Lrp_ret
-        cmp     x11, x12                        // and has no token after it
-        b.ne    .Lrp_ret
-        mov     x13, x11
-        b       2f
-1:
-        cmp     x11, x12                        // a MARK reports a token of its own
-        b.ls    .Lrp_ret
-        mov     w0, #WE_PROMPT_LEN              // prefix + the group's tokens fit
-        sub     x15, x11, x13
-        add     x15, x15, x26
-        cmp     x15, x16
-        b.hi    .Lrp_ret
-2:
-        mov     x12, x11
-        mov     w14, w10
-        add     x25, x25, #1
-        b       .Lrp_v
-.Lrp_v_done:
-        mov     w0, #WE_SEGMENT
-        cmp     w14, #SEG_MARK
-        b.ne    .Lrp_ret
-        cmp     x12, x23                        // no token after the last MARK
-        b.ne    .Lrp_ret
         // DeltaNet layers: room for the copies of the recurrent state
         ldr     x10, [x24, #CTX_DN_ZERO_BYTES]
         cbz     x10, 1f
@@ -3804,6 +4337,8 @@ ws_pos:           .skip WS_MAX * 8
 ws_tok:           .skip WS_MAX * 4
 sl_tab:           .skip WS_MAX * SL_SZ
 sl_bias:          .skip WS_MAX * WS_BIAS_SZ
+sl_marks:         .skip WS_MAX * WS_MARKS_SZ    // a SCORE's or POINT's w_marks, per slot
+sl_lps:           .skip WS_MAX * WS_MARKS_SZ    // its w_lps
 w_lpb:            .skip 8192                    // LOGPROBS frame
 w_snap:           .skip 8                       // 2 x CTX_DN_ZERO_BYTES, mapped at the first SCORE
 rs_gpos:          .skip 8
