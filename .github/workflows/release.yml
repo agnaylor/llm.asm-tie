@@ -2,10 +2,11 @@ name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
 # with the scripts in scripts/dist/, builds, signs and attaches the raw
-# bare-metal images to the draft GitHub release of the tag, and updates the
-# image list of the site (gh-pages). It runs only when started by hand or by
-# a tag v*, and does nothing unless the repository has these variables
-# (Settings -> Secrets and variables -> Actions -> Variables):
+# bare-metal images to the draft GitHub release of the tag, makes public AMIs
+# of them, and updates the image list of the site (gh-pages). It runs only
+# when started by hand or by a tag v*, and does nothing unless the repository
+# has these variables (Settings -> Secrets and variables -> Actions ->
+# Variables):
 #   DIST_PROJECT            project name (image names, labels)
 #   DIST_OWNER              account or organisation on the registry
 #   DIST_REGISTRY           canonical registry host, e.g. ghcr.io
@@ -15,6 +16,9 @@ name: Release images
 #   DIST_ROWS               rows of scripts/dist/models.tsv built on a tag, space separated
 #   DIST_MIRRORS            mirror repositories, space separated
 #   DIST_AWS_ROLE_ARN       role assumed through OIDC to push to ECR Public
+#   DIST_AMI_ROLE_ARN       role assumed through OIDC to make the public AMIs (tag only)
+#   DIST_AMI_BUCKET         S3 bucket of that account for the upload, in its home region
+#   DIST_AMI_REGIONS        regions that get the AMI, space separated (first: home region)
 # Optional secrets: REGISTRY_USERNAME / REGISTRY_PASSWORD (a canonical registry
 # other than ghcr.io), DOCKERHUB_USERNAME / DOCKERHUB_TOKEN, HF_TOKEN.
 #
@@ -314,9 +318,10 @@ jobs:
 
   # The raw bare-metal image of each row with a raw form: built, gzipped,
   # checksummed; on a tag also signed (keyless, like the containers), checked
-  # as a user would, and attached to the release. Upload refuses an image
-  # whose LLM.CFG has token=, metadata=off or metadata_addr= (cfg_gate in
-  # scripts/dist/config.sh, the check publish-*.sh use).
+  # as a user would, attached to the release and, with DIST_AMI_ROLE_ARN,
+  # made a public AMI in each region of DIST_AMI_REGIONS. Upload refuses an
+  # image whose LLM.CFG has token=, metadata=off or metadata_addr= (cfg_gate
+  # in scripts/dist/config.sh, the check publish-*.sh use).
   raw:
     name: raw ${{ matrix.row }}
     needs: [plan, draft]
@@ -325,10 +330,10 @@ jobs:
       needs.plan.outputs.raw != '[]' && needs.plan.outputs.raw != '' &&
       (needs.draft.result == 'success' || needs.draft.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     permissions:
       contents: write      # upload to the release
-      id-token: write      # keyless signing
+      id-token: write      # keyless signing; the role for the AMIs
     strategy:
       fail-fast: false
       matrix:
@@ -387,6 +392,27 @@ jobs:
           export CERT_IDENTITY_REGEXP
           STEPS=upload sh scripts/dist/raw-image.sh "$ROW"
 
+      - name: AWS credentials for the AMIs
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+          role-duration-seconds: 7200
+
+      - name: Public AMIs
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUCKET: ${{ vars.DIST_AMI_BUCKET }}
+          REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+        run: |
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
+          AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public PUBLISH=yes \
+            IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
+          gh release upload "v$VERSION" --clobber "$IMG.aws.txt"
+
       - name: Summary
         if: always()
         run: |
@@ -396,6 +422,7 @@ jobs:
             if [ -s "$IMG.gz.sha256" ]; then
               echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
+              if [ -s "$IMG.aws.txt" ]; then echo; echo '```'; cat "$IMG.aws.txt"; echo '```'; fi
             else
               echo "no image: the build did not finish"
             fi
