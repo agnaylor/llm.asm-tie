@@ -175,7 +175,7 @@ kind, the row and the engine version:
 
 | Tag | Example | Moves? |
 |---|---|---|
-| `KIND-ROW-vVERSION` | `server-qwen3-0.6b-q8_0-v0.1.0` | never. `build-push.sh` and `mirror.sh` refuse to write over one |
+| `KIND-ROW-vVERSION` | `server-qwen3-0.6b-q8_0-v0.1.0` | never. `build-push.sh` and `mirror.sh` refuse to write over one (`build-push.sh` takes up one that is this release's own, for a job run again: [below](#running-a-failed-release-job-again)) |
 | `KIND-ROW` | `server-qwen3-0.6b-q8_0` | follows the newest release of that row |
 | `KIND-MODEL` | `server-qwen3-0.6b` | follows the newest release of the model's Q8_0 row. These are today's tags (`server-qwen3-0.6b`, `eval-qwen3-1.7b`), so existing commands keep working |
 
@@ -248,6 +248,78 @@ image can be checked against the attested sha256:
 
 (that last line was not run here).
 
+### Right after a release: registries that lag
+
+A registry that has only just received a signature or an attestation can
+answer "not there" for a while. In the 0.5.0 release the job for
+`eval-qwen3-1.7b-q8_0` failed its verification on the ECR Public mirror:
+the signature was found, the model attestation was not ("no model
+attestation by the expected signer"), and minutes later the `.att` manifest
+with the `model/v1` predicate was there. `cosign attest` reads the `.att`
+tag before it writes it, so a cached "not found" for that tag is the likely
+cause; that was not confirmed.
+
+`verify.sh` therefore takes `VERIFY_WAIT=SECONDS` (the release workflow
+sets 300 for its verify and promote steps; a user's run defaults to 0). It
+repeats a check, after 5, 10, 20 and then every 30 seconds, until that much
+time was spent waiting, but only while cosign reports that nothing is there
+yet:
+
+| cosign 2.x says | means | `verify.sh` |
+|---|---|---|
+| `no signatures found` | no `.sig` manifest for the digest | waits |
+| `no matching attestations: ` with nothing after it | no `.att` manifest (cosign reads a missing one as an empty list) | waits |
+| `image tag not found`, `MANIFEST_UNKNOWN` | the registry does not know the digest | waits |
+| HTTP 429 or 5xx, a timeout, a reset connection | the registry is busy | waits |
+| `no matching signatures: ...` | a signature is there and does not verify (another signer, a bad signature) | fails at once |
+| `no matching attestations: <reason>` | an attestation is there and does not verify | fails at once |
+| `none of the attestations matched the predicate type` | attestations of another type only | fails at once |
+| anything else | | fails at once |
+
+The messages were read in cosign's source (v2.5.2, the version
+`cosign-installer` v3 installs by default), not observed from a registry.
+
+### Running a failed release job again
+
+A job that fails after its push (mirror, sign, verify, promote) can be run
+again from the Actions page ("Re-run failed jobs") without deleting
+anything. `build-push.sh` finds the version tag and, instead of refusing,
+takes it up: it builds nothing, writes the digest behind the tag to
+`build/dist/ROW/KIND.digest` with the model attestation's predicate, and the
+later steps go on with that digest. `mirror.sh` already skips a mirror that
+holds it. The rule:
+
+1. every platform image behind the tag has this build's labels:
+   `org.opencontainers.image.revision` (the commit), `.version`, and
+   `LABEL_NS.model.sha256` (the weights just fetched), **and**
+2. either it was pushed by an earlier attempt of the same workflow run:
+   `build-push.sh` labels every image it pushes in GitHub Actions with
+   `LABEL_NS.build.run`, the run's URL
+   (`https://github.com/OWNER/REPO/actions/runs/RUN_ID`), and a re-run keeps
+   the run id; or its digest carries a valid cosign signature by this
+   ref's release workflow (the workflow passes
+   `CERT_IDENTITY_REGEXP` for exactly `release.yml@<this ref>`).
+
+Any other existing version tag is refused as before; `FORCE_TAG=1` still
+builds over it. Both checks read only what is in the registry:
+`docker buildx imagetools inspect` for the labels, `cosign verify` for the
+signature. The label can be written by anyone who can push to the
+repository, as can the image itself; the signature can only be made by the
+workflow. A re-run signs and attests the digest once more, so a digest
+taken up after its signing step carries two signatures and two model
+attestations from the same identity.
+
+The 0.5.0 release predates this: the images it pushed have no
+`build.run` label, and a re-run of its jobs runs the scripts as they were at
+`v0.5.0`. Its `eval-qwen3-1.7b-q8_0` image was signed, so it is finished by
+hand with `promote.sh` (which verifies first), from a checkout with logins
+on both registries:
+
+    PROJECT=tie OWNER=jpr5 SOURCE_URL=https://github.com/jpr5/llm.asm VERSION=0.5.0 \
+    MIRRORS=public.ecr.aws/l8v8o8l0/tie DIGEST=sha256:<the digest of the job> \
+    CERT_IDENTITY_REGEXP='^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v0\.5\.0$' \
+    VERIFY_WAIT=300 sh scripts/dist/promote.sh qwen3-1.7b-q8_0 eval
+
 ## Using the containers on each cloud
 
 | Service | Pulls from | Note |
@@ -306,9 +378,24 @@ What the clouds' documents say:
   there and shared there. An AMI with encrypted volumes cannot be public.
   "Block public access for AMIs" is on by default for new accounts and for
   accounts without public AMIs, per region, and must be turned off in each
-  region before an AMI there can be made public [6]. `publish-aws.sh`
-  checks every region first and stops if sharing is blocked; it does not
-  change that account setting.
+  region before an AMI there can be made public; a change takes up to 10
+  minutes; turning it on again later leaves the AMIs that are public public;
+  under an Organizations declarative policy it cannot be changed in the
+  account [6]. Public AMIs get a deprecation date two years after creation,
+  and AWS removes the public sharing of an AMI from which no instance was
+  launched for six months or more [6].
+  `publish-aws.sh` checks every region first (read-only): it stops if EBS
+  encryption by default is on (the imported or copied snapshot would be
+  encrypted) and, unless `UNBLOCK_PUBLIC_AMIS=yes`, if sharing is blocked.
+  With `UNBLOCK_PUBLIC_AMIS=yes` it runs `aws ec2
+  disable-image-block-public-access` in the blocked regions and waits for
+  `unblocked`. It registers the AMI with `--imds-support v2.0` (the image
+  asks for its token with an IMDSv2 session; `IMDS_SUPPORT=none` leaves it
+  out), puts the raw image's sha256 into the AMI's description, which any
+  account can read with `describe-images`, and writes the AMI ids with the
+  owner account to `IMG.aws.txt` for the release. `AMI_ID=ami-...` copies
+  and publishes an AMI made before with `VISIBILITY=private`, so the
+  private AMI can be booted and tried first.
 - **Azure.** A community gallery is public to every Azure user, and its
   prefix, support address, publisher URL and legal agreement URL are shown
   to them. Microsoft gives no support for community images. The gallery,
@@ -323,11 +410,21 @@ What the clouds' documents say:
 To be checked before the first publication, because no document was found
 or read for it here:
 
-- prices per GB-month (EBS snapshots, gallery versions, Google images) and
-  any quota on public AMIs per region;
-- that `import-snapshot` takes this RAW file as it is, and the `vmimport`
-  role it needs; whether a public AMI needs its snapshot shared too for
-  others to copy it;
+- prices per GB-month (gallery versions, Google images) and any quota on
+  public AMIs per region. EBS snapshots in the standard tier are $0.05 per
+  GB-month (the rate AWS's archive pricing page quotes), billed per
+  region that holds a copy;
+- that `import-snapshot` takes this RAW file as it is (AWS lists raw among
+  its formats; this file was never imported). It needs the `vmimport`
+  service role: trusted by `vmie.amazonaws.com` with `sts:Externalid` =
+  `vmimport`, allowed `s3:GetBucketLocation`, `s3:GetObject`,
+  `s3:ListBucket` on the upload bucket and `ec2:ModifySnapshotAttribute`,
+  `ec2:CopySnapshot`, `ec2:RegisterImage`, `ec2:Describe*`; the caller needs
+  `iam:PassRole` on it;
+- whether another account can copy a public AMI whose snapshot is not
+  shared: AWS documents that copying an AMI *shared with* an account needs
+  read access to its snapshot, and says nothing of public AMIs. The script
+  shares only the AMI; anyone can launch it in the regions it is copied to;
 - Azure: that an image version made straight from a VHD in a storage
   account may be deleted from that account afterwards, as the script does;
   the right `--features` for the NVMe-only v6 sizes and for security type
@@ -504,14 +601,15 @@ All in `scripts/dist/`; each has its usage in its header.
 | `models.tsv` | the model rows |
 | `licenses.sh ROW FORM DIR` | notice and licence texts for one artifact |
 | `fetch-weights.sh ROW` | the model file from pinned sources (today: Qwen3-0.6B and 1.7B Q8_0 through `scripts/ci_fetch_model.sh`; a GGUF row with a pinned commit and sha256) |
-| `build-push.sh ROW KIND` | wraps `make image-KIND-multi`: licences, labels, provenance and SBOM, pushes the version tag, records the digest |
+| `build-push.sh ROW KIND` | wraps `make image-KIND-multi`: licences, labels, provenance and SBOM, pushes the version tag, records the digest; takes up the tag of this release on a re-run |
 | `mirror.sh ROW KIND` | copies that digest to every mirror and checks it |
 | `sign.sh ROW KIND` | cosign signature and model attestation, in every repository |
-| `verify.sh IMAGE`, `verify.sh --raw FILE` | what a user runs |
+| `verify.sh IMAGE`, `verify.sh --raw FILE` | what a user runs; `VERIFY_WAIT=` waits for a registry that lags |
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest |
 | `raw-image.sh ROW` | builds the raw image (`STEPS="build sign upload"`) |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes` |
+| `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws` (`make test-dist`, also in CI) |
 
 One row by hand, in order:
 
@@ -551,6 +649,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied |
 | `release.yml` | parsed as YAML; the matrix step run by hand on four inputs; every `run` block checked with `bash -n` |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
