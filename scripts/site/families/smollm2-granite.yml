@@ -1,0 +1,118 @@
+slug: smollm2-granite
+order: 6
+name: SmolLM2 and Granite 3.x
+title: SmolLM2 and IBM Granite 3.x (GGUF)
+summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64. Faster than llama.cpp on the same files on Graviton4.
+card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 only.
+lede: >-
+  SmolLM2 and Granite 3.x run on TIE's ARM64 engine straight from the published 8-bit GGUF files. On AWS
+  Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.1
+  to 1.3 times.
+glance:
+  What it is: SmolLM2 (Hugging Face) and Granite 3.0 / 3.1 (IBM), small open chat models. Apache-2.0.
+  Good for: A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).
+  Shipped: No image. Download the GGUF file and point the server at it.
+  Endpoints: "`/v1/chat/completions`, `/v1/decide`."
+  Engines: ARM64 only. The x86 engine refuses these files.
+what:
+  - >-
+    TIE uses each model's own chat format: ChatML with SmolLM's default system message for SmolLM2, and
+    Granite's role markers and default system message for Granite. Granite's extra scaling factors are read
+    from the file.
+variants:
+  - name: "[SmolLM2-1.7B-Instruct](https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF), Q8_0"
+    status: source
+    size: 1.82 GB
+    notes: "On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer."
+  - name: "[granite-3.1-2b-instruct](https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF), Q8_0"
+    status: source
+    size: 2.69 GB
+    notes: "The same checks, on Graviton4."
+  - name: "[granite-3.1-8b-instruct](https://huggingface.co/bartowski/granite-3.1-8b-instruct-GGUF), Q8_0"
+    status: source
+    size: 8.68 GB
+    notes: "The same checks, on Graviton4."
+  - name: SmolLM2 135M / 360M, Granite 3.0, 3.2 and 3.3
+    status: unshipped
+    size: "-"
+    notes: Not tested.
+source:
+  text: "On an ARM64 Linux machine. The download link is pinned to the exact file we tested; swap in either Granite file the same way."
+  code: |-
+    git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
+    make inference-a64 server
+    curl -L -o models/SmolLM2-1.7B-Instruct-Q8_0.gguf \
+      https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/1f03464768bfcc0319fc50da8ff5fb20b6417ba2/SmolLM2-1.7B-Instruct-Q8_0.gguf
+    build/server/server -engine build/a64/asm-llm -model models/SmolLM2-1.7B-Instruct-Q8_0.gguf -threads 16
+container:
+  image: server-qwen3-0.6b-q8_0
+  image_size: the Qwen3 0.6B server image (its own model plus a few MB); the GGUF file downloads separately
+  docker_text: >-
+    No image includes these models. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
+    ARM64 hosts only.
+  mount:
+    file: granite-3.1-2b-instruct-Q8_0.gguf
+    url: https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
+    model_name: granite-3.1-2b-instruct
+  docker_gotchas:
+    - "Needs a release newer than 0.5.4. Until then, build from source as above."
+    - "ARM64 hosts only. Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
+    - "Azure Container Instances runs x86-64 only, so it can't run these models. Use the Arm VM below."
+  vm:
+    size: Standard_D16ps_v6
+    vcpu: 16
+    speed: "Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
+endpoints:
+  - path: POST /v1/chat/completions
+    status: tested
+    text: System, user and assistant messages. Without a system message, the model's default one is used.
+    code: |-
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
+    answer_label: "SmolLM2-1.7B and Granite 3.1 8B, from the command line and the server alike:"
+    answer: The capital of France is Paris.
+  - path: POST /v1/decide
+    status: untested
+    text: Scored decisions, as on the [Qwen3 page](/models/qwen3/#call).
+    code: |-
+      curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+        -d '{"input": "The invoice is three weeks overdue.", "questions": [{"id": "late", "prompt": "Is a payment late?", "type": "bool"}]}'
+sizing:
+  - model: SmolLM2-1.7B-Instruct, Q8_0
+    memory: 3 GB
+    cpus: 8-16
+    notes: 1.8 GB in use at a 4,096-token context.
+  - model: granite-3.1-2b-instruct, Q8_0
+    memory: 4 GB
+    cpus: 8-16
+    notes: 2.6 GB in use at a 4,096-token context.
+  - model: granite-3.1-8b-instruct, Q8_0
+    memory: 10 GB
+    cpus: 16
+    notes: 8.5 GB in use at a 4,096-token context.
+numbers:
+  - what: Reading the prompt, vs llama.cpp on the same file
+    value: Granite 1.31 to 1.71x as fast; SmolLM2 1.14 to 1.27x
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
+  - what: Writing the answer, vs llama.cpp
+    value: Granite 1.05 to 1.29x; SmolLM2 0.92 to 1.23x (llama.cpp is faster only at 8 threads with an empty context)
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
+  - what: Writing speed at 16 threads, empty context
+    value: SmolLM2-1.7B 115 tok/s, Granite 2B 82 tok/s, Granite 8B 27.6 tok/s
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
+  - what: Text split into tokens, vs llama.cpp
+    value: Granite identical; SmolLM2 identical but for one case (below)
+    where: 98 texts and 7 chat conversations
+how: [terms, threads, chunks, context, decide]
+licence:
+  - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
+  - TIE itself is MIT, and ships none of the weights.
+limits:
+  - ARM64 only.
+  - The context is limited to 4,096 tokens. The default is 2,048.
+  - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
+  - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."
+docs:
+  - label: SmolLM2 and Granite 3.x in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#smollm2-and-granite-3x-gguf
