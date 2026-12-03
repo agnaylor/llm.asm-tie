@@ -399,6 +399,7 @@ g_arch_bias:    resq 1                  ; AF_QKV_BIAS: f32 [layer][q | k | v] in
 g_arch_ropeff:  resq 1                  ; f32 [head_dim / 2] RoPE frequency divisors, 0: none
 g_arch_lm:      resq 1                  ; untied LM head (output.weight, Q8_0 rows), 0: tied
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; 1: g_tpl_seq holds the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..6, arch_tpls) of the file's template
+                                        ; in g_tpl_seq; 0: none (Qwen3)
 g_tpl_seq:      resb 4 * TPL_ITEMS * 16 ; 4 sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends

@@ -3850,7 +3850,8 @@ gg_publish:
     cmp     qword [rel gg_pre], 1
     sete    al
     mov     [rel g_tok_num3], rax
-    mov     qword [rel g_tok_tpl], 1
+    mov     rax, [rel gg_tplk]          ; the template's kind (READY names it)
+    mov     [rel g_tok_tpl], rax
 .done:
     ret
 %endif

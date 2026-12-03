@@ -176,6 +176,7 @@ global _start
 global g_chat_pos
 extern tok_tpl_close
 extern g_tok_tpl
+extern g_tpl_seq
 extern g_tpl_force
 %endif
 
@@ -921,6 +922,45 @@ worker_main:
     mov     esi, 76
 %else
     mov     esi, 36
+%if ARCH_GG
+    ; a llama / qwen2 GGUF file: 28 more bytes (64 in all), its chat
+    ; template: the kind (gg_tpl_sniff), then its special-token ids in the
+    ; order they first appear in g_tpl_seq, 0-padded to 6 (as aarch64/main.s)
+    mov     rax, [rel g_tok_tpl]
+    test    rax, rax
+    jz      .ready_tpl_done
+    mov     [rbx + 44], eax
+    xor     eax, eax
+    mov     [rbx + 48], rax
+    mov     [rbx + 56], rax
+    mov     [rbx + 64], rax
+    lea     r8, [rel g_tpl_seq]
+    xor     r9d, r9d                    ; ids written
+    mov     r10d, 4 * TPL_ITEMS         ; items in all (kind 0: none)
+.ready_tpl_item:
+    cmp     qword [r8], 1
+    jne     .ready_tpl_next
+    mov     r11, [r8 + 8]
+    xor     ecx, ecx
+.ready_tpl_seen:
+    cmp     ecx, r9d
+    jae     .ready_tpl_new
+    cmp     [rbx + 48 + rcx*4], r11d
+    je      .ready_tpl_next
+    inc     ecx
+    jmp     .ready_tpl_seen
+.ready_tpl_new:
+    cmp     r9d, 6
+    jae     .ready_tpl_next
+    mov     [rbx + 48 + r9*4], r11d
+    inc     r9d
+.ready_tpl_next:
+    add     r8, 16
+    dec     r10d
+    jnz     .ready_tpl_item
+    mov     esi, 64
+.ready_tpl_done:
+%endif
 %endif
     cmp     dword [rel opt_slots], 0        ; --slots: one more u32, the slots
     je      .ready_send
