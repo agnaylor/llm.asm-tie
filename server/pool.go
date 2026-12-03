@@ -1,10 +1,10 @@
 package main
 
 // Pool: several engine workers (or slots of one, SlotView) behind one
-// Engine. Each request goes to an idle worker that is ready; the Queue in
-// front admits at most as many requests as there are workers, so a request
-// finds one unless a worker is restarting or its engine has fewer slots than
-// configured: then it waits for one to be given back.
+// Engine. Each request goes to an idle worker that is ready, on the engine
+// with the fewest busy slots; the Queue in front admits at most as many
+// requests as there are ready workers, so a request finds one unless a
+// worker went down just then: then it waits for one to be given back.
 
 import (
 	"context"
@@ -18,14 +18,22 @@ type poolWorker interface {
 }
 
 type Pool struct {
-	ws   []poolWorker
-	mu   sync.Mutex
-	busy []bool
-	wake chan struct{} // closed (and replaced) when a worker is given back
+	ws    []poolWorker
+	owner []any // the engine each worker runs on (slots of one engine share it)
+	mu    sync.Mutex
+	busy  []bool
+	wake  chan struct{} // closed (and replaced) when a worker is given back
 }
 
 func NewPool(ws []poolWorker) *Pool {
-	return &Pool{ws: ws, busy: make([]bool, len(ws)), wake: make(chan struct{})}
+	p := &Pool{ws: ws, owner: make([]any, len(ws)), busy: make([]bool, len(ws)), wake: make(chan struct{})}
+	for i, w := range ws {
+		p.owner[i] = w
+		if o, ok := w.(interface{ Owner() any }); ok {
+			p.owner[i] = o.Owner()
+		}
+	}
+	return p
 }
 
 // Slots is the number of requests the pool runs at once when every worker
@@ -52,21 +60,33 @@ func (p *Pool) OnChange(f func()) {
 	}
 }
 
-// take marks an idle, ready worker busy and returns its index. While every
-// ready worker is busy it waits (until ctx ends); with none ready it fails.
+// take marks an idle, ready worker busy and returns its index: one on the
+// engine with the fewest busy slots, so that requests spread over the
+// engines before they share one. While every ready worker is busy it waits
+// (until ctx ends); with none ready it fails.
 func (p *Pool) take(ctx context.Context) (int, error) {
+	load := map[any]int{}
 	for {
 		p.mu.Lock()
-		up := false
+		clear(load)
+		for i, b := range p.busy {
+			if b {
+				load[p.owner[i]]++
+			}
+		}
+		up, best := false, -1
 		for i, w := range p.ws {
 			if w.Ready() {
 				up = true
-				if !p.busy[i] {
-					p.busy[i] = true
-					p.mu.Unlock()
-					return i, nil
+				if !p.busy[i] && (best < 0 || load[p.owner[i]] < load[p.owner[best]]) {
+					best = i
 				}
 			}
+		}
+		if best >= 0 {
+			p.busy[best] = true
+			p.mu.Unlock()
+			return best, nil
 		}
 		wake := p.wake
 		p.mu.Unlock()

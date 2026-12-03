@@ -260,6 +260,7 @@ func (v *SlotView) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Don
 }
 func (v *SlotView) Ready() bool       { return v.s.Ready() && v.i < v.s.Slots() }
 func (v *SlotView) OnChange(f func()) { v.s.OnChange(f) }
+func (v *SlotView) Owner() any        { return v.s }
 func (v *SlotView) Info() ReadyInfo   { return v.s.Info() }
 func (v *SlotView) Restarts() uint64 {
 	if v.i == 0 {

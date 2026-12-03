@@ -274,3 +274,40 @@ func TestStartPinned(t *testing.T) {
 		t.Fatalf("mask after: %v, before %v", after, cpus)
 	}
 }
+
+// ownedFake is a slot of a fake engine: workers with the same owner are
+// slots of one engine.
+type ownedFake struct {
+	*countingFake
+	owner int
+}
+
+func (o *ownedFake) Owner() any { return o.owner }
+
+// With several engines of several slots each, requests go to the engine
+// with the fewest busy slots: two requests run on two engines, not on two
+// slots of the first.
+func TestPoolSpreadsOverEngines(t *testing.T) {
+	_, fakes, _ := newCountingPool(6, 0)
+	var ws []poolWorker
+	for i, f := range fakes { // engines 0, 1, 2 with two slots each
+		ws = append(ws, &ownedFake{f, i / 2})
+	}
+	p := NewPool(ws)
+	var got []int
+	for range 6 {
+		i, err := p.take(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, i)
+	}
+	if want := []int{0, 2, 4, 1, 3, 5}; !slices.Equal(got, want) {
+		t.Fatalf("takes %v, want %v", got, want)
+	}
+	p.give(2)
+	p.give(3) // engine 1 idle
+	if i, _ := p.take(context.Background()); i != 2 {
+		t.Fatalf("take after engine 1 went idle: %d, want 2", i)
+	}
+}
