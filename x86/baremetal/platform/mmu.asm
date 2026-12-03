@@ -1,0 +1,175 @@
+; ============================================================================
+; mmu.asm -- the image's own identity map (x86-64, 4-level paging).
+;
+; Every address from 0 to the end of the highest range of RAM or MMIO in the
+; UEFI memory map (at least 4 GiB, rounded up to 1 GiB; reserved ranges do
+; not count) is mapped to itself with 2 MiB
+; pages, read / write / execute. A 2 MiB page that overlaps a range of RAM
+; in the map is write-back; every other one (the PCI hole, the local APIC,
+; the HPET, ranges the map calls MMIO or reserved) is uncacheable (PCD and
+; PWT: PAT entry 3, UC). The firmware's MTRRs stay as it set them, so
+; their uncacheable ranges hold whatever the page says.
+;
+; The tables come from below 4 GiB: the other cores' start sequence loads
+; CR3 in 32-bit mode. If there is no memory for them the firmware's tables
+; are kept (their CR3 is used for the other cores too).
+;
+; Device memory above that end (64-bit PCI BARs outside the map) is not
+; mapped; a driver that needs it will map it (not written yet).
+; ============================================================================
+
+%include "bm.inc"
+
+%define PTE_P           1
+%define PTE_RW          2
+%define PTE_PWT         8
+%define PTE_PCD         16
+%define PTE_PS          0x80
+; EFI memory types that are RAM: loader code / data, boot services code /
+; data, runtime services code / data, conventional, ACPI reclaim, ACPI NVS,
+; persistent memory
+%define RAM_TYPES ((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 10) | (1 << 14))
+
+extern plat_alloc_low, g_mmap_buf, g_mmap_size, g_mmap_desc_size
+
+section .text
+global mmu_init, g_pml4, g_map_top
+
+; mmu_init() -> rax = 0 (own tables in CR3), or 1 (the firmware's kept)
+mmu_init:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    ; top: the highest end in the map, at least 4 GiB, rounded up to 1 GiB
+    mov     r12, 0x100000000
+    lea     rsi, [rel g_mmap_buf]
+    mov     r8, [rel g_mmap_size]
+    add     r8, rsi
+    mov     r9, [rel g_mmap_desc_size]
+    test    r9, r9
+    jz      .top_done
+.top:
+    lea     rax, [rsi + r9]
+    cmp     rax, r8
+    ja      .top_done
+    mov     eax, [rsi]                  ; RAM or MMIO; not reserved ranges (QEMU
+    cmp     eax, 31                     ; q35 reserves 0xfd00000000 up to 1 TiB)
+    ja      .tn
+    mov     edx, RAM_TYPES | (1 << 11) | (1 << 12)
+    bt      edx, eax
+    jnc     .tn
+    mov     rax, [rsi + 24]
+    shl     rax, 12
+    add     rax, [rsi + 8]
+    cmp     rax, r12
+    cmova   r12, rax
+.tn:
+    add     rsi, r9
+    jmp     .top
+.top_done:
+    add     r12, (1 << 30) - 1
+    shr     r12, 30                     ; r12 = page directories (1 GiB each)
+    mov     [rel g_map_top], r12
+    shl     qword [rel g_map_top], 30
+    lea     r13, [r12 + 511]
+    shr     r13, 9                      ; r13 = PDPTs
+    lea     rdi, [r12 + r13 + 1]
+    shl     rdi, 12
+    call    plat_alloc_low              ; zeroed
+    test    rax, rax
+    jz      .keep
+    mov     rbx, rax                    ; PML4
+    lea     r14, [rbx + 0x1000]         ; PDPTs
+    mov     r15, r13
+    shl     r15, 12
+    add     r15, r14                    ; PDs
+    ; PML4 -> PDPTs
+    xor     ecx, ecx
+.l4:
+    mov     rax, rcx
+    shl     rax, 12
+    add     rax, r14
+    or      rax, PTE_P | PTE_RW
+    mov     [rbx + rcx * 8], rax
+    inc     rcx
+    cmp     rcx, r13
+    jb      .l4
+    ; PDPT entries (contiguous across the PDPTs) -> PDs
+    xor     ecx, ecx
+.l3:
+    mov     rax, rcx
+    shl     rax, 12
+    add     rax, r15
+    or      rax, PTE_P | PTE_RW
+    mov     [r14 + rcx * 8], rax
+    inc     rcx
+    cmp     rcx, r12
+    jb      .l3
+    ; every 2 MiB page uncacheable first
+    mov     rdx, r12
+    shl     rdx, 9                      ; 2 MiB pages
+    xor     ecx, ecx
+.l2:
+    mov     rax, rcx
+    shl     rax, 21
+    or      rax, PTE_P | PTE_RW | PTE_PS | PTE_PCD | PTE_PWT
+    mov     [r15 + rcx * 8], rax
+    inc     rcx
+    cmp     rcx, rdx
+    jb      .l2
+    ; write-back where the map has RAM
+    lea     rsi, [rel g_mmap_buf]
+    mov     r8, [rel g_mmap_size]
+    add     r8, rsi
+    mov     r9, [rel g_mmap_desc_size]
+.ram:
+    lea     rax, [rsi + r9]
+    cmp     rax, r8
+    ja      .load
+    mov     eax, [rsi]                  ; type
+    cmp     eax, 31
+    ja      .rn
+    mov     edx, RAM_TYPES
+    bt      edx, eax
+    jnc     .rn
+    mov     rcx, [rsi + 8]              ; start
+    mov     rdx, [rsi + 24]
+    test    rdx, rdx
+    jz      .rn
+    shl     rdx, 12
+    add     rdx, rcx
+    dec     rdx                         ; last byte
+    shr     rcx, 21
+    shr     rdx, 21
+.wb:
+    and     qword [r15 + rcx * 8], ~(PTE_PCD | PTE_PWT)
+    inc     rcx
+    cmp     rcx, rdx
+    jbe     .wb
+.rn:
+    add     rsi, r9
+    jmp     .ram
+.load:
+    mov     cr3, rbx
+    mov     [rel g_pml4], rbx
+    xor     eax, eax
+    jmp     .ret
+.keep:
+    mov     rax, cr3
+    and     rax, ~0xFFF
+    mov     [rel g_pml4], rax
+    mov     eax, 1
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+section .bss
+alignb 8
+g_pml4:         resq 1
+g_map_top:      resq 1                  ; end of the identity map

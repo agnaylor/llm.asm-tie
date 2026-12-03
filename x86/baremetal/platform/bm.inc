@@ -1,0 +1,183 @@
+; ============================================================================
+; bm.inc -- shared definitions of the x86-64 bare-metal platform
+; (x86/baremetal/, docs/BAREMETAL-X86.md). Structure offsets of the engine
+; interface are those of aarch64/baremetal/platform/bm.inc.
+;
+; Calling convention: System V AMD64 (rdi, rsi, rdx, rcx, r8, r9; rax back;
+; rbx, rbp, r12-r15 preserved; rsp 16-byte aligned at every call). Firmware
+; calls (efi.asm) use the UEFI (Microsoft) convention.
+; ============================================================================
+
+bits 64
+default rel
+
+; KPUTS "text": print a literal on the console (after ExitBootServices).
+; Clobbers what kputs clobbers (caller-saved registers).
+%macro  KPUTS 1+
+    [section .rodata]
+%%s:    db      %1, 0
+    __SECT__
+    lea     rdi, [rel %%s]
+    call    kputs
+%endmacro
+
+; --- exception frame (kernel.asm): pushed by the stubs and the CPU ---
+%define FR_RAX          0
+%define FR_RBX          8
+%define FR_RCX          16
+%define FR_RDX          24
+%define FR_RSI          32
+%define FR_RDI          40
+%define FR_RBP          48
+%define FR_R8           56
+%define FR_R9           64
+%define FR_R10          72
+%define FR_R11          80
+%define FR_R12          88
+%define FR_R13          96
+%define FR_R14          104
+%define FR_R15          112
+%define FR_VEC          120
+%define FR_ERR          128
+%define FR_RIP          136
+%define FR_CS           144
+%define FR_RFLAGS       152
+%define FR_RSP          160
+%define FR_SS           168
+%define FR_SIZE         176
+
+; --- per-CPU record (g_cpus, CPU_SIZE bytes each); GS base points at it ---
+%define CPU_APIC_ID     0               ; local APIC id (x2APIC id: 32 bits)
+%define CPU_STATE       8               ; CPU_OFF / CPU_RUN / CPU_PARKED / CPU_DEAD
+%define CPU_KSTACK      16              ; top of the kernel stack
+%define CPU_SEQ         24              ; bumped when a new function is placed in CPU_FN
+%define CPU_INDEX       32
+%define CPU_FN          40              ; function to run, and its argument
+%define CPU_ARG         48
+%define CPU_SELF        56              ; the record's own address ([gs:CPU_SELF])
+%define CPU_SIZE        128
+%define CPU_OFF         0
+%define CPU_RUN         1
+%define CPU_PARKED      2
+%define CPU_DEAD        3
+%define MAX_CPUS        64
+%define KSTACK_SIZE     65536
+%define MAIN_STACK_SIZE 262144
+
+; --- configuration (LLM.CFG), g_cfg: pointers to NUL-terminated values or 0;
+; the same keys and order as aarch64/baremetal/platform/cfg.s ---
+%define CFG_MODE        0
+%define CFG_MODEL       8
+%define CFG_THREADS     16
+%define CFG_CTX         24
+%define CFG_PORT        32
+%define CFG_TOKEN       40
+%define CFG_NAME        48
+%define CFG_PROMPT      56
+%define CFG_ENGINE      64
+%define CFG_ONEXIT      72
+%define CFG_IP          80
+%define CFG_GW          88
+%define CFG_MAXTOK      96
+%define CFG_TRACE       104
+%define CFG_UART        112
+%define CFG_POWER       120
+%define CFG_STOP_MS     128
+%define CFG_SLEEP       136
+%define CFG_GVNIC       144
+%define CFG_METADATA    152
+%define CFG_MD_ADDR     160
+%define CFG_CLOCK       168             ; x86: tsc clock source override (clock.asm)
+%define CFG_X2APIC      176             ; x86: 1 = switch the local APIC to x2APIC mode
+%define CFG_COUNT       23
+%define CFG_BUF_SIZE    4096
+
+; --- boot milestones (boot.asm): milliseconds since entry ---
+%define BOOT_MODEL      0
+%define BOOT_EBS        1
+%define BOOT_PLATFORM   2
+%define BOOT_ENGINE     3
+%define BOOT_NIC        4
+%define BOOT_DHCP       5
+%define BOOT_LISTEN     6
+%define BOOT_FIRST_REQ  7
+%define BOOT_FIRST_TOKEN 8
+%define BOOT_FIRST_DONE 9
+%define BOOT_COUNT      10
+%define MEM_PT          0
+%define MEM_ENGINE0     1
+%define MEM_ENGINE1     2
+%define MEM_COUNT       3
+; the load step (efi.asm), g_load
+%define LOAD_FILE       0
+%define LOAD_READ       8
+%define LOAD_TICKS      16              ; TSC ticks inside the firmware's read calls
+%define LOAD_MEM        24
+%define LOAD_FAILED     32
+%define LOAD_SIZE       40
+
+; --- engine interface (docs/BAREMETAL.md, "Engine interface") ---
+%define ENV_PAYLOAD     0
+%define ENV_PAYLOAD_LEN 8
+%define ENV_NAME        16
+%define ENV_THREADS     24
+%define ENV_CTX         32
+%define ENV_OPTIONS     40
+%define ENV_FILE_SIZE   48
+%define ENV_READ        56
+%define ENV_ALLOC       64
+%define ENV_FREE        72
+%define ENV_ERRMSG      80
+%define ENV_SIZE        96
+%define LOAD_DONE       0
+%define LOAD_WHOLE      1
+%define EI_NAME         0
+%define EI_CTX          8
+%define EI_MAX_TOKENS   16
+%define EI_THREADS      24
+%define EI_SIZE         32
+%define GR_NMSG         0
+%define GR_MSGS         8
+%define GR_MAX_TOKENS   16
+%define GR_TEMP         24
+%define GR_TOP_P        28
+%define GR_SEED         32
+%define GR_FLAGS        40
+%define GR_EMIT         48
+%define GR_POLL         56
+%define GR_CTX          64
+%define GR_STOP         72
+%define GR_NPROMPT      80
+%define GR_NGEN         88
+%define GR_PREFILL_NS   96
+%define GR_DECODE_NS    104
+%define GR_ERRMSG       112
+%define GR_SIZE         128
+%define GRF_THINK       1
+%define MSG_ROLE        0
+%define MSG_TEXT        8
+%define MSG_LEN         16
+%define MSG_SIZE        24
+%define ROLE_SYSTEM     0
+%define ROLE_USER       1
+%define ROLE_ASSISTANT  2
+%define GS_STOP         1
+%define GS_LENGTH       2
+%define GS_CANCELLED    3
+%define GEN_OK          0
+%define GEN_BAD_REQUEST 1
+%define GEN_TOO_LONG    2
+
+; --- local APIC (smp.asm) ---
+%define LAPIC_ID        0x20
+%define LAPIC_SVR       0xF0
+%define LAPIC_ESR       0x280
+%define LAPIC_ICR_LO    0x300
+%define LAPIC_ICR_HI    0x310
+%define MSR_APIC_BASE   0x1B
+%define MSR_X2APIC_ID   0x802
+%define MSR_X2APIC_SVR  0x80F
+%define MSR_X2APIC_ESR  0x828
+%define MSR_X2APIC_ICR  0x830
+%define MSR_GS_BASE     0xC0000101
+%define MSR_EFER        0xC0000080
