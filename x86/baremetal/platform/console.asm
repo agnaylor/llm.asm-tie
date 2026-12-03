@@ -18,7 +18,7 @@
 %define UART_MMIO8      2
 %define UART_MMIO32     3
 
-extern g_cfg, acpi_find, k_strlen, k_atox
+extern g_cfg, acpi_find, k_strlen, k_atox, power_poll, power_off
 
 section .text
 global con_init, kputc, kwrite, kputs, kputu, kputx, con_getc, con_readline
@@ -268,8 +268,10 @@ con_readline:
     call    con_getc
     test    rax, rax
     jns     .got
-    pause
-    jmp     .get
+    call    power_poll                  ; the power button while the prompt waits
+    test    rax, rax
+    jz      .get
+    call    power_off
 .got:
     cmp     eax, 13
     je      .enter

@@ -12,7 +12,7 @@
 
 %define LINE_MAX        4096
 
-extern net_start, http_serve
+extern net_start, http_serve, g_power_console, power_poll, power_expired
 extern kputs, kputu, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
@@ -108,6 +108,7 @@ plat_main:
     call    net_start
     test    rax, rax
     jnz     .no_net
+    mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
     call    http_serve                  ; does not return
 .no_net:
     KPUTS   `no network: serial console\n`
@@ -131,7 +132,8 @@ plat_main:
     mov     dword [r14 + GR_TOP_P], 0x3F733333
     mov     qword [r14 + GR_SEED], 42
     mov     qword [r14 + GR_FLAGS], 0
-    mov     qword [r14 + GR_POLL], 0
+    lea     rax, [rel console_poll]
+    mov     [r14 + GR_POLL], rax
     mov     qword [r14 + GR_CTX], 0
     mov     rbx, [r12 + CFG_PROMPT]
     test    rbx, rbx
@@ -199,6 +201,17 @@ print_done:
     call    kputu
     KPUTS   `]\n`
     add     rsp, 8
+    ret
+
+; poll callback of the console: a stop request cuts the answer short after
+; stop_ms
+console_poll:
+    sub     rsp, 8
+    call    power_poll
+    test    rax, rax
+    jz      .r
+    call    power_expired
+.r: add     rsp, 8
     ret
 
 ; emit callbacks of the console: (ctx, bytes, n) -> 0

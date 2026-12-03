@@ -20,7 +20,7 @@
 %define ST_RUNTIME      88
 %define RT_RESET        104
 
-extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main
+extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main, power_init
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top
 
@@ -59,6 +59,7 @@ kernel_main:
     xor     ebp, ebp
     call    clock_init
     call    cpu_init
+    call    power_init                  ; the stop signal (power.asm)
     mov     edi, BOOT_PLATFORM
     call    boot_mark
     call    plat_main                   ; main.asm, does not return
