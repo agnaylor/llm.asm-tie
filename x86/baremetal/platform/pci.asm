@@ -4,8 +4,9 @@
 ; of the ECAM window, so a function is named by the address of that page.
 ; The window lies in the PCI hole below 4 GiB on q35 (0xE0000000) and is
 ; mapped uncacheable by mmu.asm; plat_map_mmio covers one placed higher.
-; The counterpart of aarch64/baremetal/platform/pci.s (no BAR placement: the
-; firmware assigns every BAR on the machines this runs on so far).
+; The counterpart of aarch64/baremetal/platform/pci.s, with its BAR placement
+; (pci_bar_fix): the firmware of an EC2 x86 instance, like Graviton's, leaves
+; the ENA function's BARs at 0 behind a bridge whose windows it did set.
 ; Not done: configuration through ports 0xCF8 / 0xCFC for a machine without
 ; an MCFG table.
 ; ============================================================================
@@ -15,7 +16,7 @@
 extern acpi_find, plat_map_mmio, kputs, kputu, kputx
 
 section .text
-global pci_find, pci_bar, pci_bar_size, pci_enable, pci_bdf, pci_dump
+global pci_find, pci_bar, pci_bar_size, pci_bar_fix, pci_enable, pci_bdf, pci_dump
 
 ; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8, r9.
 pci_ecam:
@@ -226,6 +227,104 @@ pci_bar_size:
     jz      .r
     neg     rax                         ; size = ~mask + 1
 .r: pop     r12
+    pop     rbx
+    ret
+
+; pci_bridge_of(rdi = function's page) -> rax = the PCI-PCI bridge whose
+; secondary bus the function sits on, or 0 (a root bus)
+pci_bridge_of:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    call    pci_bdf
+    shr     rax, 8
+    mov     r12, rax                    ; our bus
+    xor     ebx, ebx
+.l: mov     rdi, rbx
+    call    pci_next
+    test    rax, rax
+    jz      .r
+    mov     rbx, rax
+    mov     cl, [rax + 0x0E]
+    and     cl, 0x7F
+    cmp     cl, 1                       ; header type 1: bridge
+    jne     .l
+    movzx   ecx, byte [rax + 0x19]      ; secondary bus
+    cmp     rcx, r12
+    jne     .l
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; pci_bar_fix(rdi = function's page, esi = BAR index, edx = 1 for the
+; bridge's prefetchable window, 0 for its memory window) -> rax = the BAR's
+; address. A BAR the firmware left at 0 is set to the start of the parent
+; bridge's window (the function must be alone behind that bridge, as an ENA
+; function is), as on ARM. 0 if that cannot be done.
+pci_bar_fix:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rbx, rdi
+    mov     r12d, esi
+    mov     r13d, edx
+    call    pci_bar
+    test    rax, rax
+    jnz     .r
+    lea     r14, [rbx + 0x10 + r12 * 4] ; the BAR
+    mov     r15d, [r14]                 ; its type bits
+    test    r15d, 1
+    jnz     .zero
+    mov     dword [r14], 0xFFFFFFFF     ; implemented at all?
+    mov     eax, [r14]
+    mov     [r14], r15d
+    and     eax, 0xFFFFFFF0
+    jz      .zero
+    mov     rdi, rbx
+    call    pci_bridge_of
+    test    rax, rax
+    jz      .zero
+    or      word [rax + 4], 6           ; bridge: memory + bus master
+    test    r13d, r13d
+    jnz     .pref
+    movzx   ecx, word [rax + 0x20]      ; memory base
+    and     ecx, 0xFFF0
+    shl     rcx, 16
+    jmp     .set
+.pref:
+    movzx   edx, word [rax + 0x24]      ; prefetchable base
+    mov     ecx, edx
+    and     ecx, 0xFFF0
+    shl     rcx, 16
+    and     edx, 0xF
+    cmp     edx, 1                      ; 64-bit window
+    jne     .set
+    mov     edx, [rax + 0x28]
+    shl     rdx, 32
+    or      rcx, rdx
+.set:
+    test    rcx, rcx
+    jz      .zero
+    mov     [r14], ecx
+    mov     eax, r15d
+    and     eax, 6
+    cmp     eax, 4                      ; 64-bit BAR
+    jne     .done
+    mov     rax, rcx
+    shr     rax, 32
+    mov     [r14 + 4], eax
+.done:
+    mov     rax, rcx
+    jmp     .r
+.zero:
+    xor     eax, eax
+.r: pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
     pop     rbx
     ret
 

@@ -45,7 +45,7 @@ section .text
 global _start
 global ena_rd32, ena_wr32, ena_llq_put, g_ena_regs, g_ena_mem
 global plat_alloc, plat_clock_ns, plat_ncpus, kputs, kputx, kputc, g_nic_trace
-global pci_find, pci_bdf, pci_enable, pci_bar, pci_bar_size, plat_map_mmio, plat_map_wc
+global pci_find, pci_bdf, pci_enable, pci_bar_fix, pci_bar_size, plat_map_mmio, plat_map_wc
 
 ; ---- log -------------------------------------------------------------------
 ; rec(edi = type, rsi = bytes, rdx = length). Clobbers rax, rcx, rdi, rsi.
@@ -134,7 +134,7 @@ kputc:
     add     rsp, 24
     ret
 pci_find:
-pci_bar:
+pci_bar_fix:
 pci_bar_size:
 plat_map_mmio:
 plat_map_wc:

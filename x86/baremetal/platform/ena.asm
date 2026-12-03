@@ -7,9 +7,8 @@
 ; and the bring-up notes from the first Graviton runs. Same bring-up order,
 ; same TX queue ladder (LLQ 32 -> LLQ 256 -> host memory 32 -> host 256),
 ; same messages. Differences on x86:
-;   - no SMMU and no BAR placement: x86 instances expose no IOMMU to the
-;     guest, and the firmware assigns the BARs (an unassigned register BAR
-;     is reported and the card left alone);
+;   - no SMMU: x86 instances expose no IOMMU to the guest. BAR placement as
+;     on ARM (pci_bar_fix): a c7i's firmware leaves the ENA BARs at 0 too;
 ;   - the LLQ BAR is mapped write-combining (plat_map_wc, PAT entry 1) when
 ;     it can be, as Linux maps it; uncacheable otherwise, which works but is
 ;     slower. ena_mmio.asm fences the entry before the doorbell;
@@ -110,7 +109,7 @@
 %define E_SIZE          736
 
 extern ena_rd32, ena_wr32, ena_llq_put, g_ena_regs, g_ena_mem
-extern pci_find, pci_bdf, pci_enable, pci_bar, pci_bar_size, plat_map_mmio, plat_map_wc
+extern pci_find, pci_bdf, pci_enable, pci_bar_fix, pci_bar_size, plat_map_mmio, plat_map_wc
 extern plat_alloc, plat_clock_ns, plat_ncpus, k_memcpy, k_memset
 extern kputs, kputx, kputc, g_nic_trace
 
@@ -200,13 +199,15 @@ ena_probe:
     mov     r15, rax                    ; memory BAR size
     mov     rdi, rbx
     call    pci_enable
-    mov     rdi, rbx                    ; register BAR (BAR 0)
+    mov     rdi, rbx                    ; register BAR (BAR 0), placed if the firmware did not
     xor     esi, esi
-    call    pci_bar
+    xor     edx, edx
+    call    pci_bar_fix
     mov     r13, rax
     mov     rdi, rbx                    ; on-device memory BAR (BAR 2), for LLQ
     mov     esi, 2
-    call    pci_bar
+    mov     edx, 1
+    call    pci_bar_fix
     mov     rbx, rax
     lea     rdi, [rel s_regs]
     mov     rsi, r13
@@ -1219,7 +1220,7 @@ s_nl:           db 10, 0
 s_found:        db "PCI function (bus/dev/fn)", 0
 s_regs:         db "register BAR", 0
 s_mem:          db "memory BAR (LLQ)", 0
-s_nobar:        db "FAILED: the firmware left the register BAR unassigned", 0
+s_nobar:        db "FAILED: no register BAR and no bridge window to place it in", 0
 s_admin_to:     db "FAILED: admin command timed out, device status", 0
 s_admin_bad:    db "admin command refused, status", 0
 s_nomem:        db "FAILED: out of memory", 0
