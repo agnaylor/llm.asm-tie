@@ -66,7 +66,7 @@
     <div><dt>Good for</dt><dd>Using a model you already know, or a coder or reasoning model, with TIE&#39;s server.</dd></div>
     <div><dt>Shipped</dt><dd>No images. GGUF files from Hugging Face, loaded as they are.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
-    <div><dt>Engines</dt><dd>ARM64 and x86-64; both give identical output on the files below.</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 and x86-64; both give identical output on the files below in exact mode. On Intel with AMX the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and <code>TIE_EXACT=1</code> forces exact.</dd></div>
   </dl>
 
 
