@@ -2502,6 +2502,24 @@ run_score:
 .pfx:
     cmp     r15, [rel rs_plen]
     jae     .pfx_done
+    mov     rax, [rel rs_plen]
+    sub     rax, r15
+    sub     rax, 1
+    cmp     rax, 2
+    jb      .pfx_one
+    cmp     rax, PREFILL_SLICE
+    jbe     .pfx_one_n
+    mov     eax, PREFILL_SLICE
+.pfx_one_n:
+    lea     rdi, [r14 + r15*4]
+    mov     rsi, rax
+    mov     rdx, r15
+    call    rs_chunk
+    test    eax, eax
+    jnz     .cancel
+    add     r15, rdx
+    jmp     .pfx
+.pfx_one:
     lea     rax, [r15 + 1]
     xor     edx, edx
     cmp     rax, [rel rs_plen]
@@ -2552,6 +2570,25 @@ run_score:
 .g_lp:
     cmp     r15, [rel rs_end]
     jae     .g_done
+    mov     rax, [rel rs_end]
+    sub     rax, r15
+    sub     rax, 1
+    cmp     rax, 2
+    jb      .g_one
+    cmp     rax, PREFILL_SLICE
+    jbe     .g_one_n
+    mov     eax, PREFILL_SLICE
+.g_one_n:
+    lea     rdi, [r14 + r15*4]
+    mov     rsi, rax
+    mov     rdx, r13
+    call    rs_chunk
+    test    eax, eax
+    jnz     .cancel
+    add     r15, rdx
+    add     r13, rdx
+    jmp     .g_lp
+.g_one:
     lea     rax, [r15 + 1]
     xor     edx, edx
     cmp     rax, [rel rs_end]
@@ -2787,6 +2824,24 @@ run_point:
 .pfx:
     cmp     r15, [rel rs_plen]
     jae     .pfx_done
+    mov     rax, [rel rs_plen]
+    sub     rax, r15
+    sub     rax, 1
+    cmp     rax, 2
+    jb      .pfx_one
+    cmp     rax, PREFILL_SLICE
+    jbe     .pfx_one_n
+    mov     eax, PREFILL_SLICE
+.pfx_one_n:
+    lea     rdi, [r14 + r15*4]
+    mov     rsi, rax
+    mov     rdx, r15
+    call    rs_chunk
+    test    eax, eax
+    jnz     .cancel
+    add     r15, rdx
+    jmp     .pfx
+.pfx_one:
     mov     edi, [r14 + r15*4]
     mov     rsi, r15
     xor     edx, edx
@@ -2829,6 +2884,25 @@ run_point:
 .mark:
     cmp     r15, [rel rs_end]
     jae     .send
+    mov     rax, [rel rs_end]
+    sub     rax, r15
+    sub     rax, 1
+    cmp     rax, 2
+    jb      .mark_one
+    cmp     rax, PREFILL_SLICE
+    jbe     .mark_one_n
+    mov     eax, PREFILL_SLICE
+.mark_one_n:
+    lea     rdi, [r14 + r15*4]
+    mov     rsi, rax
+    mov     rdx, r13
+    call    rs_chunk
+    test    eax, eax
+    jnz     .cancel
+    add     r15, rdx
+    add     r13, rdx
+    jmp     .mark
+.mark_one:
     lea     rax, [r15 + 1]
     xor     edx, edx
     cmp     rax, [rel rs_end]
@@ -2900,6 +2974,32 @@ run_point:
 
 ; uint64 rs_forward(token in edi, pos in rsi, compute_logits in edx) -> eax = 1
 ; when a CANCEL (or the end of stdin) arrived instead; counts the pass.
+; uint64 rs_chunk(tokens in rdi, n in rsi, pos in rdx) -> eax = 0 and rdx = n
+; (fed through transformer_prefill: the batched prompt path, the same bytes
+; as one token at a time), or eax = the cancel code (nothing fed)
+rs_chunk:
+    push    rbx
+    push    r12
+    push    r13                         ; 3 pushes + ret(8) = 32 -> 16B aligned
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     r13, rdx
+    call    w_poll_cancel
+    test    eax, eax
+    jnz     .out
+    mov     rdi, rbx
+    mov     rsi, r12
+    mov     rdx, r13
+    call    transformer_prefill
+    add     [rel w_n_prompt], r12
+    mov     rdx, r12
+    xor     eax, eax
+.out:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 rs_forward:
     push    rbx
     push    r12
