@@ -362,6 +362,10 @@
 %define KV_BLOCK_SHIFT      5
 %define KV_BLOCK_TOKENS     (1 << KV_BLOCK_SHIFT)
 %define KV_BLOCK_MASK       (KV_BLOCK_TOKENS - 1)
+; Attention walks one head's rows block by block; the hardware prefetchers
+; lose the stream at every block boundary, so it prefetches the row
+; KV_PF_ROWS positions ahead itself, through the block table.
+%define KV_PF_ROWS          16
 
 ; --- Context shift (shared/ctxshift.asm) ---
 %define CS_KEEP             4           ; leading tokens that always stay (attention sink)

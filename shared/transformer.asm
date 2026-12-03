@@ -3473,6 +3473,43 @@ deltanet_heads_range:
 %endif
 
 ; ----------------------------------------------------------------------------
+; KV_PF_ADDR skip[, extra]: rsi = the cached row t + KV_PF_ROWS (t = rcx) of
+; the strip at block offset r13 (+ extra), looked up in the block table; jumps
+; to skip when that row lies past the item's last position [rsp + 8]. The
+; hardware prefetchers cannot follow the table from one block to the next, so
+; attention asks for each row a few rows before it reads it (see KV_PF_ROWS).
+; Clobbers rax, rdx.
+; ----------------------------------------------------------------------------
+%macro KV_PF_ADDR 1-2
+    lea     rdx, [rcx + KV_PF_ROWS]
+    cmp     rdx, [rsp + 8]
+    ja      %1
+    mov     eax, edx
+    and     eax, KV_BLOCK_MASK
+    imul    rax, rbp
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rsi, [rbx + CTX_KV_TABLE]
+    mov     rsi, [rsi + rdx*8]
+    add     rsi, r13
+    add     rsi, rax
+%if %0 == 2
+    add     rsi, %2
+%endif
+%endmacro
+
+; KV_PF_ROW: prefetch the whole row at rsi (rbp bytes, a multiple of 128).
+; Clobbers rsi, rdi.
+%macro KV_PF_ROW 0
+    lea     rdi, [rsi + rbp]
+%%lp:
+    prefetcht0 [rsi]
+    prefetcht0 [rsi + 64]
+    add     rsi, 128
+    cmp     rsi, rdi
+    jb      %%lp
+%endmacro
+
+; ----------------------------------------------------------------------------
 ; void gqa_attn_range(uint64 layer_off, uint64 pos, uint64 scale_gqa_packed,
 ;                     uint64 h0, uint64 h1)
 ; rdi = layer_off (byte offset of layer l inside a KV block), rsi = pos, rdx = (gqa_ratio << 32) | att_scale_bits,
@@ -3578,6 +3615,9 @@ gqa_attn_range:
     mov     r15, [rax + rdx*8]
     add     r15, r13                    ; K ptr for first token of this block
 .sc_same_blk:
+    KV_PF_ADDR .sc_pf
+    KV_PF_ROW
+.sc_pf:
     push    rcx
     push    r11
     mov     rdi, r14
@@ -3662,6 +3702,9 @@ gqa_attn_range:
     add     r15, r13
     add     r15, [rbx + CTX_KV_V_OFF]   ; V ptr for first token of this block
 .v_same_blk:
+    KV_PF_ADDR .v_pf, [rbx + CTX_KV_V_OFF]
+    KV_PF_ROW
+.v_pf:
     vmovss  xmm0, [r11 + rcx*4]
     push    rcx
     push    r11
@@ -3725,6 +3768,9 @@ gqa_attn_range:
     mov     r15, [rax + rdx*8]
     add     r15, r13                    ; K ptr for first token of this block
 .p_sc_same_blk:
+    mov     rsi, r15                    ; no row ahead: touch the current one
+    KV_PF_ADDR .p_sc_pf
+.p_sc_pf:
     vxorps  ymm0, ymm0, ymm0
     vxorps  ymm1, ymm1, ymm1
     vxorps  ymm2, ymm2, ymm2
@@ -3735,6 +3781,8 @@ gqa_attn_range:
     vxorps  ymm7, ymm7, ymm7
     xor     eax, eax
 .p_c:
+    prefetcht0 [rsi + rax]
+    prefetcht0 [rsi + rax + 64]
     vmovups ymm12, [r15 + rax]
     vmovups ymm13, [r15 + rax + 32]
     vmovups ymm14, [r15 + rax + 64]
@@ -3828,6 +3876,10 @@ gqa_attn_range:
     add     r9, r13
     add     r9, r8                      ; V ptr (this column) for first token of this block
 .p_vt_same_blk:
+    KV_PF_ADDR .p_vt_pf
+    prefetcht0 [rsi + r8]
+    prefetcht0 [rsi + r8 + 64]
+.p_vt_pf:
     vbroadcastss ymm8, [r11 + rcx*4]
     vbroadcastss ymm9, [r10 + rcx*4]
     VFMADD231PS ymm0, ymm8, [r9], ymm10
