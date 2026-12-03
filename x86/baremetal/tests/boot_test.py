@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""
+boot_test.py -- boot the x86-64 bare-metal image (BOOTX64.EFI) under
+qemu-system-x86_64 (q35, OVMF) and check what it says on the serial console
+(python3 stdlib only).
+
+Each case builds a disk image with its own LLM.CFG (aarch64/baremetal/
+mkimage.sh, BOOT_NAME=BOOTX64.EFI), boots it with the model-free engine and
+checks, in order: the firmware-console lines (banner, ACPI, leaving boot
+services), the platform's own console (clock, local APIC, cores started,
+platform line, the pool check, the engine line), the answer, the exit line,
+and that the machine powered itself off (QEMU exits by itself).
+
+QEMU here is TCG (emulation): this checks behaviour, not speed.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ANSI = re.compile(rb"\x1b\[[0-9;?=]*[a-zA-Z]")
+
+
+def clean(raw):
+    return ANSI.sub(b"", raw).replace(b"\r", b"").decode("utf-8", "replace")
+
+
+class Boot:
+    def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max"):
+        self.args = args
+        self.dir = tempfile.mkdtemp(prefix="bmx-")
+        cfgf = os.path.join(self.dir, "llm.cfg")
+        with open(cfgf, "w") as f:
+            f.write(cfg)
+        self.img = os.path.join(self.dir, "disk.img")
+        cmd = ["sh", args.mkimage, self.img, args.efi, cfgf]
+        if payload:
+            cmd += [payload, "MODEL.BIN"]
+        env = dict(os.environ, BOOT_NAME="BOOTX64.EFI")
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
+        vars_src = os.path.join(os.path.dirname(args.fw), os.path.basename(args.fw).replace("CODE", "VARS"))
+        self.vars = os.path.join(self.dir, "vars.fd")
+        shutil.copy(vars_src, self.vars)
+        self.log = os.path.join(self.dir, "serial.log")
+        q = [args.qemu, "-M", "q35", "-cpu", cpu, "-smp", str(smp), "-m", mem,
+             "-drive", "if=pflash,format=raw,readonly=on,file=" + args.fw,
+             "-drive", "if=pflash,format=raw,file=" + self.vars,
+             "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
+             "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+             "-nic", "none", "-display", "none", "-monitor", "none", "-no-reboot"]
+        if stdin:
+            q += ["-serial", "stdio"]
+            self.p = subprocess.Popen(q, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.DEVNULL)
+            os.set_blocking(self.p.stdout.fileno(), False)
+            self.buf = b""
+        else:
+            q += ["-serial", "file:" + self.log]
+            self.p = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+            self.buf = None
+
+    def text(self):
+        if self.buf is not None:
+            try:
+                chunk = self.p.stdout.read()
+                if chunk:
+                    self.buf += chunk
+            except (BlockingIOError, TypeError):
+                pass
+            return clean(self.buf)
+        try:
+            with open(self.log, "rb") as f:
+                return clean(f.read())
+        except FileNotFoundError:
+            return ""
+
+    def wait_for(self, marker, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            if marker in self.text():
+                return True
+            if self.p.poll() is not None:
+                return marker in self.text()
+            time.sleep(0.2)
+        return False
+
+    def send(self, data):
+        self.p.stdin.write(data)
+        self.p.stdin.flush()
+
+    def wait_exit(self, timeout):
+        try:
+            self.p.wait(timeout)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+
+    def close(self):
+        if self.p.poll() is None:
+            self.p.kill()
+            self.p.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+FAILS = []
+
+
+def check(name, ok, info=""):
+    print("%s %s%s" % ("ok  " if ok else "FAIL", name, (": " + info) if info and not ok else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+def in_order(text, markers):
+    """index of the first marker missing (in order), or -1"""
+    pos = 0
+    for i, m in enumerate(markers):
+        j = text.find(m, pos)
+        if j < 0:
+            return i
+        pos = j + len(m)
+    return -1
+
+
+def clock_sources(text):
+    m = re.search(r"sources kHz:([^\n]*)", text)
+    if not m:
+        return {}
+    w = m.group(1).split()
+    return {w[i]: int(w[i + 1]) for i in range(0, len(w) - 1, 2)}
+
+
+def boot_case(args, name, cfg, smp=4, mem="1G", payload=None, want=(), has=(), cpu="max", skip_if=None):
+    b = Boot(args, cfg, smp=smp, mem=mem, payload=payload, cpu=cpu)
+    try:
+        exited = b.wait_exit(args.timeout)
+        text = b.text()
+        if args.verbose:
+            print(text)
+        base = ["llm.asm bare metal (UEFI, x86-64)", "acpi: RSDP ", "MADT cpus %d" % smp,
+                "leaving boot services", "mmu: identity map of ", "clock: TSC ", "cpu: local APIC "]
+        if smp > 1:
+            base.append("cpu: %d of %d cores started" % (smp, smp))
+        base += ["platform: x86-64, %d cpus" % smp,
+                 "echo: pool check passed, %d of %d cores took part" % (smp, smp),
+                 "engine: echo, context 262144, threads %d" % smp]
+        miss = in_order(text, base + list(want) + ["[exit 0]"])
+        allm = base + list(want) + ["[exit 0]"]
+        check(name + ": serial console", miss < 0,
+              "missing %r\n--- serial ---\n%s" % (allm[miss] if miss >= 0 else "", text[-3000:]))
+        for h in has:
+            if skip_if and skip_if in text:
+                print("skip %s: says %r (%s)" % (name, h, skip_if))
+                continue
+            check(name + ": says %r" % h, h in text, text[-2000:])
+        check(name + ": powered off by itself", exited and b.p.returncode == 0,
+              "exited=%s rc=%s" % (exited, b.p.returncode))
+        check(name + ": no exception", "*** exception" not in text and "*** fatal" not in text,
+              text[-1500:])
+        return text
+    finally:
+        b.close()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--efi", required=True)
+    ap.add_argument("--fw", required=True, help="OVMF code image (the VARS file beside it is copied)")
+    ap.add_argument("--mkimage", required=True)
+    ap.add_argument("--qemu", default="qemu-system-x86_64")
+    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("cases", nargs="*")
+    args = ap.parse_args()
+    run = set(args.cases)
+
+    def want(c):
+        return not run or c in run
+
+    prompt = "mode=console\nprompt=Hello from the x86 image, pool and all!\n"
+    answer = ["[generate]\nHELLO FROM THE X86 IMAGE, POOL AND ALL!\n[done status=0 stop=1 prompt=39 completion=3]"]
+
+    if want("smp"):
+        for n in (1, 2, 4):
+            boot_case(args, "smp %d" % n, prompt, smp=n, want=answer)
+    if want("clocks"):
+        # trace=1: every clock reference is measured, so they can be compared.
+        # Under TCG the guest's TSC is the emulator's, which a busy host can
+        # throw off for a whole measurement (more so on a loaded host): up to five boots.
+        for attempt in range(5):
+            text = boot_case(args, "trace=1 (boot %d)" % (attempt + 1), prompt + "trace=1\n", smp=2, want=answer)
+            src = clock_sources(text)
+            measured = {k: v for k, v in src.items() if k in ("hpet", "pmtimer", "pit")}
+            lo, hi = min(measured.values() or [0]), max(measured.values() or [0])
+            agree = len(measured) >= 2 and hi <= lo * 1.02
+            print("     sources kHz: %s" % src)
+            if agree:
+                break
+        check("trace=1: hpet / pmtimer / pit agree within 2%", agree, str(src))
+    if want("x2apic"):
+        boot_case(args, "x2apic=1", prompt + "x2apic=1\n", smp=4, has=["cpu: local APIC x2APIC"], want=answer,
+                  cpu="max,+x2apic", skip_if="this CPU has no x2APIC")
+    if want("payload"):
+        d = tempfile.mkdtemp(prefix="bmx-p-")
+        try:
+            p = os.path.join(d, "payload.bin")
+            with open(p, "wb") as f:
+                f.write(os.urandom(3 * 1048576 + 123))
+            boot_case(args, "payload whole in memory", prompt, smp=2, payload=p,
+                      has=["payload 3145851 bytes"], want=answer)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    if want("highmem"):
+        boot_case(args, "5 GiB of RAM (map past 4 GiB)", prompt, smp=2, mem="5G", want=answer,
+                  has=["mmu: identity map of 7168 MiB"])  # q35: 2 GiB below 4 GiB, 3 above
+    if want("clock"):
+        boot_case(args, "clock=pmtimer", prompt + "clock=pmtimer\n", smp=1, has=["kHz from pmtimer"], want=answer)
+        boot_case(args, "clock=pit", prompt + "clock=pit\n", smp=1, has=["kHz from pit"], want=answer)
+    if want("maxtokens"):
+        boot_case(args, "max_tokens=2", prompt + "max_tokens=2\n", smp=2,
+                  want=["[generate]\nHELLO FROM THE X86 IMAGE, POOL A\n[done status=0 stop=2 prompt=39 completion=2]"])
+    if want("repl"):
+        # server mode without a network card: boot summary, then the console prompt
+        b = Boot(args, "", smp=2, stdin=True)
+        try:
+            ok = b.wait_for("> ", args.timeout)
+            text = b.text()
+            check("server mode falls back to the console", ok and "no network: serial console" in text
+                  and "boot ms since entry: " in text, text[-2000:])
+            b.send(b"two lines\r")
+            ok = b.wait_for("[done status=0 stop=1 prompt=9 completion=1]\n> ", 60)
+            check("console: one line answered", ok and "TWO LINES" in b.text(), b.text()[-1500:])
+            b.send(b"\x04")
+            exited = b.wait_exit(60)
+            check("console: Ctrl-D powers off", exited and b.p.returncode == 0 and "[exit 0]" in b.text(),
+                  b.text()[-800:])
+            if args.verbose:
+                print(b.text())
+        finally:
+            b.close()
+
+    print("%d failed" % len(FAILS) if FAILS else "all passed")
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()

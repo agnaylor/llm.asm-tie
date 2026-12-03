@@ -2204,3 +2204,74 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
                     test-baremetal-sec-a64 test-baremetal-md-a64
+
+# --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
+# The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
+# and flattened to PE32+. Builds on either host (on aarch64: X86_LD=x86_64-linux-gnu-ld).
+# Phase 1: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock) with
+# the model-free engine only; no network card driver yet.
+#
+#   make baremetal-x86                       -> build/x86/bm/echo/BOOTX64.EFI
+#   make baremetal-image-x86 [BM_CFG=file]   -> build/x86/bm/echo/disk.img (GPT + ESP)
+#   make baremetal-run-x86 [BM_SMP=4 BM_RAM=2G]   boot it under QEMU (q35, OVMF), serial on stdio
+#   make test-baremetal-boot-x86             QEMU boots checked against the serial console
+BMX_DIR      := x86/baremetal
+BMX_BUILD    := $(BUILD)/x86/bm
+BMX_ENGINE   ?= echo
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main
+BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
+BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
+BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
+BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/
+X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
+X86_OBJCOPY  ?= $(if $(filter x86_64,$(HOST_ARCH)),objcopy,x86_64-linux-gnu-objcopy)
+BMX_CFG      ?= $(BMX_DIR)/llm.cfg
+BMX_QEMU     ?= qemu-system-x86_64
+BMX_FW       ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd \
+                    /usr/share/ovmf/OVMF.fd /usr/share/edk2/x64/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd))
+BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
+
+.PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86
+baremetal-x86: $(BMX_EFI)
+
+$(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+
+$(BMX_BUILD)/engine/%.o: $(BMX_DIR)/engine/%.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+
+# $(1) = image tag: link platform + engine at address 0 as a PIE, flatten to PE32+
+define BMX_IMAGE_RULES
+$(BMX_BUILD)/$(1)/image.elf: $$(BMX_PLAT_OBJS) $$(BMX_ENG_$(1)) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_PLAT_OBJS) $$(BMX_ENG_$(1)) -o $$@
+
+$(BMX_BUILD)/$(1)/BOOTX64.EFI: $(BMX_BUILD)/$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+	@ls -l $$@
+endef
+$(foreach t,echo,$(eval $(call BMX_IMAGE_RULES,$(t))))
+
+baremetal-image-x86: $(BMX_EFI)
+	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG)
+
+# Serial console on stdio. Ctrl-A X leaves QEMU. The firmware's variable store is a
+# copy beside the image (OVMF_VARS of the same directory as the code).
+baremetal-run-x86: baremetal-image-x86
+	cp $(dir $(BMX_FW))$(subst CODE,VARS,$(notdir $(BMX_FW))) $(BMX_BUILD)/$(BMX_ENGINE)/vars.fd
+	$(BMX_QEMU) -M q35 -cpu max -smp $(BM_SMP) -m $(BM_RAM) \
+		-drive if=pflash,format=raw,readonly=on,file=$(BMX_FW) \
+		-drive if=pflash,format=raw,file=$(BMX_BUILD)/$(BMX_ENGINE)/vars.fd \
+		-drive if=none,file=$(BMX_BUILD)/$(BMX_ENGINE)/disk.img,format=raw,id=d0 \
+		-device nvme,drive=d0,serial=bm0,bootindex=0 -nic none -nographic
+
+# Boots under QEMU (TCG), serial log checked: banner, ACPI, exit from boot services,
+# console, clock, cores started (1, 2, 4; xAPIC and x2APIC), page tables, the pool,
+# the echo engine's answer, power-off.
+test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
+	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/echo/BOOTX64.EFI --fw $(BMX_FW) \
+		--mkimage $(BM_DIR)/mkimage.sh --qemu $(BMX_QEMU)
