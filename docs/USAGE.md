@@ -190,6 +190,13 @@ one token at a time. `--no-batch`
 or `--no-batch-prompt` turns it off; both engines take both names, in worker
 mode too.
 
+To see where a prompt's time goes on ARM, `make inference-a64-trace` builds
+`build/a64/trace/asm-llm`, which prints per chunk the wall time of each kind of
+step (the four layer matmuls, attention, the per-token phases) and each
+thread's busy time, wait and rows on stderr, then the totals, plus a startup
+line with the CPU's MIDR_EL1 and the kernel. Format: [aarch64/DESIGN.md](../aarch64/DESIGN.md),
+"Prompt-chunk trace build". The normal binaries contain none of it.
+
 `--batch B` (2 to 16) benchmarks batched decode: B copies of the `-p` prompt,
 sequence s starting from prompt token s, decoded together for `-n` tokens,
 then one `GEN_TOKENS` line per sequence and the total speed. Each sequence's

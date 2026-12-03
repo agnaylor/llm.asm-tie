@@ -655,9 +655,14 @@ tp_join_all:
 // x19 = &tp_ctl, w20 = tag, x21 = M (word), x22 = chunk, x23/x24 = lo/hi,
 // x25 = tid, x26 = N
 // ----------------------------------------------------------------------------
+        .ifdef  A64_TRACE
+        .equ    RC_FRAME, 96                    // + chunk start time at sp+80
+        .else
+        .equ    RC_FRAME, 80
+        .endif
         .type tp_run_claims, %function
 tp_run_claims:
-        stp     x29, x30, [sp, #-80]!
+        stp     x29, x30, [sp, #-RC_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -742,6 +747,10 @@ tp_run_claims:
         ldr     x1, [x19, #CTL_X]
         ldr     x2, [x19, #CTL_OUT]
         ldr     x3, [x19, #CTL_K]
+        .ifdef  A64_TRACE
+        mrs     x9, cntvct_el0
+        str     x9, [sp, #80]
+        .endif
         cbz     x3, 4f
         mov     x4, x23
         mov     x5, x24
@@ -752,6 +761,25 @@ tp_run_claims:
         mov     x4, x24                         // h1
         bl      gqa_attn_range
 5:
+        .ifdef  A64_TRACE
+        // trace build: this chunk's ticks and rows into trc_thr[tid][kind],
+        // before the release below (the main thread reads them after its join)
+        mrs     x9, cntvct_el0
+        ldr     x10, [sp, #80]
+        sub     x9, x9, x10
+        ADDR    x11, trc_kind
+        ldr     x11, [x11]                      // set by main before the publish
+        ADDR    x12, trc_thr
+        add     x12, x12, x25, lsl #TRC_THR_SHIFT
+        add     x12, x12, x11, lsl #3
+        ldr     x13, [x12]
+        add     x13, x13, x9
+        str     x13, [x12]
+        ldr     x13, [x12, #TRC_ROWS]
+        sub     x14, x24, x23
+        add     x13, x13, x14
+        str     x13, [x12, #TRC_ROWS]
+        .endif
         ADDR    x9, tp_claim
         add     x9, x9, #CLAIM_DONE
         sub     x10, x24, x23
@@ -775,7 +803,7 @@ tp_run_claims:
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
         ldp     x25, x26, [sp, #64]
-        ldp     x29, x30, [sp], #80
+        ldp     x29, x30, [sp], #RC_FRAME
         ret
         .size tp_run_claims, . - tp_run_claims
 

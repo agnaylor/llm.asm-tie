@@ -1612,6 +1612,17 @@ tfb_phase_range:
         stp     x19, x20, [sp, #16]
         mov     x19, x3
         mov     x20, x4
+        .ifdef  A64_TRACE
+        ADDR    x9, trc_pairs                   // items of two sequences (tfb_run)
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        lsl     x19, x19, #1
+        lsl     x20, x20, #1
+        ADDR    x9, tfb_n
+        ldr     x9, [x9]
+        cmp     x20, x9
+        csel    x20, x9, x20, hi
+        .endif
 1:
         cmp     x19, x20
         b.hs    2f
@@ -1831,6 +1842,14 @@ tfb_run:
         mov     x2, #1                          // not 0 (that is the DeltaNet job)
         ADDR    x9, tfb_n
         ldr     x3, [x9]
+        .ifdef  A64_TRACE
+        ADDR    x9, trc_pairs                   // --trace-phase-pairs: an item is
+        ldr     x9, [x9]                        // sequences 2i and 2i+1
+        cbz     x9, 1f
+        add     x3, x3, #1
+        lsr     x3, x3, #1
+1:
+        .endif
         bl      tp_gqa_attn
         ADDR    x9, tfb_mode
         str     xzr, [x9]
@@ -2095,9 +2114,17 @@ tfb_prefill:
         ADDR    x9, tfb_nolm
         mov     x10, #1
         str     x10, [x9]
+        .ifdef  A64_TRACE
+        bl      trc_chunk_begin
+        .endif
         mov     x0, x19
         add     x1, sp, #TP_POS
         bl      transformer_forward_batch
+        .ifdef  A64_TRACE
+        mov     x0, x21
+        mov     x1, x20
+        bl      trc_chunk_end
+        .endif
         ADDR    x9, tfb_nolm
         str     xzr, [x9]
         ADDR    x9, tfb_n
@@ -2138,6 +2165,35 @@ tfb_prefill:
         str     x11, [x10, #(\idx * 8)]
         .endif
 .endm
+// trace build (--defsym A64_TRACE=1, trace.s): the kind of the pool jobs
+// between TRC_B and TRC_E (read by tp_run_claims) and their wall time and
+// count on the main thread. Clobber x9-x11.
+.macro  TRC_B kind
+        .ifdef  A64_TRACE
+        mov     x9, #\kind
+        ADDR    x10, trc_kind
+        str     x9, [x10]
+        mrs     x9, cntvct_el0
+        str     x9, [x10, #8]
+        .endif
+.endm
+.macro  TRC_E kind
+        .ifdef  A64_TRACE
+        mrs     x9, cntvct_el0
+        ADDR    x10, trc_kind
+        ldr     x11, [x10, #8]
+        sub     x9, x9, x11
+        mov     x11, #TRC_K_NONE
+        str     x11, [x10]
+        ADDR    x10, trc_wall
+        ldr     x11, [x10, #(\kind * 8)]
+        add     x11, x11, x9
+        str     x11, [x10, #(\kind * 8)]
+        ldr     x11, [x10, #((TRC_KINDS + \kind) * 8)]
+        add     x11, x11, #1
+        str     x11, [x10, #((TRC_KINDS + \kind) * 8)]
+        .endif
+.endm
 
         .type transformer_forward_batch, %function
 transformer_forward_batch:
@@ -2172,6 +2228,7 @@ transformer_forward_batch:
 
         // embeddings and RoPE tables (serial: q8_emb_row has one buffer)
         PROF_B
+        TRC_B   TRC_K_SERIAL
         mov     x21, #0
 1:
         mov     x0, x21
@@ -2193,6 +2250,7 @@ transformer_forward_batch:
         mov     x0, #0
         bl      tfb_swap
         PROF_E 3
+        TRC_E   TRC_K_SERIAL
 
         str     xzr, [sp, #TB_FULL]
         ldr     x27, [x19, #CTX_LAYER_TAB]
@@ -2201,8 +2259,10 @@ transformer_forward_batch:
         str     x27, [x9]
         mov     x0, #PH_IN
         PROF_B
+        TRC_B   (TRC_K_PH+PH_IN)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_IN)
 .Ltb_layer:
         SET_WT  LT_WT_PROJ
         ldr     x0, [x27, #LT_SLOT + 2*8]       // Q | K | V
@@ -2210,8 +2270,10 @@ transformer_forward_batch:
         ldr     x2, [x19, #CTX_DIM]
         mov     x3, #CTX_BUF_Q
         PROF_B
+        TRC_B   TRC_K_QKV
         bl      tfb_mm
         PROF_E 0
+        TRC_E   TRC_K_QKV
         ldr     x9, [sp, #TB_FULL]
         ldr     x10, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x10
@@ -2222,8 +2284,10 @@ transformer_forward_batch:
         str     x26, [x9]
         mov     x0, #PH_QK
         PROF_B
+        TRC_B   (TRC_K_PH+PH_QK)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_QK)
         ADDR    x9, tfb_mode                    // attention: sequences x heads
         mov     x10, #TFB_MODE_ATTN
         str     x10, [x9]
@@ -2240,8 +2304,10 @@ transformer_forward_batch:
         ADDR    x10, ga_pair
         str     x9, [x10]
         PROF_B
+        TRC_B   TRC_K_ATTN
         bl      ga_attend
         PROF_E 2
+        TRC_E   TRC_K_ATTN
         ADDR    x10, ga_pair
         str     xzr, [x10]
         ADDR    x9, tfb_mode
@@ -2251,20 +2317,26 @@ transformer_forward_batch:
         str     x9, [sp, #TB_FULL]
         mov     x0, #PH_AO
         PROF_B
+        TRC_B   (TRC_K_PH+PH_AO)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_AO)
         SET_WT  LT_WT_OUT
         ldr     x0, [x27, #LT_SLOT + 3*8]       // o_proj
         ldr     x1, [x19, #CTX_DIM]
         ldr     x2, [x19, #CTX_Q_DIM]
         mov     x3, #CTX_BUF_XB
         PROF_B
+        TRC_B   TRC_K_O
         bl      tfb_mm
         PROF_E 0
+        TRC_E   TRC_K_O
         mov     x0, #PH_POST
         PROF_B
+        TRC_B   (TRC_K_PH+PH_POST)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_POST)
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]       // gate | up
         ldr     x1, [x19, #CTX_HIDDEN_DIM]
@@ -2272,20 +2344,26 @@ transformer_forward_batch:
         ldr     x2, [x19, #CTX_DIM]
         mov     x3, #CTX_BUF_GATE
         PROF_B
+        TRC_B   TRC_K_GU
         bl      tfb_mm
         PROF_E 0
+        TRC_E   TRC_K_GU
         mov     x0, #PH_SILU
         PROF_B
+        TRC_B   (TRC_K_PH+PH_SILU)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_SILU)
         SET_WT  LT_WT_DOWN
         ldr     x0, [x27, #LT_SLOT + 5*8]       // down
         ldr     x1, [x19, #CTX_DIM]
         ldr     x2, [x19, #CTX_HIDDEN_DIM]
         mov     x3, #CTX_BUF_XB
         PROF_B
+        TRC_B   TRC_K_DOWN
         bl      tfb_mm
         PROF_E 0
+        TRC_E   TRC_K_DOWN
         add     x27, x27, #LT_STRIDE
         subs    x28, x28, #1
         b.eq    2f
@@ -2293,8 +2371,10 @@ transformer_forward_batch:
         str     x27, [x9]
         mov     x0, #PH_RES_IN
         PROF_B
+        TRC_B   (TRC_K_PH+PH_RES_IN)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_RES_IN)
         b       .Ltb_layer
 2:
         ADDR    x9, tfb_nolm                    // prompt chunks: KV only, no logits
@@ -2302,8 +2382,10 @@ transformer_forward_batch:
         cbnz    x9, 3f
         mov     x0, #PH_RES_FIN
         PROF_B
+        TRC_B   (TRC_K_PH+PH_RES_FIN)
         bl      tfb_run
         PROF_E 1
+        TRC_E   (TRC_K_PH+PH_RES_FIN)
         ldr     x0, [x19, #CTX_LM_PTR]          // untied LM head, else the tied one
         cbnz    x0, 4f
         ldr     x0, [x19, #CTX_EMB_PTR]
@@ -2312,8 +2394,10 @@ transformer_forward_batch:
         ldr     x2, [x19, #CTX_DIM]
         mov     x3, #CTX_BUF_LOGITS
         PROF_B
+        TRC_B   TRC_K_LM
         bl      tfb_mm
         PROF_E 0
+        TRC_E   TRC_K_LM
 3:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]

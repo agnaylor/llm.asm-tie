@@ -697,6 +697,11 @@ check-a64-clang: check-a64-clang-fast | $(A64_BUILD)
 	@$(A64_CLANG) --target=aarch64-linux-gnu -march=armv8.2-a+dotprod -I$(A64_DIR) \
 		-Wa,-defsym,A64_SPIN_US=123 -Wa,-defsym,A64_JOIN_SPIN_US=77 -c $(A64_DIR)/threads.s \
 		-o $(A64_BUILD)/clang/threads-fixed.o
+	@set -e; for f in threads transformer main; do \
+		echo "clang -c $(A64_DIR)/$$f.s (A64_TRACE=1)"; \
+		$(A64_CLANG) --target=aarch64-linux-gnu -march=armv8.2-a+dotprod -I$(A64_DIR) \
+			-Wa,-defsym,A64_TRACE=1 -c $(A64_DIR)/$$f.s -o $(A64_BUILD)/clang/$$f-trace.o; \
+	done
 	@echo "check-a64-clang: all A64 sources assemble with clang"
 
 check-a64-clang-fast: | $(A64_BUILD)
@@ -1172,6 +1177,30 @@ test-tune-a64: $(A64_KT) $(A64_VDIR)/kt_a64-v2 $(A64_VDIR)/kt_a64-v19 \
 		ex="$$ex $$n:$$f:$(A64_BUILD)/tune/$$n/kt_a64"; done; \
 	$(PYTHON) $(FAST_PY) --exact-kt $(A64_KT) --var-dir $(A64_VDIR) --variants "2 19" --tuned "$$ex" \
 		--a64-run "$(A64_RUN)" --golden $(GOLDEN)
+
+# Prompt-chunk trace build (build/a64/trace/asm-llm): the run-time selection
+# build with threads.s, transformer.s and main.s assembled with A64_TRACE=1,
+# plus trace.s. Per prompt chunk it prints the main thread's wall time and each
+# thread's busy time and rows per job kind on stderr (aarch64/DESIGN.md,
+# "Prompt-chunk trace build"). No other binary contains any of it.
+A64_TRDIR := $(A64_BUILD)/trace
+A64_TR_SRCS := $(A64_BUILD)/threads.o $(A64_BUILD)/transformer.o $(A64_BUILD)/main.o
+A64_TR_OBJS := $(subst @MM@,$(A64_RDIR)/matmul.o,$(foreach o,$(A64_P1_TMPL),$(if $(filter $(A64_TR_SRCS),$(o)),$(A64_TRDIR)/$(notdir $(o)),$(o)))) \
+               $(A64_TRDIR)/trace.o
+.PHONY: inference-a64-trace
+inference-a64-trace: $(A64_TRDIR)/asm-llm
+
+$(A64_TRDIR):
+	mkdir -p $@
+
+$(A64_TRDIR)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUILD)/spin.stamp $(A64_PSTAMP) | $(A64_TRDIR)
+	$(A64_AS) $(A64_ASFLAGS) $(strip $(A64_SPIN_DEFSYM)) --defsym A64_TRACE=1 $< -o $@
+
+$(A64_TRDIR)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_TRDIR)
+	$(A64_AS) $(A64_ASFLAGS) --defsym A64_TRACE=1 $< -o $@
+
+$(A64_TRDIR)/asm-llm: $(A64_TR_OBJS)
+	$(A64_LD) $(A64_P1_LDFLAGS) $^ -o $@
 
 # Run-time kernel selection build (build/a64/rt): every kernel it can select
 # must give V19's bytes. Kernel level: fast_kernels.py parts A and B on kt_a64

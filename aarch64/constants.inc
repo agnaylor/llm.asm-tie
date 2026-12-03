@@ -243,6 +243,21 @@
 .equ MAX_PROMPT_TOKENS,     8192
 .equ MAX_GEN_TOKENS,        8192
 
+// --- Prompt-chunk trace (A64_TRACE build only: trace.s, threads.s, transformer.s) ---
+.equ TRC_KINDS,             16      // per thread: busy ticks[16], then rows[16]
+.equ TRC_ROWS,              128     // offset of rows[] in a thread's slot
+.equ TRC_THR_SHIFT,         8       // 256 bytes per thread
+.equ TRC_MAXT,              64      // = MAX_THREADS
+.equ TRC_K_QKV,             0       // job kinds: the four layer matmuls, LM head,
+.equ TRC_K_O,               1       // attention, then phase PH_* at TRC_K_PH + PH_*
+.equ TRC_K_GU,              2
+.equ TRC_K_DOWN,            3
+.equ TRC_K_LM,              4
+.equ TRC_K_ATTN,            5
+.equ TRC_K_PH,              6       // .. 12 (PH_IN .. PH_RES_FIN)
+.equ TRC_K_SERIAL,          14      // main thread only: embeddings, RoPE tables
+.equ TRC_K_NONE,            15      // outside a traced window
+
 // --- Attention over long contexts ---
 // Positions are split into chunks of 2^ATT_CHUNK_SHIFT; with more than one
 // chunk each (head, chunk) is its own work item and the per-chunk results are

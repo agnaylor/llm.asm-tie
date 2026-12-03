@@ -439,9 +439,17 @@ _start:
         STQ     x10, g_tok_pretok
         b       .Larg_next
 .Lchk_nopretok:
-        FLAG    flg_nopretok, .Lchk_help
+        FLAG    flg_nopretok, .Lchk_trace
         STQ     xzr, g_tok_pretok
         b       .Larg_next
+.Lchk_trace:
+        .ifdef  A64_TRACE
+        FLAG    flg_trace_pairs, .Lchk_help     // trace build: phase items of two sequences
+        mov     x10, #1
+        ADDR    x9, trc_pairs
+        str     x10, [x9]
+        b       .Larg_next
+        .endif
 .Lchk_help:
         mov     x0, x22
         ADDR    x1, flg_h
@@ -555,6 +563,10 @@ _start:
         LDQ     x0, opt_threads
         bl      tp_init
         STQ     x0, opt_threads                 // threads in the pool (as x86)
+        .ifdef  A64_TRACE
+        LDQ     x1, g_hwcap2                    // trace build: startup line
+        bl      trc_init
+        .endif
 
         ADDR    x23, g_ctx
         LDQ     x10, opt_batch
@@ -966,6 +978,9 @@ run_tokens:
         bl      write_u64
         PUTS    2, msg_nl_z
 .Lpf_counted:
+        .ifdef  A64_TRACE
+        bl      trc_summary                     // trace build: totals over the chunks
+        .endif
 
         // Optional: dump raw float32 logits after prefill
         LDQ     x0, opt_dump_logits
@@ -4231,6 +4246,9 @@ flg_cg_root:    .asciz "--cgroup-root"
 flg_proc_cg:    .asciz "--proc-cgroup"
 flg_pretok:     .asciz "--pretok"
 flg_nopretok:   .asciz "--no-pretok"
+        .ifdef  A64_TRACE
+flg_trace_pairs: .asciz "--trace-phase-pairs"
+        .endif
 flg_h:          .asciz "-h"
 flg_help:       .asciz "--help"
 

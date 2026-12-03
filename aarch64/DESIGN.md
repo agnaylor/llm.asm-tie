@@ -56,6 +56,7 @@ and low 64 bits of v8-v15):
     aarch64/q8sel.inc       run-time kernel selection, NUMA copy (matmul.s)
     aarch64/q4.inc          Q4_0 / Q4_K kernels, exact and fast (matmul.s)
     aarch64/q4il.inc        interleaved Q4 copies and kernels (matmul.s)
+    aarch64/trace.s         prompt-chunk timing trace (trace build only)
     aarch64/tests/          test harnesses, drivers, golden-vector tooling
     aarch64/baremetal/      the bare-metal UEFI image (engine/, platform/, tests/)
 
@@ -1821,6 +1822,71 @@ the slots of chunks in use are touched.
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per
 category (matmuls, phases, attention, embeddings, sampling) to `--batch`,
 printed as `[prof] ...` with the timer frequency.
+
+### Prompt-chunk trace build
+
+`make inference-a64-trace` -> `build/a64/trace/asm-llm`: the run-time
+selection build with `threads.s`, `transformer.s` and `main.s` assembled with
+`--defsym A64_TRACE=1`, plus `aarch64/trace.s`. Every other binary is built
+without it and contains none of its code (the default binary is
+byte-identical with or without the trace sources). Output, all on stderr:
+
+- After `tp_init`: `[trace] midr=<sysfs MIDR_EL1 text> i8mm=<0|1>
+  kernel=<Q8 kernel> threads=<pool size> tick_hz=<cntfrq_el0>
+  phase_pairs=<0|1>`.
+- After each `tfb_prefill`: `[trace] chunk=C pos=P n=N wall_us=W
+  serial_us=S`, then one line per job kind that ran:
+  `[trace] chunk=C <kind> jobs=J wall_us=W busy_us=b0,b1,.. wait_us=w0,..
+  rows=r0,..`. Kinds: `qkv`, `o`, `gateup`, `down` (the batched matmuls),
+  `attn`, and the phases `ph_in`, `ph_qk`, `ph_ao`, `ph_post`, `ph_silu`,
+  `ph_res_in`, `ph_res_fin`. `wall_us` is the main thread's time from just
+  before the dispatch to the join, summed over the chunk's jobs of that kind
+  (28 per kind for Qwen3-0.6B, one per layer). Lists are per pool thread,
+  tid 0 first (the main thread): `busy_us` the time inside the chunks it
+  claimed, `wait_us` = `wall_us` - `busy_us` (claiming, spinning, sleeping,
+  waking, idle at the join), `rows` the matmul rows or phase / attention
+  items it computed. `serial_us` is the main thread's serial part
+  (embedding rows, RoPE tables). `wall_us` of the header is the whole chunk.
+- After the prompt (CLI runs): the same lines with `chunk=all`, summed over
+  every chunk.
+
+Times are integer microseconds from `cntvct_el0`. Per claimed chunk the
+pool reads the timer twice and adds two counters in the thread's own
+256-byte slot before its release of `CLAIM_DONE`; the main thread reads the
+slots after its join. Printing happens between chunks, outside the timed
+windows, but inside the run's `prefill:` time. With one thread there is no
+pool and `busy_us` stays 0.
+
+`--trace-phase-pairs` (trace build only) makes each phase item two
+sequences (2i, 2i+1) instead of one, so both halves of an `il8mmla` input
+pair (`q8b_quant`) are written by the same thread. Output bytes are the
+same; it exists to measure the cost of the pair layout's shared cache lines
+(below).
+
+What the batched path shares between threads, per prompt chunk of B tokens
+(reference for reading the trace):
+
+- `q8b_quant` (`il8mmla`) writes token s's codes into 8-byte pieces of the
+  pair s/2, interleaved with token s^1's in every 64-byte line, and both
+  tokens' scales into one 8-byte slot. Phase items are claimed one sequence
+  at a time (`A64_ATTN_CHUNK` 1), so the two tokens of a pair are usually
+  quantized by two threads at once and every line of the pair moves between
+  their caches. Per layer that is K/32 x 64 bytes per pair for each of
+  `ph_in` / `ph_res_in` (K = dim), `ph_ao` (q_dim), `ph_post` (dim) and
+  `ph_silu` (hidden_dim). `q8b_quant_plain` (the other kernels) writes token
+  s's codes at s*K and scales at s*K/8: no line is shared when K is a multiple of 512
+  (every Qwen3-0.6B matrix).
+- `q8b_range` walks a row range one 4-row group at a time and, per group,
+  every pair of the chunk: the group's weights (4 x (K + K/16) bytes) stay
+  in L1, the activations (B x (K + K/8) bytes: 36 KiB at K = 1024, 72 KiB at
+  2048, 108 KiB at 3072 for B = 32) are read again for each group, from L2
+  when they exceed L1 (`o` and `down` on Qwen3-0.6B). `q8b_plain` keeps a
+  16-row tile of weights (16 x (K + K/16) bytes) and reads one token's
+  activations at a time.
+- Every claim and every completed chunk is an atomic on the `tp_claim` line
+  (`CLAIM_WORD` and `CLAIM_DONE` share it), which the main thread polls with
+  `ldar` once its own chunks are done. Matmul jobs take about 4N claims;
+  phase and attention jobs one claim per item (B per phase job).
 
 ### Tests
 
