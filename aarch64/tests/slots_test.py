@@ -10,6 +10,10 @@ range, SCORE while slots are busy, EOF with slots running, and a model the
 slots do not support (one slot). Group `long`: prompts and replies past 512
 positions (chunked attention), 16 requests on 16 slots, and joins while
 others read long prompts. Group `real` (with --real-model): a real model.
+Group `decide` (an engine whose READY has feature bit 0): SCORE and POINT in
+slots beside generating ones, together and staggered, against the same
+requests on a worker without --slots (the same SCORED and HIDDEN bytes and
+DONE counts), and CANCEL, busy slots and EOF while they run.
 ARM: fast build, il8mmla. x86: --kernel "" (the default build).
 
   slots_test.py --bin FAST_BIN --models DIR [--q35-models DIR] [--run "qemu-aarch64 -cpu max"]
@@ -438,6 +442,250 @@ def g_exclusive(cfg):
     check(w.stop() == 0, "exclusive: exit")
 
 
+WORDS = b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+
+
+def decisions(long_prefix=WORDS * 6):
+    """SCORE and POINT requests of every shape -> [(frame type, payload)]:
+    prefixes long enough for prompt chunks, none, a first group that adds no
+    tokens (its logits from the prefix's last pass), candidates of one and of
+    several tokens, marks one token apart and many tokens apart."""
+    lp = long_prefix
+    return [
+        (T_SCORE, score_payload([seg_text(b"the quick brown")],
+                                [([seg_tokens([7])], [[seg_tokens([4])], [seg_text(b"ab")]]),
+                                 ([seg_tokens([8])], [[seg_tokens([9, 10, 11])]])])),
+        (T_SCORE, score_payload([seg_text(lp)],
+                                [([seg_text(WORDS)], [[seg_tokens([5, 6, 7, 8, 9])], [seg_tokens([1000])],
+                                                      [seg_text(b" lambda mu")]]),
+                                 ([seg_tokens([42] * 40)], [[seg_tokens([3] * 6)], [seg_tokens([11])]]),
+                                 ([seg_tokens([77])], [[seg_tokens([12, 13])]])])),
+        (T_SCORE, score_payload([], [([seg_text(lp)], [[seg_tokens([5])], [seg_tokens([6, 7, 8])]])])),
+        (T_SCORE, score_payload([seg_text(lp)], [([], [[seg_tokens([5])], [seg_tokens([6, 7])]]),
+                                                 ([seg_text(b"x y")], [[seg_tokens([9])]])])),
+        (T_POINT, point_payload([seg_tokens([1, 2, 3])], [[[seg_tokens([4])], [seg_text(b"ab")]],
+                                                          [[seg_tokens([7, 8])]]])),
+        (T_POINT, point_payload([seg_text(lp)], [[[seg_text(WORDS)], [seg_tokens([5])], [seg_tokens([9] * 30)]],
+                                                 [[seg_tokens([6, 7])], [seg_text(WORDS * 2)]]])),
+        (T_POINT, point_payload([], [[[seg_text(lp)], [seg_tokens([8, 9])]]])),
+    ]
+
+
+def decision_refs(cfg, model, decs, extra=()):
+    """Each SCORE / POINT alone on a worker without --slots -> [result]"""
+    w = SlotWorker(cfg, model, extra=extra)
+    out = []
+    for ftype, payload in decs:
+        frames, (t, p) = exclusive_run(w, ftype, payload, 0)
+        check(t == T_DONE, "decision reference %d: ERROR %r" % (len(out), p))
+        out.append(dict(kind="done" if t == T_DONE else "error", frames=frames, done=p))
+    check(w.stop() == 0, "decision reference worker exit")
+    return out
+
+
+def run_items(w, items, slots, start_after=2, together=False, lead=0):
+    """Items, ("gen", request) or ("dec", (frame type, payload)), in order
+    onto free slots -> {item: result}. The first `lead` items (GENERATEs)
+    start at once and the others wait until each of them has sent a token,
+    then as many start as there are free slots; after that one starts
+    (all, with together) whenever a GENERATE has sent start_after tokens, a
+    SCORE or POINT has sent its first frame, or an item ends."""
+    pending = list(range(len(items)))
+    busy, res, free = {}, {}, list(range(slots))
+
+    def start():
+        s, i = free.pop(0), pending.pop(0)
+        kind, req = items[i]
+        if kind == "gen":
+            r = dict(req)
+            w.gen(s, r.pop("segs"), **r)
+        else:
+            w.send(frame(req[0], req[1], reserved=s))
+        busy[s] = i
+        res[i] = dict(raw=b"", ids=[], frames=[])
+
+    def fill(all_free):
+        while pending and free:
+            start()
+            if not all_free:
+                break
+
+    for _ in range(lead):
+        start()
+    waiting = lead > 0
+    if not waiting:
+        fill(together)
+    while busy:
+        f = w.read()
+        assert f is not None, "EOF"
+        t, s, p = f
+        assert s in busy, "frame 0x%x for idle slot %d" % (t, s)
+        d = res[busy[s]]
+        trigger = False
+        if t in (T_TOKEN, T_LOGPROBS):
+            d["raw"] += bytes([t]) + p
+            if t == T_TOKEN:
+                d["ids"].append(struct.unpack("<I", p[:4])[0])
+                trigger = len(d["ids"]) == start_after
+        elif t in (T_SCORED, T_HIDDEN):
+            d["frames"].append((t, p))
+            trigger = len(d["frames"]) == 1
+        elif t in (T_DONE, T_ERROR):
+            if t == T_DONE:
+                stop, flags, npr, ngen, pre, dec, pos, mseq = struct.unpack("<IIIIQQII", p)
+                d.update(kind="done", stop=stop, flags=flags, n_gen=ngen, n_prompt=npr, pos=pos, done=p[:16])
+            else:
+                d.update(kind="error", code=struct.unpack("<I", p[:4])[0], done=p[:16])
+            del busy[s]
+            free.append(s)
+            trigger = True
+        else:
+            raise AssertionError("unexpected frame 0x%x" % t)
+        if waiting:
+            if all(res[j]["ids"] or res[j].get("kind") for j in range(lead)):
+                waiting = False
+                fill(True)
+        elif trigger or not busy:
+            fill(together)
+    return res
+
+
+def same_item(tag, item, got, ref):
+    if item[0] == "gen":
+        same(tag, got, ref)
+        return
+    for k in ("kind", "frames", "done"):
+        if not check(got.get(k) == ref.get(k), "%s: %s differs (%d / %d frames, DONE %r / %r)" % (
+                tag, k, len(got.get("frames", [])), len(ref.get("frames", [])),
+                got.get("done", b"").hex(), ref.get("done", b"").hex())):
+            return
+    want = S_SCORED if item[1][0] == T_SCORE else S_POINTED
+    check(got.get("stop") == want and got.get("pos") == 0, "%s: stop %r pos %r" % (tag, got.get("stop"), got.get("pos")))
+
+
+def mix_case(cfg, model, gens, decs, cases, extra=()):
+    """gens + decs against their references in each (slots, threads, how)"""
+    gref = reference(cfg, model, gens, extra)
+    dref = decision_refs(cfg, model, decs, extra)
+    for slots, threads, how in cases:
+        w = SlotWorker(cfg, model, slots, threads, extra=extra)
+        if not check(w.scores_in_slot(), "%s: READY features %#x" % (model, w.features)):
+            w.stop()
+            return
+        if how == "beside":      # two long GENERATEs first, the decisions while they run
+            items = [("gen", g) for g in gens] + [("dec", d) for d in decs]
+            res = run_items(w, items, slots, lead=len(gens))
+        elif how == "staggered":  # GENERATEs and decisions interleaved
+            items = []
+            for i in range(max(len(gens), len(decs))):
+                items += [("gen", gens[i])] if i < len(gens) else []
+                items += [("dec", decs[i])] if i < len(decs) else []
+            res = run_items(w, items, slots, start_after=2)
+        else:                     # decisions only, all at once
+            items = [("dec", d) for d in decs]
+            res = run_items(w, items, slots, together=True)
+        for i, it in enumerate(items):
+            ref = gref[gens.index(it[1])] if it[0] == "gen" else dref[decs.index(it[1])]
+            same_item("%s slots %d, %s, %s %d" % (model, slots, how, it[0], i), it, res.get(i, {}), ref)
+        check(w.stop() == 0, "%s slots %d %s: exit" % (model, slots, how))
+
+
+def g_decide(cfg):
+    """SCORE and POINT in slots beside generating ones: the bytes of the same
+    request on a worker without --slots; CANCEL of one in its slot (during
+    its prefix, between candidates, between marks) leaving the others alone;
+    busy slots; EOF while one runs."""
+    probe = SlotWorker(cfg, "synth-s1-v2.asmbin", 2)
+    in_slot = probe.scores_in_slot()
+    probe.stop()
+    if not in_slot:
+        print("  (engine runs SCORE and POINT only alone: READY features %#x)" % probe.features)
+        return
+    gens = [dict(segs=[seg_text(b"hello world")], max_tokens=40),
+            dict(segs=template_segments(b"Count to ten"), max_tokens=30, temp=0.8, top_p=0.9, seed=3, top_n=2),
+            dict(segs=[seg_tokens([5, 6, 7])], max_tokens=12)]
+    decs = decisions()
+    mix_case(cfg, "synth-s1-v2.asmbin", gens[:2], decs, ((6, 2, "beside"), (4, 1, "staggered"), (3, 2, "together")))
+    mix_case(cfg, "synth-s2-v1.asmbin", gens[:2], decs[:2] + decs[4:6], ((4, 3, "staggered"),))
+    # past 512 positions (chunked attention): long prefixes beside long GENERATEs
+    long_decs = decisions(WORDS * 70)
+    long_gens = [dict(segs=[seg_text(WORDS * 50)], max_tokens=60), dict(segs=[seg_tokens([9])], max_tokens=200)]
+    mix_case(cfg, "synth-s3-v2.asmbin", long_gens, [long_decs[1], long_decs[5]], ((4, 2, "beside"),), ("-c", "4096"))
+
+    # CANCEL in its slot while another generates
+    model, extra = "synth-s3-v2.asmbin", ("-c", "4096")
+    many_cands = score_payload([seg_text(WORDS)], [([seg_tokens([7])], [[seg_tokens([5 + i] * 8)] for i in range(40)])])
+    many_marks = point_payload([seg_text(WORDS)], [[[seg_tokens([5 + i] * 6)] for i in range(60)]])
+    long_score = score_payload([seg_text(WORDS * 70)], [([], [[seg_tokens([5])]])])
+    short = decisions()
+    gref = reference(cfg, model, [gens[0]], extra)[0]
+    dref = decision_refs(cfg, model, [short[0], short[4]], extra)
+    w = SlotWorker(cfg, model, 4, 2, extra=extra)
+    w.gen(0, gens[0]["segs"], max_tokens=40)
+    w.send(frame(T_SCORE, long_score, reserved=3))          # during its prefix
+    w.send(frame(T_CANCEL, reserved=3))
+    w.send(frame(T_SCORE, many_cands, reserved=2))          # after its first SCORED
+    w.send(frame(T_POINT, many_marks, reserved=1))          # after its first HIDDEN
+    res = {s: dict(raw=b"", frames=[]) for s in range(4)}
+    left, sent = {0, 1, 2, 3}, set()
+    while left:
+        t, s, p = w.read()
+        r = res[s]
+        if t in (T_TOKEN, T_LOGPROBS):
+            r["raw"] += bytes([t]) + p
+        elif t in (T_SCORED, T_HIDDEN):
+            r["frames"].append(t)
+            if s not in sent:
+                w.send(frame(T_CANCEL, reserved=s))
+                sent.add(s)
+        elif t == T_DONE:
+            stop, flags, npr, ngen, pre, dec, pos, mseq = struct.unpack("<IIIIQQII", p)
+            r.update(kind="done", stop=stop, flags=flags, n_gen=ngen, n_prompt=npr, pos=pos)
+            left.discard(s)
+        else:
+            check(False, "cancel: frame 0x%x for slot %d" % (t, s))
+            left.discard(s)
+    same("decision cancel: slot 0", res[0], gref)
+    for s, total, what in ((3, 1, "SCORE during its prefix"), (2, 40, "SCORE between candidates"),
+                           (1, 60, "POINT between marks")):
+        r = res[s]
+        n = len(r["frames"])
+        lo = 0 if s == 3 else 1
+        check(r.get("stop") == S_CANCEL and r.get("flags") == D_KV_DISCARDED and r.get("pos") == 0
+              and lo <= n < total and r.get("n_gen") == n,
+              "cancel %s: %r, %d frames" % (what, {k: r.get(k) for k in ("stop", "flags", "pos", "n_gen")}, n))
+    check(res[3]["frames"] == [], "cancel during the prefix: %d frames" % len(res[3]["frames"]))
+    # the cancelled slots answer the next ones as before
+    frames, done = exclusive_run(w, T_SCORE, short[0][1], 3)
+    check(frames == dref[0]["frames"] and done[1] == dref[0]["done"], "SCORE on slot 3 after a cancel")
+    frames, done = exclusive_run(w, T_POINT, short[4][1], 2)
+    check(frames == dref[1]["frames"] and done[1] == dref[1]["done"], "POINT on slot 2 after a cancel")
+    # busy: a SCORE or a GENERATE for a slot with a SCORE running; CANCEL of
+    # an idle slot; then EOF while the SCORE runs
+    w.send(frame(T_SCORE, long_score, reserved=1))
+    w.send(frame(T_SCORE, short[0][1], reserved=1))
+    w.gen(1, [seg_text(b"x")], max_tokens=3)
+    w.send(frame(T_POINT, short[4][1], reserved=1))
+    w.send(frame(T_CANCEL, reserved=3))
+    errs = []
+    while len(errs) < 3:
+        t, s, p = w.read()
+        check(t == T_ERROR and s == 1, "busy: frame 0x%x for slot %d" % (t, s))
+        if t == T_ERROR:
+            errs.append(struct.unpack("<I", p[:4])[0])
+    check(errs == [E_BUSY] * 3, "busy: errors %r" % errs)
+    w.p.stdin.close()
+    stops = {}
+    while True:
+        f = w.read()
+        if f is None:
+            break
+        if f[0] == T_DONE:
+            stops[f[1]] = struct.unpack("<I", f[2][:4])[0]
+    check(stops == {1: S_CANCEL}, "EOF during a SCORE: %r" % stops)
+    check(w.p.wait(cfg.timeout) == 0, "EOF during a SCORE: exit status")
+
+
 def g_fuzz(cfg):
     """Mutated GENERATE / SCORE / POINT frames, CANCELs, slot numbers in and
     out of range, lying lengths and garbage, sent to a 4-slot worker without
@@ -534,7 +782,7 @@ def g_fuzz(cfg):
 
 
 GROUPS = [("equal", g_equal), ("cancel", g_cancel), ("unsupported", g_unsupported), ("long", g_long),
-          ("real", g_real), ("exclusive", g_exclusive), ("fuzz", g_fuzz)]
+          ("real", g_real), ("exclusive", g_exclusive), ("decide", g_decide), ("fuzz", g_fuzz)]
 
 
 def main():
