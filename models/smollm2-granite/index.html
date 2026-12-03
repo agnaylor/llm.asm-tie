@@ -104,9 +104,9 @@ build/server/server -engine build/a64/asm-llm -model models/granite-3.1-2b-instr
 build/server/server -engine build/a64/asm-llm -model models/granite-3.1-8b-instruct-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge warn">untested as written</span></h3>
+    <h3 id="docker">Docker <span class="badge warn">needs verification</span></h3>
     <p>No image includes these models. Use the Qwen3 server image, mount the file and point <code>MODEL_PATH</code> at it. ARM64 hosts only.</p>
     <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/granite-3.1-2b-instruct-Q8_0.gguf https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
 TOKEN=$(openssl rand -hex 24)
@@ -123,7 +123,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge warn">untested as written</span></h3>
+    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge warn">needs verification</span></h3>
     <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -163,7 +163,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <pre class="snippet out"><code>The capital of France is Paris.</code></pre>
   </section>
   <section class="endpoint">
-    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge warn">untested as written</span></h3>
+    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge warn">needs verification</span></h3>
     <p>Scored decisions, as on the <a href="/models/qwen3/#call">Qwen3 page</a>.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: &quot;The invoice is three weeks overdue.&quot;, &quot;questions&quot;: [{&quot;id&quot;: &quot;late&quot;, &quot;prompt&quot;: &quot;Is a payment late?&quot;, &quot;type&quot;: &quot;bool&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>

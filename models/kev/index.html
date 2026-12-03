@@ -112,7 +112,7 @@
   <p class="note">There is no bare-metal image of Kev yet: the 4.5 GB model file is over the 4 GiB file-size limit of the image&#39;s disk format (FAT32), and the bare-metal server has no <code>/v1/systemone</code>.</p>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
     <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>

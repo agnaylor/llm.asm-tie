@@ -140,7 +140,7 @@ python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out m
 build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
     <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
@@ -221,7 +221,7 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="azure-bm">Azure, bare-metal image <span class="badge warn">untested as written</span></h3>
+    <h3 id="azure-bm">Azure, bare-metal image <span class="badge warn">needs verification</span></h3>
     <p>There is no Azure Marketplace image. The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
@@ -241,7 +241,7 @@ export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # deletes the resource group</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="gcp-bm">Google Cloud, bare-metal image <span class="badge warn">untested as written</span></h3>
+    <h3 id="gcp-bm">Google Cloud, bare-metal image <span class="badge warn">needs verification</span></h3>
     <p>The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it on an Axion (C4A) instance. The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
@@ -288,14 +288,14 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
  ], ...}</code></pre>
   </section>
   <section class="endpoint">
-    <h3 id="post-v1-embeddings"><code>POST /v1/embeddings</code> <span class="badge warn">untested as written</span></h3>
+    <h3 id="post-v1-embeddings"><code>POST /v1/embeddings</code> <span class="badge warn">needs verification</span></h3>
     <p>OpenAI embeddings, with Qwen3-Embedding-0.6B loaded: 1,024 numbers per input, unit length; <code>dimensions</code> keeps the first N (32 to 1,024). Qwen recommends <code>Instruct: {task}\nQuery: {text}</code> for queries and plain text for documents. On main, not in a release yet.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/embeddings -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: [&quot;Paris is the capital of France.&quot;, &quot;Berlin is in Germany.&quot;], &quot;dimensions&quot;: 1024}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
-    <h3 id="post-v1-rerank"><code>POST /v1/rerank</code> <span class="badge warn">untested as written</span></h3>
+    <h3 id="post-v1-rerank"><code>POST /v1/rerank</code> <span class="badge warn">needs verification</span></h3>
     <p>With Qwen3-Reranker-0.6B loaded: how relevant each document is to a query, best first (<code>relevance_score</code>, from 0 to 1). <code>top_n</code> keeps the best N; <code>instruction</code> replaces the default task. On main, not in a release yet.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \

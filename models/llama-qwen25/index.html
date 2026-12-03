@@ -110,7 +110,7 @@ build/server/server -engine build/a64/asm-llm -model models/qwen2.5-coder-1.5b-i
 build/server/server -engine build/a64/asm-llm -model models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
-  <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
     <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
     <p>No image carries these files. The Qwen3 server image runs any file you mount and point <code>MODEL_PATH</code> at; its x86-64 and ARM64 engines both read these GGUF files.</p>
