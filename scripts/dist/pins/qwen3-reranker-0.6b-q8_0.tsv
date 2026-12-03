@@ -1,0 +1,8 @@
+# Qwen3-Reranker-0.6B (fetch-weights.sh, export rows with a pin file). sha256 of the LFS files from the Hugging Face API;
+# "-": no LFS checksum, pinned by the commit and the export below.
+# The export below came out with this sha256 on Graviton4, Graviton3, c7i and c7a (docs/VERIFICATION.md).
+Qwen/Qwen3-Reranker-0.6B	e61197ed45024b0ed8a2d74b80b4d909f1255473	config.json	-
+Qwen/Qwen3-Reranker-0.6B	e61197ed45024b0ed8a2d74b80b4d909f1255473	model.safetensors	27cd75a405b9c1b46b59abfd88aaa209e6fed2a1972cde9b70e7659537c5e65b
+Qwen/Qwen3-Reranker-0.6B	e61197ed45024b0ed8a2d74b80b4d909f1255473	tokenizer.json	aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+Qwen/Qwen3-Reranker-0.6B	e61197ed45024b0ed8a2d74b80b4d909f1255473	tokenizer_config.json	-
+export	-	qwen3-reranker-0.6b-q8_0.asmbin	658c2195e4c31f13fe14dd0672683e0e4184806c5e8608b60cab79b5fdc2d4b1

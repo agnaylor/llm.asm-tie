@@ -1,0 +1,8 @@
+# Qwen3-Embedding-0.6B (fetch-weights.sh, export rows with a pin file). sha256 of the LFS files from the Hugging Face API;
+# "-": no LFS checksum, pinned by the commit and the export below.
+# The export below came out with this sha256 on Graviton4, Graviton3, c7i and c7a (docs/VERIFICATION.md).
+Qwen/Qwen3-Embedding-0.6B	97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3	config.json	-
+Qwen/Qwen3-Embedding-0.6B	97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3	model.safetensors	0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd
+Qwen/Qwen3-Embedding-0.6B	97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3	tokenizer.json	def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a
+Qwen/Qwen3-Embedding-0.6B	97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3	tokenizer_config.json	-
+export	-	qwen3-embedding-0.6b-q8_0.asmbin	dccaa44625f0864faaa1dd6bdce38a1d9e2d3df4d217bf2e0f31ce2a07b576db

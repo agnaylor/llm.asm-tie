@@ -546,7 +546,7 @@ goodpins() {
 fw() { runs env GITHUB_ENV="$T/ghenv" sh "$D/fetch-weights.sh" kev-4b-q8_0; }
 KW="$R/build/dist/kev-4b-q8_0/weights/kev-4b-q8_0.asmbin"
 
-for r in kev-4b-q8_0 kev-0.8b-q8_0; do
+for r in kev-4b-q8_0 kev-0.8b-q8_0 qwen3-embedding-0.6b-q8_0 qwen3-reranker-0.6b-q8_0; do
 	reset; runs sh "$D/fetch-weights.sh" --dry-run "$r"
 	check "fetch-weights: the pin file of $r is valid" rc_is 0
 	check "fetch-weights: $r: the export is pinned" out_has "check sha256 [0-9a-f]\{64\} of .*/$r.asmbin\$"

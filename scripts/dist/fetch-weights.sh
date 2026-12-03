@@ -16,7 +16,9 @@
 #       scripts/dist/pins/ROW.tsv (repository, commit, file, sha256; see
 #       below), then scripts/export_weights.py --kev. Writes ROW.asmbin and
 #       ROW.asmbin.kev; the downloads are deleted afterwards.
-# Every other row (Q4_K exports, Qwen3-4B, Qwen3.5, a kev row without a pin
+#   other export rows with a pin file (Qwen3-Embedding, Qwen3-Reranker)
+#       the checkpoint's files from the pin file, then scripts/export_weights.py.
+# Every other row (Q4_K exports, Qwen3-4B, Qwen3.5, a row without a pin
 # file) has no pinned recipe yet: export it by hand (docs/MODELS.md) and
 # pass WEIGHTS=file to build-push.sh / raw-image.sh. The script says so and
 # exits with status 3.
@@ -156,6 +158,75 @@ kev:*)
 	else
 		[ -z "$EXPORT_SHA" ] || say "+ check sha256 $EXPORT_SHA of $DEST"
 		[ -z "$KEVHEAD_SHA" ] || say "+ check sha256 $KEVHEAD_SHA of $DEST.kev"
+		say "+ rm -rf $SRC"
+	fi
+	done_with "$DEST" ;;
+export:*)
+	# any other export row with a pin file: the checkpoint's files from the
+	# row's upstream at one commit, then this tree's exporter
+	PINS="$DIST/pins/$ROW.tsv"
+	[ -f "$PINS" ] || {
+		say "fetch-weights: row $ROW ($R_KIND, $R_UPSTREAM) has no pinned recipe and no pin file $PINS." >&2
+		say "Export the file by hand (docs/MODELS.md) and pass WEIGHTS=file." >&2
+		exit 3; }
+	need_tool curl
+	SRC="$WORK/src"
+	DEST="$WORK/weights/$ROW.asmbin"
+	EXPORT_SHA=""; UNHASHED=""; COMMIT=""; NFILES=0
+	_tab=$(printf '\t')
+	while IFS=$_tab read -r P_REPO P_COMMIT P_FILE P_SHA P_MORE; do
+		case $P_REPO in ""|"#"*) continue ;; esac
+		[ -z "$P_MORE" ] || die "$PINS: more than four fields in the line of $P_FILE"
+		if [ "$P_SHA" = - ] && [ "$P_REPO" != export ]; then
+			UNHASHED="$UNHASHED $P_FILE"
+		else
+			case $P_SHA in *[!0-9a-f]*|"") die "$PINS: $P_FILE: sha256 is not 64 hex digits" ;; esac
+			[ ${#P_SHA} -eq 64 ] || die "$PINS: $P_FILE: sha256 is not 64 hex digits"
+		fi
+		if [ "$P_REPO" = export ]; then
+			[ "$P_FILE" = "$ROW.asmbin" ] || die "$PINS: an export line names $P_FILE, not $ROW.asmbin"
+			EXPORT_SHA=$P_SHA; continue
+		fi
+		[ "$P_REPO" = "$R_UPSTREAM" ] || die "$PINS: $P_REPO is not the row's upstream ($R_UPSTREAM)"
+		case $P_COMMIT in *[!0-9a-f]*|"") die "$PINS: $P_FILE: commit is not 40 hex digits" ;; esac
+		[ ${#P_COMMIT} -eq 40 ] || die "$PINS: $P_FILE: commit is not 40 hex digits"
+		case $P_FILE in ""|*/*|.*) die "$PINS: '$P_FILE' is not a plain file name" ;; esac
+		[ -z "$COMMIT" ] || [ "$P_COMMIT" = "$COMMIT" ] || die "$PINS: two commits of $P_REPO"
+		COMMIT=$P_COMMIT; NFILES=$((NFILES + 1))
+	done < "$PINS"
+	[ "$NFILES" -gt 0 ] || die "$PINS: no files of $R_UPSTREAM"
+	[ -z "$UNHASHED" ] || [ -n "$EXPORT_SHA" ] || die "$PINS: files without a sha256 ($UNHASHED ) need the export line of $ROW.asmbin"
+	[ -z "$R_REVISION" ] || [ "$R_REVISION" = "$COMMIT" ] || die "$PINS: $R_UPSTREAM at $COMMIT, models.tsv says $R_REVISION"
+	say "MODEL_REVISION=$COMMIT"
+	if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then printf 'MODEL_REVISION=%s\n' "$COMMIT" >> "$GITHUB_ENV"; fi
+	if [ -z "$DRY_RUN" ]; then mkdir -p "$SRC/base" "$WORK/weights"; fi
+	while IFS=$_tab read -r P_REPO P_COMMIT P_FILE P_SHA P_MORE; do
+		case $P_REPO in ""|"#"*|export) continue ;; esac
+		URL="$HF_ENDPOINT/$P_REPO/resolve/$P_COMMIT/$P_FILE"
+		if [ -n "$DRY_RUN" ]; then
+			if [ "$P_SHA" = - ]; then say "+ curl -fsSL --retry 5 -o $SRC/base/$P_FILE $URL   # pinned by the commit (and the export's sha256)"
+			else say "+ curl -fsSL --retry 5 -o $SRC/base/$P_FILE $URL   # then check sha256 $P_SHA"; fi
+			continue
+		fi
+		if [ -n "${HF_TOKEN:-}" ]; then
+			curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$SRC/base/$P_FILE.part" "$URL"
+		else
+			curl -fsSL --retry 5 --retry-delay 5 -o "$SRC/base/$P_FILE.part" "$URL"
+		fi
+		GOT=$(sha256_of "$SRC/base/$P_FILE.part")
+		[ "$P_SHA" = - ] || [ "$GOT" = "$P_SHA" ] || die "$URL: sha256 is $GOT, expected $P_SHA"
+		mv "$SRC/base/$P_FILE.part" "$SRC/base/$P_FILE"
+	done < "$PINS"
+	run python3 "$REPO/scripts/export_weights.py" --model-dir "$SRC/base" --out "$DEST"
+	if [ -z "$DRY_RUN" ]; then
+		[ -s "$DEST" ] || die "the export wrote no $DEST"
+		if [ -n "$EXPORT_SHA" ]; then
+			GOT=$(sha256_of "$DEST")
+			[ "$GOT" = "$EXPORT_SHA" ] || die "$DEST: sha256 is $GOT, the pin file says $EXPORT_SHA"
+		fi
+		rm -rf "${SRC:?}"
+	else
+		[ -z "$EXPORT_SHA" ] || say "+ check sha256 $EXPORT_SHA of $DEST"
 		say "+ rm -rf $SRC"
 	fi
 	done_with "$DEST" ;;
