@@ -2818,7 +2818,7 @@ w_emit_token:
 // ----------------------------------------------------------------------------
 // uint64 w_poll_cancel(void) -> x0 = 1 to stop generation
 // Non-blocking check of stdin between tokens (ppoll, zero timeout). A CANCEL
-// frame stops with WS_CANCELLED; EOF stops with WS_CANCELLED and w_exit = 1
+// frame for the request's slot (w_tag) stops with WS_CANCELLED; EOF stops with WS_CANCELLED and w_exit = 1
 // (shut down after DONE); any other frame stops with WS_ERROR and w_exit = 2
 // (DONE, then ERROR WE_PROTOCOL, then exit). Frame: [sp+16] timespec {0, 0},
 // [sp+32] struct pollfd {fd 0, POLLIN}.
@@ -2852,7 +2852,9 @@ w_poll_cancel:
         ADDR    x9, w_rx_hdr
         ldr     x10, [x9]
         movz    x11, #(W_VERSION | (WT_CANCEL << 8)), lsl #32
-        cmp     x10, x11                        // len 0, version 1, CANCEL, reserved 0
+        LDQ     w12, w_tag
+        orr     x11, x11, x12, lsl #48
+        cmp     x10, x11                        // len 0, version 1, CANCEL, this slot
         mov     w10, #WS_CANCELLED
         b.eq    .Lpc_stop
         mov     w10, #2

@@ -389,8 +389,8 @@ def exclusive_run(w, ftype, payload, slot):
 def g_exclusive(cfg):
     """SCORE and POINT on a slot other than 0, with the slots free: the same
     bytes as a worker without --slots, every frame carrying that slot; then
-    a GENERATE on another slot works. x86: CANCEL of a long SCORE on its
-    own slot ends it (stop 4)."""
+    a GENERATE on another slot works. CANCEL of a long SCORE on its own slot
+    ends it (stop 4)."""
     model = "synth-s1-v2.asmbin"
     sp = score_payload([seg_text(b"the quick brown")], [([seg_tokens([7])], [[seg_tokens([4])], [seg_text(b"ab")]]),
                                                         ([], [[seg_tokens([9, 10, 11])]])])
@@ -405,17 +405,16 @@ def g_exclusive(cfg):
     check(exclusive_run(w, T_POINT, pp, 1) == want_p, "POINT on slot 1 != without slots")
     w.gen(1, [seg_text(b"hello world")], max_tokens=12)
     same("GENERATE after SCORE and POINT", w.collect([1])[1], gref)
-    if not cfg.kernel:
-        long_cands = [[seg_tokens([5 + (i % 50)] * 30)] for i in range(30)]
-        w.send(frame(T_SCORE, score_payload([seg_text(b"x" * 100)], [([], long_cands)]), reserved=2))
-        w.send(frame(T_CANCEL, reserved=2))
-        got, (t, p) = [], (None, b"")
-        while True:
-            t, s, p = w.read()
-            check(s == 2, "SCORE cancel: frame for slot %d" % s)
-            if t in (T_DONE, T_ERROR):
-                break
-        check(t == T_DONE and struct.unpack("<I", p[:4])[0] == S_CANCEL, "SCORE on slot 2 cancelled: %r" % ((t, p[:8]),))
+    long_cands = [[seg_tokens([5 + (i % 50)] * 30)] for i in range(30)]
+    w.send(frame(T_SCORE, score_payload([seg_text(b"x" * 100)], [([], long_cands)]), reserved=2))
+    w.send(frame(T_CANCEL, reserved=2))
+    got, (t, p) = [], (None, b"")
+    while True:
+        t, s, p = w.read()
+        check(s == 2, "SCORE cancel: frame for slot %d" % s)
+        if t in (T_DONE, T_ERROR):
+            break
+    check(t == T_DONE and struct.unpack("<I", p[:4])[0] == S_CANCEL, "SCORE on slot 2 cancelled: %r" % ((t, p[:8]),))
     check(w.stop() == 0, "exclusive: exit")
 
 
