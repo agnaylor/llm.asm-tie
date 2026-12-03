@@ -1,17 +1,15 @@
 # Distribution
 
-How the appliance is meant to reach users, and the tooling for it in
-`scripts/dist/`. **Nothing here has been run against a registry or a
-cloud.** The scripts were run with `--dry-run`, and with stand-ins for
-`docker`, `crane`, `cosign`, `gh`, `aws`, `az` and `gcloud`; what that
-covers is listed under [Tested and not tested](#tested-and-not-tested).
+How the appliance reaches users, and the tooling for it in
+`scripts/dist/`. `.github/workflows/release.yml` runs the scripts on every
+tag `v*`; what has and has not been run is under
+[Tested and not tested](#tested-and-not-tested).
 
-The project name, the owner account and the registries are **not decided**.
-No script or tracked file holds one: they come from the environment or from
-`scripts/dist/config.local.sh`, which git ignores, as in the test rigs of
-`scripts/baremetal/`. The examples below write `OWNER`, `PROJECT` and so on
-for them. (The README and `docker/README.md` still name the repository the
-images are pushed to by hand today; they change when the name is decided.)
+No script or tracked file holds the project name, the owner account or a
+registry: the workflow takes them from repository variables, a run by hand
+from the environment or from `scripts/dist/config.local.sh`, which git
+ignores. The examples below write `OWNER`, `PROJECT` and so on for them;
+the values chosen are under [Decisions](#decisions-for-the-owner).
 
 Two forms ship:
 
@@ -20,8 +18,9 @@ Two forms ship:
   and kind, for linux/amd64 and linux/arm64 where both engines can read the
   model file.
 - **A raw disk image**: the no-OS ARM64 UEFI image with the engine and one
-  model on a FAT partition. It is attached to a GitHub Release and turned
-  into an AMI, an Azure gallery image and a Google Compute Engine image.
+  model on a FAT partition. The release workflow attaches it, gzipped and
+  signed, to the GitHub release of the tag; the AMI, the Azure gallery image
+  and the Google Compute Engine image are made from it.
 
 Contents: [Settings](#settings) · [Model matrix](#model-matrix) ·
 [Registries](#registries-one-canonical-two-mirrors) · [Tags](#tags) ·
@@ -96,7 +95,7 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3.5-2b-q8_0` | export, 2.0 GB | amd64, arm64 | never built (the amd64 image needs the Qwen3.5 build of the x86 engine, see below) | not booted with real weights (synthetic Qwen3.5 models under QEMU only) | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; not re-run since the pre-tokenizer became the default |
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
-| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md) |
+| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; never built. The release builds it once its pin file exists ([Kev rows](#kev-rows)) | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). Not run on x86 |
 
 Reading it:
 
@@ -107,8 +106,9 @@ Reading it:
   and `unsloth/Qwen3.5-2B-GGUF` were looked at; the 0.6B and 4B names in
   `models.tsv` follow the pattern and were not checked. Qwen's own
   `Qwen/Qwen3-0.6B-GGUF` holds a Q8_0 file only.
-- Kev-4B runs in the engines and ran on Graviton3; it has not been
-  packaged.
+- Kev-4B runs in the engines and ran on Graviton3; its server image has
+  not been built. The amd64 half needs the Qwen3.5 build of the x86
+  engine, which no image has used yet, and Kev-4B has not run on x86.
 - Revisions: `models.tsv` pins the Hugging Face commit for Qwen3-0.6B and
   1.7B (the ones `scripts/ci_fetch_model.sh` uses) and the base revision
   Kev-0.8B was trained on. Every other row says `unpinned`: its revision
@@ -127,6 +127,44 @@ host):
   `/model/model.asmbin.kev`, and `--build-arg KEV_HEAD=` sets the server's
   `KEV_HEAD`;
 - `--build-context licenses=DIR` puts the licence files into `/licenses`.
+
+### Kev rows
+
+A Kev row is built from the Qwen3.5 base and the Kev checkpoint, both at
+pinned commits, by `scripts/export_weights.py --kev` inside the release job
+(`fetch-weights.sh`). The pins are in `scripts/dist/pins/ROW.tsv`, one line
+per file, tab-separated:
+
+    Qwen/Qwen3.5-4B-Base  <40-hex commit>  config.json                       <sha256>
+    Qwen/Qwen3.5-4B-Base  <40-hex commit>  model-00001-of-00002.safetensors  <sha256>
+    ...
+    jaredpalmer/kev-4b    <40-hex commit>  adapter_config.json               <sha256>
+    jaredpalmer/kev-4b    <40-hex commit>  adapter_model.safetensors         <sha256>
+    jaredpalmer/kev-4b    <40-hex commit>  head.pt                           <sha256>
+    export                -                kev-4b-q8_0.asmbin                <sha256>   (optional)
+
+The base files are `config.json`, `tokenizer.json`, the safetensors shards
+and their index; the Kev files are the three above. A repository must be the
+row's `upstream` or `extra_upstream`, each with one commit; where
+`models.tsv` pins the upstream revision the pin file must agree. Every line
+is checked before the first download, every download against its sha256,
+and the export against the optional last line. The two commits go into the
+image labels, the model attestation and the notice.
+
+Kev-4B has no pin file yet. Kev's card names Kev 1.0 as revision `139fdd94`
+of `jaredpalmer/kev-4b`, on `Qwen/Qwen3.5-4B-Base` revision `1001bb4d`;
+the full commit ids and the checksums are read from Hugging Face when the
+file is written. Then `kev-4b-q8_0` goes into `DIST_ROWS`.
+
+Sizes: the image layer holding the model is 4.5 GB: under ECR Public's
+10,000 MiB per layer [2] and Cloud Run's 9.9 GB [5], and close to the
+4.3 GB layer of `qwen3-4b-q8_0` that GHCR already holds. The release
+job downloads the base weights in bfloat16 (about 8.5 GB), writes the
+4.5 GB export, deletes the downloads, and builds, on a runner whose disk it
+has freed first. A raw image is out of reach twice over: the bare-metal
+image has no `/v1/systemone`, and FAT32 holds no file of 4 GiB or more. The
+smallest way there is `/v1/systemone` in the bare-metal server plus a Q4_K
+export of Kev-4B (about 2.6 GB; its accuracy is unmeasured).
 
 ## Registries: one canonical, two mirrors
 
@@ -219,7 +257,7 @@ What gets signed and attached:
 | Model attestation: row, model, weight type, sha256 and size of the weights, upstream and its revision, licences, version, commit | `cosign attest --type SOURCE_URL/attestations/model/v1` | registry |
 | Provenance (`--provenance=mode=max`) and SBOM (`--sbom=true`) | buildx, at build time | inside the image index; not signed by themselves, covered by the signature over the index |
 | The same facts as OCI labels (`org.opencontainers.image.source`, `.revision`, `.version`, `.licenses`, `LABEL_NS.model.name`, `.quant`, `.sha256`, `.bytes`, `.format`, `.upstream`) | `build-push.sh` | image config |
-| Raw image: `.sha256`, `.sigstore.json` (cosign bundle), `.json` | `raw-image.sh` | GitHub Release |
+| Raw image: `cosign sign-blob` bundles (`.sigstore.json`) of the `.img.gz` and the `.img`, their `.sha256`, the `.json` | `raw-image.sh`, keyless in the release workflow | GitHub release |
 
 The SBOM of a `FROM scratch` image with an assembly binary will be nearly
 empty; what a scanner can find is the Go build information inside
@@ -238,11 +276,18 @@ or, from a checkout, the same plus the model attestation and the list of
 buildx attestations:
 
     PROJECT=... OWNER=... sh scripts/dist/verify.sh REGISTRY/OWNER/IMAGE_NAME:server-qwen3-0.6b
-    PROJECT=... OWNER=... sh scripts/dist/verify.sh --raw PROJECT-qwen3-0.6b-q8_0-v0.1.0-arm64.img
+    PROJECT=... OWNER=... sh scripts/dist/verify.sh --raw PROJECT-qwen3-0.6b-q8_0-v0.5.1-arm64.img.gz
+    gunzip -k PROJECT-qwen3-0.6b-q8_0-v0.5.1-arm64.img.gz
+    PROJECT=... OWNER=... sh scripts/dist/verify.sh --raw PROJECT-qwen3-0.6b-q8_0-v0.5.1-arm64.img
 
 `--raw` checks the file against the `.sha256` beside it and, if the
-`.sigstore.json` bundle is there, its signature. The weights inside an
-image can be checked against the attested sha256:
+`.sigstore.json` bundle is there, its signature. Without a checkout:
+
+    cosign verify-blob --bundle FILE.sigstore.json FILE \
+      --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/release\.yml@refs/tags/v' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+The weights inside an image can be checked against the attested sha256:
 
     docker create --name m IMAGE && docker cp m:/model/model.asmbin - | tar -xO | sha256sum
 
@@ -340,25 +385,42 @@ one.
 ## The raw image
 
 The canonical artifact is the raw disk image file, one per row with a
-`raw` form:
+`raw` form. The GitHub release of a tag carries, per row:
 
-    PROJECT-ROW-vVERSION-arm64.img            GPT, one FAT32 EFI system partition
-    PROJECT-ROW-vVERSION-arm64.img.sha256     sha256sum format
-    PROJECT-ROW-vVERSION-arm64.img.sigstore.json   cosign bundle (if signed)
-    PROJECT-ROW-vVERSION-arm64.img.json       what is inside: model, sha256 sums, commit
+    PROJECT-ROW-vVERSION-arm64.img.gz                the image, gzip -9n
+    PROJECT-ROW-vVERSION-arm64.img.gz.sha256         sha256sum format
+    PROJECT-ROW-vVERSION-arm64.img.gz.sigstore.json  cosign bundle
+    PROJECT-ROW-vVERSION-arm64.img.sha256            of the unpacked image
+    PROJECT-ROW-vVERSION-arm64.img.sigstore.json     cosign bundle of the unpacked image
+    PROJECT-ROW-vVERSION-arm64.img.json              what is inside: model, sha256 sums, commit
 
-On the partition: `\EFI\BOOT\BOOTAA64.EFI`, `\LLM.CFG`, `\MODEL.BIN`,
-`\LICENSES\`. `raw-image.sh` builds it with `aarch64/baremetal/mkimage.sh`
-and attaches it to the GitHub Release `vVERSION` (a release that does not
-exist is created as a draft). Every cloud image is made from that file, so
-what runs on a cloud is what was checksummed and signed. The file is not
-reproducible bit for bit: `mkfs.fat` picks a volume id and writes
-timestamps.
+The image is GPT with one FAT32 EFI system partition: `\EFI\BOOT\BOOTAA64.EFI`,
+`\LLM.CFG`, `\MODEL.BIN`, `\LICENSES\`. `LLM.CFG` has `mode`, `model`,
+`port` and `name` only: no token, and the token lookup in the instance
+metadata left on (`metadata=auto`, the default). Every cloud image is made
+from the unpacked file, so what runs on a cloud is what was checksummed and
+signed. The file is not reproducible bit for bit: `mkfs.fat` picks a volume
+id and writes timestamps.
+
+The release workflow's `raw` job runs, for each row of the release with a
+`raw` form, `fetch-weights.sh` and then `raw-image.sh` with
+`STEPS="build pack"`; on a tag also `sign`, `verify.sh --raw` on both files
+with exactly this ref's identity, and `upload`. The upload step refuses an
+image whose `LLM.CFG` has `token=`, `metadata=off` or `metadata_addr=`
+(`cfg_gate` in `config.sh`, the check of `publish-*.sh`), and a `.img.gz`
+that does not unpack to the checked `.img`. A `draft` job creates the
+release as a draft beforehand if the tag has none, so nothing is public
+until it is published by hand. A job run again replaces its files on a
+draft; on a published release it refuses any file name that is there
+already. Run from the Actions tab on a branch, the job builds and packs
+only. Its permissions: `contents: write` (the upload) and `id-token: write`
+(keyless signing); the checkout keeps no token and only the upload step
+gets one.
 
 GitHub allows a release asset just under 2 GiB, any number of them up to
-1000, with no limit on the total or on bandwidth [4]. The Qwen3 0.6B and
-1.7B and the Qwen3.5-2B images fit; a larger one is uploaded in parts
-(`split`), put together again with `cat`.
+1000, with no limit on the total or on bandwidth [4]. A `.img.gz` of 2 GiB
+or more is uploaded in parts (`split`, `.img.gz.part-aa` ...), put
+together again with `cat`; the Q8_0 rows released so far are under it.
 
 Then, per cloud, a wrapper that refuses to run without `PUBLISH=yes` and
 first prints what it would create:
@@ -461,7 +523,7 @@ line, none of which is fixed yet.
 | ARM64 engine, bare-metal platform, server | MIT | `COPYRIGHT_NOTICE`, to be decided | - |
 | Go runtime and standard library in `/server` | BSD-3-Clause | "Copyright 2009 The Go Authors." | `LICENSE` of the Go distribution |
 | Qwen3-0.6B, 1.7B, 4B | Apache-2.0 | "Copyright 2024 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
-| Qwen3.5-2B, Qwen3.5-0.8B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
+| Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |
 | Kev adapter and head | Apache-2.0 | "Copyright 2026 Jared Palmer"; no NOTICE file | `LICENSE` of `jaredpalmer/kev` on GitHub |
 
@@ -498,7 +560,8 @@ Unclear, to be decided by the owner before any weights ship:
    human review. The notice says the manifests were not reviewed.
 5. **The Hugging Face repository `jaredpalmer/kev-0.8b` has no licence
    file**, only `license: apache-2.0` in its card; the text and the
-   copyright line come from the GitHub repository.
+   copyright line come from the GitHub repository. `jaredpalmer/kev-4b`
+   has not been checked for one.
 6. **Upstream pull request #64 (the Q4 format and x86 kernels)** was not
    merged upstream when its code was taken. It was offered to an MIT
    project; its author has not stated a licence beyond that.
@@ -545,10 +608,13 @@ Raw image:
 
 - `raw-image.sh` writes `LLM.CFG` with `mode`, `model`, `port`, `name` and
   nothing else: no `trace`, **no `token`**. A token goes in only with
-  `BAKE_TOKEN=yes TOKEN_FILE=file`, the image's `.json` then says
-  `"token_baked":true`, and the upload step refuses it.
-- `publish-*.sh` read `LLM.CFG` out of the image and refuse to make an
-  image with a `token=` line public.
+  `BAKE_TOKEN=yes TOKEN_FILE=file`, and the image's `.json` then says
+  `"token_baked":true`.
+- The upload step of `raw-image.sh` and `publish-*.sh` read `LLM.CFG` out
+  of the image (`cfg_gate`) and refuse a `token=` line, `metadata=off`
+  without a token and `metadata_addr=`. A carriage return counts as a line
+  end, as in the image's own parser, and an image whose `LLM.CFG` cannot be
+  read is refused.
 - The test rigs bake a random token and `trace=1` (with
   `TOKEN_FROM=metadata`: `trace=1` only, the token goes into the user data
   at launch), keep the token in `.state/token` (ignored by git) and, on
@@ -600,16 +666,16 @@ All in `scripts/dist/`; each has its usage in its header.
 | `config.sh` | sourced by the others: settings, `--dry-run`, the model rows |
 | `models.tsv` | the model rows |
 | `licenses.sh ROW FORM DIR` | notice and licence texts for one artifact |
-| `fetch-weights.sh ROW` | the model file from pinned sources (today: Qwen3-0.6B and 1.7B Q8_0 through `scripts/ci_fetch_model.sh`; a GGUF row with a pinned commit and sha256) |
+| `fetch-weights.sh ROW` | the model file from pinned sources: Qwen3-0.6B and 1.7B Q8_0 through `scripts/ci_fetch_model.sh`; a GGUF row with a pinned commit and sha256; a Kev row from its pin file ([Kev rows](#kev-rows)) |
 | `build-push.sh ROW KIND` | wraps `make image-KIND-multi`: licences, labels, provenance and SBOM, pushes the version tag, records the digest; takes up the tag of this release on a re-run |
 | `mirror.sh ROW KIND` | copies that digest to every mirror and checks it |
 | `sign.sh ROW KIND` | cosign signature and model attestation, in every repository |
 | `verify.sh IMAGE`, `verify.sh --raw FILE` | what a user runs; `VERIFY_WAIT=` waits for a registry that lags |
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest |
-| `raw-image.sh ROW` | builds the raw image (`STEPS="build sign upload"`) |
+| `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes` |
-| `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws` (`make test-dist`, also in CI) |
+| `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
 
 One row by hand, in order:
 
@@ -620,18 +686,19 @@ One row by hand, in order:
     sh scripts/dist/mirror.sh     qwen3-0.6b-q8_0 server
     sh scripts/dist/sign.sh       qwen3-0.6b-q8_0 server      # COSIGN_KEY=... outside CI
     sh scripts/dist/promote.sh    qwen3-0.6b-q8_0 server      # verifies first
-    STEPS="build sign upload" sh scripts/dist/raw-image.sh qwen3-0.6b-q8_0
+    STEPS="build pack sign upload" sh scripts/dist/raw-image.sh qwen3-0.6b-q8_0
     PUBLISH=yes sh scripts/dist/publish-aws.sh qwen3-0.6b-q8_0
 
 `.github/workflows/release.yml` does the container part (build matrix,
-push, mirror, sign with OIDC, verify, promote on a tag). It starts only
-from the Actions tab or from a tag `v*`, and every job is skipped unless
-the repository variables `DIST_PROJECT`, `DIST_OWNER`, `DIST_REGISTRY` and
-`DIST_COPYRIGHT_NOTICE` are set, so a fork does nothing. It builds only
-rows `fetch-weights.sh` can fetch from pinned sources. The raw image and
-the cloud images are not in the workflow: building them in CI needs the
-cross toolchain and, for publication, cloud credentials the owner has not
-decided to give a workflow.
+push, mirror, sign with OIDC, verify, promote on a tag) and the raw images
+([The raw image](#the-raw-image)). It starts only from the Actions tab or
+from a tag `v*`, and every job is skipped unless the repository variables
+`DIST_PROJECT`, `DIST_OWNER`, `DIST_REGISTRY` and `DIST_COPYRIGHT_NOTICE`
+are set, so a fork does nothing. On a tag it builds the rows of `DIST_ROWS`
+in every form they have (`server`, `eval`, `raw`); from the Actions tab the
+rows and kinds are inputs. It builds only rows `fetch-weights.sh` can
+fetch. The cloud images are not in the workflow: publication needs cloud
+credentials the owner has not decided to give a workflow.
 
 ## Tested and not tested
 
@@ -645,12 +712,12 @@ Run on the development host (x86-64):
 | `mkimage.sh` with `LICENSES_DIR` | image of the model-free engine: `sgdisk -v` clean, `mdir` shows `\LICENSES` with the three files |
 | `build-push.sh` | `--dry-run`; and for real through `make` with a stand-in `docker` that records its arguments: labels with spaces arrive as single arguments, the digest is read from the metadata file |
 | `mirror.sh`, `sign.sh`, `promote.sh`, `verify.sh` | `--dry-run`; with stand-ins for `crane`, `cosign`, `docker`: a tag with another digest is refused, keyless outside CI is refused, tags are not moved when verification fails; the attestation printer on a made-up cosign answer |
-| `raw-image.sh` | `--dry-run`; a real build with a 5 kB stand-in model file (image, checksum, manifest), stand-ins for `cosign` and `gh`; a token-baked build is refused by the upload step |
+| `raw-image.sh` | `--dry-run` of all four steps for `qwen3-0.6b-q8_0`; a real build with the real `BOOTAA64.EFI` and a stand-in model file; the rest in `test.sh` |
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied |
-| `release.yml` | parsed as YAML; the matrix step run by hand on four inputs; every `run` block checked with `bash -n` |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied. `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits |
+| `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
 Not run, anywhere:
@@ -658,12 +725,15 @@ Not run, anywhere:
 - any `docker build` with the changed `Dockerfile` (no Docker daemon on
   the host): the `licenses` context, `MODEL_ARCH`, `KEV_HEAD`, a GGUF as
   weights, `--provenance` and `--sbom` together with `--metadata-file`;
-- `crane`, `skopeo`, `cosign`, `actionlint`: not installed, and their
+- `crane`, `skopeo`, `cosign`: not installed, and their
   flags in the scripts are from their documentation as remembered. In
   particular `cosign attest --type <URI>` with a custom predicate, the
   bundle format of `cosign sign-blob`, and the output format `verify.sh`
   parses need a first real run;
-- the workflow on GitHub (its actions are pinned to commit ids);
+- the workflow's `draft` and `raw` jobs on GitHub, and with them
+  `cosign sign-blob` and `verify-blob` with a real bundle, `gh release
+  view` of a draft, and the raw build on a hosted runner;
+- a Kev row's export in the release job (no pin file yet);
 - any registry, any release upload, any cloud call;
 - a container of any row other than the three published Qwen3 Q8_0 ones.
 
@@ -689,15 +759,17 @@ Settled:
 
 Still open:
 
-1. **Which rows ship first**: the release workflow builds only rows it can
-   fetch from pinned sources (Qwen3-0.6B and 1.7B Q8_0 today).
+1. **Which rows ship**: the release workflow builds only rows it can
+   fetch from pinned sources: Qwen3-0.6B and 1.7B Q8_0 today, a Kev row
+   once its pin file exists. The 1.7B raw image has not been booted.
 2. **The token for public raw images**: the image now reads `TIE_TOKEN`
    from the user data at boot and refuses `/v1/` without a token on a
    cloud. Left to decide: whether that is enough to publish, once it has
    been seen working on each cloud (so far only against stand-in metadata
    services under QEMU).
 3. **The licence of upstream pull request #64's code** (question 6 above).
-4. **Kev's training data** (question 4 above) before a Kev image ships.
+4. **Kev's training data** (question 4 above) before a Kev image ships;
+   Kev-4B also needs its pin file and a first run on x86.
 
 ## Sources
 
