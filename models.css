@@ -116,3 +116,5 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 .model-page .article > h3.table-head { margin-top: 48px; margin-bottom: 0; font-size: 15px; color: var(--muted); letter-spacing: 0.01em; }
 .model-page .article > h2 + h3.table-head { margin-top: 24px; }
 .model-page .article > h3.table-head + .table-scroll { margin-top: 14px; }
+/* Code font: no ligatures, so <|user|> and -> read as typed. */
+.model-page code, .model-page pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
