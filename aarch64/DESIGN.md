@@ -1206,6 +1206,42 @@ check and counted. Observed worst case: 0.15 of the bound (A2), 0.20 (A5).
   per row, V1 hi/lo mix-up); each must fail the kernel tests and, where the
   bug is numeric, the e2e test.
 
+### x86 fast mode (`--fast`)
+
+The x86 engine's `--fast` (`shared/matmul_fast.inc`) runs the A5 arithmetic
+above for Q8_0 matrices, so it prints the ARM fast build's bytes. Per row and
+token: exact block totals (true signed products, -128 included: the u8
+operand of `vpdpbusd` is w + 128, the accumulator starts at -128 times the sum
+of the 4 x bytes; AMX `tdpbssd` is s8 x s8), `F[b % 4]` fused multiply-adds
+for whole 128-byte groups, `t` for tail blocks in order, `((F0+F1)+(F2+F3))+t`
+with t added when it is 0. x86 produces the x86 default NaN itself, which is
+what the ARM build maps its own to.
+
+| kernel | used for | per call |
+|---|---|---|
+| `q8f_row` | reference; rows and tokens the others leave; K with a tail | one row, one token |
+| `q8f_range4` | 1 token, K a multiple of 128 | 4 rows per pass; the 16 block totals of a group from one shuffle-and-add tree over 8 `vpdpbusd` results |
+| `q8f_vnni_range` | prompt chunks without AMX, K a multiple of 128 | one row, 4 tokens per pass, the same tree |
+| `q8f_amx_range` | prompt chunks with AMX-INT8 | tiles of 16 rows x 16 tokens: per 32-byte block one `tdpbssd` from 0 gives the 256 totals; 4 C tiles in flight, then per row F0..F3 in registers over a chunk of 16 blocks |
+
+AMX needs CPUID AMX-TILE and AMX-INT8, the tile data state granted with
+`arch_prctl(ARCH_REQ_XCOMP_PERM)` and enabled in XCR0; the B tiles (per
+block, 8 rows of 64 bytes: bytes 4i..4i+3 of the block for 16 tokens) and the
+16 tokens' block scales are written when each token is quantized. Row tiles of
+fewer than 16 rows get their own tile configuration.
+
+Without a weight repack the VNNI kernels need a horizontal reduction per
+block, which costs about what the exact kernel's per-lane float work does:
+they run at about the exact kernels' speed. AMX does the reduction in the
+tile. A repack like `il16sdot`'s (16 rows interleaved, so that each
+`vpdpbusd` lane collects one row's block total) is what would speed them up.
+
+Tests: `make test-q8f` (every kernel against `q8f_row` on random inputs,
+both modes with and without AMX, and against `kt_a64-v19` under qemu on the
+same inputs), `make test-fast-e2e-x86` (the e2e matrix recorded with the ARM
+fast build, less usage and argument errors and Q4 models, against the x86
+engine with `--fast`).
+
 ## The two version 3 layouts
 
 Two independent pieces of work gave the number 3 to different extensions of

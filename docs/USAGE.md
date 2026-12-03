@@ -71,10 +71,12 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 |---|---|---|
 | `FAST_Q8` | x86-64 | `1` (default): INT8xINT8 AVX2 kernel; `0`: FP32 activations |
 | `A64_EXACT` | AArch64 | `0` (default): fast mode, kernel per `Q8_VARIANT` (default `rt`: chosen at startup; a number builds one fixed variant); `1`: exact mode |
+| `--fast`, `--exact` | x86-64 | run-time; `--exact` (default): the x86 recordings' arithmetic; `--fast`: the ARM fast build's (CPUs with AVX-512 VNNI) |
 
 - Exact mode (`make inference-a64 A64_EXACT=1`) produces byte-identical output to the x86 `FAST_Q8=1` binary for the same model, prompt and seed.
 - Fast mode sums the same integer block products in a different floating-point order, so its output differs from exact mode: logits are within a derived error bound, and greedy output can differ at near ties.
 - Both modes give identical output at every thread count, and all fast kernels give identical output to each other.
+- The x86 engine's `--fast` gives the ARM fast build's output byte for byte for Q8_0 matrices: one exact integer total per 32-weight block, as the ARM fast kernels compute it (`shared/matmul_fast.inc`). Prompt chunks run on AMX-INT8 where the CPU has it (Sapphire Rapids and later), else on AVX-512 VNNI; decode on AVX-512 VNNI. It needs AVX512F, DQ, BW, VL and AVX512_VNNI: elsewhere, and with `--kernel avx2`, `--fast` exits with status 4. `--kernel vnni` keeps AMX out. Q4 matrices keep the exact arithmetic (the ARM fast build has its own Q4 kernels, so a model with Q4 matrices does not give its bytes). Exact mode is the default (`FAST_DEFAULT` in `01-qwen3-inference/main.asm`).
 - Both engines cut prompt text with the reference tokenizer's pre-tokenizer before BPE ([MODELS.md](MODELS.md#tokenizer)), in every build; `--no-pretok` gives upstream's tokenization (the text as one piece), `--pretok` is the default spelled out. The expression is the one of the model's architecture: Qwen3.5's counts combining marks as letters.
 
 Fast mode has five int8 matmul kernels, a `clone()` + `futex()` thread pool, weights placed interleaved across nodes on NUMA machines, and a default thread count taken from a container's CPU quota. The sections below describe each.
