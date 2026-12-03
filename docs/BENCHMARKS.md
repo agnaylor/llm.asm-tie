@@ -125,7 +125,14 @@ Time to first response is nearly all the time to read the prompt: its length div
 | Graviton5 | c9g.4xlarge | `il8mmla` | 0.52 / 2.87 | 3.81 / 14.76 |
 | Graviton5 | c9g.4xlarge | `il16sdot` | 0.42 / 2.87 | 3.37 / 14.76 |
 
-Chunks cut the time to first response 2.7 to 6.8 times at 16 threads. Graviton2 and Graviton3 come from the [chunks on / off table](#arm-prompts-in-chunks-with-every-q8-kernel). On Graviton5 the kernel table picks `r1none` above 4 threads, which these runs did not measure; `il8mmla` there gains 2 to 9% from 4 to 8 threads on 512-token prompts (Graviton4: 1.8 to 2.0 times), and `il16sdot` reads prompts 13 to 27% faster from 8 threads up. Faster `il8mmla` prompts on Graviton5 are coming.
+Chunks cut the time to first response 2.7 to 6.8 times at 16 threads. Graviton2 and Graviton3 come from the [chunks on / off table](#arm-prompts-in-chunks-with-every-q8-kernel). On Graviton5 the kernel table picks `il8mmla` at every thread count, and on a machine with more than one NUMA node the engine keeps the weights on 4 KiB pages ([USAGE.md](USAGE.md#numa)). c9g.16xlarge (two nodes), 16 threads, 512-token prompt, median of 3, prompt / decode tok/s:
+
+| model | `il8mmla`, 4 KiB pages | `il8mmla`, huge pages | `r1none`, one token at a time |
+|---|---:|---:|---:|
+| Qwen3-0.6B | 1936 / 284 | 1937 / 223 | 372 / 264 |
+| Qwen3-1.7B | 901 / 138 | 895 / 117 | 165 / 130 |
+
+The same holds at 32 threads and with 2,000-token prompts. On a c9g.4xlarge (one node) huge pages make no clear difference (Qwen3-0.6B, 16 threads: 1782 / 154 with, 1800 / 145 without) and stay on. The c9g.4xlarge `il8mmla` prompt figures in the table and the TTFR rows above were not reproduced in those runs (1714 to 1800 tok/s at 16 threads on 512 tokens, against 991).
 
 Prompt and decode speed, tok/s, c8g.4xlarge (Graviton4) and c9g.4xlarge (Graviton5), 16 vCPU each, prompts of repeated English prose, 64-token answers, median of 5 rounds. Prompt speed with chunks per kernel and one token at a time; decode with `il8mmla`, after the prompt:
 

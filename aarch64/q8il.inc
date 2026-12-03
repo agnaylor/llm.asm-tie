@@ -587,6 +587,12 @@ q8_layout:
         mul     x1, x0, x12
         mov     x0, x13
         mov     x2, #Q8_THP
+        .if     Q8_RTSEL
+        adrp    x9, q8_numa_on                  // weights across NUMA nodes: 4 KiB
+        ldr     x9, [x9, :lo12:q8_numa_on]      // pages (huge pages put each 2 MiB
+        cmp     x9, #0                          // on one node; DESIGN.md "NUMA
+        csel    x2, x2, xzr, eq                 // weight copy")
+        .endif
         ret     x11
 8:
         mov     x0, #0

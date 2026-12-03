@@ -17,7 +17,9 @@
 // (embedding rows and RoPE tables). The same lines with chunk=all follow the
 // prompt (CLI runs). Times are integer microseconds from cntvct_el0.
 // Startup line: MIDR_EL1 as sysfs gives it, i8mm, the Q8 kernel, the pool
-// size and the timer frequency.
+// size, the timer frequency, how prompt chunks run (batched: q8b_range;
+// plain: one vector at a time; off) and whether the weights block was asked
+// for huge pages for the Q8_0 matrices (q8_weights_thp).
 // ============================================================================
 
         .include "constants.inc"
@@ -213,6 +215,23 @@ trc_init:
         bl      tb_s
         ADDR    x9, trc_hz
         ldr     x0, [x9]
+        bl      tb_u
+        ADDR    x0, s_pfmm
+        bl      tb_s
+        ADDR    x21, s_off                      // prompt chunks: q8b_range or not
+        ADDR    x9, tfb_pf_max
+        ldr     x9, [x9]
+        cbz     x9, 6f
+        bl      q8b_pf_batched
+        ADDR    x21, s_plain
+        cbz     x0, 6f
+        ADDR    x21, s_batched
+6:
+        mov     x0, x21
+        bl      tb_s
+        ADDR    x0, s_hp
+        bl      tb_s
+        bl      q8_weights_thp                  // huge pages asked for the weights
         bl      tb_u
         ADDR    x0, s_pairs
         bl      tb_s
@@ -507,6 +526,11 @@ s_dash:  .asciz "-"
 s_threads: .asciz " threads="
 s_hz:    .asciz " tick_hz="
 s_pairs: .asciz " phase_pairs="
+s_pfmm:  .asciz " prompt_matmul="
+s_hp:    .asciz " weights_thp="
+s_off:   .asciz "off"
+s_plain: .asciz "plain"
+s_batched: .asciz "batched"
 s_chunk: .asciz "chunk="
 s_all:   .asciz "chunk=all chunks="
 s_allw:  .asciz "all"

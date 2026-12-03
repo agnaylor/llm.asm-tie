@@ -87,6 +87,16 @@
 // is the last point where q4il is ahead (8) and the Graviton2 one stays at
 // the Q8 threshold. Apple: q4il is the faster kernel on an M5 at 1-12 threads.
 // If il8mmla is chosen on a CPU without HWCAP2_I8MM, il16sdot is used.
+// Neoverse V3 (Graviton5): il8mmla at every thread count, from prompt and
+// decode tok/s of the forced kernels on a c9g.16xlarge (two NUMA nodes) and
+// a c9g.4xlarge, Qwen3-0.6B and 1.7B, 16 and 32 threads, 512- and
+// 2000-token prompts, with the weights on 4 KiB pages where the NUMA
+// placement is on (q8_layout): il8mmla reads prompts 1.6-5 times as fast as
+// r1none and decodes as fast or faster (0.6B, 16 threads: 1936 / 284 against
+// 372 / 264 tok/s with chunks off). Its earlier decode deficit on the
+// two-node machine came from huge pages under the interleave policy (223
+// against 284 tok/s), not from the kernel. DESIGN.md "Run-time kernel
+// selection".
 // ----------------------------------------------------------------------------
         .equ    Q8_SEL_ROW, 12
 .macro  Q8SEL impl, part, t, k_le, k_gt, t4, q4_le, q4_gt
@@ -99,7 +109,7 @@ q8_sel_tab:
         Q8SEL   0x41, 0xd0c, 16, Q8K_IL16SDOT, Q8K_R1LEGACY, 16, Q4K_IL, Q4K_R1  // Neoverse N1 (Graviton2): il16sdot, q4il <= 16 threads
         Q8SEL   0x41, 0xd40, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL  // Neoverse V1 (Graviton3): il16sdot, q4il
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
-        Q8SEL   0x41, 0xd84,  4, Q8K_IL16SDOT, Q8K_R1NONE,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il16sdot <= 4, q4il <= 8 threads
+        Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il8mmla, q4il <= 8 threads
         Q8SEL   0x61, Q8_SEL_ANY, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL // Apple: il16sdot, q4il
         .hword  0, 0                                         // end
         .byte   0, 0, 0, 0, 0, 0, 0, 0
@@ -285,6 +295,39 @@ q8b_pf_q4:
         mov     x0, #1
         ret
         .size q8b_pf_q4, . - q8b_pf_q4
+
+// q8b_pf_batched() -> x0 = 1 if prompt chunks run q8b_range: il8mmla and no
+// Q4 matrices (q8b_pf_q4). Leaf.
+        .global q8b_pf_batched
+        .type q8b_pf_batched, %function
+q8b_pf_batched:
+        adrp    x9, q8_sel_id
+        ldr     x9, [x9, :lo12:q8_sel_id]
+        cmp     x9, #Q8K_IL8MMLA
+        cset    x0, eq
+        adrp    x9, q8_hit_xfn
+        ldr     x9, [x9, :lo12:q8_hit_xfn]
+        cmp     x9, #0
+        csel    x0, x0, xzr, eq
+        ret
+        .size q8b_pf_batched, . - q8b_pf_batched
+
+// q8_weights_thp() -> x0 = 1 if the loader asks for huge pages for the Q8_0
+// matrices: an interleaved Q8 kernel (a repack function) and the NUMA
+// placement off (q8_layout). Leaf.
+        .global q8_weights_thp
+        .type q8_weights_thp, %function
+q8_weights_thp:
+        adrp    x9, q8_rp_fn
+        ldr     x10, [x9, :lo12:q8_rp_fn]
+        cmp     x10, #0
+        cset    x0, ne
+        adrp    x9, q8_numa_on
+        ldr     x9, [x9, :lo12:q8_numa_on]
+        cmp     x9, #0
+        csel    x0, x0, xzr, eq
+        ret
+        .size q8_weights_thp, . - q8_weights_thp
 
 // ----------------------------------------------------------------------------
 // const char *q8_kernel_name_of(x0 id): name, or 0 for id >= Q8K_N. Leaf.

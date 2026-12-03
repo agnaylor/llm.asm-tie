@@ -19,6 +19,8 @@
 //     ", q4=<name>" when the model holds Q4 tensors; other
 //     builds reject --kernel and print no kernel name. --midr <hex> replaces
 //     the MIDR_EL1 value read from sysfs (test hook for the selection table).
+//     --print-prompt-chunks also prints at startup how prompt chunks run
+//     the matmuls ("PROMPT_MATMUL: batched|plain|off", test hook).
 //     --numa-interleave=0|1 turns the interleaved placement of the weights
 //     off / on (default: on when more than one NUMA node is online and
 //     -t >= 3, Q8_NUMA_MIN_THREADS in q8sel.inc; --numa-online
@@ -563,10 +565,6 @@ _start:
         LDQ     x0, opt_threads
         bl      tp_init
         STQ     x0, opt_threads                 // threads in the pool (as x86)
-        .ifdef  A64_TRACE
-        LDQ     x1, g_hwcap2                    // trace build: startup line
-        bl      trc_init
-        .endif
 
         ADDR    x23, g_ctx
         LDQ     x10, opt_batch
@@ -584,6 +582,30 @@ _start:
 3:
         ADDR    x23, g_ctx
 1:
+        // --print-prompt-chunks (test hook): how prompt chunks run the
+        // matmuls: batched (q8b_range), plain (one vector at a time) or off
+        LDQ     x10, opt_pfcount
+        cbz     x10, 5f
+        PUTS    2, msg_pfmm
+        ADDR    x1, s_off
+        ADDR    x10, tfb_pf_max
+        ldr     x10, [x10]
+        cbz     x10, 4f
+        bl      q8b_pf_batched
+        ADDR    x1, s_plain
+        cbz     x0, 4f
+        ADDR    x1, s_batched
+4:
+        mov     x0, #2
+        bl      write_cstr
+        PUTS    2, msg_nl_z
+5:
+        .ifdef  A64_TRACE
+        LDQ     x0, opt_threads                 // trace build: startup line
+        LDQ     x1, g_hwcap2
+        bl      trc_init
+        .endif
+        ADDR    x23, g_ctx
         LDQ     w10, opt_worker
         cbz     w10, 2f
         bl      ws_init                         // --slots: requests side by side
@@ -4238,6 +4260,10 @@ kname_il8mmla:  .asciz "il8mmla"
 flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
 flg_midr:       .asciz "--midr"
+s_batched:      .asciz "batched"
+s_plain:        .asciz "plain"
+s_off:          .asciz "off"
+msg_pfmm:       .asciz "PROMPT_MATMUL: "
 flg_numa0:      .asciz "--numa-interleave=0"
 flg_numa1:      .asciz "--numa-interleave=1"
 flg_numa_online: .asciz "--numa-online"

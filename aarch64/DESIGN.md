@@ -940,7 +940,7 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Arm 0x41 / Neoverse N1 0xd0c | Graviton2 | `il16sdot` at <= 16 threads, else `r1legacy` |
 | Arm 0x41 / Neoverse V1 0xd40 | Graviton3 | `il16sdot` |
 | Arm 0x41 / Neoverse V2 0xd4f | Graviton4 | `il16sdot` at <= 8 threads, else `il8mmla` |
-| Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il16sdot` at <= 4 threads, else `r1none` |
+| Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il8mmla` |
 | Apple 0x61 / any | - | `il16sdot` |
 | anything else, unreadable MIDR | - | `r2pf512` |
 
@@ -986,21 +986,25 @@ last column is the table's choice):
 | | | 16 | 128.0 | 119.4 | 109.9 | 122.3 | 121.1 | il8mmla |
 | | | 32 | 158.4 | 160.7 | 145.2 | 146.2 | 163.5 | il8mmla |
 | | | 64 | 146.6 | 149.3 | 145.9 | 144.6 | 144.2 | il8mmla |
-| Graviton5 | 0.6B | 1 | 54.7 | 53.6 | 50.4 | 55.8 | 54.7 | il16sdot |
-| | | 8 | 269.4 | 264.5 | 254.9 | 264.9 | 261.6 | r1none |
-| | | 16 | 349.2 | 345.5 | 342.2 | 286.3 | 282.6 | r1none |
-| | | 32 | 344.0 | 327.9 | 329.8 | 278.6 | 283.5 | r1none |
-| | | 64 | 237.9 | 232.6 | 239.3 | 233.1 | 240.4 | r1none |
-| | 1.7B | 1 | 15.8 | 15.8 | 12.9 | 19.6 | 19.6 | il16sdot |
-| | | 8 | 103.9 | 103.2 | 80.0 | 104.2 | 103.6 | r1none |
-| | | 16 | 149.2 | 150.2 | 125.1 | 129.7 | 129.7 | r1none |
-| | | 32 | 143.4 | 144.4 | 152.5 | 129.3 | 128.6 | r1none |
-| | | 64 | 136.8 | 136.4 | 135.1 | 128.4 | 127.3 | r1none |
+| Graviton5 | 0.6B | 1 | 54.7 | 53.6 | 50.4 | 55.8 | 54.7 | il8mmla |
+| | | 8 | 269.4 | 264.5 | 254.9 | 264.9 | 261.6 | il8mmla |
+| | | 16 | 349.2 | 345.5 | 342.2 | 286.3 | 282.6 | il8mmla |
+| | | 32 | 344.0 | 327.9 | 329.8 | 278.6 | 283.5 | il8mmla |
+| | | 64 | 237.9 | 232.6 | 239.3 | 233.1 | 240.4 | il8mmla |
+| | 1.7B | 1 | 15.8 | 15.8 | 12.9 | 19.6 | 19.6 | il8mmla |
+| | | 8 | 103.9 | 103.2 | 80.0 | 104.2 | 103.6 | il8mmla |
+| | | 16 | 149.2 | 150.2 | 125.1 | 129.7 | 129.7 | il8mmla |
+| | | 32 | 143.4 | 144.4 | 152.5 | 129.3 | 128.6 | il8mmla |
+| | | 64 | 136.8 | 136.4 | 135.1 | 128.4 | 127.3 | il8mmla |
 
-The table is not the best kernel at every point (Graviton4 at 64 threads,
-Graviton5 at 16-32): rows have one threshold, and several differences are
-within run-to-run noise. On Graviton5 the interleaved kernels fall behind
-from 16 threads on. The Apple row comes from an M5 Linux VM, 1 to 12 threads,
+The table is not the best kernel at every point (Graviton4 at 64 threads):
+rows have one threshold, and several differences are within run-to-run
+noise. The Graviton5 interleaved figures of this sweep are on huge pages
+under the NUMA interleave policy; with 4 KiB pages (below, "NUMA weight
+copy") `il8mmla` decodes as fast as `r1none` or faster on the same machine
+type (c9g.16xlarge, 16 threads: Qwen3-0.6B 284 against 264 tok/s, Qwen3-1.7B
+138 against 130, `r1none` with prompt chunks off) and reads prompts 5 times
+as fast (1936 against 372), so the row is `il8mmla` throughout. The Apple row comes from an M5 Linux VM, 1 to 12 threads,
 Qwen3-0.6B and 1.7B: `il16sdot` 95 / 261 / 321 / 320 and 34.5 / 99 / 118 /
 128 tok/s at 1 / 4 / 8 / 12 threads against 89 / 221 / 290 / 324 and 28.1 /
 79 / 112 / 124 for `r2pf512`. Change a row, not the code, when new measurements disagree.
@@ -1070,6 +1074,19 @@ llama.cpp on the same machine: 193.8 tok/s at 16 threads, 284 under `numactl
   matrices were released; the measurements above are from that
   arrangement. The placement itself is the same: anonymous pages first
   touched under the interleave policy.)
+- Page size: with the placement on, `q8_layout` returns no huge-page
+  request, so the weights block of an interleaved kernel (Q8 or Q4) is
+  not given `madvise(MADV_HUGEPAGE)`; with it off, as on one node, it is.
+  Huge pages under the interleave policy put each 2 MiB of a matrix on one
+  node. c9g.16xlarge (two nodes), `il8mmla`, 16 threads, 512-token prompt,
+  median of 3, prompt / decode tok/s, huge pages / 4 KiB pages: Qwen3-0.6B
+  1937 / 223 and 1936 / 284, Qwen3-1.7B 895 / 117 and 901 / 138 (the same at
+  32 threads and 2000-token prompts). c9g.4xlarge (one node), Qwen3-0.6B,
+  16 threads: 1782 / 154 and 1800 / 145. Measured by turning THP off for
+  the system (`never`), which is what 4 KiB pages look like to the engine.
+  The Graviton4 sizes measured (c8g.4xlarge, c8g.16xlarge) are single-node,
+  so the rule does not change them; on a machine with two nodes and another
+  chip (two-socket Graviton4 sizes) it applies the same way, not measured.
 - `q8_tab` is kept sorted by W and the dispatcher does a binary search
   (113 entries for Qwen3-0.6B with an interleaved kernel). With a plain
   kernel the table is empty.
@@ -1831,9 +1848,13 @@ selection build with `threads.s`, `transformer.s` and `main.s` assembled with
 without it and contains none of its code (the default binary is
 byte-identical with or without the trace sources). Output, all on stderr:
 
-- After `tp_init`: `[trace] midr=<sysfs MIDR_EL1 text> i8mm=<0|1>
-  kernel=<Q8 kernel> threads=<pool size> tick_hz=<cntfrq_el0>
-  phase_pairs=<0|1>`.
+- At startup, after `tp_init` and `tfb_prefill_init`: `[trace]
+  midr=<sysfs MIDR_EL1 text> i8mm=<0|1> kernel=<Q8 kernel>
+  threads=<pool size> tick_hz=<cntfrq_el0>
+  prompt_matmul=<batched|plain|off> weights_thp=<0|1> phase_pairs=<0|1>`
+  (`batched`: prompt chunks run `q8b_range`; `plain`: one vector at a time;
+  `weights_thp`: huge pages asked for the Q8_0 matrices, see "NUMA weight
+  copy").
 - After each `tfb_prefill`: `[trace] chunk=C pos=P n=N wall_us=W
   serial_us=S`, then one line per job kind that ran:
   `[trace] chunk=C <kind> jobs=J wall_us=W busy_us=b0,b1,.. wait_us=w0,..

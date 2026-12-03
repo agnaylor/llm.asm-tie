@@ -165,6 +165,9 @@ def main():
         for i, (model, n, t) in enumerate(KLONG):
             nk += 1
             fails += chunk_case(kern, [a.exact] if kern == "exact" else [a.bin, "--kernel", kern], model, n, t, 11 + i)
+    # Neoverse V3 row (il8mmla) with the NUMA placement on: weights on 4 KiB pages
+    nk += 1
+    fails += chunk_case("V3 numa", [a.bin, "--midr", "0x410fd841", "--numa-online", "0-1"], "synth-s1-v2.asmbin", 300, 4, 31)
     for kern, kargs in Q4KERNELS:
         if kargs is None and not a.exact:
             print("SKIP exact build, Q4 (no --exact)"); continue

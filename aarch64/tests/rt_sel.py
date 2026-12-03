@@ -178,16 +178,16 @@ SEL_CASES = [
     ("0x411fd401", 64, "il16sdot"),
     ("0x410fd4f1", 1, "il16sdot"), ("0x410fd4f1", 8, "il16sdot"), ("0x410fd4f1", 9, "il8mmla"),
     ("0x410fd4f1", 64, "il8mmla"),
-    ("0x410fd840", 1, "il16sdot"), ("0x410fd840", 4, "il16sdot"), ("0x410fd840", 5, "r1none"),
-    ("0x410fd840", 64, "r1none"),
+    ("0x410fd840", 1, "il8mmla"), ("0x410fd840", 4, "il8mmla"), ("0x410fd840", 5, "il8mmla"),
+    ("0x410fd840", 64, "il8mmla"),
     ("0x610f0220", 1, "il16sdot"), ("0x611f0390", 16, "il16sdot"),     # Apple, any part
     ("0x410fd0b0", 1, "r2pf512"),                                       # Cortex-A76: unknown
     ("0x480fd010", 4, "r2pf512"),                                       # other implementer
     ("0x0", 1, "r2pf512"), ("junk", 1, "r2pf512"),                      # unreadable -> MIDR 0
-    ("0x410fd840", 0, "il16sdot"),                                      # -t 0 = automatic; run with --cpus 2 -> 1 thread
-    ("0x410fd840", 1000, "r1none"),                                     # -t 1000 counts as 64
+    ("0x410fd840", 0, "il8mmla"),                                       # -t 0 = automatic; run with --cpus 2 -> 1 thread
+    ("0x410fd840", 1000, "il8mmla"),                                    # -t 1000 counts as 64
     ("0x411fd401", 18446744073709551615, "il16sdot"),                   # -t -1 (signed) -> 1
-    ("0X410FD84F", 2, "il16sdot"),                                      # upper-case hex
+    ("0X410FD84F", 2, "il8mmla"),                                       # upper-case hex
 ]
 
 
@@ -221,7 +221,8 @@ def cmd_sel(a):
     check(f"MIDR 0x413fd0c1 -t 1 --no-batch -> il16sdot (got {k}, rc {rc})", rc == 0 and k == "il16sdot", err if rc else b"")
     # automatic count on a large machine: 64 usable CPUs -> 32 threads
     rc, k, err = chosen(a.run, a.rt, model, ["--midr", "0x410fd840", "-t", "0", "--cpus", "64"])
-    check(f"MIDR 0x410fd840 -t 0 --cpus 64 -> r1none (got {k}, rc {rc})", rc == 0 and k == "r1none", err if rc else b"")
+    exp = "il8mmla" if i8mm else "il16sdot"
+    check(f"MIDR 0x410fd840 -t 0 --cpus 64 -> {exp} (got {k}, rc {rc})", rc == 0 and k == exp, err if rc else b"")
     # forced kernel wins over the table
     for k in KERNELS:
         rc, got, err = chosen(a.run, a.rt, model, ["--midr", "0x413fd0c1", "--kernel", k])
@@ -229,6 +230,24 @@ def cmd_sel(a):
             check(f"--kernel {k} without i8mm: exit 4 (rc {rc})", rc == 4 and b"needs the i8mm extension" in err, err)
             continue
         check(f"--kernel {k} with an N1 MIDR -> {k} (got {got})", rc == 0 and got == k, err if rc else b"")
+    # how prompt chunks run the matmuls (--print-prompt-chunks): q8b_range
+    # ("batched", il8mmla) or one vector at a time ("plain")
+    def pfmm(extra, runner=a.run):
+        rc, _, err = run(runner, a.rt, ["-m", model, "-p", "a", "-n", "1", "--print-prompt-chunks"] + extra)
+        m = re.search(rb"PROMPT_MATMUL: (\w+)", err)
+        return rc, (m.group(1).decode() if m else None), err
+    for extra, w8, wo in [
+            (["--midr", "0x410fd841", "-t", "4"], "batched", "plain"),
+            (["--midr", "0x410fd841", "-t", "32"], "batched", "plain"),
+            (["--midr", "0x410fd841", "-t", "32", "--kernel", "r1none"], "plain", "plain"),
+            (["--midr", "0x410fd841", "-t", "32", "--no-batch-prompt"], "off", "off"),
+            (["--midr", "0x413fd0c1", "-t", "32"], "plain", "plain"),
+            (["--midr", "0x0", "-t", "8"], "plain", "plain")]:
+        for runner, exp, tag in ((a.run, w8 if i8mm else wo, ""), (a.run_noi8mm, wo, ", no i8mm")):
+            if runner is None or (tag and not i8mm):
+                continue
+            rc, got, err = pfmm(extra, runner)
+            check(f"{' '.join(extra)}{tag}: prompt chunks {exp} (got {got}, rc {rc})", rc == 0 and got == exp, err if rc else b"")
     # no --midr: sysfs (absent on non-ARM hosts under qemu-user)
     rc, k, err = chosen(a.run, a.rt, model, [])
     p = "/sys/devices/system/cpu/cpu0/regs/identification/midr_el1"
@@ -271,8 +290,8 @@ def cmd_sel(a):
         for midr, t, k8, k4 in [("0x413fd0c1", 16, "il16sdot", "q4il"), ("0x413fd0c1", 17, "r1legacy", "q4r1"),
                                 ("0x411fd401", 64, "il16sdot", "q4il"),
                                 ("0x410fd4f1", 8, "il16sdot", "q4il"), ("0x410fd4f1", 9, "il8mmla", "q4il"),
-                                ("0x410fd840", 4, "il16sdot", "q4il"), ("0x410fd840", 5, "r1none", "q4il"),
-                                ("0x410fd840", 8, "r1none", "q4il"), ("0x410fd840", 9, "r1none", "q4r1"),
+                                ("0x410fd840", 4, "il8mmla", "q4il"), ("0x410fd840", 5, "il8mmla", "q4il"),
+                                ("0x410fd840", 8, "il8mmla", "q4il"), ("0x410fd840", 9, "il8mmla", "q4r1"),
                                 ("0x610f0220", 3, "il16sdot", "q4il"),
                                 ("0x410fd0b0", 1, "r2pf512", "q4r1"), ("0x0", 2, "r2pf512", "q4r1")]:
             if k8 == "il8mmla" and not i8mm:
@@ -391,6 +410,19 @@ def cmd_numa(a):
                 exp = [b"3", b"0"] if want else []
                 check(f"{' '.join(k)} {desc_extra}: set_mempolicy modes {[x.decode() for x in pol]} == "
                       f"{[x.decode() for x in exp]}, rc {p.returncode}", p.returncode == 0 and pol == exp)
+        # huge pages for an interleaved kernel's weights, not with the NUMA
+        # placement on (2 MiB pages would put each 2 MiB on one node)
+        for extra, want in ((["--kernel", "il16sdot", "--numa-online", "0"], True),
+                            (["--kernel", "il16sdot", "--numa-online", "0-1"], False),
+                            (["--kernel", "il16sdot", "--numa-online", "0", "--numa-interleave=1"], False),
+                            (["--kernel", "il16sdot", "--numa-online", "0-1", "--numa-interleave=0"], True),
+                            (["--kernel", "r1none", "--numa-online", "0"], False)):
+            cmd = runner[:1] + ["-strace"] + runner[1:] + [os.path.abspath(a.rt), "-m", model, "-p", "a",
+                                                           "-n", "1", "-t", "4"] + extra
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            got = b"MADV_HUGEPAGE" in p.stdout + p.stderr
+            check(f"-t 4 {' '.join(extra)}: weights with MADV_HUGEPAGE {got} == {want}, rc {p.returncode}",
+                  p.returncode == 0 and got == want)
     else:
         print("SKIP  the placement rule (set_mempolicy trace: needs qemu-user -strace)")
     if a.exact:

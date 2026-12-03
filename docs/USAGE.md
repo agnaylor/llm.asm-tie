@@ -109,7 +109,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 | Neoverse N1 | Graviton2 | `il16sdot` up to 16 threads, `r1legacy` above | `q4il` up to 16 threads, `q4r1` above |
 | Neoverse V1 | Graviton3 | `il16sdot` | `q4il` |
 | Neoverse V2 | Graviton4 | `il16sdot` up to 8 threads, `il8mmla` above | `q4il` |
-| Neoverse V3 | Graviton5 | `il16sdot` up to 4 threads, `r1none` above | `q4il` up to 8 threads, `q4r1` above |
+| Neoverse V3 | Graviton5 | `il8mmla` | `q4il` up to 8 threads, `q4r1` above |
 | Apple | - | `il16sdot` | `q4il` |
 | any other / unreadable | - | `r2pf512` | `q4r1` |
 
@@ -163,6 +163,8 @@ Measured on Graviton5 (2 nodes), decode tok/s:
 | 16 | 191.2 | 320.4 |
 
 Below 3 threads no copy is made by default: it costs 7% at one thread and 6% at two.
+
+With the interleaved placement on, the weights of the interleaved kernels (`il16sdot`, `il8mmla`, `q4il`) stay on 4 KiB pages; otherwise the engine asks for huge pages (`madvise`). Huge pages put each 2 MiB of a matrix on one node: on a c9g.16xlarge (two nodes) `il8mmla` decoded 20-25% slower with them (Qwen3-0.6B, 16 threads: 223 against 284 tok/s; Qwen3-1.7B: 117 against 138), at the same prompt speed. On a single node they make no clear difference and stay on.
 
 ## Thread count and CPU quotas
 

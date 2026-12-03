@@ -1768,6 +1768,12 @@ q8_rt_init:
         mov     x0, #0
         ret
         .size q8_rt_init, . - q8_rt_init
+        .global q8b_pf_batched                  // prompt chunks never run q8b_range here
+        .type q8b_pf_batched, %function
+q8b_pf_batched:
+        mov     x0, #0
+        ret
+        .size q8b_pf_batched, . - q8b_pf_batched
 // Batched decode (q8il.inc in the run-time selection build): not here.
 // Prompt chunks: in the exact build (Q8B_PLAIN above), not in the others
 // (q8b_pf_supported and q8b_pf_q4 0).
