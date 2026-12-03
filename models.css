@@ -95,3 +95,20 @@ html:has(body.model-page) { scroll-behavior: smooth; }
   .toc[open] nav { position: absolute; right: 0; bottom: calc(100% + 10px); width: min(340px, calc(100vw - 32px)); max-height: min(60vh, 520px); overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px 12px 4px; border: 1px solid var(--edge); border-radius: 12px; background: var(--panel); box-shadow: 0 10px 30px rgb(0 0 0 / .5); }
   .model-page .article.has-toc { padding-bottom: 140px; }
 }
+
+/* Table columns by table type, so nothing runs past the page. */
+.model-page .bench { min-width: 0; }
+.model-page .bench td code { overflow-wrap: break-word; }
+/* Measured / Result / Where: long labels and long results, so give the label room. */
+.model-page .bench.measure { table-layout: fixed; }
+.model-page .bench.measure th:nth-child(1) { width: 40%; }
+.model-page .bench.measure th:nth-child(2) { width: 36%; }
+.model-page .bench.measure th:nth-child(3) { width: 24%; }
+.model-page .bench.measure td { overflow-wrap: break-word; }
+.model-page .bench.measure td.n { white-space: normal; }
+/* Model / Memory / CPUs / Notes: short figures stay on one line, notes take the rest. */
+.model-page .bench.sizing td.n { white-space: nowrap; }
+.model-page .bench.sizing td.q { width: 50%; }
+/* Image / What it is: the image name wraps rather than widening the table. */
+.model-page .bench.images td.k { width: 62%; }
+.model-page .bench.images td.k code { overflow-wrap: anywhere; }

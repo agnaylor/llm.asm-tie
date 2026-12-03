@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=4">
+<link rel="stylesheet" href="/models.css?v=5">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -100,7 +100,7 @@
 
   <h2 id="get">Get it</h2>
   <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
-  <div class="table-scroll"><table class="bench">
+  <div class="table-scroll"><table class="bench images">
     <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
       <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code></td><td class="q">API server</td></tr>
@@ -306,14 +306,14 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
   </section>
 
   <h2 id="sizing">Sizing and speed</h2>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench sizing">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k">Qwen3-0.6B</td><td class="n">1 GB</td><td class="n">4 to 16</td><td class="q">About 0.65 GB in memory. 4 vCPU is enough for one request at a time; more vCPU reads prompts faster.</td></tr>
       <tr><td class="k">Qwen3-1.7B</td><td class="n">2.5 GB</td><td class="n">8 to 16</td><td class="q">About 1.8 GB in memory.</td></tr>
     </tbody>
   </table></div>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
       <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">0.6B 11 to 22% faster, 1.7B 6 to 11% faster</td><td class="q">Graviton2 to Graviton4, .16xlarge (64 vCPU)</td></tr>

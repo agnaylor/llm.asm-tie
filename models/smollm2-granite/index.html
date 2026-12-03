@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=4">
+<link rel="stylesheet" href="/models.css?v=5">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -170,7 +170,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   </section>
 
   <h2 id="sizing">Sizing and speed</h2>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench sizing">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k">SmolLM2-1.7B-Instruct, Q8_0</td><td class="n">3 GB</td><td class="n">8-16</td><td class="q">1.8 GB in use at a 4,096-token context.</td></tr>
@@ -178,7 +178,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <tr><td class="k">granite-3.1-8b-instruct, Q8_0</td><td class="n">10 GB</td><td class="n">16</td><td class="q">8.5 GB in use at a 4,096-token context.</td></tr>
     </tbody>
   </table></div>
-  <div class="table-scroll wide"><table class="bench">
+  <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
       <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">Granite 1.31 to 1.71x as fast; SmolLM2 1.14 to 1.27x</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
