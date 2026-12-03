@@ -1,0 +1,210 @@
+; ============================================================================
+; pci.asm -- PCI configuration space through ECAM (the ACPI MCFG table),
+; the first segment only. A function's configuration space is a 4 KiB page
+; of the ECAM window, so a function is named by the address of that page.
+; The window lies in the PCI hole below 4 GiB on q35 (0xE0000000) and is
+; mapped uncacheable by mmu.asm; plat_map_mmio covers one placed higher.
+; The counterpart of aarch64/baremetal/platform/pci.s (no BAR placement: the
+; firmware assigns every BAR on the machines this runs on so far).
+; Not done: configuration through ports 0xCF8 / 0xCFC for a machine without
+; an MCFG table.
+; ============================================================================
+
+%include "bm.inc"
+
+extern acpi_find, plat_map_mmio, kputs, kputu, kputx
+
+section .text
+global pci_find, pci_bar, pci_enable, pci_bdf, pci_dump
+
+; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8.
+pci_ecam:
+    mov     rax, [rel g_pci_ecam]
+    test    rax, rax
+    jnz     .r
+    mov     edi, 'MCFG'
+    call    acpi_find
+    test    rax, rax
+    jz      .r
+    cmp     dword [rax + 4], 60
+    jb      .none
+    movzx   ecx, byte [rax + 54]        ; first bus
+    movzx   edx, byte [rax + 55]        ; last bus
+    mov     [rel g_pci_bus0], rcx
+    mov     [rel g_pci_busn], rdx
+    mov     rax, [rax + 44]             ; base of segment 0
+    mov     [rel g_pci_ecam], rax
+    push    rax
+    sub     rdx, rcx
+    inc     rdx
+    shl     rdx, 20                     ; 1 MiB per bus
+    mov     rsi, rdx
+    shl     rcx, 20
+    lea     rdi, [rax + rcx]
+    call    plat_map_mmio
+    pop     rax
+    lea     rcx, [rel g_pci_bus0]
+    mov     rcx, [rcx]
+    shl     rcx, 20
+    add     rax, rcx                    ; first bus's page
+    mov     [rel g_pci_ecam], rax
+.r: ret
+.none:
+    xor     eax, eax
+    ret
+
+; pci_next(rdi = function's page, or 0 to start) -> rax = the next function
+; that exists, or 0. Skips functions 1..7 of single-function devices.
+pci_next:
+    push    rbx
+    mov     rbx, rdi
+    call    pci_ecam
+    test    rax, rax
+    jz      .r
+    mov     r9, rax
+    mov     r11, [rel g_pci_busn]
+    sub     r11, [rel g_pci_bus0]
+    inc     r11
+    shl     r11, 8                      ; functions in the window
+    xor     r10d, r10d                  ; function index (bus << 8 | devfn)
+    test    rbx, rbx
+    jz      .look
+    mov     r10, rbx
+    sub     r10, r9
+    shr     r10, 12
+    test    r10d, 7
+    jnz     .inc
+    test    byte [rbx + 0x0E], 0x80     ; multi-function
+    jnz     .inc
+    add     r10, 7
+.inc:
+    inc     r10
+.look:
+    cmp     r10, r11
+    jae     .none
+    mov     rax, r10
+    shl     rax, 12
+    add     rax, r9
+    cmp     word [rax], 0xFFFF
+    jne     .r
+    test    r10d, 7                     ; no function 0: no device
+    jnz     .inc
+    add     r10, 7
+    jmp     .inc
+.none:
+    xor     eax, eax
+.r: pop     rbx
+    ret
+
+; pci_find(edi = vendor, rsi = 0-terminated list of 16-bit device ids) ->
+; rax = function's page, or 0
+pci_find:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12d, edi
+    mov     r13, rsi
+    xor     ebx, ebx
+.next:
+    mov     rdi, rbx
+    call    pci_next
+    test    rax, rax
+    jz      .r
+    mov     rbx, rax
+    movzx   ecx, word [rax]
+    cmp     ecx, r12d
+    jne     .next
+    movzx   ecx, word [rax + 2]
+    mov     rdx, r13
+.id:
+    movzx   r8d, word [rdx]
+    test    r8d, r8d
+    jz      .next
+    cmp     r8d, ecx
+    je      .r
+    add     rdx, 2
+    jmp     .id
+.r: pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; pci_bdf(rdi = function's page) -> rax = bus << 8 | device << 3 | function
+pci_bdf:
+    mov     rax, rdi
+    sub     rax, [rel g_pci_ecam]
+    shr     rax, 12
+    mov     rcx, [rel g_pci_bus0]
+    shl     rcx, 8
+    add     rax, rcx
+    ret
+
+; pci_bar(rdi = function's page, esi = BAR index) -> rax = memory address the
+; BAR holds (0 for an I/O BAR or an unassigned one). 64-bit BARs read whole.
+pci_bar:
+    lea     rcx, [rdi + 0x10 + rsi * 4]
+    mov     edx, [rcx]
+    xor     eax, eax
+    test    edx, 1                      ; I/O space
+    jnz     .r
+    mov     eax, edx
+    and     eax, 0xFFFFFFF0
+    and     edx, 6
+    cmp     edx, 4                      ; 64-bit
+    jne     .r
+    mov     edx, [rcx + 4]
+    shl     rdx, 32
+    or      rax, rdx
+.r: ret
+
+; pci_enable(rdi = function's page): memory space, bus master, no INTx
+pci_enable:
+    or      word [rdi + 4], 0x406
+    ret
+
+; pci_dump(): every function on the console (trace=1)
+pci_dump:
+    push    rbx
+    call    pci_ecam
+    test    rax, rax
+    jnz     .have
+    KPUTS   `pci: no MCFG table, no configuration access\n`
+    jmp     .r
+.have:
+    KPUTS   "pci: ecam "
+    mov     rdi, [rel g_pci_ecam]
+    call    kputx
+    KPUTS   " buses "
+    mov     rdi, [rel g_pci_bus0]
+    call    kputu
+    KPUTS   "-"
+    mov     rdi, [rel g_pci_busn]
+    call    kputu
+    KPUTS   `\n`
+    xor     ebx, ebx
+.l: mov     rdi, rbx
+    call    pci_next
+    test    rax, rax
+    jz      .r
+    mov     rbx, rax
+    KPUTS   "pci: "
+    mov     rdi, rbx
+    call    pci_bdf
+    mov     rdi, rax
+    call    kputu
+    KPUTS   " id "
+    mov     edi, [rbx]
+    call    kputx
+    KPUTS   " class "
+    mov     edi, [rbx + 8]
+    call    kputx
+    KPUTS   `\n`
+    jmp     .l
+.r: pop     rbx
+    ret
+
+section .bss
+alignb 8
+g_pci_ecam:     resq 1                  ; the first bus's configuration pages
+g_pci_bus0:     resq 1
+g_pci_busn:     resq 1

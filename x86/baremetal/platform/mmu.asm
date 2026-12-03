@@ -14,8 +14,8 @@
 ; CR3 in 32-bit mode. If there is no memory for them the firmware's tables
 ; are kept (their CR3 is used for the other cores too).
 ;
-; Device memory above that end (64-bit PCI BARs outside the map) is not
-; mapped; a driver that needs it will map it (not written yet).
+; Device memory above that end (64-bit PCI BARs outside the map) is mapped
+; when a driver asks for it: plat_map_mmio adds uncacheable 2 MiB pages.
 ; ============================================================================
 
 %include "bm.inc"
@@ -30,10 +30,10 @@
 ; persistent memory
 %define RAM_TYPES ((1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 10) | (1 << 14))
 
-extern plat_alloc_low, g_mmap_buf, g_mmap_size, g_mmap_desc_size
+extern plat_alloc, plat_alloc_low, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 
 section .text
-global mmu_init, g_pml4, g_map_top
+global mmu_init, plat_map_mmio, g_pml4, g_map_top
 
 ; mmu_init() -> rax = 0 (own tables in CR3), or 1 (the firmware's kept)
 mmu_init:
@@ -161,6 +161,87 @@ mmu_init:
     and     rax, ~0xFFF
     mov     [rel g_pml4], rax
     mov     eax, 1
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; plat_map_mmio(rdi = address, rsi = bytes) -> rax = 0, or -1 if there was no
+; memory for a table. Device registers: every 1 GiB slot the range touches
+; that the identity map does not have yet gets a page directory of
+; uncacheable 2 MiB pages (and a PDPT for a slot past 512 GiB). Ranges
+; inside the map are left as mmu_init made them (uncacheable unless RAM).
+; Called on the boot core before the engine runs.
+; ----------------------------------------------------------------------------
+plat_map_mmio:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    test    rsi, rsi
+    jz      .ok
+    mov     r12, rdi
+    shr     r12, 30                     ; first slot
+    lea     r13, [rdi + rsi - 1]
+    shr     r13, 30                     ; last slot
+    mov     rbx, [rel g_pml4]
+.slot:
+    cmp     r12, r13
+    ja      .flush
+    mov     rax, r12
+    shl     rax, 30
+    cmp     rax, [rel g_map_top]
+    jb      .next                       ; already in the map
+    mov     r14, r12
+    shr     r14, 9                      ; PML4 index
+    mov     rax, [rbx + r14 * 8]
+    test    eax, PTE_P
+    jnz     .pdpt
+    mov     edi, 4096
+    call    plat_alloc                  ; zeroed
+    test    rax, rax
+    jz      .fail
+    or      rax, PTE_P | PTE_RW
+    mov     [rbx + r14 * 8], rax
+.pdpt:
+    and     rax, ~0xFFF
+    mov     r15, rax
+    mov     r14, r12
+    and     r14, 511
+    test    qword [r15 + r14 * 8], PTE_P
+    jnz     .next
+    mov     edi, 4096
+    call    plat_alloc
+    test    rax, rax
+    jz      .fail
+    mov     rdx, r12
+    shl     rdx, 30
+    or      rdx, PTE_P | PTE_RW | PTE_PS | PTE_PCD | PTE_PWT
+    xor     ecx, ecx
+.pde:
+    mov     [rax + rcx * 8], rdx
+    add     rdx, 1 << 21
+    inc     ecx
+    cmp     ecx, 512
+    jb      .pde
+    or      rax, PTE_P | PTE_RW
+    mov     [r15 + r14 * 8], rax
+.next:
+    inc     r12
+    jmp     .slot
+.flush:
+    mov     rax, cr3
+    mov     cr3, rax
+.ok:
+    xor     eax, eax
+    jmp     .ret
+.fail:
+    mov     rax, -1
 .ret:
     pop     r15
     pop     r14
