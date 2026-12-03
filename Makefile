@@ -2208,8 +2208,8 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
 # and flattened to PE32+. Builds on either host (on aarch64: X86_LD=x86_64-linux-gnu-ld).
-# Phase 1: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock) with
-# the model-free engine only; no network card driver yet.
+# Phases 1 and 2: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock),
+# PCI, virtio-net, ARP / IPv4 / ICMP / DHCP, with the model-free engine; no TCP / HTTP yet.
 #
 #   make baremetal-x86                       -> build/x86/bm/echo/BOOTX64.EFI
 #   make baremetal-image-x86 [BM_CFG=file]   -> build/x86/bm/echo/disk.img (GPT + ESP)
@@ -2218,7 +2218,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic virtio_net net
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
@@ -2271,7 +2271,8 @@ baremetal-run-x86: baremetal-image-x86
 
 # Boots under QEMU (TCG), serial log checked: banner, ACPI, exit from boot services,
 # console, clock, cores started (1, 2, 4; xAPIC and x2APIC), page tables, the pool,
-# the echo engine's answer, power-off.
+# the echo engine's answer, power-off; DHCP under user networking; ARP and ping from a
+# peer on a socket network.
 test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/echo/BOOTX64.EFI --fw $(BMX_FW) \
 		--mkimage $(BM_DIR)/mkimage.sh --qemu $(BMX_QEMU)

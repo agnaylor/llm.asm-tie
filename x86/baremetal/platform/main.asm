@@ -2,15 +2,17 @@
 ; main.asm -- what the machine does once the platform is up: start the
 ; engine, then serve HTTP (default) or fall back to the serial console.
 ; Talks to the payload only through the engine interface (docs/BAREMETAL.md).
-; The x86 counterpart of aarch64/baremetal/platform/main.s; the network
-; side (net_start, md_token, http_serve) is not written yet, so server mode
-; says so and falls back to the console as the ARM image does without a card.
+; The x86 counterpart of aarch64/baremetal/platform/main.s. Server mode
+; brings the network card up (net.asm); with no TCP / HTTP yet (phase 3) it
+; then answers ARP and pings until Ctrl-D on the console. Without a card it
+; falls back to the console as the ARM image does.
 ; ============================================================================
 
 %include "bm.inc"
 
 %define LINE_MAX        4096
 
+extern net_start, net_poll, con_getc
 extern kputs, kputu, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
@@ -103,7 +105,23 @@ plat_main:
     mov     rax, [r12 + CFG_MODE]
     cmp     byte [rax], 's'
     jne     .console
-    KPUTS   `no network: serial console (no network card driver in this image yet)\n`
+    call    net_start
+    test    rax, rax
+    jnz     .no_net
+    ; no TCP / HTTP yet (phase 3): answer ARP and pings, Ctrl-D on the
+    ; console powers off
+    KPUTS   `net: up; no HTTP server in this image yet: ARP and ping answered, Ctrl-D powers off\n`
+    xor     edi, edi
+    call    boot_print
+.net_loop:
+    call    net_poll
+    call    con_getc
+    cmp     rax, 4
+    jne     .net_loop
+    xor     edi, edi
+    call    plat_exit
+.no_net:
+    KPUTS   `no network: serial console\n`
     xor     edi, edi
     call    boot_print
 
