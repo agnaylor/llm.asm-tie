@@ -77,12 +77,48 @@ default rel
 %define WE_PROTOCOL         10
 %define WE_TRUNCATED        11
 %define WE_NOMEM            12
+%define WE_BUSY             13          ; --slots: the slot is in use
 %ifdef QWEN35
 %define CTX_SCORE_N         CTX_SAMPLE_N    ; ids the engine can generate
 %else
 %define CTX_SCORE_N         CTX_VOCAB_SIZE
 %endif
 %define EXIT_WORKER         5           ; exit code after a fatal protocol error
+
+; ---- Worker slots (--slots N): requests side by side, decoded together ----
+; Needs batched decode (transformer_decode_batch): the default build
+; (FAST_Q8=1, AVX2), Qwen3 layers, Q8_0 weights. Elsewhere one slot.
+%ifdef QWEN35
+%define WS_ON               0
+%elif FAST_Q8 && AVX1 == 0
+%define WS_ON               1
+%else
+%define WS_ON               0
+%endif
+%define WS_MAX              16          ; slots at most
+%define WS_PF               32          ; prompt tokens a slot reads per step
+%define SYS_madvise         28
+%define MADV_DONTNEED       4
+%define SL_STATE            0           ; u32 0 free, 1 reading its prompt, 2 generating
+%define SL_FLAGS            4           ; u32 DONE flags
+%define SL_POS              8           ; KV position (tokens in its cache)
+%define SL_NPROMPT          16
+%define SL_DONEP            24          ; prompt tokens read
+%define SL_NGEN             32
+%define SL_MAXTOK           40
+%define SL_TOK              48          ; token to feed next
+%define SL_RNG              56          ; sampler state
+%define SL_TEMP             64          ; f32
+%define SL_TOPP             68          ; f32
+%define SL_LP               72          ; u32 0, or top_n + 1
+%define SL_NBIAS            76          ; u32 bias entries (in sl_bias)
+%define SL_T0               80          ; request accepted
+%define SL_T1               88          ; prompt read, first token picked
+%define SL_KVTAB            96          ; its KV block table (CTX_KV_TABLE)
+%define SL_KVNBLK           104         ; blocks mapped in it (CTX_KV_NBLK)
+%define SL_PROMPT           112         ; its prompt buffer
+%define SL_SZ               128
+%define WS_BIAS_SZ          (W_MAX_BIAS * 8)
 
 extern g_ctx
 extern sys_openat_wr
@@ -121,6 +157,11 @@ extern model_free
 extern transformer_forward
 extern transformer_prefill
 extern g_prefill_batch
+%if WS_ON
+extern transformer_forward_batch
+extern transformer_decode_batch
+extern kv_reserve
+%endif
 
 ; CPUID.1:ECX bits the build needs; OSXSAVE(27) and AVX(28) in both builds
 %if AVX1
@@ -435,8 +476,7 @@ _start:
     jmp     .arg_next
 
 .chk_slots:
-    ; --slots N: the ARM engine's worker slots; this engine has one, which
-    ; READY reports
+    ; --slots N: worker slots (ws_init); READY reports how many there are
     mov     rdi, r14
     lea     rsi, [rel flg_slots]
     call    str_eq
@@ -445,7 +485,13 @@ _start:
     inc     rbx
     cmp     rbx, r12
     jae     .usage
-    mov     dword [rel opt_slots], 1
+    mov     rdi, [r13 + rbx*8]
+    call    parse_u64
+    cmp     rax, WS_MAX
+    jbe     .slots_n
+    mov     eax, WS_MAX
+.slots_n:
+    mov     [rel opt_slots], eax        ; 0: no --slots (no READY field)
     jmp     .arg_next
 
 .chk_cpus:
@@ -828,6 +874,10 @@ worker_main:
     mov     qword [rel opt_dump_logits], 0
     mov     qword [rel opt_dump_all], 0
     mov     qword [rel g_chat_pos], 0
+    mov     dword [rel w_nslots], 1
+%if WS_ON
+    call    ws_init
+%endif
 
     ; READY: {u32 version, vocab, max_seq, max_prompt, max_gen, eos1, eos2,
     ;         threads (as threads=), pool threads}
@@ -867,21 +917,33 @@ worker_main:
 %else
     mov     esi, 36
 %endif
-    cmp     dword [rel opt_slots], 0        ; --slots: one more u32, 1 slot
+    cmp     dword [rel opt_slots], 0        ; --slots: one more u32, the slots
     je      .ready_send
-    mov     dword [rbx + 8 + rsi], 1
+    mov     eax, [rel w_nslots]
+    mov     [rbx + 8 + rsi], eax
     add     esi, 4
 .ready_send:
     call    w_send_tx
 
 .loop:
+%if WS_ON
+    cmp     dword [rel w_active], 0     ; slots at work: step them until a
+    je      .read                       ; frame comes in
+    call    ws_pending
+    test    eax, eax
+    jnz     .read
+    call    ws_step
+    jmp     .loop
+.read:
+%endif
+    mov     dword [rel w_tag], 0
     lea     rdi, [rel w_rx_hdr]
     mov     esi, 8
     call    w_read_exact
     test    eax, eax
     jz      .have_hdr
     cmp     eax, 1
-    je      _start.shutdown             ; EOF at a frame boundary
+    je      .eof                        ; EOF at a frame boundary
     mov     edi, WE_TRUNCATED
     jmp     .fatal
 .have_hdr:
@@ -909,14 +971,29 @@ worker_main:
 .have_payload:
     lea     rax, [rel w_rx_hdr]
     mov     edi, WE_FRAME
-    cmp     word [rax + 6], 0           ; reserved
-    jne     .err
+    movzx   ecx, word [rax + 6]         ; reserved: 0, or with slots the slot
+    cmp     dword [rel w_nslots], 1
+    ja      .slot_hdr
+    test    ecx, ecx
+    jnz     .err
+    jmp     .slot_ok
+.slot_hdr:
+    cmp     ecx, [rel w_nslots]
+    jae     .err
+    mov     [rel w_tag], ecx            ; every frame sent for it carries it
+.slot_ok:
     movzx   ecx, byte [rax + 5]         ; type
     cmp     ecx, WT_CANCEL
     jne     .not_cancel
     test    r12d, r12d
     jnz     .err                        ; CANCEL carries no payload
-    jmp     .loop                       ; idle: nothing to cancel
+%if WS_ON
+    cmp     dword [rel w_nslots], 1
+    jbe     .loop                       ; idle: nothing to cancel
+    mov     edi, [rel w_tag]
+    call    ws_cancel
+%endif
+    jmp     .loop
 .not_cancel:
     mov     dword [rel w_mode], 1       ; 1 SCORE, 2 POINT: same fixed part and segment list
     cmp     ecx, WT_SCORE
@@ -929,6 +1006,18 @@ worker_main:
     jne     .err
     mov     dword [rel w_mode], 0
     mov     dword [rel w_nbias], 0
+%if WS_ON
+    cmp     dword [rel w_nslots], 1
+    jbe     .gen_fixed
+    mov     edi, [rel w_tag]            ; slots: a free slot; the prompt goes
+    call    ws_slot_ptr                 ; into its own buffer
+    mov     edi, WE_BUSY
+    cmp     dword [rax + SL_STATE], 0
+    jne     .err
+    mov     rcx, [rax + SL_PROMPT]
+    mov     [rbp + CTX_BUF_PROMPT], rcx
+.gen_fixed:
+%endif
 
     ; ---- GENERATE: validate the fixed part ----
     mov     edi, WE_FIELD
@@ -1146,6 +1235,15 @@ worker_main:
     mov     edi, WE_PROMPT_LEN
     cmp     r14, [rbp + CTX_MAX_SEQ]
     ja      .err
+%if WS_ON
+    cmp     dword [rel w_nslots], 1
+    jbe     .apply
+    mov     edi, [rel w_tag]            ; slots: start it, back to the loop
+    mov     rsi, r14
+    call    ws_begin
+    jmp     .loop
+.apply:
+%endif
 
     ; ---- apply the request and run it ----
     mov     eax, [rbx + 4]
@@ -1217,6 +1315,9 @@ worker_main:
     ; segments: the shared prefix, then per group a GROUP marker, the group's
     ; own prompt tokens, and per candidate a CAND marker and its tokens ----
 .score:
+    mov     edi, WE_BUSY                ; slots: only when all are free
+    cmp     dword [rel w_active], 0
+    jne     .err
     mov     edi, WE_FIELD
     cmp     r12d, W_SCORE_FIXED
     jb      .err
@@ -1253,8 +1354,21 @@ worker_main:
     ; fall through: request rejected
 
 .err:                                   ; edi = code; request rejected
+%if WS_ON
+    mov     rax, [rel ws_prompt0]       ; slots: slot 0's prompt buffer back
+    test    rax, rax
+    jz      .err_send
+    lea     rcx, [rel g_ctx]
+    mov     [rcx + CTX_BUF_PROMPT], rax
+.err_send:
+%endif
     call    w_send_error
     jmp     .loop
+.eof:                                   ; stdin closed between frames
+%if WS_ON
+    call    ws_cancel_all               ; running slots end (DONE, cancelled)
+%endif
+    jmp     _start.shutdown
 .fatal:                                 ; edi = code; cannot resync
     call    w_send_error
     mov     edi, EXIT_WORKER
@@ -1863,7 +1977,10 @@ w_send_tx:
     lea     rax, [rel w_tx]
     mov     [rax], esi
     shl     edi, 8
-    or      edi, W_VERSION              ; u8 version, u8 type, u16 0
+    or      edi, W_VERSION              ; u8 version, u8 type, u16 slot
+    mov     ecx, [rel w_tag]
+    shl     ecx, 16
+    or      edi, ecx
     mov     [rax + 4], edi
     lea     rdx, [rsi + 8]
     mov     rsi, rax
@@ -1933,7 +2050,10 @@ w_emit_token:
     lea     rsi, [rel w_tx]
     lea     eax, [r13 + 8]
     mov     [rsi], eax
-    mov     dword [rsi + 4], W_VERSION | (WT_TOKEN << 8)
+    mov     eax, [rel w_tag]
+    shl     eax, 16
+    or      eax, W_VERSION | (WT_TOKEN << 8)
+    mov     [rsi + 4], eax
     mov     [rsi + 8], ebx
     mov     [rsi + 12], r13d
     mov     edi, 1
@@ -1952,7 +2072,11 @@ w_emit_token:
     test    rax, rax
     jnz     w_write_failed
 .poll:
+    xor     eax, eax
+    cmp     dword [rel w_nslots], 1     ; slots: the scheduler reads stdin
+    ja      .ret
     call    w_poll_cancel
+.ret:
     pop     r13
     pop     r12
     pop     rbx
@@ -1992,8 +2116,11 @@ w_poll_cancel:
     jmp     .stop
 .got_hdr:
     mov     rax, [rel w_rx_hdr]
-    mov     rcx, (W_VERSION | (WT_CANCEL << 8)) << 32
-    cmp     rax, rcx                    ; len 0, version 1, CANCEL, reserved 0
+    mov     ecx, [rel w_tag]
+    shl     ecx, 16
+    or      ecx, W_VERSION | (WT_CANCEL << 8)
+    shl     rcx, 32
+    cmp     rax, rcx                    ; len 0, version 1, CANCEL, this slot
     mov     eax, WS_CANCELLED
     je      .stop
     mov     dword [rel w_exit], 2
@@ -2480,7 +2607,10 @@ run_point:
     mov     rcx, [rbp + CTX_DIM]
     lea     eax, [rcx*4 + 16]
     mov     [rsi], eax
-    mov     dword [rsi + 4], W_VERSION | (WT_HIDDEN << 8)
+    mov     eax, [rel w_tag]
+    shl     eax, 16
+    or      eax, W_VERSION | (WT_HIDDEN << 8)
+    mov     [rsi + 4], eax
     mov     eax, [rel rs_gidx]
     mov     [rsi + 8], eax
     mov     eax, [rel rs_cidx]
@@ -2674,7 +2804,10 @@ w_emit_logprobs:
 .send:
     lea     eax, [r14 - 8]
     mov     [rbx], eax
-    mov     dword [rbx + 4], W_VERSION | (WT_LOGPROBS << 8)
+    mov     eax, [rel w_tag]
+    shl     eax, 16
+    or      eax, W_VERSION | (WT_LOGPROBS << 8)
+    mov     [rbx + 4], eax
     mov     edi, 1
     mov     rsi, rbx
     mov     rdx, r14
@@ -2719,12 +2852,612 @@ rs_state_copy:
 %endif
     ret
 
+%if WS_ON
+; ============================================================================
+; Worker slots (--slots N, 2..16): N requests side by side. A slot is a
+; request (its prompt buffer, positions, counts, DONE fields), its sampler
+; state and its own KV block table; nothing else in g_ctx is per sequence
+; between forward passes. Frames carry the slot in the header's reserved
+; field. Every step (ws_step), each slot reading its prompt reads up to
+; WS_PF tokens of it, then every generating slot advances one token, all of
+; them in one transformer_decode_batch (each weight matrix read once). Every
+; GENERATE starts at KV position 0, and nothing is fed after its last token.
+; The slot's sampling state is put into the globals that pick_next_token
+; and w_emit_logprobs read, around each call.
+; ============================================================================
+
+; void ws_init(void): w_nslots = the slots --slots asks for, or 1 where
+; batched decode does not apply (Q4 weights, no batched buffers) or the
+; slots' buffers cannot be mapped. Slot 0 is g_ctx's own KV cache and
+; prompt buffer; slots 1.. get a block table, a prompt buffer and, as
+; model_init does for g_ctx, KV blocks for the whole context (kv_reserve:
+; address space, pages as positions are written).
+ws_init:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8                      ; 6 pushes + 8 + ret = 64
+    lea     rbx, [rel g_ctx]
+    mov     r12d, [rel opt_slots]
+    cmp     r12d, 2
+    jb      .out
+    cmp     qword [rbx + CTX_BB_X], 0   ; batched buffers (transformer_forward_batch)
+    je      .out
+    cmp     dword [rbx + CTX_Q4_LAYERS], 0  ; the batched matmul is Q8_0 only
+    jne     .out
+    cmp     dword [rbx + CTX_Q4_EMBED], 0
+    jne     .out
+    ; one mapping: n logits rows, then per slot 1.. a block table and a
+    ; prompt buffer
+    mov     r13, [rbx + CTX_VOCAB_SIZE]
+    shl     r13, 2
+    imul    r13, r12
+    add     r13, 63
+    and     r13, -64                    ; logits rows
+    mov     r14, [rbx + CTX_KV_MAX_BLOCKS]
+    shl     r14, 3
+    add     r14, 63
+    and     r14, -64                    ; block table
+    lea     r15, [r14 + MAX_PROMPT_TOKENS * 4]  ; per slot
+    lea     rdi, [r12 - 1]
+    imul    rdi, r15
+    add     rdi, r13
+    call    sys_mmap_anon
+    test    rax, rax
+    js      .out
+    mov     [rel ws_logits], rax
+    lea     rbp, [rax + r13]            ; cursor
+    lea     r8, [rel sl_tab]
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     [r8 + SL_KVTAB], rax
+    mov     rax, [rbx + CTX_KV_NBLK]
+    mov     [r8 + SL_KVNBLK], rax
+    mov     rax, [rbx + CTX_BUF_PROMPT]
+    mov     [r8 + SL_PROMPT], rax
+    mov     [rel ws_prompt0], rax
+    mov     r13d, 1                     ; slot
+.slot:
+    cmp     r13d, r12d
+    jae     .slots_done
+    mov     edi, r13d
+    call    ws_slot_ptr
+    mov     [rax + SL_KVTAB], rbp
+    mov     qword [rax + SL_KVNBLK], 0
+    lea     rcx, [rbp + r14]
+    mov     [rax + SL_PROMPT], rcx
+    add     rbp, r15
+    mov     edi, r13d
+    call    ws_kv_in
+    mov     rdi, [rbx + CTX_MAX_SEQ]
+    call    kv_reserve
+    push    rax
+    sub     rsp, 8
+    mov     edi, r13d
+    call    ws_slot_ptr
+    mov     rcx, [rbx + CTX_KV_NBLK]
+    mov     [rax + SL_KVNBLK], rcx
+    xor     edi, edi
+    call    ws_kv_in
+    add     rsp, 8
+    pop     rax
+    test    rax, rax
+    js      .slots_done                 ; no KV blocks: fewer slots
+    inc     r13d
+    jmp     .slot
+.slots_done:
+    cmp     r13d, 2
+    jb      .out
+    mov     [rel w_nslots], r13d
+    lea     r8, [rel sl_tab]
+    mov     rax, [rel opt_rng]
+    xor     ecx, ecx
+.st:
+    mov     dword [r8 + SL_STATE], 0
+    mov     [r8 + SL_RNG], rax
+    add     r8, SL_SZ
+    inc     ecx
+    cmp     ecx, r13d
+    jb      .st
+.out:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; rax = &sl_tab[edi] (leaf; rcx)
+ws_slot_ptr:
+    mov     eax, edi
+    imul    eax, eax, SL_SZ
+    lea     rcx, [rel sl_tab]
+    add     rax, rcx
+    ret
+
+; void ws_kv_in(edi slot): the slot's KV block table into g_ctx, where
+; transformer_forward and transformer_forward_batch read it (leaf)
+ws_kv_in:
+    mov     eax, edi
+    imul    eax, eax, SL_SZ
+    lea     rcx, [rel sl_tab]
+    add     rcx, rax
+    lea     rdx, [rel g_ctx]
+    mov     rax, [rcx + SL_KVTAB]
+    mov     [rdx + CTX_KV_TABLE], rax
+    mov     rax, [rcx + SL_KVNBLK]
+    mov     [rdx + CTX_KV_NBLK], rax
+    ret
+
+; eax = 1 if stdin has a frame (or EOF) waiting (ppoll, zero timeout).
+; Frame: [rsp] timespec {0, 0}, [rsp + 16] struct pollfd {fd 0, POLLIN}.
+ws_pending:
+    sub     rsp, 40
+    xor     eax, eax
+    mov     [rsp], rax
+    mov     [rsp + 8], rax
+    mov     rax, 1 << 32
+    mov     [rsp + 16], rax
+    lea     rdi, [rsp + 16]
+    mov     esi, 1
+    mov     rdx, rsp
+    xor     r10d, r10d
+    xor     r8d, r8d
+    mov     eax, SYS_ppoll
+    syscall
+    xor     ecx, ecx
+    test    rax, rax
+    setg    cl
+    mov     eax, ecx
+    add     rsp, 40
+    ret
+
+; void ws_begin(edi slot, rsi prompt tokens): the GENERATE in w_rx
+; (validated, its prompt in the slot's buffer) becomes the slot's request.
+ws_begin:
+    push    rbx
+    push    r12
+    push    r13                         ; 3 pushes + ret = 32
+    mov     r12d, edi
+    mov     r13, rsi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    lea     r9, [rel w_rx]
+    mov     eax, [r9 + 4]
+    mov     [rbx + SL_MAXTOK], rax
+    mov     eax, [r9 + 8]
+    mov     [rbx + SL_TEMP], eax
+    mov     eax, [r9 + 12]
+    mov     [rbx + SL_TOPP], eax
+    xor     eax, eax                    ; LOGPROBS: top_n + 1
+    test    dword [r9], WF_LOGPROBS
+    jz      .lp
+    mov     eax, [r9 + 28]
+    inc     eax
+.lp:
+    mov     [rbx + SL_LP], eax
+    test    dword [r9], WF_SEED         ; reseed (0 -> 1, as --seed)
+    jz      .seeded
+    mov     rax, [r9 + 16]
+    test    rax, rax
+    jnz     .seed
+    mov     eax, 1
+.seed:
+    mov     [rbx + SL_RNG], rax
+.seeded:
+    mov     ecx, [rel w_nbias]          ; the bias entries, out of w_rx
+    mov     [rbx + SL_NBIAS], ecx
+    mov     eax, r12d
+    imul    eax, eax, WS_BIAS_SZ
+    lea     rdi, [rel sl_bias]
+    add     rdi, rax
+    mov     rsi, [rel w_bias_ptr]
+    cld
+    rep movsq
+    mov     [rbx + SL_NPROMPT], r13
+    xor     eax, eax
+    mov     [rbx + SL_DONEP], rax
+    mov     [rbx + SL_POS], rax
+    mov     [rbx + SL_NGEN], rax
+    mov     [rbx + SL_FLAGS], eax
+    call    sys_clock_ns
+    mov     [rbx + SL_T0], rax
+    mov     [rbx + SL_T1], rax
+    mov     dword [rbx + SL_STATE], 1
+    inc     dword [rel w_active]
+    mov     rax, [rel ws_prompt0]       ; slot 0's prompt buffer back
+    lea     rcx, [rel g_ctx]
+    mov     [rcx + CTX_BUF_PROMPT], rax
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; rax = the next token of slot edi from the logits in CTX_BUF_LOGITS, with
+; the slot's sampling settings and generator
+ws_pick:
+    push    rbx
+    push    r12
+    sub     rsp, 8                      ; 2 pushes + 8 + ret = 32
+    mov     r12d, edi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     eax, [rbx + SL_TEMP]
+    mov     [rel opt_temp], eax
+    mov     eax, [rbx + SL_TOPP]
+    mov     [rel opt_topp], eax
+    mov     rax, [rbx + SL_RNG]
+    mov     [rel opt_rng], rax
+    mov     eax, [rbx + SL_NBIAS]
+    mov     [rel w_nbias], eax
+    mov     eax, r12d
+    imul    eax, eax, WS_BIAS_SZ
+    lea     rcx, [rel sl_bias]
+    add     rax, rcx
+    mov     [rel w_bias_ptr], rax
+    call    pick_next_token
+    mov     rcx, [rel opt_rng]
+    mov     [rbx + SL_RNG], rcx
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; void ws_after(edi slot, rsi token just picked from CTX_BUF_LOGITS): what
+; run_tokens does with a picked token: stop (max_tokens, EOS), or send it
+; (LOGPROBS, TOKEN) and stop at max_tokens or a full context, or keep it to
+; feed at the next step.
+ws_after:
+    push    rbx
+    push    r12
+    push    r13                         ; 3 pushes + ret = 32
+    mov     r12d, edi
+    mov     r13, rsi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     [rel w_tag], r12d
+    mov     [rbx + SL_TOK], r13
+    mov     esi, WS_MAX_TOKENS
+    mov     rax, [rbx + SL_NGEN]
+    cmp     rax, [rbx + SL_MAXTOK]
+    jae     .fin
+    lea     rcx, [rel g_ctx]
+    mov     esi, WS_EOS
+    cmp     r13, [rcx + CTX_EOS_1]
+    je      .fin
+    cmp     r13, [rcx + CTX_EOS_2]
+    je      .fin
+    mov     eax, [rbx + SL_LP]
+    mov     [rel w_lp_on], eax
+    test    eax, eax
+    jz      .tok
+    mov     rdi, r13
+    call    w_emit_logprobs
+.tok:
+    mov     rdi, r13
+    call    w_emit_token
+    inc     qword [rbx + SL_NGEN]
+    mov     esi, WS_MAX_TOKENS
+    mov     rax, [rbx + SL_NGEN]
+    cmp     rax, [rbx + SL_MAXTOK]
+    jae     .fin
+    lea     rcx, [rel g_ctx]
+    mov     esi, WS_CTX_FULL
+    mov     rax, [rbx + SL_POS]
+    cmp     rax, [rcx + CTX_MAX_SEQ]
+    jae     .fin
+    mov     dword [rbx + SL_STATE], 2
+    jmp     .ret
+.fin:
+    mov     edi, r12d
+    call    ws_finish
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; void ws_finish(edi slot, esi stop reason): DONE for the slot, the pages of
+; the KV blocks it wrote given back (madvise MADV_DONTNEED: the next request
+; reads zeros), the slot free.
+ws_finish:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8                      ; 4 pushes + 8 + ret = 48
+    mov     r12d, edi
+    mov     r13d, esi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     [rel w_tag], r12d
+    call    sys_clock_ns
+    ; DONE: {u32 stop, flags, n_prompt, n_gen, u64 prefill_ns, decode_ns,
+    ;        u32 ctx_pos, max_seq}
+    lea     r9, [rel w_tx]
+    mov     [r9 + 8], r13d
+    mov     ecx, [rbx + SL_FLAGS]
+    mov     [r9 + 12], ecx
+    mov     rcx, [rbx + SL_DONEP]
+    mov     [r9 + 16], ecx
+    mov     rcx, [rbx + SL_NGEN]
+    mov     [r9 + 20], ecx
+    mov     rcx, [rbx + SL_T1]
+    sub     rax, rcx
+    mov     [r9 + 32], rax
+    sub     rcx, [rbx + SL_T0]
+    mov     [r9 + 24], rcx
+    mov     rax, [rbx + SL_POS]
+    test    dword [rbx + SL_FLAGS], WD_KV_DISCARDED
+    jz      .pos
+    xor     eax, eax                    ; cancelled during its prompt
+.pos:
+    mov     [r9 + 40], eax
+    lea     rcx, [rel g_ctx]
+    mov     rax, [rcx + CTX_MAX_SEQ]
+    mov     [r9 + 44], eax
+    mov     edi, WT_DONE
+    mov     esi, 40
+    call    w_send_tx
+    mov     r13, [rbx + SL_POS]         ; blocks written
+    add     r13, KV_BLOCK_MASK
+    shr     r13, KV_BLOCK_SHIFT
+    xor     r14d, r14d
+.rel:
+    cmp     r14, r13
+    jae     .rel_done
+    mov     rax, [rbx + SL_KVTAB]
+    mov     rdi, [rax + r14*8]
+    lea     rax, [rel g_ctx]
+    mov     rsi, [rax + CTX_KV_BLOCK_BYTES]
+    mov     edx, MADV_DONTNEED
+    mov     eax, SYS_madvise
+    syscall
+    inc     r14
+    jmp     .rel
+.rel_done:
+    mov     dword [rbx + SL_STATE], 0
+    dec     dword [rel w_active]
+    add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; void ws_cancel(edi slot): CANCEL; during the prompt its KV cache is
+; discarded (DONE flag bit 1, position 0), as in run_tokens. A free slot:
+; nothing to do.
+ws_cancel:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     r12d, edi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     eax, [rbx + SL_STATE]
+    test    eax, eax
+    jz      .ret
+    cmp     eax, 1
+    jne     .fin
+    or      dword [rbx + SL_FLAGS], WD_KV_DISCARDED
+    call    sys_clock_ns
+    mov     [rbx + SL_T1], rax
+.fin:
+    mov     edi, r12d
+    mov     esi, WS_CANCELLED
+    call    ws_finish
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; void ws_cancel_all(void): stdin closed; every running slot ends
+ws_cancel_all:
+    push    rbx
+    xor     ebx, ebx
+.lp:
+    cmp     ebx, [rel w_nslots]
+    jae     .ret
+    mov     edi, ebx
+    call    ws_cancel
+    inc     ebx
+    jmp     .lp
+.ret:
+    pop     rbx
+    ret
+
+; void ws_step(void): every slot reading its prompt reads up to WS_PF tokens
+; of it (a transformer_forward_batch chunk of all but its last token, or one
+; token at a time with --no-batch); its last token goes through
+; transformer_forward for logits, then the first token is picked. Then every
+; generating slot advances one token: one alone through transformer_forward,
+; two or more in one transformer_decode_batch.
+; rbx = slot entry, rbp = g_ctx, r12 = slot, r13 = tokens left / rows,
+; r14 = chunk / row, r15 = saved CTX_BUF_LOGITS
+ws_step:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8                      ; 6 pushes + 8 + ret = 64
+    lea     rbp, [rel g_ctx]
+    xor     r12d, r12d
+.pf:
+    cmp     r12d, [rel w_nslots]
+    jae     .dec
+    mov     edi, r12d
+    call    ws_slot_ptr
+    mov     rbx, rax
+    cmp     dword [rbx + SL_STATE], 1
+    jne     .pf_next
+    mov     edi, r12d
+    call    ws_kv_in
+    mov     r13d, WS_PF
+.pf_tok:
+    mov     rax, [rbx + SL_NPROMPT]
+    sub     rax, [rbx + SL_DONEP]       ; >= 1
+    cmp     rax, 1
+    je      .pf_last
+    test    r13, r13
+    jz      .pf_swap                    ; this step's share read
+    lea     r14, [rax - 1]              ; all but the last prompt token
+    cmp     r14, r13
+    jbe     .pf_c
+    mov     r14, r13
+.pf_c:
+    cmp     r14, 2
+    jb      .pf_one
+    cmp     dword [rel g_prefill_batch], 1  ; --no-batch: one at a time
+    je      .pf_one
+    mov     rdi, [rbx + SL_PROMPT]
+    mov     rax, [rbx + SL_DONEP]
+    lea     rdi, [rdi + rax*4]
+    mov     rsi, [rbx + SL_POS]
+    mov     rdx, r14
+    xor     ecx, ecx                    ; no logits
+    call    transformer_forward_batch
+    jmp     .pf_adv
+.pf_one:
+    mov     r14d, 1
+    mov     rax, [rbx + SL_PROMPT]
+    mov     rcx, [rbx + SL_DONEP]
+    mov     edi, [rax + rcx*4]
+    mov     rsi, [rbx + SL_POS]
+    xor     edx, edx
+    call    transformer_forward
+.pf_adv:
+    add     [rbx + SL_DONEP], r14
+    add     [rbx + SL_POS], r14
+    sub     r13, r14
+    jmp     .pf_tok
+.pf_last:
+    mov     rax, [rbx + SL_PROMPT]
+    mov     rcx, [rbx + SL_DONEP]
+    mov     edi, [rax + rcx*4]
+    mov     rsi, [rbx + SL_POS]
+    mov     edx, 1                      ; logits at the last prompt token
+    call    transformer_forward
+    inc     qword [rbx + SL_DONEP]
+    inc     qword [rbx + SL_POS]
+    call    sys_clock_ns                ; prompt read: the first token
+    mov     [rbx + SL_T1], rax
+    mov     edi, r12d
+    call    ws_pick
+    mov     edi, r12d
+    mov     rsi, rax
+    call    ws_after
+.pf_swap:
+    xor     edi, edi
+    call    ws_kv_in
+.pf_next:
+    inc     r12d
+    jmp     .pf
+
+.dec:
+    xor     r12d, r12d
+    xor     r13d, r13d                  ; rows
+.dc:
+    cmp     r12d, [rel w_nslots]
+    jae     .dc_done
+    mov     edi, r12d
+    call    ws_slot_ptr
+    cmp     dword [rax + SL_STATE], 2
+    jne     .dc_next
+    lea     rcx, [rel ws_rows]
+    mov     [rcx + r13*8], r12
+    lea     rcx, [rel ws_tok]
+    mov     edx, [rax + SL_TOK]
+    mov     [rcx + r13*4], edx
+    lea     rcx, [rel ws_pos]
+    mov     rdx, [rax + SL_POS]
+    mov     [rcx + r13*8], rdx
+    lea     rcx, [rel ws_kv]
+    mov     rdx, [rax + SL_KVTAB]
+    mov     [rcx + r13*8], rdx
+    inc     r13
+.dc_next:
+    inc     r12d
+    jmp     .dc
+.dc_done:
+    test    r13, r13
+    jz      .ret
+    cmp     r13, 1
+    jne     .batch
+    mov     r12, [rel ws_rows]          ; one: the single-sequence pass
+    mov     edi, r12d
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     edi, r12d
+    call    ws_kv_in
+    mov     edi, [rbx + SL_TOK]
+    mov     rsi, [rbx + SL_POS]
+    mov     edx, 1
+    call    transformer_forward
+    inc     qword [rbx + SL_POS]
+    mov     edi, r12d
+    call    ws_pick
+    mov     edi, r12d
+    mov     rsi, rax
+    call    ws_after
+    xor     edi, edi
+    call    ws_kv_in
+    jmp     .ret
+.batch:
+    lea     rdi, [rel ws_tok]
+    lea     rsi, [rel ws_pos]
+    mov     rdx, r13
+    lea     rcx, [rel ws_kv]
+    mov     r8, [rel ws_logits]
+    call    transformer_decode_batch
+    mov     r15, [rbp + CTX_BUF_LOGITS]
+    xor     r14d, r14d
+.br:
+    cmp     r14, r13
+    jae     .br_done
+    lea     rax, [rel ws_rows]
+    mov     r12, [rax + r14*8]
+    mov     edi, r12d
+    call    ws_slot_ptr
+    inc     qword [rax + SL_POS]
+    mov     rax, [rbp + CTX_VOCAB_SIZE] ; its logits row
+    shl     rax, 2
+    imul    rax, r14
+    add     rax, [rel ws_logits]
+    mov     [rbp + CTX_BUF_LOGITS], rax
+    mov     edi, r12d
+    call    ws_pick
+    mov     edi, r12d
+    mov     rsi, rax
+    call    ws_after
+    inc     r14
+    jmp     .br
+.br_done:
+    mov     [rbp + CTX_BUF_LOGITS], r15
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
+
 section .rodata
 align 8
 d_1e6:          dq 1000000.0
 d_1e9:          dq 1000000000.0
 w_err_tab:
-    dq      w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12
+    dq      w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
 w_temp_max:     dd 100.0                ; max temperature
 w_one:          dd 1.0
 w_e0:           db "ok", 0
@@ -2740,6 +3473,7 @@ w_e9:           db "empty prompt", 0
 w_e10:          db "unexpected frame during generation", 0
 w_e11:          db "truncated frame", 0
 w_e12:          db "out of memory", 0
+w_e13:          db "slot busy", 0
 
 
 flg_m:          db "-m", 0
@@ -2852,6 +3586,9 @@ opt_has_prompt:   resd 1
 opt_print_toks:   resd 1
 opt_worker:       resd 1
 opt_slots:        resd 1
+w_nslots:         resd 1                ; worker slots (1 without --slots)
+w_active:         resd 1                ; slots with a request
+w_tag:            resd 1                ; slot in the header of every frame sent
 alignb 8
 tm_prefill_start: resq 1
 tm_prefill_end:   resq 1
@@ -2889,3 +3626,14 @@ w_tx:             resb 256
 w_rx:             resb W_MAX_PAYLOAD
 w_text:           resb MAX_PROMPT_TOKENS + 16
 g_line_buf:       resb 4096
+%if WS_ON
+alignb 8
+ws_prompt0:       resq 1                ; slot 0's prompt buffer (g_ctx's)
+ws_logits:        resq 1                ; logits rows of a batched step
+ws_rows:          resq WS_MAX           ; batched step: slot of each row
+ws_pos:           resq WS_MAX           ; ... position of each row
+ws_kv:            resq WS_MAX           ; ... KV block table of each row
+ws_tok:           resd WS_MAX           ; ... token of each row
+sl_tab:           resb WS_MAX * SL_SZ
+sl_bias:          resb WS_MAX * WS_BIAS_SZ
+%endif
