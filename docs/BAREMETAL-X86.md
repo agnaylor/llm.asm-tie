@@ -5,7 +5,7 @@ image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that is to boot an
 x86 VM on AWS, Azure and Google Cloud straight into the inference server,
 with no operating system under it. nasm only, the style of `shared/`.
 
-Where it stands: **phases 1 to 3 of the plan below are built and run under
+Where it stands: **phases 1 to 4 of the plan below are built and run under
 QEMU** (q35, OVMF, TCG): UEFI entry and exit, its own page tables, the
 serial console, ACPI, every core started into a parallel-for pool, a
 calibrated clock, the model-free `echo` engine answering on the serial
@@ -13,8 +13,11 @@ console (phase 1); PCI, a virtio-net card, and ARP, IPv4, ICMP echo, UDP and
 DHCP, so the image takes an address and answers pings (phase 2); TCP, the
 HTTP server and the chat completions API, so the image answers
 `/v1/chat/completions` with the echo engine and passes the ARM image's
-HTTP, TCP and hostile-peer test rigs (phase 3). There is no model engine,
-no power button and no cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
+HTTP, TCP and hostile-peer test rigs (phase 3); the inference engine of
+`01-qwen3-inference/` and `shared/`, its Linux objects unchanged, run as a
+guest through a system call layer, with the same output as the Linux binary
+on the console and over HTTP (phase 4). There is no power button and no
+cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
@@ -23,7 +26,9 @@ no power button and no cloud run yet. What was checked: [Verified under QEMU](#v
                 ARP / IPv4 / ICMP / UDP / DHCP, TCP, HTTP server,
                 chat completions API, a stand-in for the stop request
     engine/     what answers a request; one engine is linked in
-                  echo.asm     no model; platform test
+                  echo.asm       no model; platform test
+                  asmllm.asm     the asm-llm engine in worker mode, run
+                  linux_abi.asm  as a Linux guest (system call layer)
     tests/      boot_test.py: QEMU boots checked on the serial console
                 (the HTTP, TCP and hostile-peer rigs are the ARM ones in
                 aarch64/baremetal/tests, run with --arch x86)
@@ -42,12 +47,16 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
 `qemu-system-x86`, `ovmf`, `mtools`, `dosfstools`, `gdisk`.
 
     make baremetal-x86                       # build/x86/bm/echo/BOOTX64.EFI (about 48 KB)
+    make baremetal-x86 BMX_ENGINE=asmllm     # build/x86/bm/asmllm/BOOTX64.EFI (about 140 KB)
     make baremetal-image-x86 [BMX_CFG=file]  # .../disk.img: GPT, one FAT32 ESP
     make baremetal-run-x86 [BM_SMP=4 BM_RAM=2G]   # q35 + OVMF, serial on stdio
     make test-baremetal-boot-x86             # x86/baremetal/tests/boot_test.py
     make test-baremetal-echo-x86             # bm_test.py echo --arch x86
     make test-baremetal-tcp-x86              # tcp_test.py --arch x86
     make test-baremetal-sec-x86              # sec_test.py --arch x86
+    make test-baremetal-console-x86          # bm_test.py console --arch x86, against build/asm-llm
+    make test-baremetal-server-x86           # bm_test.py server --arch x86, against server/ + build/asm-llm
+    make test-baremetal-models-x86           # Q4_K and Q4_0 models, console
 
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file.
@@ -364,6 +373,47 @@ A boot under QEMU's user network (2 cores; the firmware lines cut):
 
 ## Hosting the x86 engine (phase 4)
 
+What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
+674) follows the plan below. Where it differs or adds:
+
+- The engine's objects are those of `make inference` (`build/*.o`,
+  `FAST_Q8`, the default AVX2 build), linked into the PE image as they are:
+  they address everything RIP-relative, and their 64-bit absolute words
+  are `R_X86_64_RELATIVE` entries that `efi_entry` applies, so the link
+  needed no change on either side and no symbol clashes.
+- `SYSCALL` is armed on every core that runs guest code: the boot core in
+  `la_start`, a core taking a cloned thread in `la_thread`. A clone copies
+  the parent's saved registers (rax 0, the new stack) and starts them on a
+  parked core; one child is in flight at a time.
+- The guest's vector state is saved with `XSAVE` (all enabled components;
+  `FXSAVE` without `OSXSAVE`) around the fd 0 / 1 hooks and while the
+  platform runs between frames, since the platform's own code (the chat
+  API's doubles) uses SSE registers.
+- `futex` wait is `plat_event_wait` on the platform's event sequence, read
+  before the compare (no lost wake-up); `sched_setaffinity` answers 0;
+  `/sys` and cgroup paths answer `-ENOENT`, after which the engine uses
+  every core it is given (`threads=`, or the cores less one).
+- The model file is read whole (`LOAD_WHOLE`, the payload in
+  `/v1/internal/boot`, nothing in `loaded`), registered under its `model=`
+  name (compared without case: FAT names come in capitals), and the
+  engine's `mmap` of it is the payload itself.
+- `asmllm.asm` is `asmllm.s` without the ARM loader path: `engine_load`
+  returns `LOAD_WHOLE`, `engine_init` starts the guest with
+  `asm-llm -m NAME [-t N] [-c N] --worker [engine= words]` and runs it
+  until READY.
+- Speed under QEMU's TCG is not the image's: the engine's AVX2 kernels run
+  at about 2 s per token of the synthetic models, in the image and for the
+  Linux binary under `qemu-x86_64` alike (a second for 494 tokens on the
+  host). A 494-token answer streamed in 1071 s at 4 cores with every token
+  arriving; the server test leaves out its two requests of hundreds of
+  tokens on x86 and shortens the long-answer check to 120 tokens.
+- Not yet: the Qwen3.5 engine (the `QWEN35` build of the same sources,
+  `build/asm-llm-qwen35`), GGUF files and the big model through the image;
+  a load step like ARM's (reading the file into the kernels' layouts);
+  ring 3.
+
+The plan, as written before the work:
+
 What the x86 engine (`01-qwen3-inference/main.asm` and `shared/*.asm`)
 needs from an operating system: argv, the `syscall` instruction for 17
 Linux system calls (`read`, `write`, `close`, `fstat`, `openat`, `mmap`,
@@ -478,9 +528,9 @@ Each row of the ARM verification tables
 | ARM row | x86 | phase | state |
 |---|---|---|---|
 | boots, cores, pool | `test-baremetal-boot-x86`: 1, 2, 4 cores, the pool with every core | 1 | passes |
-| console output against the Linux binary, exact / fast builds, models x prompts x cores | `test-baremetal-console-x86`: `bm_test.py console --arch x86` against `build/asm-llm` | 4 | |
-| models: Q4_K, Q4_0, Qwen3.5, GGUF | the same with the x86 fixtures (`WORKER_MODELS`, `GGUF_DIR`) | 4 | |
-| HTTP against `server/` driving the Linux binary | `bm_test.py server --arch x86` | 4 | |
+| console output against the Linux binary, exact / fast builds, models x prompts x cores | `test-baremetal-console-x86`: `bm_test.py console --arch x86` against `build/asm-llm` | 4 | passes |
+| models: Q4_K, Q4_0, Qwen3.5, GGUF | `test-baremetal-models-x86`: Q4_K and Q4_0; Qwen3.5 and GGUF later | 4 | Q4_K, Q4_0 pass |
+| HTTP against `server/` driving the Linux binary | `test-baremetal-server-x86`: `bm_test.py server --arch x86` | 4 | passes (curl cases not run here) |
 | HTTP server alone (large bodies, slow clients, 6 clients, token, static address, boot JSON) | `bm_test.py echo --arch x86` | 3 | passes |
 | TCP against a peer that loses and repeats segments | `tcp_test.py --arch x86` | 3 | passes |
 | malformed frames and requests, fuzz | `sec_test.py --arch x86` | 3 | passes |
@@ -502,8 +552,8 @@ QEMU first, then the engine, then one cloud at a time.
 | 1 | platform: UEFI entry and exit, page tables, console, ACPI, cores, pool, clock, power-off, echo engine, build / image / run targets, boot test | 4000 + 250 test | done |
 | 2 | PCI (ECAM), `plat_map_mmio`, virtio-net, Ethernet / ARP / IPv4 / ICMP / UDP / DHCP; DHCP under user networking and ping over a socket network in the boot test | 1500 + 140 test (the CF8 fallback left out) | done |
 | 3 | TCP, HTTP, chat API, `/v1/internal/boot`, a stand-in for the stop request; `bm_test.py`, `tcp_test.py`, `sec_test.py` with `--arch x86` and the echo engine | 4300 + 200 test | done |
-| 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, models, GGUF, the big model | about 1300 | next |
-| 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | about 1500 | |
+| 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, Q4_K / Q4_0 models (GGUF, Qwen3.5 and the big model left for later) | 1380 + 60 test | done |
+| 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | about 1500 | next |
 | 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; EC2 scripts with an x86 instance type (c7i), AMI boot mode `uefi` | about 1200 + scripts | |
 | 7 | gVNIC (Google Cloud x86), and virtio-net on the older shapes; image import with `UEFI_COMPATIBLE,GVNIC` | about 2000 + scripts | |
 | 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); host-model test; Azure generation 2 x86 VHD | about 2300 + scripts | |
@@ -532,6 +582,10 @@ was printed and that QEMU exited by itself after the power-off):
 | `make test-baremetal-tcp-x86`: ARP, 400 requests on their own connections, a lost SYN-ACK, a SYN twice and a lost handshake ACK, a port scan, abandoned handshakes, port reuse while lingering, clients that reset or vanish, 24 connections at once; the counters | pass (slowest of 400 requests 0.035 s, 24 connections answered within 2.1 s) |
 | `make test-baremetal-sec-x86` (seed 1, 20 s of fuzz): empty `token=`, control characters in the path kept off the console, 76 malformed frames and stray segments, 34 malformed requests and 54 odd JSON bodies, slowloris reset at the 30 s deadline, a slow reader and a trickling linger given up, the fuzz pass | pass |
 | the chat API against the ARM image: 55 requests to both echo images (`threads=1`), digests compared | identical |
+| `make test-baremetal-console-x86` (phase 4): the asm-llm engine image, `synth-s1-v2` and `synth-s3-v2`, 1 and 4 cores (`threads=` the same), three prompts each, bytes on the console against `build/asm-llm` on the host | 12 of 12 identical |
+| `make test-baremetal-models-x86`: Q4_K (`synth-q1-q4k`) and Q4_0 (`synth-q2-q40`), the same 12 cases | 12 of 12 identical |
+| `make test-baremetal-server-x86` (4 cores, `synth-s1-v2`): `/healthz`, `/readyz`, `/v1/models`, three refused paths, the request list against the Go front end driving `build/asm-llm` (all but the two long ones, see [Hosting](#hosting-the-x86-engine-phase-4)), logprobs refused, then the HTTP-alone checks with the real engine (200 KB body refused as too long for the context, 413, 7-byte pieces, six clients, a client gone mid-stream, an idle connection, a 120-token answer twice, the boot JSON with the model read whole) and the token cases | 56 pass; the two curl cases could not run (this host's `curl` is a stub of another job) |
+| the `default max_tokens` request alone, streamed, 4 cores | 494 tokens in 1071 s, every one arriving (about 2 s each, as for the Linux binary under `qemu-x86_64`): slow under TCG, not a hang |
 | `make test-baremetal-boot-x86` after phase 3: the DHCP and ping cases wait for `http: listening`, and Ctrl-D (the stop stand-in) still powers off | pass |
 | `make test-baremetal-echo-a64`, and `tcp_test.py` on the ARM echo image (cases `arp`, `plain`), after the `--arch` change to the shared rigs | pass |
 | ARM images after the shared change to `mkimage.sh` | `make baremetal-a64` (fast build and echo) builds; the image's ESP still holds `\EFI\BOOT\BOOTAA64.EFI` |
@@ -542,7 +596,10 @@ was printed and that QEMU exited by itself after the power-off):
   firmware (AWS, Azure, Google), cores beyond 4, x2APIC, the SPCR path, the
   `hv` and `cpuid` clock sources, the ACPI S5 fallback and the reboot path
   have not run.
-- No model: phases 4 to 9. The network stack has met only QEMU's user
+- The engine has run only the synthetic models (fp16 v2, Q4_K, Q4_0) and
+  only under TCG: no GGUF, no Qwen3.5, no real model, no big model through
+  the image yet, and no speed figure that means anything.
+- The network stack has met only QEMU's user
   network and the test peers (which lose, repeat and garble on purpose): no
   real network, no other hosts, no DHCP renewal (half the lease: 12 hours
   under QEMU) observed.
@@ -587,7 +644,7 @@ cost given.
    one engine, worker mode, GGUF, the same output as the Linux binary. The
    alternative is upstream's `-DBARE_METAL` link (smaller, but no worker
    mode, no GGUF, no pre-tokenizer, and a second code path in
-   `transformer.asm` to keep). Nothing of phase 4 is written yet.
+   `transformer.asm` to keep). Done in phase 4.
 3. **Ring 0** for the engine: `syscall` from CPL 0, the handler returning
    by `jmp rcx`. Ring 3 (user pages, a TSS, `sysret`) would isolate the
    engine from the platform; it can be added under the same system call
