@@ -1,0 +1,83 @@
+#!/bin/sh
+# images.sh [--dry-run] -- the plain-text list of published container images
+# that the site serves as /images (gh-pages, file `images`), on stdout.
+#
+# The tags come from the canonical repository (crane ls REGISTRY/OWNER/IMAGE_NAME),
+# or from TAGS_FILE (one tag per line). Signature and attestation tags
+# (sha256-*) are left out. Every other tag is matched against the rows of
+# models.tsv and their forms: KIND-ROW-vVERSION, KIND-ROW, and KIND-MODEL for
+# a Q8_0 row (config.sh, tags()). One entry per row and kind that has a tag:
+# the reference (the moving tag KIND-ROW, else the newest version tag, else
+# KIND-MODEL), a line
+# saying what it is, the versions, and for a server image its docker run
+# line. Tags that match no row are listed at the end as they are. MIRRORS
+# are named, and the footer links the package page.
+# The output holds no date, so it changes only when the tags change.
+. "$(dirname "$0")/config.sh"
+[ $# -eq 0 ] || die "usage: images.sh [--dry-run]   (TAGS_FILE=file)"
+dist_names
+if [ -n "${TAGS_FILE:-}" ]; then
+	[ -f "$TAGS_FILE" ] || die "TAGS_FILE=$TAGS_FILE is not a file"
+	TAGS=$(cat "$TAGS_FILE")
+elif [ -n "$DRY_RUN" ]; then
+	say "+ crane ls $IMAGE_REPO"
+	exit 0
+else
+	need_tool crane
+	TAGS=$(crane ls "$IMAGE_REPO") || die "crane ls $IMAGE_REPO failed"
+fi
+: "${PACKAGE_URL:=$SOURCE_URL/pkgs/container/$IMAGE_NAME}"
+printf '%s\n' "$TAGS" | python3 -c '
+import csv, re, sys
+repo, mirrors, pkg, src, project, tsv = sys.argv[1:7]
+tags = sorted({t.strip() for t in sys.stdin if t.strip() and not t.startswith("sha256-")})
+rows = list(csv.DictReader(open(tsv), delimiter="\t"))
+def vkey(v):
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)(.*)", v)
+    return (int(m[1]), int(m[2]), int(m[3]), m[4] == "", m[4]) if m else (0, 0, 0, False, v)
+used, out = set(), []
+for kind in ("server", "eval"):
+    for r in rows:
+        if kind not in r["forms"].split(","):
+            continue
+        row, moving = r["row"], kind + "-" + r["row"]
+        alias = kind + "-" + r["model"] if r["quant"] == "q8_0" else None
+        vers = sorted((t[len(moving) + 2:] for t in tags if t.startswith(moving + "-v")), key=vkey)
+        mine = [t for t in tags if t == moving or t == alias or t.startswith(moving + "-v")]
+        if not mine:
+            continue
+        used.update(mine)
+        ref = repo + ":" + (moving if moving in tags else moving + "-v" + vers[-1] if vers else alias)
+        what = "%s image, %s, %s" % (kind, r["model"], r["quant"].upper())
+        if r["kind"] == "kev":
+            what += ", Kev decisions at /v1/systemone"
+        elif kind == "server":
+            what += ", OpenAI-compatible API on :8080"
+        else:
+            what += ", engine only (chat REPL, -p for one answer)"
+        out.append(ref)
+        out.append("  " + what)
+        extra = []
+        if alias and alias in tags and not ref.endswith(":" + alias):
+            extra.append("also :" + alias)
+        if vers:
+            extra.append("versions " + " ".join("v" + v for v in vers))
+        if extra:
+            out.append("  " + "; ".join(extra))
+        if kind == "server":
+            out.append("  docker run --rm -p 8080:8080 " + ref)
+        out.append("")
+other = [t for t in tags if t not in used]
+print("%s container images (linux/amd64, linux/arm64), cosign-signed: %s/blob/main/docs/DISTRIBUTION.md" % (project.upper(), src))
+print()
+print("\n".join(out).rstrip("\n"))
+if other:
+    print()
+    print("Other tags in " + repo + ": " + " ".join(other))
+if mirrors.split():
+    print()
+    print("Mirrors (same tags, same digests): " + " ".join(mirrors.split()))
+print()
+print("Bare-metal raw images: " + src + "/releases")
+print("All tags: " + pkg)
+' "$IMAGE_REPO" "$MIRRORS" "$PACKAGE_URL" "$SOURCE_URL" "$PROJECT" "$DIST/models.tsv"

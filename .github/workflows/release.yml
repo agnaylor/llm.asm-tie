@@ -1,8 +1,9 @@
 name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
-# with the scripts in scripts/dist/, and builds, signs and attaches the raw
-# bare-metal images to the draft GitHub release of the tag. It runs only when started by hand or by
+# with the scripts in scripts/dist/, builds, signs and attaches the raw
+# bare-metal images to the draft GitHub release of the tag, and updates the
+# image list of the site (gh-pages). It runs only when started by hand or by
 # a tag v*, and does nothing unless the repository has these variables
 # (Settings -> Secrets and variables -> Actions -> Variables):
 #   DIST_PROJECT            project name (image names, labels)
@@ -227,6 +228,64 @@ jobs:
             else
               echo "no digest: the build did not finish"
             fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The list of published images at the top of the site (gh-pages, file
+  # `images`, served as /images): regenerated from the registry's tags and
+  # models.tsv after the image jobs, committed only when it changed, never
+  # force-pushed. One run at a time across all releases; a refused push is
+  # tried again on the branch's new tip (scripts/dist/site-images.sh).
+  site:
+    name: image list on the site
+    needs: [plan, image]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.image.result == 'success' || needs.image.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: gh-pages-images
+      cancel-in-progress: false
+    permissions:
+      contents: write      # commit `images` to gh-pages
+      packages: read       # list the tags of the package
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: gh-pages
+          path: gh-pages
+          fetch-depth: 1
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+
+      - name: Log in to ghcr.io
+        if: vars.DIST_REGISTRY == 'ghcr.io'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to the canonical registry
+        if: vars.DIST_REGISTRY != 'ghcr.io'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ vars.DIST_REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Write and commit the list
+        run: |
+          sh scripts/dist/site-images.sh gh-pages
+          {
+            echo "### images on the site"
+            echo '```'
+            cat gh-pages/images
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   # One job creates the draft release, so that the raw jobs of several rows

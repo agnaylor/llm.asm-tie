@@ -12,6 +12,8 @@
 #                  refusal of an image with a token
 #   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
 #                  and exporter
+#   images.sh      the site's image list from a stand-in tag list
+#   site-images.sh the list committed to a local stand-in of gh-pages
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
 # build/ of this tree is not touched. publish-aws.sh and raw-image.sh need
 # mtools, dosfstools and gdisk for a small raw image; without them those
@@ -557,6 +559,74 @@ check "build-push kev: attestation names both revisions" grep -q "\"upstream_rev
 check "build-push kev: notice names the Kev commit" grep -qF "jaredpalmer/kev-4b (revision $KEVC)" "$WORK/licenses-server/NOTICE.TXT"
 runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" "$ROW" eval
 check "build-push kev: no eval image" rc_not0
+
+# --- images.sh: the site's list of images ----------------------------------------
+printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \
+	server-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-0.6b-q8_0-v0.10.0 eval-qwen3-0.6b-q8_0 \
+	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 hand-pushed > "$T/tags"
+reset; runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
+check "images: built" rc_is 0
+check "images: one-line header" sh -c "head -n 1 '$T/out' | grep -q '^TIE container images' && sed -n 2p '$T/out' | grep -qx ''"
+check "images: no signature or attestation tags" sh -c "! grep -q sha256- '$T/out'"
+check "images: the moving tag as the reference" grep -qx "ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0" "$T/out"
+check "images: what it is" grep -qx "  server image, qwen3-0.6b, Q8_0, OpenAI-compatible API on :8080" "$T/out"
+check "images: alias and versions in version order" grep -qx "  also :server-qwen3-0.6b; versions v0.5.0 v0.10.0" "$T/out"
+check "images: docker run for a server image" grep -qx "  docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0" "$T/out"
+check "images: no docker run for an eval image" sh -c "! grep -q 'docker run.*eval-' '$T/out'"
+check "images: newest version tag where there is no moving tag" grep -qx "ghcr.io/jpr5/tie:server-qwen3-4b-q8_0-v0.5.0" "$T/out"
+check "images: a Kev row says so" grep -qx "  server image, kev-4b, Q8_0, Kev decisions at /v1/systemone" "$T/out"
+check "images: rows not published are left out" sh -c "! grep -q 'qwen3-1.7b' '$T/out'"
+check "images: a tag of no row is still listed" grep -q "^Other tags in ghcr.io/jpr5/tie: hand-pushed\$" "$T/out"
+check "images: the mirror" grep -q "^Mirrors (same tags, same digests): public.ecr.aws/alias/tie\$" "$T/out"
+check "images: footer with the package page" sh -c "tail -n 1 '$T/out' | grep -qx 'All tags: https://github.com/jpr5/llm.asm/pkgs/container/tie'"
+check "images: server entries before eval" sh -c "[ \$(grep -n 'server-kev-4b' '$T/out' | head -n 1 | cut -d: -f1) -lt \$(grep -n '^ghcr.io/jpr5/tie:eval-' '$T/out' | cut -d: -f1) ]"
+cp "$T/out" "$T/images.1"
+sort -r "$T/tags" > "$T/tags.r"; runs env TAGS_FILE="$T/tags.r" sh "$D/images.sh"
+check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/images.1"
+runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"
+check "images: no mirror line without mirrors" sh -c "! grep -q '^Mirrors' '$T/out'"
+reset; runs sh "$D/images.sh" --dry-run
+check "images --dry-run: lists nothing" rc_is 0
+check "images --dry-run: shows the crane call" out_has "crane ls ghcr.io/jpr5/tie"
+
+# --- site-images.sh: the list on gh-pages ------------------------------------------
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1   # this host's settings stay out
+G="$T/pages.git"
+git init -q --bare "$G"
+git -C "$G" config receive.denyNonFastForwards true
+git -C "$G" config receive.denyDeletes true
+git init -q "$T/seed"
+echo site > "$T/seed/index.html"
+git -C "$T/seed" add index.html
+git -C "$T/seed" -c user.name=j -c user.email=j@example.invalid -c commit.gpgsign=false commit -qm site
+git -C "$T/seed" push -q "$G" HEAD:refs/heads/gh-pages
+git clone -q -b gh-pages "$G" "$T/pages"
+pages_log() { git -C "$G" log --format=%s gh-pages; }
+reset; runs env TAGS_FILE="$T/tags" VERSION=0.5.1 sh "$D/site-images.sh" "$T/pages"
+check "site-images: committed" rc_is 0
+check "site-images: one commit on top, not a rewrite" [ "$(pages_log | tr '\n' ' ')" = "images: v0.5.1 site " ]
+check "site-images: only the images file" [ "$(git -C "$G" show --format= --name-only gh-pages)" = images ]
+check "site-images: the list as images.sh writes it" sh -c "git -C '$G' show gh-pages:images | cmp -s - '$T/images.1'"
+check "site-images: committed by the workflow's bot" [ "$(git -C "$G" log -1 --format=%an gh-pages)" = "github-actions[bot]" ]
+runs env TAGS_FILE="$T/tags" VERSION=0.5.2 sh "$D/site-images.sh" "$T/pages"
+check "site-images: unchanged: no commit" [ "$(pages_log | wc -l | tr -d ' ')" = 2 ]
+check "site-images: says unchanged" out_has "unchanged"
+git clone -q -b gh-pages "$G" "$T/other"
+echo more > "$T/other/about.html"; git -C "$T/other" add about.html
+git -C "$T/other" -c user.name=j -c user.email=j@example.invalid -c commit.gpgsign=false commit -qm about
+git -C "$T/other" push -q origin HEAD:gh-pages
+printf 'server-qwen3-1.7b-q8_0\n' >> "$T/tags"
+# the first push is refused, as if the branch had moved meanwhile
+printf '#!/bin/sh\n[ -f "%s/refused" ] && exit 0\ntouch "%s/refused"; echo "moved" >&2; exit 1\n' "$T" "$T" > "$G/hooks/pre-receive"
+chmod +x "$G/hooks/pre-receive"
+runs env TAGS_FILE="$T/tags" VERSION=0.5.2 sh "$D/site-images.sh" "$T/pages"
+check "site-images: a refused push is tried again" rc_is 0
+check "site-images: on top of the other commit" [ "$(pages_log | tr '\n' ' ')" = "images: v0.5.2 about images: v0.5.1 site " ]
+check "site-images: the new row is in the list" sh -c "git -C '$G' show gh-pages:images | grep -qx 'ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0'"
+rm -f "$G/hooks/pre-receive"
+echo dirty > "$T/pages/index.html"
+runs env TAGS_FILE="$T/tags" sh "$D/site-images.sh" "$T/pages"
+check "site-images: a checkout with changes of its own: refused" rc_not0
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
