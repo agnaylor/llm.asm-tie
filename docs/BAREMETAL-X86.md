@@ -5,8 +5,8 @@ image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that is to boot an
 x86 VM on AWS, Azure and Google Cloud straight into the inference server,
 with no operating system under it. nasm only, the style of `shared/`.
 
-Where it stands: **phases 1 to 5 of the plan below are built and run under
-QEMU** (q35, OVMF, TCG): UEFI entry and exit, its own page tables, the
+Where it stands: **phases 1 to 6 of the plan below are built**, 1 to 5 run
+under QEMU (q35, OVMF, TCG) and 6 on AWS: UEFI entry and exit, its own page tables, the
 serial console, ACPI, every core started into a parallel-for pool, a
 calibrated clock, the model-free `echo` engine answering on the serial
 console (phase 1); PCI, a virtio-net card, and ARP, IPv4, ICMP echo, UDP and
@@ -18,12 +18,14 @@ HTTP, TCP and hostile-peer test rigs (phase 3); the inference engine of
 guest through a system call layer, with the same output as the Linux binary
 on the console and over HTTP (phase 4); the ACPI fixed power button as the
 stop signal and the bearer token from the AWS, Azure and Google metadata
-services (phase 5). There is no cloud network card and no cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
+services (phase 5); the ENA card of AWS Nitro x86 instances, so the image
+boots a c7i or c7a instance into the inference server with a real model
+(phase 6). No Azure or Google Cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu) and [Phase 6](#phase-6-ena-on-aws-nitro-x86).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
                 parallel-for pool, clock, power-off, console prompt loop,
-                PCI, network card interface and virtio-net driver,
+                PCI, network card interface, ENA and virtio-net drivers,
                 ARP / IPv4 / ICMP / UDP / DHCP, TCP, HTTP server,
                 chat completions API, the stop signal (ACPI fixed power
                 button), the metadata token client
@@ -59,6 +61,7 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-baremetal-console-x86          # bm_test.py console --arch x86, against build/asm-llm
     make test-baremetal-server-x86           # bm_test.py server --arch x86, against server/ + build/asm-llm
     make test-baremetal-models-x86           # Q4_K and Q4_0 models, console
+    make test-ena-x86                        # ENA driver against a device model (no QEMU)
 
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file.
@@ -416,6 +419,71 @@ About 1,800 lines (`power.asm` 425, replacing phase 3's stand-in;
   the segments of its connection.
 - Hyper-V's shutdown channel waits for phase 8 with VMBus.
 
+## Phase 6: ENA on AWS Nitro x86
+
+About 1,600 lines: `ena.asm` 1239 and `ena_mmio.asm` 47, a port of
+`ena.s` / `ena_mmio.s` with the same bring-up, the same TX queue ladder
+(LLQ 32, LLQ 256, host memory 32, host memory 256) and the same messages;
+`pci.asm` gains BAR sizing and placement and reads the whole MCFG table;
+`mmu.asm` gains `plat_map_wc`; `ena_mock.asm` (724) is the device model of
+`tests/ena_mock.s` as an x86-64 Linux program, checked by the ARM driver's
+`ena_test.py` unchanged. ENA comes before virtio-net in the driver table;
+the metadata client picks AWS from the card's name, as on ARM.
+
+- **Write-combining LLQ** (`plat_map_wc`): PAT entry 1 becomes WC on every
+  core (`cpu_regs_init`, as Linux's layout), and the LLQ BAR's pages get
+  PWT alone; a 2 MiB page the BAR covers only in part is split into 4 KiB
+  pages that keep the rest uncacheable. An entry is sixteen 64-bit stores
+  and an SFENCE before the doorbell (`ena_llq_put`), since the doorbell is
+  an uncacheable store that may pass combined ones.
+- **No SMMU code:** x86 instances give the guest no IOMMU; DMA to the
+  image's own memory worked as it is.
+- **Found on the first EC2 boots** (none of it in QEMU's tables):
+  - the MCFG table of a c7i.large has two entries for segment 0 with the
+    same base, buses 1-0x23 and 0x24-0x2a, and the ENA function is on bus
+    0x27. `pci_ecam` read the first entry only and never saw the card; it
+    now joins every entry with the same base and segment. Bus 0 (the
+    440FX chipset, the NVMe and VGA functions) is in none of them and stays
+    out of reach without the 0xCF8 ports, which the ENA does not need.
+  - the firmware leaves the ENA BARs at 0, as Graviton's does: `pci_bar_fix`
+    (ARM's) sets each to the start of the parent bridge's window, memory
+    for the registers (0xc8700000, 8 KiB), prefetchable for the LLQ
+    (0x1a2000000, 256 KiB, above the identity map, so `plat_map_mmio`
+    maps it first). `pci_bar_size` sizes a BAR before it is placed.
+
+A boot on a c7i.large (`trace=1`, the PCI list and admin dumps cut):
+
+    clock: TSC 2400000 kHz from hv; sources kHz: hv 2400000 hpet 2399992 pmtimer 2400094 pit 2399997 stall 2400121
+    power: ACPI fixed power button and sleep button (power off), PM1 event block at port 0x000000000000b000
+    pci: ecam 0000000140100000 buses 1-42
+    ena: PCI function (bus/dev/fn) 0000000000002700
+    ena: register BAR 00000000c8700000
+    ena: memory BAR (LLQ) 00000001a2000000
+    ena: memory BAR write-combining (0 = yes) 0000000000000000
+    ena: TX queue created: entries 0000000000000020
+    ena: TX queue created: LLQ 0000000000000001
+    ena: up, link assumed up (no link query without events), features 00000000942059f6
+    net: ena, mac 0e:ff:e5:19:df:f3
+    net: address 172.31.62.12 mask 255.255.240.0 gateway 172.31.48.1
+    metadata: no TIE_TOKEN in the AWS user data; the token= of LLM.CFG is used (2 ms)
+    http: listening on 172.31.62.12:8080 (bearer token required)
+
+What ran on AWS (us-west-2, an AMI with boot mode `uefi` from a volume a
+helper instance wrote the disk image to; Qwen3-0.6B Q8_0 `.asmbin`):
+
+| instance | checked |
+|---|---|
+| c7i.large | boot, ENA up with the LLQ in write-combining memory (first rung, 32 entries), DHCP, the AWS metadata service, `/healthz`, `/v1/models` with and without the token, a 48-token chat answer (3.2 s), a streamed answer, `/v1/internal/boot`; `/v1/internal/poweroff`: terminated about 6 s later |
+| c7a.large | the same boot (TSC 2600000 kHz from `hv`); ten streamed 64-token answers in a row, 66 chunks each; a 40 KB request body (refused 400, too long for the context, after it arrived whole); 775 frames each way, no retransmission, longest poll gap 85 ms; then powered off by the route |
+
+Not run: a byte comparison of the answers with the Linux binary on the same
+instance; the host-memory TX rungs on real hardware (the device took the
+first LLQ rung each time); larger instance types, more than 2 cores, x2APIC;
+the power button pressed by the cloud (stopping an instance through the API
+was not available to the account used); a stop mid-answer on AWS. The
+repository's EC2 rig (`scripts/baremetal/`) is still arm64-only: these runs
+used a helper that wrote a disk image built elsewhere.
+
 ## Hosting the x86 engine (phase 4)
 
 What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
@@ -520,7 +588,7 @@ on machines without an MCFG.
 | cloud | card | x86 notes | from |
 |---|---|---|---|
 | QEMU, KVM hosts; Google Cloud N1, N2, E2, C2 (older shapes) | virtio-net, modern PCI (1af4:1041) | the same device as on ARM; no IOMMU to bypass | `virtio_net.s` (374 lines) |
-| AWS Nitro x86 (c7i, m7i, c7a, ...) | ENA (1d0f:ec20 / ec21) | the same device and admin queue as on Graviton. Differences: no SMMU code (x86 instances expose no IOMMU to the guest by default; not checked); the LLQ BAR wants a write-combining mapping (Linux maps it write-combining; from memory), so the PAT gets a WC entry and `plat_map_mmio` a WC kind; UC works, slower | `ena.s` (1147) |
+| AWS Nitro x86 (c7i, m7i, c7a, ...) | ENA (1d0f:ec20 / ec21) | the same device and admin queue as on Graviton; no SMMU code (none needed on a c7i or c7a); the LLQ BAR write-combining through PAT entry 1 (`plat_map_wc`); BARs placed as on ARM; the MCFG table read whole ([Phase 6](#phase-6-ena-on-aws-nitro-x86)) | `ena.asm`, from `ena.s` |
 | Azure x86 (generation 2 VMs) | netvsc on VMBus | the same VMBus / NVSP / RNDIS protocol. Hypercalls through the hypercall page (guest OS id MSR 0x40000000, hypercall MSR 0x40000001, `vmcall` / `vmmcall` inside the page) instead of HVC; SynIC through MSRs (SCONTROL 0x40000080, SIEFP 0x40000082, SIMP 0x40000083, EOM 0x40000084, SINT2 0x40000092) instead of `HvSetVpRegisters`; the polled SINT2 trick unchanged. (MSR numbers from the TLFS, from memory; not run). Shutdown through the same integration channel (`hv_ic.s`). Accelerated networking (Mellanox / MANA VF) unused, as on ARM | `vmbus.s` (1045), `netvsc.s` (950), `hv_ic.s` (203) |
 | Google Cloud x86, third generation on (C3, C3D, C4, N4, ...) | gVNIC (1ae0:0042) | the same queue formats. DQO's "MSI-X vectors that lead nowhere" become what iPXE does on x86: an MSI address in the 0xFEE00000 window, interrupts left off at the core, instead of the ARM ITS address | `gvnic.s` (1979) |
 
@@ -600,7 +668,7 @@ QEMU first, then the engine, then one cloud at a time.
 | 3 | TCP, HTTP, chat API, `/v1/internal/boot`, a stand-in for the stop request; `bm_test.py`, `tcp_test.py`, `sec_test.py` with `--arch x86` and the echo engine | 4300 + 200 test | done |
 | 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, Q4_K / Q4_0 models (GGUF, Qwen3.5 and the big model left for later) | 1380 + 60 test | done |
 | 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | 1800 + 230 test | done |
-| 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; EC2 scripts with an x86 instance type (c7i), AMI boot mode `uefi` | about 1200 + scripts | next |
+| 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; runs on c7i and c7a with AMI boot mode `uefi` | 1600 + 724 test (the repository's EC2 rig left arm64-only) | done |
 | 7 | gVNIC (Google Cloud x86), and virtio-net on the older shapes; image import with `UEFI_COMPATIBLE,GVNIC` | about 2000 + scripts | |
 | 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); host-model test; Azure generation 2 x86 VHD | about 2300 + scripts | |
 | 9 | cold start and Linux baseline on x86 instance types; docs, verification tables | scripts and runs | |
@@ -629,6 +697,7 @@ was printed and that QEMU exited by itself after the power-off):
 | `make test-baremetal-sec-x86` (seed 1, 20 s of fuzz): empty `token=`, control characters in the path kept off the console, 76 malformed frames and stray segments, 34 malformed requests and 54 odd JSON bodies, slowloris reset at the 30 s deadline, a slow reader and a trickling linger given up, the fuzz pass | pass |
 | the chat API against the ARM image: 55 requests to both echo images (`threads=1`), digests compared | identical |
 | `make test-baremetal-power-x86` (phase 5): QEMU's `system_powerdown` idle at 1 and 2 cores, the poweroff route (no token 403, wrong token 401, GET 405, then off with `onexit=halt`), `/v1/internal/power` and the boot JSON's copy, a waiter on the power event told for the button, `power=pm1:0x600`, the reboot route (reset, listening again) and the poweroff route, a third waiter 503, the event route without the token 401, a stop with a stalled client (`stop_ms=500`), the console prompt, `power=off`, a port with nothing there; then with the asm-llm image: new connections refused after the stop, a JSON answer run out (`stop_ms=60000`), JSON and streamed answers cut at `stop_ms=300` and 0, each powering off after | 36 pass |
+| `make test-ena-x86` (phase 6): `ena_mock` (the device model, an x86-64 Linux program) and `ena_test.py` of the ARM driver: the four device modes (no LLQ; LLQ; LLQ under 256 entries refused; every LLQ queue refused), register order, admin commands field by field, 200 frames over each TX ring placement, a full ring with completions held, 67 received frames, ids and phase bits over several wraps | 4 modes, 426 to 442 checks each |
 | `make test-baremetal-md-x86`: the 17 cases of `md_test.py` (IMDSv2 and IMDSv1, Azure base64, Google chunked and too big, none, empty, unreachable, silent, no ARP, status 500, bad and empty tokens, `metadata=off`, virtio-net with `auto`) | 102 pass |
 | `make test-baremetal-console-x86` (phase 4): the asm-llm engine image, `synth-s1-v2` and `synth-s3-v2`, 1 and 4 cores (`threads=` the same), three prompts each, bytes on the console against `build/asm-llm` on the host | 12 of 12 identical |
 | `make test-baremetal-models-x86`: Q4_K (`synth-q1-q4k`) and Q4_0 (`synth-q2-q40`), the same 12 cases | 12 of 12 identical |
@@ -640,17 +709,17 @@ was printed and that QEMU exited by itself after the power-off):
 
 ## Not tested and limits
 
-- No hardware and no KVM: every run above is TCG. Real timing, real
-  firmware (AWS, Azure, Google), cores beyond 4, x2APIC, the SPCR path, the
-  `hv` and `cpuid` clock sources, the ACPI S5 fallback and the reboot path
-  have not run.
-- The engine has run only the synthetic models (fp16 v2, Q4_K, Q4_0) and
-  only under TCG: no GGUF, no Qwen3.5, no real model, no big model through
-  the image yet, and no speed figure that means anything.
-- The network stack has met only QEMU's user
-  network and the test peers (which lose, repeat and garble on purpose): no
-  real network, no other hosts, no DHCP renewal (half the lease: 12 hours
-  under QEMU) observed.
+- Hardware: only c7i.large and c7a.large on AWS (phase 6), 2 cores each;
+  the rest is TCG. Azure and Google firmware, cores beyond 4, x2APIC, the
+  SPCR path, the `cpuid` clock source, the ACPI S5 fallback and the reboot
+  path have not run.
+- The engine has run the synthetic models (fp16 v2, Q4_K, Q4_0) under TCG
+  and Qwen3-0.6B Q8_0 on AWS (answers read as sense, not compared byte for
+  byte): no GGUF, no Qwen3.5, no big model through the image yet, and no
+  speed figure that means anything.
+- The network stack has met QEMU's user network, the test peers (which
+  lose, repeat and garble on purpose) and the AWS VPC of two short runs: no
+  DHCP renewal (half the lease) observed.
 - The sleep button has not been pressed: QEMU has no way to press q35's
   (and its FADT marks it a control-method device), so `sleep_button=` and
   the bit 9 path have not run. The X_PM1a_EVT_BLK path and a control-method
@@ -669,8 +738,9 @@ was printed and that QEMU exited by itself after the power-off):
   `make test-baremetal-power-x86` (which has none during its cut cases)
   passed in full on its last runs. Left for a look at QEMU's
   `virtio_net_handle_tx_bh` (`tx_waiting` left set) or a run under KVM.
-- The metadata client has met only the stand-in services of `md_test.py`
-  (named with `metadata=`, since no cloud card is in the image yet).
+- The metadata client has met the stand-in services of `md_test.py` and
+  the AWS service with no user data (the `token=` fall-back); a `TIE_TOKEN=`
+  line from real AWS user data, and Azure and Google, have not run.
 - 64 cores at most (`MAX_CPUS`), as on ARM.
 - Cores that never answer the start-up IPIs are left out after 200 ms; a
   machine where the firmware's MADT lists absent cores waits that long.
@@ -685,12 +755,12 @@ was printed and that QEMU exited by itself after the power-off):
 
 | | where |
 |---|---|
-| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 (UEFI boot mode), Azure generation 2, Google Cloud UEFI |
-| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | the three clouds; `trace=1` prints all of them |
+| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 seen (c7i, c7a); Azure generation 2, Google Cloud UEFI |
+| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | Nitro x86: `hv` (2400000 kHz on a c7i, 2600000 on a c7a), with HPET, PM timer and PIT present and within 0.005 %; Azure and Google not yet |
 | x2APIC: large EC2 and Google types start in x2APIC mode (more than 255 ids) | EC2 / Google types with many vCPUs, or KVM with `-cpu host,+x2apic` |
-| COM1 as the serial console on each cloud, or the SPCR's address | the three clouds |
-| ACPI power-off and the stop signal on each cloud | phase 5 |
-| ENA LLQ with WC mapping on Nitro x86; netvsc on Hyper-V x86; gVNIC on C3 / C4 | phases 6 to 8 |
+| COM1 as the serial console on each cloud, or the SPCR's address | EC2 x86: COM1, read with `get-console-output`; Azure and Google not yet |
+| ACPI power-off and the stop signal on each cloud | power-off seen on EC2 x86 (the route); the button pressed by a cloud not yet |
+| ENA LLQ with WC mapping on Nitro x86 (seen on c7i, c7a); netvsc on Hyper-V x86; gVNIC on C3 / C4 | phases 7 and 8 |
 | real timing of the start-up IPIs and the boot | any of the above, or KVM |
 
 ## Decisions Jordan can overturn
