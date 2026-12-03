@@ -1,0 +1,342 @@
+/* Styles for the article that follows the hero. Tokens and components come
+   from style.css; this file adds the layouts the article needs.
+
+   Order: tokens, browser surfaces, shared pieces, the article, motion. */
+
+:root {
+  /* the colours style.css uses by value, named so each has one meaning here */
+  --ink: #f8f3e8;         /* headings inside figures, big numerals */
+  --soft: #e9e2f2;        /* emphasised body text, code */
+  --dim: #8d7a9c;         /* punctuation, markers; passes 4.5:1 on --well */
+  --edge: #4c3b5b;        /* the border of every panel */
+  --edge-strong: #5d4c6c; /* empty boxes, the Linux bar */
+  --panel: #1c1723;       /* raised panels: figures, cards, the TIE column */
+  --well: #0c0a11;        /* sunken code surfaces: terminal, command bar */
+  --ref: #6d61c2;         /* llama.cpp, wherever it is drawn */
+  --gold-soft: #f2c14e66; /* a measured range beyond the solid bar */
+  --blue: #8fb4f6;
+  --orange: #ef933f;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+}
+
+/* browser surfaces */
+::selection { background: var(--violet); color: var(--bg); }
+html { scrollbar-color: var(--edge) var(--bg); }
+.button:focus-visible, .text-link:focus-visible { outline: 2px solid var(--violet); outline-offset: 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* tap targets: the header links and text links were 15 to 37px tall */
+.site-header nav a:not(.nav-cta) { padding-block: 15px; }
+.site-header .nav-cta { min-height: 44px; }
+.site-header .brand { min-height: 44px; }
+.site-header nav a, .text-link, .site-footer a { transition: color .15s; }
+.hero-actions .text-link, .article .card .text-link { padding-block: 14px; margin-block: -14px; }
+.button.primary:active { transform: none; }
+
+/* shared pieces */
+section.v-sec { display: block; padding: 0; }
+.v h2 { letter-spacing: -0.035em; }
+.v p a, .v li a, .v dd a, .v td a { color: var(--violet); text-decoration: underline; text-decoration-thickness: 1px; text-decoration-color: #c5afe566; text-underline-offset: 3px; transition: text-decoration-color .15s; }
+.v p a:hover, .v li a:hover, .v dd a:hover, .v td a:hover { text-decoration-color: currentColor; }
+.v code { font-family: var(--mono); font-size: .9em; color: var(--soft); }
+.lede { font-size: clamp(21px, 2.1vw, 27px); line-height: 1.42; letter-spacing: -0.02em; color: var(--soft); text-wrap: pretty; }
+.credit { color: var(--quiet); font-size: 13.5px; line-height: 1.65; max-width: 68ch; }
+
+/* figures: one panel, lit from its border and a top highlight. The wide soft
+   shadow from style.css is invisible on this background, so it goes. */
+.v .demo-window { background: var(--panel); border-color: var(--edge); box-shadow: inset 0 1px rgb(255 255 255 / .03); }
+.v .demo-window.auto { min-height: 0; }
+.v .demo-chrome { height: auto; min-height: 40px; padding: 11px 16px; font-size: 12px; line-height: 1.45; }
+.v .window-dots { flex: none; }
+.v .stack-title { font-size: 13px; }
+.v .layer { font-size: 12.5px; }
+.v .stack-foot, .v .figure-src { font-size: 12px; }
+
+/* the terminal reads as a real shell session: a sunken surface, a title bar
+   with window controls, text that starts top-left, a user@host prompt and
+   "> " on continued lines */
+.v .demo-window.terminal { background: var(--well); min-height: 0; }
+.v .terminal .demo-chrome { position: relative; justify-content: center; background: var(--panel); color: var(--quiet); }
+.v .terminal .window-dots { position: absolute; left: 14px; gap: 7px; }
+.v .terminal .window-dots > i { width: 10px; height: 10px; opacity: .9; }
+.v .terminal .window-dots > i:nth-child(1) { background: var(--rose); }
+.v .terminal .window-dots > i:nth-child(2) { background: var(--gold); }
+.v .terminal .window-dots > i:nth-child(3) { background: var(--jade); }
+.v .demo-window.terminal .term { margin: 0; width: 100%; padding: 18px 20px 22px; font-size: 13px; line-height: 1.5; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+.v .term:focus-visible { outline: 2px solid var(--violet); outline-offset: -2px; }
+.v .term .p { color: var(--soft); }
+.v .term .p b { font-weight: 400; color: var(--jade); }
+.v .term .p i { font-style: normal; color: var(--blue); }
+.v .term .o { color: var(--muted); }
+.v .term .cur { background: var(--soft); height: 1.15em; width: .58em; }
+@media (max-width: 560px) {
+  .v .demo-window.terminal .term { font-size: 12px; padding: 16px 16px 20px; }
+}
+
+/* syntax colours for the terminal and command snippets (terminal-hl.js) */
+.t-c { color: var(--ink); font-weight: 550; }
+.t-f { color: var(--violet); }
+.t-u { color: var(--blue); }
+.t-v, .t-n { color: var(--orange); }
+.t-k { color: var(--rose); }
+.t-s { color: #e6c672; }
+.t-p, .t-g { color: var(--dim); }
+
+/* definition rows: a label and what is true of it */
+.spec { margin: 0; display: grid; }
+.spec > div { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 6px 32px; padding: 15px 0; border-top: 1px solid var(--line); }
+.spec > div:last-child { border-bottom: 1px solid var(--line); }
+.spec dt { color: var(--muted); font-size: 14px; line-height: 1.55; }
+.spec dd { margin: 0; color: var(--text); font-size: 14.5px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.spec.labels > div { grid-template-columns: 150px minmax(0, 1fr); }
+.spec.labels dt { color: var(--quiet); }
+.spec.labels dd { color: var(--muted); }
+
+/* plain rows: a short heading and a sentence or two */
+.rows { list-style: none; padding: 0; margin: 0; }
+.rows li { padding: 16px 0; border-top: 1px solid var(--line); }
+.rows li:last-child { border-bottom: 1px solid var(--line); }
+.rows h3 { font-size: 15px; }
+.rows p { color: var(--muted); font-size: 14px; line-height: 1.6; margin-top: 5px; max-width: 66ch; }
+.rows.tight li { color: var(--muted); font-size: 14px; line-height: 1.55; padding: 12px 0; }
+
+/* tables */
+.table-scroll { overflow-x: auto; }
+.bench { width: 100%; min-width: 600px; border-collapse: collapse; font-size: 14px; }
+.bench th { text-align: left; font-weight: 450; color: var(--quiet); font-size: 12.5px; padding: 0 20px 12px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.bench td { padding: 15px 20px 15px 0; border-bottom: 1px solid var(--line); color: var(--muted); vertical-align: top; line-height: 1.5; }
+.bench td.k { color: var(--text); }
+.bench td.n { color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bench td.q { color: var(--quiet); }
+.bench th:last-child, .bench td:last-child { padding-right: 0; }
+.bench .tag { margin: 0; }
+@media (max-width: 560px) {
+  /* tables read as stacked records on a phone, so no column hides off-screen */
+  .bench { min-width: 0; }
+  .bench, .bench tbody, .bench tr, .bench td { display: block; }
+  .bench thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .bench tr { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .bench tbody tr:first-child { border-top: 1px solid var(--line); }
+  .bench td { padding: 2px 0; border: 0; }
+  .bench td.q { display: none; }
+  .bench td.n { white-space: normal; }
+  .bench td[data-label]::before { content: attr(data-label) " "; color: var(--quiet); }
+  .bench .tag { margin: 4px 0; }
+  .spec > div, .spec.labels > div { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ------------------------------------------------------------------ */
+/* The article. One 660px reading column. Figures break out to 960px;
+   code (the terminal) stays in the column, as it would in an article. */
+
+/* a quieter hero. One lockup, a short description, and the field held below
+   the copy so nothing competes with the headline. It dissolves into the page
+   at the bottom instead of stopping on a hard edge. */
+.hero-lockup { display: flex; flex-direction: column; align-items: center; margin-bottom: 34px; }
+.hero-lockup .mark { width: 46px; height: 56px; filter: drop-shadow(0 10px 22px rgb(10 9 15 / .6)); }
+.hero-name { margin-top: 14px; font-size: 16px; line-height: 1.3; letter-spacing: -0.01em; color: #c7becd; }
+.hero-name b { font-weight: 600; color: var(--ink); margin-right: 6px; }
+.hero:has(.hero-lockup) .hero-copy { padding-top: clamp(36px, 10svh, 120px); }
+.hero:has(.hero-lockup) .hero-description { max-width: 46ch; }
+.hero:has(.hero-lockup) .hero-bg { --fade-top: 66%; --fade-bottom: 86%; --scrim: .6; }
+.hero:has(.hero-lockup) .hero-bg canvas { top: 24%; }
+.hero:has(.hero-lockup) .brand { padding-inline: 10px; margin-left: -10px; }
+.hero:has(.hero-lockup) .brand b { margin-right: 0; font-size: 18px; }
+
+.article {
+  --flow: 22px;      /* between paragraphs, and from a heading to its text */
+  --figure: 48px;    /* above and below anything that is not a paragraph */
+  --section: 120px;  /* above each heading */
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 660px) minmax(0, 1fr); padding-top: 112px; padding-bottom: 120px;
+}
+.article > * { grid-column: 2; }
+.article > .wide { grid-column: 1 / -1; width: min(100%, 960px); justify-self: center; }
+.article > h2 { font-size: clamp(28px, 3vw, 40px); line-height: 1.12; margin-top: var(--section); }
+.article > h2.first { margin-top: 0; }
+.article > p { color: var(--muted); font-size: 16.5px; line-height: 1.7; margin-top: var(--flow); text-wrap: pretty; }
+.article > figure, .article > .cards, .article > .matrix-wrap, .article > .bench-sheet, .article > .choose, .article > .status, .article > .spec { margin-top: var(--figure); }
+.article > :is(figure, .cards, .matrix-wrap, .bench-sheet, .choose, .spec) + p { margin-top: var(--figure); }
+/* restated because .article > p outranks .lede */
+.article > p.lede { color: var(--soft); margin-top: 96px; font-size: clamp(21px, 2.1vw, 27px); line-height: 1.42; }
+
+/* row titles and column labels are the same two voices in every figure */
+.brow h3, .checks h4, .article .spec dt { margin: 0; font-size: 16px; font-weight: 450; line-height: 1.4; letter-spacing: -0.01em; color: var(--text); }
+.status h3, .choose h3 { font-size: 13.5px; font-weight: 450; letter-spacing: 0; color: var(--quiet); padding-bottom: 14px; }
+
+/* the problem: what each usual option costs, with TIE's column raised */
+.matrix { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.matrix col.axis { width: 148px; }
+.matrix thead th { text-align: left; font-size: 19px; font-weight: 450; letter-spacing: -0.02em; color: var(--ink); padding: 20px 26px 18px; }
+.matrix tbody th { text-align: left; font-weight: 400; font-size: 13.5px; line-height: 1.55; color: var(--quiet); padding: 21px 16px 21px 0; vertical-align: top; border-top: 1px solid var(--line); }
+.matrix tbody td { position: relative; padding: 20px 26px 20px 50px; vertical-align: top; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; line-height: 1.55; }
+/* a dashed box is a cost you take on, a filled one is a cost you don't */
+.matrix tbody td::before { content: ""; position: absolute; left: 26px; top: 27px; width: 10px; height: 10px; border: 1px dashed var(--dim); border-radius: 2px; }
+.matrix tbody td.ok::before { border: 0; background: var(--gold); }
+.matrix .tie { background: var(--panel); border-inline: 1px solid var(--edge); }
+.matrix thead .tie { border-top: 1px solid var(--edge); border-radius: 10px 10px 0 0; box-shadow: inset 0 1px rgb(255 255 255 / .03); }
+.matrix tbody tr:last-child .tie { border-bottom: 1px solid var(--edge); border-radius: 0 0 10px 10px; }
+.matrix tbody tr:last-child td { padding-bottom: 26px; }
+.matrix tbody td.tie { color: var(--soft); }
+@media (max-width: 720px) {
+  /* on a phone each question becomes a block, with the three answers under it */
+  .matrix, .matrix tbody, .matrix tr, .matrix tbody th { display: block; }
+  .matrix thead, .matrix colgroup { display: none; }
+  .matrix tbody tr + tr { margin-top: 40px; }
+  .matrix tbody th { font-size: 19px; line-height: 1.3; color: var(--ink); letter-spacing: -0.02em; border: 0; padding: 0 0 12px; }
+  .matrix tbody td, .matrix tbody tr:last-child td { display: flex; flex-direction: column; padding: 14px 0 14px 24px; }
+  .matrix tbody td::before { left: 0; top: 20px; }
+  .matrix tbody td[data-label]::after { content: attr(data-label); order: -1; font-size: 12.5px; color: var(--quiet); margin-bottom: 3px; }
+  .matrix tbody td.tie, .matrix tbody tr:last-child td.tie { border: 1px solid var(--edge); border-radius: 10px; padding: 14px 16px 14px 40px; margin-top: 4px; }
+  .matrix tbody td.tie::before { left: 16px; }
+}
+
+/* the headline benchmark: two bars in a figure */
+.bars { display: grid; gap: 20px; padding: 34px 34px 32px; }
+.bar-row { display: grid; grid-template-columns: 84px minmax(0, 1fr) 120px; align-items: center; gap: 18px; font-size: 13.5px; color: var(--muted); }
+.bar { height: 30px; border-radius: 4px; }
+.bar.tie { background: var(--gold); }
+.bar.ref { background: var(--ref); }
+.bar-row b { color: var(--ink); font-weight: 450; font-size: 24px; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.bar-row b small { font-size: 12px; letter-spacing: 0; color: var(--violet); margin-left: 5px; }
+@media (max-width: 560px) {
+  .bars { padding: 26px 20px; }
+  .bar-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .bar-row .bar-track { grid-column: 1 / -1; grid-row: 2; }
+}
+
+/* the benchmark sheet. Each measurement is a pair of bars on one scale,
+   where llama.cpp is always the same length. */
+.article > .bench-sheet { margin-top: 36px; }
+.bench-key { display: flex; flex-wrap: wrap; gap: 8px 26px; padding-bottom: 16px; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.bench-key span { display: inline-flex; align-items: center; gap: 8px; }
+.bench-key i { width: 18px; height: 8px; border-radius: 2px; }
+.bench-key i.tie { background: var(--gold); }
+.bench-key i.ref { background: var(--ref); }
+.bench-key i.range { background: var(--gold-soft); }
+.brow { display: grid; grid-template-columns: minmax(0, 290px) minmax(0, 1fr) minmax(0, 200px); align-items: center; gap: 40px; padding: 22px 0; border-top: 1px solid var(--line); }
+.brow:last-child { border-bottom: 1px solid var(--line); }
+.brow.plain { grid-template-columns: minmax(0, 290px) minmax(0, 1fr); }
+.brow .what p { margin-top: 4px; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.brow .pair { display: grid; gap: 5px; }
+.brow .bar { display: block; height: 10px; border-radius: 3px; }
+.brow .bar.tie { background: linear-gradient(to right, var(--gold) 0 var(--solid, 100%), var(--gold-soft) var(--solid, 100%) 100%); }
+.brow .bar.os { background: var(--edge-strong); }
+.brow .res { font-size: 14px; line-height: 1.3; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.brow .res b { display: block; font-size: 24px; font-weight: 450; letter-spacing: -0.03em; color: var(--ink); white-space: nowrap; }
+@media (max-width: 720px) {
+  .brow, .brow.plain { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 20px 0; }
+  .brow .res { text-align: left; }
+  .brow .res b { display: inline; margin-right: 6px; }
+}
+
+/* two ruled columns: which engine to pick, and what is done against what is
+   next. Both use the same rows; only the marker differs. */
+.article > .choose, .article > .status { display: grid; grid-template-columns: 1fr 1fr; gap: 0 72px; align-items: start; }
+.marks, .checks { list-style: none; margin: 0; padding: 0; }
+.marks li { position: relative; padding: 15px 0 15px 26px; border-top: 1px solid var(--line); font-size: 15.5px; line-height: 1.5; color: var(--soft); text-wrap: pretty; }
+.marks li::before { content: ""; position: absolute; left: 2px; top: 22px; width: 10px; height: 10px; border-radius: 2px; background: var(--ref); }
+.marks.tie li::before { background: var(--gold); }
+.checks li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 14px; padding: 16px 0; border-top: 1px solid var(--line); }
+.checks .box { width: 20px; height: 20px; margin-top: 1px; border-radius: 5px; border: 1px solid var(--edge-strong); display: grid; place-items: center; }
+.checks.done .box { border-color: var(--jade); background: var(--jade); color: #13231d; }
+.checks .tick { width: 18px; height: 18px; }
+.checks p { margin-top: 3px; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+@media (max-width: 720px) {
+  .article > .choose, .article > .status { grid-template-columns: minmax(0, 1fr); gap: 44px; }
+}
+
+/* the two forms, in the same panel as the figures */
+.article .card { background: var(--panel); border-color: var(--edge); box-shadow: inset 0 1px rgb(255 255 255 / .03); }
+.article .card p { line-height: 1.65; }
+.article .card .snippet { background: var(--well); margin-top: auto; }
+.article .card .text-link { margin-top: auto; align-self: flex-start; color: var(--violet); }
+.article .card .text-link:hover { color: var(--text); }
+
+/* models: a name and what is true of it */
+.article > .spec > div { grid-template-columns: 132px minmax(0, 1fr); gap: 4px 28px; padding: 16px 0; }
+.article > .spec dd { color: var(--muted); font-size: 15px; line-height: 1.6; }
+@media (max-width: 560px) {
+  .article > .spec > div { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* closing call to action. A heading, the command with a copy button, and one
+   button. Centred like the hero it bookends, with the origin note under it. */
+.article > .closing { margin-top: var(--section); padding-top: 96px; border-top: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; text-align: center; }
+.closing h2 { font-size: clamp(30px, 3.4vw, 46px); line-height: 1.1; }
+.cmd { margin-top: 36px; max-width: 100%; display: flex; align-items: stretch; background: var(--well); border: 1px solid var(--edge); border-radius: 10px; overflow: hidden; text-align: left; }
+.cmd .snippet { margin: 0; flex: 1; min-width: 0; border: 0; border-radius: 0; background: none; padding: 17px 22px; font-size: 13.5px; line-height: 1.5; white-space: pre; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
+.cmd .snippet::before { content: "$ "; color: var(--jade); }
+.cmd .copy { flex: none; min-width: 84px; min-height: 44px; padding: 0 18px; border: 0; border-left: 1px solid var(--line); background: var(--panel); color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; transition: color .15s, background .15s; }
+.cmd .copy:hover { color: var(--text); background: var(--raised); }
+.cmd .copy:active { background: var(--panel); }
+.cmd .copy:focus-visible { outline: 2px solid var(--violet); outline-offset: -3px; }
+.cmd .copy.ok { color: var(--jade); }
+.closing > .button { margin-top: 28px; }
+.article > p.credit { grid-column: 1 / -1; justify-self: center; text-align: center; text-wrap: balance; max-width: 62ch; margin-top: 64px; font-size: 13.5px; line-height: 1.65; color: var(--quiet); }
+
+@media (max-width: 960px) {
+  .article { --section: 88px; padding-top: 80px; padding-bottom: 88px; }
+  .article > p.lede { margin-top: 72px; }
+  .article > .closing { padding-top: 72px; }
+}
+@media (max-width: 560px) {
+  .article { --flow: 20px; --figure: 40px; }
+  .article > p:not(.lede):not(.credit) { font-size: 16px; }
+  /* the whole command stays readable: it wraps, and Copy sits under it */
+  .cmd { flex-direction: column; width: 100%; }
+  .cmd .snippet { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px 18px; font-size: 13px; }
+  .cmd .copy { border-left: 0; border-top: 1px solid var(--line); min-height: 46px; }
+}
+
+/* ------------------------------------------------------------------ */
+/* Motion (motion.js adds .motion to <html>, and .in to each piece as it
+   scrolls into view). Without the script everything is simply visible. */
+[data-reveal="head"] > .hl { display: block; }
+.motion:not(.calm) [data-reveal="head"] > .hl { clip-path: inset(0 0 100% 0); transform: translateY(.4em); }
+.motion:not(.calm) [data-reveal="head"].in > .hl { clip-path: inset(-10% -5% -25% -5%); transform: none; transition: clip-path .8s var(--ease-out), transform .8s var(--ease-out); }
+
+.motion:not(.calm) [data-reveal="lede"] { opacity: 0; filter: blur(10px); transform: translateY(14px); }
+.motion:not(.calm) [data-reveal="lede"].in { opacity: 1; filter: none; transform: none; transition: opacity .9s var(--ease-out), filter .9s var(--ease-out), transform .9s var(--ease-out); }
+
+.motion:not(.calm) [data-reveal="window"] { opacity: 0; transform: translateY(28px) scale(.985); }
+.motion:not(.calm) [data-reveal="window"].in { opacity: 1; transform: none; transition: opacity .6s var(--ease-out), transform .9s var(--ease-out); }
+
+.motion:not(.calm) [data-reveal="list"] > * { opacity: 0; transform: translateY(16px); }
+.motion:not(.calm) [data-reveal="list"].in > * { opacity: 1; transform: none; transition: opacity .6s var(--ease-out), transform .7s var(--ease-out); transition-delay: calc(var(--i, 0) * 70ms); }
+
+/* the comparison: rows arrive in order, and TIE's answer lands last in each */
+.motion:not(.calm) [data-reveal="matrix"] tr > * { opacity: 0; transform: translateY(12px); }
+.motion:not(.calm) [data-reveal="matrix"].in tr > * { opacity: 1; transform: none; transition: opacity .55s var(--ease-out), transform .65s var(--ease-out); transition-delay: calc(var(--i, 0) * 130ms); }
+.motion:not(.calm) [data-reveal="matrix"].in tr > .tie { transition-delay: calc(var(--i, 0) * 130ms + 320ms); }
+
+/* the stack: everything a normal server carries piles up from the kernel,
+   then the two layers that replace it draw in */
+.motion:not(.calm) [data-reveal] .layer.ghost { opacity: 0; transform: translateY(-10px); }
+.motion:not(.calm) [data-reveal].in .layer.ghost { opacity: 1; transform: none; transition: opacity .45s var(--ease-out), transform .55s var(--ease-out); transition-delay: calc(250ms + var(--i, 0) * 85ms); }
+.motion:not(.calm) [data-reveal] .layer.lit { clip-path: inset(0 100% 0 0); }
+.motion:not(.calm) [data-reveal].in .layer.lit { clip-path: inset(0); transition: clip-path .7s var(--ease-out) 1.05s; }
+.motion:not(.calm) [data-reveal].in .layer.lit.a { transition-delay: .9s; }
+
+/* the utilization grid: the eight busy cells switch on one at a time */
+.motion:not(.calm) [data-reveal]:not(.in) .util-grid i.on { background: #2a2433; }
+.motion:not(.calm) [data-reveal].in .util-grid i.on { animation: cell-on .55s var(--ease-out) backwards; animation-delay: calc(350ms + var(--i, 0) * 110ms); }
+@keyframes cell-on { from { background: #2a2433; transform: scale(1); } 45% { transform: scale(1.55); } to { background: var(--gold); transform: scale(1); } }
+
+/* the benchmark bars draw to length */
+.motion:not(.calm) [data-reveal] .bar { clip-path: inset(0 100% 0 0); }
+.motion:not(.calm) [data-reveal].in .bar { clip-path: inset(0); transition: clip-path 1.1s var(--ease-out) .25s; }
+.motion:not(.calm) [data-reveal].in .bar.ref { transition-delay: .4s; }
+.motion:not(.calm) .bench-sheet[data-reveal].in .bar { transition-delay: calc(350ms + var(--i, 0) * 70ms); }
+
+/* the two ruled columns: rows arrive in order, then each done box fills and
+   its tick draws */
+.motion:not(.calm) [data-reveal="status"] li { opacity: 0; transform: translateY(10px); }
+.motion:not(.calm) [data-reveal="status"].in li { opacity: 1; transform: none; transition: opacity .5s var(--ease-out), transform .6s var(--ease-out); transition-delay: calc(var(--i, 0) * 70ms); }
+.motion:not(.calm) [data-reveal="status"] .done .box { background: transparent; border-color: var(--edge-strong); }
+.motion:not(.calm) [data-reveal="status"].in .done .box { background: var(--jade); border-color: var(--jade); transition: background .3s ease-out, border-color .3s ease-out; transition-delay: calc(500ms + var(--i, 0) * 150ms); }
+.motion:not(.calm) [data-reveal="status"] .tick path { stroke-dasharray: 14; stroke-dashoffset: 14; }
+.motion:not(.calm) [data-reveal="status"].in .tick path { stroke-dashoffset: 0; transition: stroke-dashoffset .35s var(--ease-out); transition-delay: calc(560ms + var(--i, 0) * 150ms); }
+
+/* reduced motion: no movement, a short fade only */
+.motion.calm [data-reveal] { opacity: 0; }
+.motion.calm [data-reveal].in { opacity: 1; transition: opacity .4s ease-out; }
