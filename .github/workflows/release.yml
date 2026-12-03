@@ -181,6 +181,8 @@ jobs:
         run: sh scripts/dist/sign.sh "$ROW" "$KIND"
 
       - name: Verify what a user would verify
+        env:
+          VERIFY_WAIT: "300"   # a registry may answer "not there" for minutes after the push (ECR Public did)
         run: |
           # exactly this workflow at exactly this ref
           export CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
@@ -191,6 +193,8 @@ jobs:
 
       - name: Move the tags that follow the newest release
         if: github.ref_type == 'tag'
+        env:
+          VERIFY_WAIT: "300"
         run: |
           export CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           sh scripts/dist/promote.sh "$ROW" "$KIND"
