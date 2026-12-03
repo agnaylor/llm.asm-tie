@@ -1764,7 +1764,7 @@ test-server: $(A64_TARGET) $(WORKER_DEP)
 	cd server && ASMLLM_ENGINE=$(abspath $(A64_TARGET)) ASMLLM_MODEL=$(abspath $(WORKER_MODELS))/synth-s1-v2.asmbin \
 		ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
 
-# test-server-arch-a64: the server with real Llama 3.x / Qwen2 / Qwen2.5 GGUF files
+# test-server-arch-a64: the server with real Llama 3.x / Qwen2 / Qwen2.5 / Phi-4-mini GGUF files
 # (TestIntegrationArchGGUF): "What is the capital of France?" through
 # /v1/chat/completions gives the CLI's answer and tokens, ends at the
 # template's end of turn, and streams with two slots. Minutes per file under
@@ -2094,9 +2094,10 @@ test-quality: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json
 		--fast $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) \
 		$(if $(LLAMA_PERPLEXITY),--llama-perplexity "$(LLAMA_PERPLEXITY)")
 
-# Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5 (Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen)
-# and Granite 3.x GGUF files: tokenizer, chat template, logits against scripts/arch_ref.py
-# (numpy; jinja2 for the template check), a greedy answer. Real files only, given by path.
+# Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5 (Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen),
+# Granite 3.x and Phi-4-mini GGUF files: tokenizer, chat template, logits against
+# scripts/arch_ref.py (numpy; jinja2 for the template check), a greedy answer. Real files
+# only, given by path.
 #   make test-arch-a64 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
 ARCH_GGUF ?=
 .PHONY: test-arch-a64 test-arch-tok-a64
@@ -2130,6 +2131,20 @@ test-arch-tok-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 		--name $(notdir $(f)).tok.gguf &&) true
 	$(PYTHON) $(A64_DIR)/tests/arch_test.py --synth $(foreach f,$(ARCH_TOK),--gguf $(ARCH_TOK_DIR)/$(notdir $(f)).tok.gguf) \
 		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
+
+# Phi-4-mini's architecture (GGUF phi3) on generated files: READY, logits and greedy tokens
+# against scripts/arch_ref.py, chat and raw token ids, refusals (aarch64/tests/phi3_test.py;
+# numpy, jinja2 for the template check). PHI3_VOCAB (a Phi-4-mini GGUF file, or its first
+# megabytes) adds a small model with the real vocabulary: hand-written, random and
+# scripts/eval_texts texts against the reference tokenizer (and Hugging Face tokenizers
+# when installed).
+#   make test-phi3-a64 [PHI3_VOCAB=microsoft_Phi-4-mini-instruct-Q8_0.gguf]
+PHI3_VOCAB ?=
+.PHONY: test-phi3-a64
+test-phi3-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(BUILD)/phi3 --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) \
+		$(if $(PHI3_VOCAB),--vocab-from $(PHI3_VOCAB) $(PRETOK_TEXTS))
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \

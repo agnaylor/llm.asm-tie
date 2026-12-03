@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""arch_ref.py -- numpy reference for the llama, qwen2 and granite GGUF families
-(Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x).
+"""arch_ref.py -- numpy reference for the llama, qwen2, granite and phi3 GGUF
+families (Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x,
+Phi-4-mini).
 
   arch_ref.py --gguf MODEL.gguf -p TEXT [--raw] [--tokens 1,2,3] [--act-quant]
               [--engine-logits FILE --engine-tokens 1,2,3] [--out logits.f32]
 
 Written apart from the engine, from the Hugging Face definitions of the
-architectures (LlamaForCausalLM, Qwen2ForCausalLM, GraniteForCausalLM), so
-that it checks the engine's reading of the GGUF file too:
+architectures (LlamaForCausalLM, Qwen2ForCausalLM, GraniteForCausalLM,
+Phi3ForCausalLM), so that it checks the engine's reading of the GGUF file
+too:
 
 - Tokenizer: the file's vocabulary and merges, special tokens split off
   first (CONTROL and USER_DEFINED token texts), then the pre-tokenizer
   expression of tokenizer.ggml.pre (llama-bpe: Llama 3's, with numbers in
   runs of up to three; qwen2 and deepseek-r1-qwen: Qwen2's; smollm and
   refact, SmolLM2's and Granite's StarCoder tokenizer: every digit alone,
-  then GPT-2's expression on the text between digits), matched by hand
+  then GPT-2's expression on the text between digits; gpt-4o: o200k's,
+  with words cut where lower case turns upper), matched by hand
   with Python's Unicode classes, then BPE by merge rank. llama-bpe has
   ignore_merges (a piece that is a token is that token), as the reference
   tokenizer and llama.cpp have it. A SentencePiece vocabulary
@@ -32,7 +35,12 @@ that it checks the engine's reading of the GGUF file too:
   embedding_scale, each attention and MLP output times residual_scale before
   it is added, attention scores times attention.scale (not 1 / sqrt(head
   dim)), logits divided by logit_scale. Untied output.weight when the file
-  has one, else the embedding.
+  has one, else the embedding. Phi3 (Phi-4-mini): attn_qkv split into q, k,
+  v and ffn_up into gate, up; rotate_half RoPE on the first
+  rope.dimension_count dims of a head with LongRoPE's short factors (the
+  engine's context is at most original_context_length) and cos / sin times
+  the attention factor computed from the context lengths, checked against
+  the file's rope.scaling.attn_factor.
   --act-quant rounds every matmul input to Q8_0 blocks of 32 (what the
   engine's int8 kernels do) before the product.
 
@@ -190,6 +198,97 @@ def pretok_gpt2(text):
     return out
 
 
+# \s of the reference tokenizer (Unicode White_Space)
+WS = set("\t\n\v\f\r \x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000") | {chr(c) for c in range(0x2000, 0x200B)}
+
+
+def pretok_gpt4o(text):
+    """o200k's expression, as a backtracking matcher takes it:
+    [^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+C?
+    |[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*C?
+    |\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+
+    with C = (?i:'s|'t|'re|'ve|'m|'ll|'d), case-insensitive by case folding."""
+    n = len(text)
+    cat = [unicodedata.category(c) for c in text]
+
+    def letter(k):
+        return cat[k][0] == "L"
+
+    def num(k):
+        return cat[k][0] == "N"
+
+    def up(k):                                       # [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]
+        return cat[k] in ("Lu", "Lt", "Lm", "Lo") or cat[k][0] == "M"
+
+    def low(k):                                      # [\p{Ll}\p{Lm}\p{Lo}\p{M}]
+        return cat[k] in ("Ll", "Lm", "Lo") or cat[k][0] == "M"
+
+    def contraction(k):
+        if k < n and text[k] == "'":
+            for suf in ("s", "t", "re", "ve", "m", "ll", "d"):
+                w = text[k + 1:k + 1 + len(suf)]
+                if len(w) == len(suf) and all(a.casefold() == b for a, b in zip(w, suf)):
+                    return k + 1 + len(suf)
+        return k
+
+    def word(i, first):
+        starts = [i]
+        if text[i] not in "\r\n" and not letter(i) and not num(i):
+            starts = [i + 1, i]                      # the optional character, taken first
+        for j in starts:
+            k = j
+            while k < n and up(k):
+                k += 1
+            for u in range(k, j - 1 if first else j, -1):   # give back the upper part
+                m = u
+                while m < n and low(m):
+                    m += 1
+                if first and m == u:
+                    continue
+                return contraction(m)
+        return None
+
+    out, i = [], 0
+    while i < n:
+        e = word(i, True) or word(i, False)
+        if e is None and num(i):
+            e = i + 1
+            while e < n and e < i + 3 and num(e):
+                e += 1
+        if e is None:
+            j = i + 1 if text[i] == " " else i
+            for s in ([j, i] if j != i else [i]):
+                m = s
+                while m < n and text[m] not in WS and not letter(m) and not num(m):
+                    m += 1
+                if m > s:
+                    while m < n and text[m] in "\r\n/":
+                        m += 1
+                    e = m
+                    break
+        if e is None:
+            k = i
+            while k < n and text[k] in WS:
+                k += 1
+            for u in range(k, i - 1, -1):            # \s*[\r\n]+
+                m = u
+                while m < n and text[m] in "\r\n":
+                    m += 1
+                if m > u:
+                    e = m
+                    break
+            if e is None:
+                for u in range(k, i, -1):            # \s+(?!\S)
+                    if u == n or text[u] in WS:
+                        e = u
+                        break
+            if e is None:
+                e = i + 1                            # \s+
+        out.append(text[i:e])
+        i = e
+    return out
+
+
 class Tokenizer:
     def __init__(self, g):
         kv = g.kv
@@ -203,9 +302,10 @@ class Tokenizer:
             a, b = m.decode().split(" ")
             self.rank.setdefault((a, b), r)
         pre = kv.get("tokenizer.ggml.pre", b"").decode()
-        if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact"):
+        if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact", "gpt-4o"):
             raise SystemExit("arch_ref.py: pre-tokenizer %r not implemented" % pre)
         self.gpt2 = pre in ("smollm", "refact")
+        self.gpt4o = pre == "gpt-4o"
         self.num3 = pre == "llama-bpe"
         self.ignore_merges = pre == "llama-bpe"
         self.special = sorted((t for t, ty in zip(self.tokens, self.types) if ty in (3, 4) and t),
@@ -232,7 +332,8 @@ class Tokenizer:
 
     def encode_text(self, text):
         ids = []
-        for p in (pretok_gpt2(text) if self.gpt2 else pretok(text, self.num3)):
+        for p in (pretok_gpt2(text) if self.gpt2 else pretok_gpt4o(text) if self.gpt4o else
+                  pretok(text, self.num3)):
             ids += self.bpe(p)
         return ids
 
@@ -424,12 +525,15 @@ class Weights:
             d = blk[:, :2].copy().view("<f2").astype(np.float64)
             q = blk[:, 2:].view(np.int8).astype(np.float64)
             return (q * d).reshape(dims[::-1])
-        raise SystemExit("arch_ref.py: tensor %s has type %d (Q8_0 and F32 only)" % (name, t))
+        if len(dims) == 2 and t in ga.SRC_ROW:          # K-quants, F16, BF16: the file's values
+            return ga.file_weights(self.g, name, dims[1], dims[0]).astype(np.float64)
+        raise SystemExit("arch_ref.py: tensor %s has type %d" % (name, t))
 
     def rows(self, name, ids):
         dims, t, off = self.g.tensors[name]
         K = dims[0]
-        assert t == 8
+        if t != 8:
+            return np.concatenate([ga.file_weights(self.g, name, dims[1], K, r, r + 1) for r in ids]).astype(np.float64)
         nb = K // 32
         out = np.empty((len(ids), K))
         for j, r in enumerate(ids):
@@ -466,6 +570,27 @@ def llama3_inv_freq(base, d, factor=32.0, low=1.0, high=4.0, old=8192.0):
     return np.array(out)
 
 
+def phi3_rope(g, hd, W, verbose):
+    """-> (inverse frequencies, rotary dims, cos / sin factor) of a phi3 file, from the
+    Hugging Face longrope rule: inv_freq = 1 / (short_factor * base^(2i / rot)), the
+    attention factor sqrt(1 + ln(ctx / orig) / ln(orig)) (1 when ctx <= orig)."""
+    kv = g.kv
+    rot = kv.get("phi3.rope.dimension_count", hd)
+    base = kv["phi3.rope.freq_base"]
+    inv = 1.0 / base ** (np.arange(0, rot, 2, dtype=np.float64) / rot)
+    if "rope_factors_short.weight" in g.tensors:
+        inv = inv / W.get("rope_factors_short.weight")
+    ctx = kv["phi3.context_length"]
+    orig = kv.get("phi3.rope.scaling.original_context_length", ctx)
+    af = math.sqrt(1 + math.log(ctx / orig) / math.log(orig)) if ctx > orig else 1.0
+    if "phi3.rope.scaling.attn_factor" in kv:
+        f = kv["phi3.rope.scaling.attn_factor"]
+        if verbose:
+            print("rope: attention factor %.6f, the file's %.6f" % (af, f))
+        assert abs(af - f) < 1e-6, "rope.scaling.attn_factor is not the longrope rule's"
+    return inv, rot, af
+
+
 def unpermute(w, n_head):
     """llama.cpp's q / k row order (pairs) back to the Hugging Face one (halves)."""
     r, k = w.shape
@@ -491,7 +616,10 @@ def forward(g, ids, aq=False, verbose=True):
         es, rs, a_scale, ls = 1.0, 1.0, 1.0 / math.sqrt(hd), 1.0
     W = Weights(g)
     T = len(ids)
-    if arch == "llama":
+    rot, af = hd, 1.0
+    if arch == "phi3":
+        inv, rot, af = phi3_rope(g, hd, W, verbose)
+    elif arch == "llama":
         if "rope_freqs.weight" in g.tensors:
             inv = llama3_inv_freq(base, hd)
             ff = W.get("rope_freqs.weight")
@@ -505,13 +633,14 @@ def forward(g, ids, aq=False, verbose=True):
     else:
         inv = base ** (-np.arange(0, hd, 2, dtype=np.float64) / hd)
     ang = np.arange(T)[:, None] * inv[None, :]
-    cos = np.concatenate([np.cos(ang)] * 2, axis=1)
-    sin = np.concatenate([np.sin(ang)] * 2, axis=1)
+    cos = np.concatenate([np.cos(ang)] * 2, axis=1) * af
+    sin = np.concatenate([np.sin(ang)] * 2, axis=1) * af
 
-    def rope(x):                                     # [T, heads, hd], rotate_half
-        h = hd // 2
-        rot = np.concatenate([-x[..., h:], x[..., :h]], axis=-1)
-        return x * cos[:, None, :] + rot * sin[:, None, :]
+    def rope(x):                                     # [T, heads, hd], rotate_half on the first rot dims
+        h = rot // 2
+        xr, xp = x[..., :rot], x[..., rot:]
+        r = np.concatenate([-xr[..., h:], xr[..., :h]], axis=-1)
+        return np.concatenate([xr * cos[:, None, :] + r * sin[:, None, :], xp], axis=-1)
 
     def mm(w, x):
         return (act_quant(x) if aq else x) @ w.T
@@ -524,10 +653,14 @@ def forward(g, ids, aq=False, verbose=True):
     for l in range(L):
         b = "blk.%d." % l
         h = norm(x, W.get(b + "attn_norm.weight"))
-        wq, wk = W.get(b + "attn_q.weight"), W.get(b + "attn_k.weight")
-        if arch in ("llama", "granite"):
-            wq, wk = unpermute(wq, nh), unpermute(wk, nkv)
-        q, k, v = mm(wq, h), mm(wk, h), mm(W.get(b + "attn_v.weight"), h)
+        if arch == "phi3":                           # qkv_proj: q, k, v rows
+            qkv = mm(W.get(b + "attn_qkv.weight"), h)
+            q, k, v = np.split(qkv, [nh * hd, (nh + nkv) * hd], axis=1)
+        else:
+            wq, wk = W.get(b + "attn_q.weight"), W.get(b + "attn_k.weight")
+            if arch in ("llama", "granite"):
+                wq, wk = unpermute(wq, nh), unpermute(wk, nkv)
+            q, k, v = mm(wq, h), mm(wk, h), mm(W.get(b + "attn_v.weight"), h)
         if b + "attn_q.bias" in g.tensors:
             bq, bk = W.get(b + "attn_q.bias"), W.get(b + "attn_k.bias")
             q, k, v = q + bq, k + bk, v + W.get(b + "attn_v.bias")
@@ -542,7 +675,10 @@ def forward(g, ids, aq=False, verbose=True):
         o = np.einsum("hts,shd->thd", att, v).reshape(T, nh * hd)
         x = x + mm(W.get(b + "attn_output.weight"), o) * rs
         h = norm(x, W.get(b + "ffn_norm.weight"))
-        gt, up = mm(W.get(b + "ffn_gate.weight"), h), mm(W.get(b + "ffn_up.weight"), h)
+        if arch == "phi3":                           # gate_up_proj: gate, then up
+            gt, up = np.split(mm(W.get(b + "ffn_up.weight"), h), 2, axis=1)
+        else:
+            gt, up = mm(W.get(b + "ffn_gate.weight"), h), mm(W.get(b + "ffn_up.weight"), h)
         x = x + mm(W.get(b + "ffn_down.weight"), gt / (1 + np.exp(-gt)) * up) * rs
     x = norm(x[-1:], W.get("output_norm.weight"))
     head = "output.weight" if "output.weight" in g.tensors else "token_embd.weight"
@@ -551,7 +687,10 @@ def forward(g, ids, aq=False, verbose=True):
     xa = act_quant(x) if aq else x
     step = 16384
     for r in range(0, dims[1], step):
-        logits[r:r + step] = (W.rows(head, range(r, min(r + step, dims[1]))) @ xa[0])
+        e = min(r + step, dims[1])
+        w = W.rows(head, range(r, e)) if g.tensors[head][1] == 8 else \
+            ga.file_weights(g, head, dims[1], dims[0], r, e).astype(np.float64)
+        logits[r:e] = w @ xa[0]
     return logits / ls
 
 

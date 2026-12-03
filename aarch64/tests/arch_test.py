@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""arch_test.py -- the engine on llama / qwen2 / granite GGUF files (Llama 3.x,
-Mistral v0.3, SmolLM2, Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen,
-Granite 3.x) against scripts/arch_ref.py. Either engine: the ARM64 builds
-(make test-arch-a64) or the x86 default build (make test-arch-x86; Llama and
-Qwen2 files only); the command line and output they share.
+"""arch_test.py -- the engine on llama / qwen2 / granite / phi3 GGUF files
+(Llama 3.x, Mistral v0.3, SmolLM2, Qwen2.5, Qwen2.5-Coder,
+DeepSeek-R1-Distill-Qwen, Granite 3.x, Phi-4-mini) against
+scripts/arch_ref.py. Either engine: the ARM64 builds (make test-arch-a64) or
+the x86 default build (make test-arch-x86; Llama and Qwen2 files only); the
+command line and output they share.
 
   arch_test.py --gguf FILE [--gguf FILE ...] --bin NAME=PATH [--bin ...]
                [--run "qemu-aarch64 -cpu max"] [-t N] [--quick] [--synth]
@@ -71,6 +72,7 @@ TOK_TEXTS = [
     "I'm sure they'll say it's done, WE'RE ready -- aren't we?",
     "Ünïcödé façade naïve: Привет мир, 你好世界, café 42€",
     "def f(x):\n    return x**2 + 1  # comment\n",
+    "HELLOworld helloWorld \u00c9COLE \u00e9coLE they'RE 12345 \u4f60\u597d \U0001F600 cafe\u0301",
 ]
 CHAT = "What is the capital of France?"
 # digits next to spaces, letters and punctuation; space runs before digits and letters (GPT-2's
@@ -116,6 +118,8 @@ READY_KINDS = [
     (7, ("[INST]", "[/INST]"), ["<s>", "[INST]", "[/INST]", "</s>"], ["</s>", "</s>"]),
     (9, ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM.", "<|end_of_text|> '"),
      ["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"], ["<|end_of_text|>"] * 2),
+    (10, ("<|assistant|>", "|>' + message['content'] + '<|end|>'"),
+     ["<|user|>", "<|end|>", "<|assistant|>", "<|system|>"], ["<|end|>", "<|endoftext|>"]),
 ]
 
 
