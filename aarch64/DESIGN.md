@@ -2733,8 +2733,12 @@ cache and the sampler.
   rows; QK-norm, RoPE and the KV store over rows and KV heads.
   The four layer matmuls and the LM head read each weight matrix once for
   all rows (`bb_matmul`, `matmul_q8_0_batch_range`, which runs the
-  single-vector kernel's `ROWDOT` macros per row and token), so each row
-  has the bytes of `transformer_forward` for that sequence.
+  single-vector kernel's `ROWDOT` macros per row and token, or on a CPU
+  with AVX-512 VNNI `q8v_batch_range`, which runs `ROWDOT`'s operations per
+  lane in `ROWDOT`'s order), so each row has the bytes of
+  `transformer_forward` for that sequence. Prompt chunks build the same row
+  contexts (`bb_rows_init`, every row on `g_ctx`'s block table at
+  consecutive positions), so their attention is one `ga_rows` job too.
 - When a request ends, `kv_discard` gives back the pages of every KV
   block its slot wrote, in every layer and head (`madvise(MADV_DONTNEED)`:
   the next request reads zeros).

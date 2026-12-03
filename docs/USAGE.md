@@ -57,6 +57,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - Upstream's `AVX1=1` build (Sandy Bridge, Ivy Bridge: `make inference os AVX1=1`, `make isa-check AVX1=1`) and `SSE2=1` build of its bare-metal OS (`make BUILD=build-sse2 SSE2=1 os`) work as upstream describes ([01-qwen3-inference/README.md](../01-qwen3-inference/README.md)). An `AVX1=1` engine runs Q8_0 files (v1, v2), with the pre-tokenizer; it has no Q4 kernels (a Q4 file is a bad header there) and there is no `AVX1=1` Qwen3.5 build.
 - A `--worker` mode, see [Worker mode and server](#worker-mode-and-server).
 - `--no-batch-prompt`, the same as `--no-batch` (both engines accept both names), see [Prompts in chunks](#prompts-in-chunks-batched-decode).
+- An AVX-512 VNNI kernel for prompt chunks and batched decode, chosen at startup by CPUID (AVX512F, DQ, BW, VL and AVX512_VNNI, with ZMM state enabled by the OS: Sapphire Rapids, Zen 4 and later), with the bytes of the AVX2 kernel ([Prompts in chunks](#prompts-in-chunks-batched-decode)). `--kernel avx2` keeps the AVX2 kernel; any other `--kernel` name keeps the automatic choice.
 - A Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) from an upstream pull request, see [MODELS.md](MODELS.md#qwen35).
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
 - `--dump-all-logits <path>` writes the logits of every prompt position (used by `scripts/eval_quant.py`).
@@ -184,7 +185,15 @@ Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: 
 Both engines read a prompt in chunks of up to 32 tokens through a batched
 matmul, with the same output as one token at a time. The x86 engine does it
 for Qwen3 models with Q8_0 weights (upstream pull request #80); `FAST_Q8=0`,
-Qwen3.5 and Q4 weights read one token at a time. The ARM fast build (every
+Qwen3.5 and Q4 weights read one token at a time. On a CPU with AVX-512 VNNI
+the x86 engine's batched matmul is `q8v_batch_range` (`shared/matmul.asm`)
+for matrices whose rows are whole 128-byte groups: tiles of 2 rows by up to 4
+tokens, each weight vector loaded once per tile, with the AVX2 kernel's
+integer lane dots, scale products, fused multiply-adds and reduction order,
+so the output bytes are the AVX2 kernel's, the x86 recordings' and the ARM
+exact build's (`make test-q8b` compares the kernels byte for byte;
+`make bench-q8b` times them). A prompt chunk's attention runs as one pool job
+over every token's (head, chunk) items, as batched decode's does. The ARM fast build (every
 kernel: `il8mmla`, `il16sdot`, `r2pf512`, `r1legacy`, `r1none`) and the ARM
 exact build do it for Qwen3 models with Q8_0, Q4_0 or Q4_K weights (every
 Q4 kernel: `q4il`, `q4r1`) and for Qwen3.5 models (Kev included), all but
