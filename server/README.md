@@ -25,7 +25,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/chat/completions` | OpenAI chat completions, `stream` false or true (SSE `data:` chunks, then `data: [DONE]`) |
 | `POST /v1/decide` | answers questions about an input from the model's scores for a fixed set of options, without generating text: [Decisions](#decisions-v1decide) |
 | `POST /v1/systemone` | typed questions about a state, answered by a Kev decision model (a trained pointer head, no generation), in the request and response shape of Kev's own server: [Kev decision models](#kev-decision-models-v1systemone). Only with `-kev-head` |
-| `GET /v1/models` | the one model, id `MODEL_NAME`; with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
+| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a Llama 3.x or Qwen2 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
 | `GET /metrics` | Prometheus text format |
@@ -37,11 +37,18 @@ content as a string or an array of `text` parts; the last message must be
 `DEFAULT_MAX_TOKENS`), `temperature` (0..2, default 0 = greedy, as the CLI),
 `top_p` ((0, 1], default 0.95, as the CLI), `seed` (default: random),
 `stream`, `stream_options.include_usage`, `logprobs`, `top_logprobs`,
-`logit_bias` ([below](#log-probabilities-and-logit-bias)). Rejected with 400:
-`n` other than 1, `stop`, `tools`. Other fields are ignored. Errors use the
+`logit_bias` ([below](#log-probabilities-and-logit-bias)), `stop` (only the
+texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
+`["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).
+Rejected with 400: `n` other than 1, other `stop` sequences, `tools`. Other
+fields are ignored. Errors use the
 OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 
-`finish_reason` is `stop` at an end-of-sequence token and `length` at
+`finish_reason` is `stop` at an end-of-turn token (the engine stops at the
+two its chat template names: `<|im_end|>` and `<|endoftext|>` for Qwen3,
+Qwen3.5, Qwen2.5 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` for
+Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills; neither is in
+`content`) and `length` at
 `max_tokens` or when the context (`CTX_LEN`) is full. `usage` reports the
 engine's prompt and generated token counts.
 
@@ -76,6 +83,12 @@ the model then writes its reasoning as `<think>...</think>` at the start of
 messages everything up to the last `</think>` is dropped, as in the Qwen3
 template.
 
+Llama 3.x and Qwen2.5 files have no thinking switch: `think` changes
+nothing. DeepSeek-R1 distills always reason first; their `<think>...</think>`
+text is passed through in `content` as Qwen3's is (with the later R1
+template the prompt already ends in `<think>\n`, so `content` starts with
+the reasoning and holds only the closing `</think>`).
+
 ### Prompt construction
 
 The front end builds the Qwen3 chat template itself and sends the engine
@@ -93,6 +106,27 @@ ids the engine reports when it starts (its READY frame), the role name
 with and without thinking (`make test-q35-server`, on a synthetic model).
 The rendering of system messages and earlier assistant turns for Qwen3.5 was
 not compared with the Hugging Face chat template.
+
+A Llama 3.x or Qwen2 / Qwen2.5 GGUF file (ARM64 engine) brings its own
+template, which the engine recognizes when it loads the file
+([aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs)).
+Its READY frame then names the template's kind and the ids of its special
+tokens ([worker protocol](../aarch64/DESIGN.md#worker-mode---worker)), and
+the front end writes the conversation in that template (`archtmpl.go`):
+special tokens as ids, role names and the template's other text as text.
+
+| template (files) | conversation |
+|---|---|
+| Llama 3.1+ (Llama 3.1, 3.2, 3.3) | `<\|begin_of_text\|>`, the system header with "Cutting Knowledge Date: December 2023", "Today Date: 26 Jul 2024" (the template's default; the engine writes the same) and the first system message, then every message as `<\|start_header_id\|>role<\|end_header_id\|>\n\n` content `<\|eot_id\|>`; contents trimmed |
+| Llama 3.0 | the same without the system header: a system message is a message like the others |
+| DeepSeek-R1 distills (DeepSeek-R1-Distill-Qwen) | the start token, the system messages joined by a blank line, `<｜User｜>` content, `<｜Assistant｜>` content `<｜end▁of▁sentence｜>`; earlier answers lose everything up to their last `</think>`; the later template ends the prompt in `<think>\n` |
+| Qwen2.5, Qwen2.5-Coder | ChatML: `<\|im_start\|>role\n` content `<\|im_end\|>\n`, with Qwen's default system message ("You are Qwen, created by Alibaba Cloud. ...") when the first message is not a system message |
+| other ChatML files | ChatML without a default system message |
+
+A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
+answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and
+Qwen2.5-0.5B-Instruct Q8_0 files under emulation). `/v1/decide` writes its
+prompt in the same template. `/v1/systemone` is for Kev models only.
 
 ## Decisions (`/v1/decide`)
 
@@ -584,7 +618,7 @@ Every flag has an environment variable; the flag wins.
 | `-engine` | `ENGINE_PATH` | `/asm-llm` | engine binary |
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
-| `-model-name` | `MODEL_NAME` | `qwen3-0.6b` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
+| `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a Llama 3.x or Qwen2 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (usable CPUs - 1, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |

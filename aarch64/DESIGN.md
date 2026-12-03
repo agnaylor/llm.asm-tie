@@ -2274,6 +2274,21 @@ For an `.asmbin` v3 model 40 more bytes follow (76 in all): u32 ids of
 if THINK appends `<think>\n` to a CHAT segment's template. A front end
 that builds its own template needs them; token ids in requests are still
 accepted up to the vocabulary size.
+For a Llama 3.x or Qwen2 GGUF file ("Llama 3.x and Qwen2" below) 28 more
+bytes follow instead (64 in all): u32 the chat template's kind
+(`gg_tpl_sniff`: 1 Llama 3.1+, 2 Llama 3.0, 3 DeepSeek-R1, 4 DeepSeek-R1
+with `<think>\n` after `<｜Assistant｜>`, 5 Qwen2.5's ChatML with its default
+system message, 6 ChatML without one), then six u32: the template's special
+tokens in the order they first appear in its sequences (start, user prefix,
+generation prompt, end of an assistant turn), 0 after the last. Kinds 1 and
+2: `<|begin_of_text|>`, `<|start_header_id|>`, `<|end_header_id|>`,
+`<|eot_id|>`; 3: `<｜begin▁of▁sentence｜>`, `<｜User｜>`, `<｜Assistant｜>`,
+`<｜end▁of▁sentence｜>`; 4: the same with `<think>` before
+`<｜end▁of▁sentence｜>`; 5 and 6: `<|im_start|>`, `<|im_end|>`. EOS 1 and
+EOS 2 are the template's end-of-turn ids. The server builds the template
+from them (`server/archtmpl.go`). With `--slots` the slot count follows
+(68 bytes); the lengths 36, 76 and 64 with or without the slot count (and
+a front end's optional feature word after it) never coincide.
 
 **GENERATE** payload: 32 fixed bytes, then `n_segments` segments.
 
@@ -2948,9 +2963,11 @@ runs the code it ran before (Qwen3 output byte-identical, docs/MODELS.md).
   writes when the renderer gives it neither `date_string` nor
   `strftime_now`; renderers that have `strftime_now` write today's date).
 
-Not done: the Go server builds the Qwen3 template itself from Qwen3 token
-ids, so it does not serve these files correctly yet; `--think` changes
-nothing for them; a DeepSeek-R1 distill's earlier reasoning stays in the
+The Go server learns the template from the worker's READY frame (its kind
+and special-token ids, "Worker mode") and writes the conversation in it
+itself (`server/archtmpl.go`), as it does for Qwen3.
+
+Not done: `--think` changes nothing for these files; a DeepSeek-R1 distill's earlier reasoning stays in the
 KV cache across `--chat` turns (its template drops it from the history).
 
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
