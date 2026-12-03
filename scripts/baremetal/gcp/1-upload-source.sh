@@ -17,6 +17,7 @@ if [ -z "$RUN" ]; then
 	GS="gs://$BUCKET/$PREFIX/$RUN"
 fi
 [ -n "$(get token)" ] || put token "$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 24)"
+put token-from "${TOKEN_FROM:-}"
 
 ensure_bucket
 
@@ -42,7 +43,7 @@ fi
 	echo "mode=server"
 	echo "model=MODEL.BIN"
 	echo "port=$HTTP_PORT"
-	echo "token=$(get token)"
+	[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$(get token)"
 	echo "name=qwen3-0.6b"
 	echo "trace=1"
 	[ -n "$GVNIC" ] && echo "gvnic=$GVNIC"

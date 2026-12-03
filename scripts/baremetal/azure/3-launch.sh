@@ -10,6 +10,8 @@
 # The v6 sizes are NVMe-only: the disk is marked as supporting NVMe and the
 # VM gets the NVMe disk controller. The firmware reads the disk; the image
 # has no disk driver. Does nothing if a VM is already up.
+# User data: USERDATA=file passes that file as it is; otherwise an image built
+# with TOKEN_FROM=metadata gets TIE_TOKEN=<the run's token>.
 . "$(dirname "$0")/config.sh"
 need blob 2-upload.sh
 if [ -n "$(get vm)" ]; then
@@ -44,6 +46,12 @@ set -- --resource-group "$RG" --name "$VM" --location "$LOCATION" --size "$SIZE"
        --accelerated-networking false --boot-diagnostics-storage "$(get storage)"
 [ "$DISK_CONTROLLER" = NVMe ] && set -- "$@" --disk-controller-type NVMe
 [ -n "$SECURITY_TYPE" ] && set -- "$@" --security-type "$SECURITY_TYPE"
+if [ -n "${USERDATA:-}" ]; then
+	set -- "$@" --user-data "$USERDATA"
+elif [ "$(get token-from)" = metadata ]; then
+	printf 'TIE_TOKEN=%s\n' "$(get token)" > "$OUT/userdata.txt"
+	set -- "$@" --user-data "$OUT/userdata.txt"
+fi
 put vm "$VM"
 put vm-started "$(date -u +%s)"
 az vm create "$@" -o json > "$OUT/vm-$VM.json"

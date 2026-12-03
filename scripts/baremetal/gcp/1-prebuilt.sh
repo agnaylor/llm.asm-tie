@@ -12,6 +12,8 @@
 # answer to PROMPT / MAX_TOKENS is recorded as out/expected.txt for
 # 5-http-test.sh (in the container it runs natively on an Arm host).
 #   GVNIC=dqo-rda      gvnic= in the image's LLM.CFG (a queue format)
+#   TOKEN_FROM=metadata  no token= in LLM.CFG; 3-launch.sh passes the token
+#                      as the user-data attribute (TIE_TOKEN=...)
 #
 # With an argument that image is used as it is:
 #   TOKEN=...          the token= of its LLM.CFG, for 5-http-test.sh
@@ -40,6 +42,7 @@ if [ -n "$IMG" ]; then
 else
 	TOKEN=$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 24)
 	put token "$TOKEN"
+	put token-from "${TOKEN_FROM:-}"
 	if [ "$ENGINE" = echo ]; then
 		put model-name "${MODEL_NAME:-echo}"
 		TAGDIR="echo"
@@ -53,7 +56,7 @@ else
 		echo "mode=server"
 		echo "model=MODEL.BIN"
 		echo "port=$HTTP_PORT"
-		echo "token=$TOKEN"
+		[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$TOKEN"
 		echo "name=$(get model-name)"
 		echo "trace=1"
 		[ -n "$GVNIC" ] && echo "gvnic=$GVNIC"

@@ -11,11 +11,14 @@
 #
 # With an argument that image is used as it is; give its bearer token as
 # TOKEN= (the token= of its LLM.CFG) for 5-http-test.sh.
+# TOKEN_FROM=metadata leaves token= out of LLM.CFG; 3-launch.sh then passes
+# the token as user data (TIE_TOKEN=...).
 . "$(dirname "$0")/config.sh"
 IMG=${1:-}
 
 RUN=$(date -u +%Y%m%d-%H%M%S)
 put run "$RUN"
+put token-from "${TOKEN_FROM:-}"
 
 if [ -n "$IMG" ]; then
 	[ -f "$IMG" ] || { echo "no such image: $IMG" >&2; exit 1; }
@@ -28,10 +31,10 @@ else
 mode=server
 model=MODEL.BIN
 port=$HTTP_PORT
-token=$TOKEN
 name=$MODEL_NAME
 trace=1
 CFG
+	[ "${TOKEN_FROM:-}" = metadata ] || echo "token=$TOKEN" >> "$OUT/llm.cfg"
 	CFG_REL=${OUT#"$REPO"/}/llm.cfg
 	if [ "$ENGINE" = echo ]; then
 		TAGDIR="echo"

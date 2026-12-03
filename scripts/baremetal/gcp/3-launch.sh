@@ -7,6 +7,9 @@
 # TCP forwarding (5-http-test.sh opens the tunnel), and the firewall rule
 # admits IAP's range only. EXTERNAL_IP=1 gives it an external address
 # instead and opens the port to this machine's public address only.
+# User data: USERDATA=file passes that file as the user-data attribute;
+# otherwise an image built with TOKEN_FROM=metadata gets TIE_TOKEN=<the run's
+# token> there.
 . "$(dirname "$0")/config.sh"
 need image 1-prebuilt.sh
 TYPE=${1:?usage: 3-launch.sh MACHINE_TYPE}
@@ -29,6 +32,13 @@ if ! exists firewall "$NAME"; then
 		--description "llm.asm bare-metal test: HTTP from $FROM"
 fi
 put firewall "$NAME"
+set --
+if [ -n "${USERDATA:-}" ]; then
+	set -- --metadata-from-file "user-data=$USERDATA"
+elif [ "$(get token-from)" = metadata ]; then
+	printf 'TIE_TOKEN=%s\n' "$(get token)" > "$OUT/userdata.txt"
+	set -- --metadata-from-file "user-data=$OUT/userdata.txt"
+fi
 if ! exists instance "$INST"; then
 	put instance "$INST"
 	put instance-started "$(date -u +%s)"
@@ -37,7 +47,7 @@ if ! exists instance "$INST"; then
 		--boot-disk-size 10GB --boot-disk-type "$(disk_type "$TYPE")" \
 		--network-interface "$NIC" --tags "$NAME" \
 		--no-service-account --no-scopes --no-shielded-secure-boot \
-		--labels "$LABELS" $(limit_flags)
+		--labels "$LABELS" $(limit_flags) "$@"
 fi
 put instance "$INST"
 IP=$(gcloud compute instances describe "$INST" --zone "$ZONE" \
