@@ -192,13 +192,66 @@ default rel
 %define NICD_JSON       48              ; or 0
 %define NICD_SIZE       56
 ; counters of the network stack (g_net_stat, nic.asm), 8 bytes each; the
-; ARM numbering, of which phase 2 counts the first two
+; ARM numbering and meaning
 %define NS_SEND_REFUSED 0
 %define NS_IP_SUM       1
 %define NS_TCP_SUM      2
+%define NS_TCP_ACCEPT   3
+%define NS_TCP_FULL     4
+%define NS_TCP_NOCONN   5
+%define NS_TCP_SYN      6
+%define NS_TCP_SYN_AGAIN 7
+%define NS_TCP_SYNACK_AGAIN 8
+%define NS_TCP_RESENT   9
+%define NS_TCP_GIVEN_UP 10
+%define NS_TCP_RST_IN   11
+%define NS_TCP_RST_STRAY 12
+%define NS_TCP_REUSED   13
+%define NS_TCP_SYN_OPEN 14
+%define NS_TCP_EVICTED  15
+%define NS_POLL_GAP_MS  16
+%define NS_POLL_GAPS    17
+%define NS_RX_BURST     18
 %define NS_COUNT        19
 ; NSTAT n: count one
 %macro  NSTAT 1
     inc     qword [rel g_net_stat + 8 * %1]
 %endmacro
 %define NIC_MTU_BUF     2048            ; buffer size for one frame
+
+; --- TCP connection record (tcp.asm); T_APP.. belongs to the application ---
+%define T_STATE         0               ; TS_* (32 bits)
+%define T_FLAGS         4               ; TF_* (32 bits)
+%define T_PEER_IP       8
+%define T_PEER_PORT     12              ; network byte order
+%define T_LOCAL_PORT    14
+%define T_MAC           16              ; peer's (or the router's) Ethernet address
+%define T_SND_UNA       24              ; oldest unacknowledged sequence number
+%define T_SENT          28              ; bytes of T_TX already sent
+%define T_RCV_NXT       32
+%define T_SND_WND       36
+%define T_MSS           40
+%define T_BACKOFF       44
+%define T_RTO_AT        48              ; retransmission deadline (ns), 0 = none
+%define T_SEEN_AT       56              ; last segment from the peer (ns)
+%define T_RX            64              ; received bytes, T_RX_LEN of them
+%define T_RX_LEN        72
+%define T_TX            80              ; bytes from T_SND_UNA on, T_TX_LEN of them
+%define T_TX_LEN        88
+%define T_APP           96              ; 16 bytes for the application
+%define T_STALL_NS      112             ; time tcp_send_all has waited for this peer's window
+%define T_CLOSED_AT     120             ; when the application closed it (ns), 0 = not yet
+%define T_SIZE          128
+%define TS_FREE         0
+%define TS_SYN_RCVD     1
+%define TS_OPEN         2
+%define TF_FIN_RCVD     1               ; peer closed its side
+%define TF_FIN_QUEUED   2               ; close after the queued data
+%define TF_FIN_SENT     4
+%define TF_ACK_NOW      8
+%define TF_DEAD         16              ; reset or timed out
+%define TF_APP_DONE     32              ; application let go of it
+%define TF_FIN_ACKED    64
+%define TCP_MAX_CONN    8
+%define TCP_RX_SIZE     262144          ; one request
+%define TCP_TX_SIZE     65536

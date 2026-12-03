@@ -1,0 +1,994 @@
+; ============================================================================
+; tcp.asm -- TCP for a server: passive open only, a handful of connections.
+;
+; What is there: three-way handshake (MSS option), in-order receive into a
+; per-connection buffer, cumulative ACKs, send buffer with retransmission
+; (timeout with exponential backoff, go-back-N), peer window respected with
+; a zero-window probe, FIN in both directions, RST in and out.
+; What is not: out-of-order reassembly (such segments are dropped and
+; re-ACKed), congestion control, window scaling, SACK, timestamps, delayed
+; ACK, Nagle, urgent data, active open, simultaneous open.
+;
+; The application polls: it looks at T_RX / T_RX_LEN and the TF_* flags,
+; queues bytes with tcp_write / tcp_send_all and ends with tcp_close or
+; tcp_abort. A record is reused once the application has let go of it and
+; the connection is finished. A record still in its handshake belongs to
+; nobody yet: it is freed here when it dies. A SYN for a peer and port that
+; have a record, and a SYN that finds every record in use, are handled in
+; tcp_input. A port of aarch64/baremetal/platform/tcp.s, rule for rule.
+; ============================================================================
+
+%include "bm.inc"
+
+%define F_FIN           1
+%define F_SYN           2
+%define F_RST           4
+%define F_PSH           8
+%define F_ACK           16
+%define RTO_NS          500000000
+%define MAX_BACKOFF     8
+%define SYN_RETRIES     4               ; SYN-ACK sent again after 0.5, 1, 2, 4 s; given up 8 s later
+%define LATE_SYN        0x100000        ; a SYN this far or less behind T_RCV_NXT is a copy of the first
+%define LINGER_NS       1000000000      ; a closed connection silent this long gives way to a new SYN
+%define IP_TCP_HDR      40              ; segment size = g_nic_mtu less this
+%define SEND_STALL_NS   10000000000     ; tcp_send_all waits this long in all for one peer's window
+%define CLOSE_MAX_NS    10000000000     ; a closed connection has this long to take what is queued
+%define SILENT_NS       5000000000      ; closed by us, peer silent this long: given up
+
+extern plat_alloc, plat_clock_ns, k_memcpy, inet_sum, ip_send, net_poll
+extern g_net_tx, g_net_ip, g_nic_mtu, g_net_stat, g_power_at, power_late
+
+section .text
+global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
+global tcp_close, tcp_abort, tcp_flush, g_tcbs, g_tcp_port
+
+; tcp_init() -> rax = 0; buffers for every connection record
+tcp_init:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    lea     rbx, [rel g_tcbs]
+    xor     r12d, r12d
+.l: mov     edi, TCP_RX_SIZE
+    call    plat_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [rbx + T_RX], rax
+    mov     edi, TCP_TX_SIZE
+    call    plat_alloc
+    test    rax, rax
+    jz      .fail
+    mov     [rbx + T_TX], rax
+    add     rbx, T_SIZE
+    inc     r12d
+    cmp     r12d, TCP_MAX_CONN
+    jb      .l
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     [rel g_tcp_rand], rax
+    xor     eax, eax
+    jmp     .r
+.fail:
+    mov     eax, 1
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; pseudo_sum(edi = source raw address, esi = destination raw address,
+; edx = TCP length) -> rax = the pseudo header's sum (protocol 6), not folded
+pseudo_sum:
+    mov     eax, edi
+    and     eax, 0xFFFF
+    shr     edi, 16
+    add     eax, edi
+    mov     ecx, esi
+    and     ecx, 0xFFFF
+    add     eax, ecx
+    shr     esi, 16
+    add     eax, esi
+    add     eax, 0x0600
+    xchg    dl, dh
+    movzx   edx, dx
+    add     eax, edx
+    ret
+
+; ----------------------------------------------------------------------------
+; tcp_xmit(rdi = tcb, esi = flags, rdx = data, rcx = length, r8d = sequence)
+; One segment with the current acknowledgement and window.
+; ----------------------------------------------------------------------------
+tcp_xmit:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rbx, rdi
+    mov     r12d, esi                   ; flags
+    mov     r13, rcx                    ; data length
+    lea     r14, [rel g_net_tx]
+    add     r14, 34                     ; TCP header
+    mov     ax, [rbx + T_LOCAL_PORT]
+    mov     [r14], ax
+    mov     ax, [rbx + T_PEER_PORT]
+    mov     [r14 + 2], ax
+    bswap   r8d
+    mov     [r14 + 4], r8d
+    mov     eax, [rbx + T_RCV_NXT]
+    bswap   eax
+    mov     [r14 + 8], eax
+    mov     r15d, 20                    ; header length
+    test    r12d, F_SYN
+    jz      .hl
+    mov     r15d, 24                    ; SYN carries the MSS option: kind 2, length 4,
+    mov     rax, [rel g_nic_mtu]        ; the card's MTU less the two headers
+    sub     eax, IP_TCP_HDR
+    xchg    al, ah
+    shl     eax, 16
+    or      eax, 0x0402
+    mov     [r14 + 20], eax
+.hl:
+    mov     eax, r15d
+    shl     eax, 2                      ; data offset in the high nibble
+    mov     [r14 + 12], al
+    mov     [r14 + 13], r12b
+    mov     eax, TCP_RX_SIZE            ; window: room left for the request
+    sub     rax, [rbx + T_RX_LEN]
+    mov     ecx, 0xFFFF
+    cmp     rax, rcx
+    cmovae  eax, ecx
+    xchg    al, ah
+    mov     [r14 + 14], ax
+    mov     dword [r14 + 16], 0         ; checksum, urgent pointer
+    test    r13, r13
+    jz      .sum
+    lea     rdi, [r14 + r15]
+    mov     rsi, rdx
+    mov     rdx, r13
+    call    k_memcpy
+.sum:
+    add     r15, r13                    ; TCP length
+    mov     edi, [rel g_net_ip]
+    mov     esi, [rbx + T_PEER_IP]
+    mov     edx, r15d
+    call    pseudo_sum
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rdx, rax
+    call    inet_sum
+    not     eax
+    mov     [r14 + 16], ax
+    lea     rdi, [rbx + T_MAC]
+    mov     esi, [rbx + T_PEER_IP]
+    mov     edx, 6
+    mov     rcx, r15
+    mov     r8d, [rel g_net_ip]
+    call    ip_send
+    and     dword [rbx + T_FLAGS], ~TF_ACK_NOW
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; tcp_arm(rbx = tcb): (re)start the retransmission timer. Clobbers rax, rcx, rdx.
+tcp_arm:
+    sub     rsp, 8
+    call    plat_clock_ns
+    mov     ecx, [rbx + T_BACKOFF]
+    cmp     ecx, 4
+    jb      .s
+    mov     ecx, 4
+.s: mov     edx, RTO_NS
+    shl     rdx, cl
+    add     rax, rdx
+    mov     [rbx + T_RTO_AT], rax
+    add     rsp, 8
+    ret
+
+; ----------------------------------------------------------------------------
+; tcp_flush(rdi = tcb): send what the peer's window allows, then FIN if it is
+; due, or a bare ACK if one is owed.
+; ----------------------------------------------------------------------------
+tcp_flush:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     rbx, rdi
+    cmp     dword [rbx + T_STATE], TS_OPEN
+    jne     .ret
+    test    dword [rbx + T_FLAGS], TF_DEAD
+    jnz     .ret
+.more:
+    mov     r12, [rbx + T_TX_LEN]
+    mov     r13d, [rbx + T_SENT]
+    mov     r14, r12
+    sub     r14, r13                    ; not yet sent
+    jz      .held
+    mov     eax, [rbx + T_SND_WND]
+    sub     rax, r13                    ; window left
+    jbe     .held
+    cmp     r14, rax
+    cmova   r14, rax
+    mov     eax, [rbx + T_MSS]
+    cmp     r14, rax
+    cmova   r14, rax
+    mov     r8d, [rbx + T_SND_UNA]
+    add     r8d, r13d
+    mov     rdi, rbx
+    mov     esi, F_ACK | F_PSH
+    mov     rdx, [rbx + T_TX]
+    add     rdx, r13
+    mov     rcx, r14
+    call    tcp_xmit
+    add     r13d, r14d
+    mov     [rbx + T_SENT], r13d
+    cmp     qword [rbx + T_RTO_AT], 0
+    jne     .more
+    call    tcp_arm
+    jmp     .more
+.held:                                  ; data held back by a closed window:
+    cmp     r12, r13                    ; keep a timer running to probe it
+    je      .fin
+    cmp     qword [rbx + T_RTO_AT], 0
+    jne     .fin
+    call    tcp_arm
+.fin:
+    mov     eax, [rbx + T_FLAGS]
+    mov     ecx, eax
+    and     ecx, TF_FIN_QUEUED | TF_FIN_SENT
+    cmp     ecx, TF_FIN_QUEUED
+    jne     .ack
+    cmp     r12, r13                    ; everything before it is out
+    jne     .ack
+    or      eax, TF_FIN_SENT
+    mov     [rbx + T_FLAGS], eax
+    mov     r8d, [rbx + T_SND_UNA]
+    add     r8d, r13d
+    mov     rdi, rbx
+    mov     esi, F_ACK | F_FIN
+    xor     ecx, ecx
+    call    tcp_xmit
+    cmp     qword [rbx + T_RTO_AT], 0
+    jne     .ret
+    call    tcp_arm
+    jmp     .ret
+.ack:
+    test    eax, TF_ACK_NOW
+    jz      .ret
+    mov     r8d, [rbx + T_SND_UNA]
+    add     r8d, r13d
+    shr     eax, 2                      ; our FIN takes one number
+    and     eax, 1
+    add     r8d, eax
+    mov     rdi, rbx
+    mov     esi, F_ACK
+    xor     ecx, ecx
+    call    tcp_xmit
+.ret:
+    add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; tcp_kill(rbx = tcb): the connection is over; free the record if the
+; application is done with it
+tcp_kill:
+    mov     eax, [rbx + T_FLAGS]
+    or      eax, TF_DEAD
+    mov     [rbx + T_FLAGS], eax
+    mov     qword [rbx + T_RTO_AT], 0
+    cmp     dword [rbx + T_STATE], TS_SYN_RCVD ; still in its handshake: the application
+    je      .free                       ; never saw it and will not let go of it
+    test    eax, TF_APP_DONE
+    jz      .r
+.free:
+    mov     dword [rbx + T_STATE], TS_FREE
+.r: ret
+
+; ----------------------------------------------------------------------------
+; tcp_input(rdi = frame, rsi = IP header, rdx = TCP header, rcx = TCP length)
+; ----------------------------------------------------------------------------
+%define TI_HLEN         0               ; locals: header length
+%define TI_FLAGS        8
+%define TI_SEQ          16
+%define TI_ACK          24
+%define TI_DLEN         32              ; data length
+%define TI_NOW          40
+%define TI_NEW          48              ; new bytes taken
+%define TI_FRAME        56
+tcp_input:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    push    rbp
+    sub     rsp, 72
+    mov     [rsp + TI_FRAME], rdi
+    mov     r13, rsi                    ; IP header
+    mov     r14, rdx                    ; TCP header
+    mov     r15, rcx                    ; TCP length
+    cmp     r15, 20
+    jb      .ret
+    mov     edi, [r13 + 12]             ; checksum over the pseudo header and the segment
+    mov     esi, [r13 + 16]
+    mov     edx, r15d
+    call    pseudo_sum
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rdx, rax
+    call    inet_sum
+    cmp     eax, 0xFFFF
+    je      .sum_ok
+    NSTAT   NS_TCP_SUM
+    jmp     .ret
+.sum_ok:
+    movzx   eax, byte [r14 + 12]
+    shr     eax, 4
+    shl     eax, 2                      ; header length
+    cmp     eax, 20
+    jb      .ret
+    cmp     rax, r15
+    ja      .ret
+    mov     [rsp + TI_HLEN], rax
+    mov     rcx, r15
+    sub     rcx, rax
+    mov     [rsp + TI_DLEN], rcx        ; data length
+    movzx   eax, byte [r14 + 13]
+    mov     [rsp + TI_FLAGS], rax
+    mov     eax, [r14 + 4]
+    bswap   eax
+    mov     [rsp + TI_SEQ], rax
+    mov     eax, [r14 + 8]
+    bswap   eax
+    mov     [rsp + TI_ACK], rax
+    ; find the connection
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+    mov     edx, [r13 + 12]
+    mov     r8d, [r14]                  ; both ports, as on the wire
+.find:
+    cmp     dword [rbx + T_STATE], 0
+    je      .fnext
+    cmp     [rbx + T_PEER_IP], edx
+    jne     .fnext
+    cmp     [rbx + T_PEER_PORT], r8d    ; peer port, local port
+    je      .have
+.fnext:
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .find
+    ; ---- no connection ----
+    mov     eax, [rsp + TI_FLAGS]
+    test    eax, F_RST                  ; RST: nothing to say
+    jnz     .ret
+    and     eax, F_SYN | F_ACK
+    cmp     eax, F_SYN
+    jne     .refuse
+    cmp     qword [rel g_power_at], 0   ; stopping: no new connections
+    jne     .refuse
+    mov     ax, [r14 + 2]
+    cmp     ax, [rel g_tcp_port]
+    jne     .refuse
+    NSTAT   NS_TCP_SYN
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+.free:
+    cmp     dword [rbx + T_STATE], 0
+    je      .new
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .free
+    ; Every record is in use. One that the application is not working on
+    ; gives way: the oldest handshake whose SYN-ACK has gone unanswered once
+    ; already (a SYN nobody followed up), then the answered connection whose
+    ; close has waited longest, if the peer has acknowledged everything or
+    ; been silent for LINGER_NS. That one is reset.
+    call    plat_clock_ns
+    mov     [rsp + TI_NOW], rax
+    xor     r9d, r9d                    ; candidate
+    mov     r10, -1                     ; its T_SEEN_AT
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+.hs:
+    cmp     dword [rbx + T_STATE], TS_SYN_RCVD
+    jne     .hs_n
+    cmp     dword [rbx + T_BACKOFF], 0  ; not one whose first SYN-ACK is still on its way
+    je      .hs_n
+    mov     rax, [rbx + T_SEEN_AT]
+    cmp     rax, r10
+    jae     .hs_n
+    mov     r10, rax
+    mov     r9, rbx
+.hs_n:
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .hs
+    test    r9, r9
+    jnz     .evict
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+.cl:
+    mov     edx, [rbx + T_FLAGS]
+    test    edx, TF_APP_DONE            ; the application still has it
+    jz      .cl_n
+    mov     rax, [rbx + T_SEEN_AT]
+    test    edx, TF_FIN_ACKED           ; everything acknowledged
+    jnz     .cl_c
+    mov     r11, [rsp + TI_NOW]
+    sub     r11, rax
+    cmp     r11, LINGER_NS
+    jb      .cl_n
+.cl_c:
+    cmp     rax, r10
+    jae     .cl_n
+    mov     r10, rax
+    mov     r9, rbx
+.cl_n:
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .cl
+    test    r9, r9
+    jnz     .evict
+    NSTAT   NS_TCP_FULL
+    jmp     .ret                        ; table full: the client will retry
+.evict:
+    NSTAT   NS_TCP_EVICTED
+    mov     rbx, r9
+    mov     rdi, rbx
+    call    tcp_reset                   ; (says nothing for a handshake)
+    mov     dword [rbx + T_STATE], TS_FREE
+.new:                                   ; rbx = the record this SYN gets
+    NSTAT   NS_TCP_ACCEPT
+    mov     r9, [rbx + T_RX]            ; keep the buffers
+    mov     r10, [rbx + T_TX]
+    mov     rdi, rbx
+    xor     eax, eax
+    mov     ecx, T_SIZE / 8
+    rep     stosq
+    mov     [rbx + T_RX], r9
+    mov     [rbx + T_TX], r10
+    mov     dword [rbx + T_STATE], TS_SYN_RCVD
+    mov     eax, [r13 + 12]
+    mov     [rbx + T_PEER_IP], eax
+    mov     eax, [r14]
+    mov     [rbx + T_PEER_PORT], eax    ; and T_LOCAL_PORT
+    mov     rcx, [rsp + TI_FRAME]
+    mov     eax, [rcx + 6]
+    mov     [rbx + T_MAC], eax
+    mov     ax, [rcx + 10]
+    mov     [rbx + T_MAC + 4], ax
+    mov     eax, [rsp + TI_SEQ]
+    inc     eax
+    mov     [rbx + T_RCV_NXT], eax
+    movzx   eax, word [r14 + 14]
+    xchg    al, ah
+    mov     [rbx + T_SND_WND], eax
+    ; MSS option of the SYN (536 if absent)
+    mov     r9d, 536
+    lea     rsi, [r14 + 20]
+    mov     rdx, r14
+    add     rdx, [rsp + TI_HLEN]
+.opt:
+    cmp     rsi, rdx
+    jae     .opt_done
+    movzx   eax, byte [rsi]
+    test    eax, eax
+    jz      .opt_done                   ; end of options
+    cmp     eax, 1
+    jne     .opt_len
+    inc     rsi
+    jmp     .opt
+.opt_len:
+    lea     rcx, [rsi + 2]
+    cmp     rcx, rdx
+    ja      .opt_done
+    movzx   ecx, byte [rsi + 1]
+    cmp     ecx, 2
+    jb      .opt_done
+    cmp     eax, 2
+    jne     .opt_next
+    cmp     ecx, 4
+    jne     .opt_next
+    lea     r8, [rsi + 4]               ; the option lies inside the header
+    cmp     r8, rdx
+    ja      .opt_done
+    movzx   r9d, word [rsi + 2]
+    rol     r9w, 8
+.opt_next:
+    add     rsi, rcx
+    jmp     .opt
+.opt_done:
+    mov     rax, [rel g_nic_mtu]        ; and no more than our own network carries
+    sub     eax, IP_TCP_HDR
+    cmp     r9d, eax
+    cmova   r9d, eax
+    cmp     r9d, 64
+    jae     .mss
+    mov     r9d, 64
+.mss:
+    mov     [rbx + T_MSS], r9d
+    ; initial sequence number: counter mixed with the clock
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    add     rax, [rel g_tcp_rand]
+    mov     rcx, 0x9E3779B97F4A7C15
+    imul    rax, rcx
+    mov     [rel g_tcp_rand], rax
+    shr     rax, 32
+    mov     [rbx + T_SND_UNA], eax
+    call    plat_clock_ns
+    mov     [rbx + T_SEEN_AT], rax
+.synack:
+    mov     rdi, rbx
+    mov     esi, F_SYN | F_ACK
+    xor     ecx, ecx
+    mov     r8d, [rbx + T_SND_UNA]
+    call    tcp_xmit
+    call    tcp_arm
+    jmp     .ret
+.refuse:                                ; RST for a segment nobody owns
+    NSTAT   NS_TCP_NOCONN
+    lea     rbx, [rel g_tcp_scratch]    ; a throwaway record for tcp_xmit
+    mov     eax, [r13 + 12]
+    mov     [rbx + T_PEER_IP], eax
+    mov     eax, [r14]
+    mov     [rbx + T_PEER_PORT], eax
+    mov     rcx, [rsp + TI_FRAME]
+    mov     eax, [rcx + 6]
+    mov     [rbx + T_MAC], eax
+    mov     ax, [rcx + 10]
+    mov     [rbx + T_MAC + 4], ax
+    mov     qword [rbx + T_RX_LEN], TCP_RX_SIZE ; window 0
+    test    qword [rsp + TI_FLAGS], F_ACK
+    jz      .refuse_noack
+    mov     dword [rbx + T_RCV_NXT], 0
+    mov     rdi, rbx
+    mov     esi, F_RST
+    xor     ecx, ecx
+    mov     r8d, [rsp + TI_ACK]         ; sequence = their acknowledgement
+    call    tcp_xmit
+    jmp     .ret
+.refuse_noack:
+    mov     eax, [rsp + TI_SEQ]
+    add     eax, [rsp + TI_DLEN]
+    mov     ecx, [rsp + TI_FLAGS]
+    mov     edx, ecx
+    shr     edx, 1                      ; SYN counts
+    and     edx, 1
+    add     eax, edx
+    and     ecx, 1                      ; FIN counts
+    add     eax, ecx
+    mov     [rbx + T_RCV_NXT], eax
+    mov     rdi, rbx
+    mov     esi, F_RST | F_ACK
+    xor     ecx, ecx
+    xor     r8d, r8d
+    call    tcp_xmit
+    jmp     .ret
+    ; ---- segment for a known connection (rbx) ----
+.have:
+    test    qword [rsp + TI_FLAGS], F_RST
+    jz      .not_rst
+    mov     eax, [rsp + TI_SEQ]         ; only if it is in sequence
+    cmp     eax, [rbx + T_RCV_NXT]
+    je      .rst_in
+    NSTAT   NS_TCP_RST_STRAY
+    jmp     .ret
+.rst_in:
+    NSTAT   NS_TCP_RST_IN
+    call    tcp_kill
+    jmp     .ret
+.not_rst:
+    test    qword [rsp + TI_FLAGS], F_SYN
+    jz      .seen
+    ; ---- SYN from a peer and port we have a record for ----
+    NSTAT   NS_TCP_SYN
+    mov     eax, [rbx + T_RCV_NXT]
+    sub     eax, [rsp + TI_SEQ]         ; how far behind what we expect
+    cmp     dword [rbx + T_STATE], TS_SYN_RCVD
+    jne     .syn_open
+    cmp     eax, 1
+    jne     .syn_other
+    NSTAT   NS_TCP_SYN_AGAIN            ; the same SYN: answer again
+    call    plat_clock_ns
+    mov     [rbx + T_SEEN_AT], rax
+    jmp     .synack
+.syn_other:
+    cmp     qword [rel g_power_at], 0   ; another one: the peer started over,
+    jne     .ret                        ; and so do we
+    NSTAT   NS_TCP_REUSED
+    jmp     .new
+.syn_open:
+    dec     eax
+    cmp     eax, LATE_SYN
+    jb      .syn_in_use                 ; a late copy of the SYN that opened this one
+    test    dword [rbx + T_FLAGS], TF_APP_DONE
+    jz      .syn_in_use                 ; the application is still working on it
+    ; The peer has forgotten the connection we answered and are closing (its
+    ; last segments were lost, or it reset and that was lost) and uses the
+    ; port again: the record goes to the new connection.
+    cmp     qword [rel g_power_at], 0
+    jne     .ret
+    NSTAT   NS_TCP_REUSED
+    jmp     .new
+.syn_in_use:
+    test    dword [rbx + T_FLAGS], TF_DEAD
+    jnz     .ret                        ; dead, about to be let go: the client's retry
+    NSTAT   NS_TCP_SYN_OPEN             ; in use: say where the old connection stands;
+    jmp     .ack_now                    ; a peer that forgot it answers with RST
+.seen:
+    call    plat_clock_ns
+    mov     [rbx + T_SEEN_AT], rax
+    cmp     dword [rbx + T_STATE], TS_SYN_RCVD
+    jne     .open
+    test    qword [rsp + TI_FLAGS], F_ACK
+    jz      .ret
+    mov     eax, [rbx + T_SND_UNA]
+    inc     eax
+    cmp     [rsp + TI_ACK], eax
+    jne     .refuse                     ; acknowledges a SYN-ACK we never sent: RST
+    mov     [rbx + T_SND_UNA], eax      ; our SYN is acknowledged
+    mov     dword [rbx + T_STATE], TS_OPEN
+    mov     qword [rbx + T_RTO_AT], 0
+    mov     dword [rbx + T_BACKOFF], 0
+.open:
+    test    dword [rbx + T_FLAGS], TF_DEAD
+    jnz     .ret                        ; dead: ignore
+    ; ---- acknowledgement ----
+    test    qword [rsp + TI_FLAGS], F_ACK
+    jz      .data
+    movzx   eax, word [r14 + 14]
+    xchg    al, ah
+    mov     [rbx + T_SND_WND], eax
+    mov     eax, [rsp + TI_ACK]
+    sub     eax, [rbx + T_SND_UNA]      ; newly acknowledged
+    jz      .data
+    mov     r10d, eax
+    mov     r11, [rbx + T_TX_LEN]
+    mov     edx, [rbx + T_FLAGS]
+    mov     ecx, edx
+    shr     ecx, 2                      ; FIN sent: one more number
+    and     ecx, 1
+    add     rcx, r11
+    cmp     r10, rcx
+    ja      .data                       ; acknowledges nothing we sent
+    cmp     r10, r11
+    jbe     .acked
+    or      edx, TF_FIN_ACKED
+    mov     [rbx + T_FLAGS], edx
+    mov     r10, r11                    ; data part
+.acked:
+    mov     eax, [rsp + TI_ACK]
+    mov     [rbx + T_SND_UNA], eax
+    sub     r11, r10
+    mov     [rbx + T_TX_LEN], r11
+    mov     eax, [rbx + T_SENT]
+    sub     eax, r10d
+    jae     .sent
+    xor     eax, eax
+.sent:
+    mov     [rbx + T_SENT], eax
+    mov     dword [rbx + T_BACKOFF], 0
+    test    r11, r11
+    jz      .dropped
+    mov     rdi, [rbx + T_TX]           ; drop the acknowledged bytes
+    lea     rsi, [rdi + r10]
+    mov     rdx, r11
+    call    k_memcpy
+.dropped:
+    mov     qword [rbx + T_RTO_AT], 0
+    mov     edx, [rbx + T_FLAGS]
+    and     edx, TF_FIN_SENT | TF_FIN_ACKED
+    cmp     edx, TF_FIN_SENT            ; a FIN in flight
+    je      .rearm
+    cmp     dword [rbx + T_SENT], 0
+    je      .data                       ; nothing in flight
+.rearm:
+    call    tcp_arm
+    ; ---- data ----
+.data:
+    mov     r10, [rsp + TI_DLEN]
+    test    r10, r10
+    jz      .fin
+    mov     eax, [rbx + T_RCV_NXT]
+    sub     eax, [rsp + TI_SEQ]         ; bytes of this segment we already have
+    cmp     rax, r10
+    jae     .ack_now                    ; old data, or a gap before it
+    mov     rbp, rax
+    sub     r10, rax                    ; new bytes
+    mov     r11, [rbx + T_RX_LEN]
+    mov     ecx, TCP_RX_SIZE
+    sub     rcx, r11                    ; room
+    cmp     r10, rcx
+    cmova   r10, rcx
+    mov     [rsp + TI_NEW], r10
+    mov     rdi, [rbx + T_RX]
+    add     rdi, r11
+    mov     rsi, r14
+    add     rsi, [rsp + TI_HLEN]
+    add     rsi, rbp
+    mov     rdx, r10
+    call    k_memcpy
+    mov     rax, [rsp + TI_NEW]
+    add     [rbx + T_RX_LEN], rax
+    add     [rbx + T_RCV_NXT], eax
+.fin:
+    test    qword [rsp + TI_FLAGS], F_FIN
+    jz      .ack0
+    mov     eax, [rsp + TI_SEQ]
+    add     eax, [rsp + TI_DLEN]        ; FIN's sequence number
+    cmp     eax, [rbx + T_RCV_NXT]
+    jne     .ack_now
+    inc     dword [rbx + T_RCV_NXT]
+    or      dword [rbx + T_FLAGS], TF_FIN_RCVD
+    jmp     .ack_now
+.ack0:
+    cmp     qword [rsp + TI_DLEN], 0
+    je      .out
+.ack_now:
+    or      dword [rbx + T_FLAGS], TF_ACK_NOW
+.out:
+    mov     rdi, rbx
+    call    tcp_flush
+    ; both directions closed and the application is done: free the record
+    mov     eax, [rbx + T_FLAGS]
+    and     eax, TF_FIN_RCVD | TF_FIN_ACKED | TF_APP_DONE
+    cmp     eax, TF_FIN_RCVD | TF_FIN_ACKED | TF_APP_DONE
+    jne     .ret
+    mov     dword [rbx + T_STATE], TS_FREE
+.ret:
+    add     rsp, 72
+    pop     rbp
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; tcp_timers(): retransmission, lingering closes, idle connections
+; ----------------------------------------------------------------------------
+tcp_timers:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    call    plat_clock_ns
+    mov     r12, rax                    ; now
+    lea     rbx, [rel g_tcbs]
+    xor     r13d, r13d
+.l: mov     r14d, [rbx + T_STATE]
+    test    r14d, r14d
+    jz      .next
+    mov     r15d, [rbx + T_FLAGS]
+    test    r15d, TF_DEAD
+    jnz     .dead
+    ; the peer has been silent too long
+    test    r15d, TF_APP_DONE           ; (the application times out its own waits)
+    jz      .rto
+    mov     rax, r12
+    sub     rax, [rbx + T_SEEN_AT]
+    mov     rcx, SILENT_NS              ; closed by us, peer silent for 5 s
+    cmp     rax, rcx
+    jae     .give_up
+    mov     rax, [rbx + T_CLOSED_AT]    ; or still not done CLOSE_MAX_NS after the
+    test    rax, rax                    ; close, however often it acknowledges
+    jz      .rto
+    mov     rcx, r12
+    sub     rcx, rax
+    mov     rax, CLOSE_MAX_NS
+    cmp     rcx, rax
+    jb      .rto
+.give_up:
+    NSTAT   NS_TCP_GIVEN_UP
+    mov     rdi, rbx
+    call    tcp_reset
+    jmp     .next
+.rto:
+    mov     rax, [rbx + T_RTO_AT]
+    test    rax, rax
+    jz      .next
+    cmp     r12, rax
+    jb      .next
+    mov     eax, [rbx + T_BACKOFF]
+    inc     eax
+    mov     [rbx + T_BACKOFF], eax
+    cmp     eax, MAX_BACKOFF
+    ja      .give_up
+    cmp     r14d, TS_SYN_RCVD
+    jne     .back
+    cmp     eax, SYN_RETRIES
+    ja      .give_up
+    NSTAT   NS_TCP_SYNACK_AGAIN
+    mov     rdi, rbx
+    mov     esi, F_SYN | F_ACK
+    xor     ecx, ecx
+    mov     r8d, [rbx + T_SND_UNA]
+    call    tcp_xmit
+    call    tcp_arm
+    jmp     .next
+.back:                                  ; go back to the first unacknowledged byte
+    NSTAT   NS_TCP_RESENT
+    mov     dword [rbx + T_SENT], 0
+    test    r15d, TF_FIN_ACKED
+    jnz     .wnd
+    and     r15d, ~TF_FIN_SENT
+    mov     [rbx + T_FLAGS], r15d
+.wnd:
+    cmp     dword [rbx + T_SND_WND], 0
+    jne     .resend
+    mov     dword [rbx + T_SND_WND], 1  ; zero window: probe with one byte
+.resend:
+    mov     qword [rbx + T_RTO_AT], 0
+    mov     rdi, rbx
+    call    tcp_flush
+    cmp     qword [rbx + T_RTO_AT], 0
+    jne     .next
+    cmp     qword [rbx + T_TX_LEN], 0
+    je      .next
+    call    tcp_arm
+    jmp     .next
+.dead:
+    test    r15d, TF_APP_DONE
+    jz      .next
+    mov     dword [rbx + T_STATE], TS_FREE
+.next:
+    add     rbx, T_SIZE
+    inc     r13d
+    cmp     r13d, TCP_MAX_CONN
+    jb      .l
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; tcp_reset(rdi = tcb): send RST and mark the connection dead
+tcp_reset:
+    push    rbx
+    mov     rbx, rdi
+    cmp     dword [rbx + T_STATE], TS_OPEN
+    jne     .kill
+    test    dword [rbx + T_FLAGS], TF_DEAD
+    jnz     .kill
+    mov     r8d, [rbx + T_SND_UNA]
+    add     r8d, [rbx + T_SENT]
+    mov     esi, F_RST | F_ACK
+    xor     ecx, ecx
+    call    tcp_xmit
+.kill:
+    call    tcp_kill
+    pop     rbx
+    ret
+
+; tcp_abort(rdi = tcb): reset the connection; the application is done with it
+tcp_abort:
+    or      dword [rdi + T_FLAGS], TF_APP_DONE
+    jmp     tcp_reset
+
+; tcp_close(rdi = tcb): send what is queued, then FIN; the application is done
+tcp_close:
+    mov     eax, [rdi + T_FLAGS]
+    or      eax, TF_FIN_QUEUED | TF_APP_DONE
+    mov     [rdi + T_FLAGS], eax
+    test    eax, TF_DEAD
+    jz      .live
+    mov     dword [rdi + T_STATE], TS_FREE ; already dead: free it now
+    ret
+.live:
+    push    rbx
+    mov     rbx, rdi
+    call    plat_clock_ns
+    mov     [rbx + T_CLOSED_AT], rax
+    mov     rdi, rbx
+    pop     rbx
+    jmp     tcp_flush
+
+; tcp_write(rdi = tcb, rsi = data, rdx = length) -> rax = bytes queued (maybe 0)
+tcp_write:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     rax, [rbx + T_TX_LEN]
+    mov     ecx, TCP_TX_SIZE
+    sub     rcx, rax
+    cmp     rdx, rcx
+    cmova   rdx, rcx
+    mov     r12, rdx
+    test    r12, r12
+    jz      .r
+    mov     rdi, [rbx + T_TX]
+    add     rdi, rax
+    call    k_memcpy                    ; rsi, rdx as given
+    add     [rbx + T_TX_LEN], r12
+    mov     rdi, rbx
+    call    tcp_flush
+.r: mov     rax, r12
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; tcp_send_all(rdi = tcb, rsi = data, rdx = length) -> rax = 0, or 1 if the
+; connection died or a stop request is overdue. Polls the network while the
+; send buffer is full; a peer that has kept it full for SEND_STALL_NS in all
+; is reset.
+tcp_send_all:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     r13, rdx
+    xor     r14d, r14d                  ; time of the last look while waiting
+.l: test    dword [rbx + T_FLAGS], TF_DEAD
+    jnz     .fail
+    test    r13, r13
+    jz      .ok
+    mov     rdi, rbx
+    mov     rsi, r12
+    mov     rdx, r13
+    call    tcp_write
+    add     r12, rax
+    sub     r13, rax
+    jz      .ok
+    ; The send buffer is full and everything else waits with us. A peer gets
+    ; SEND_STALL_NS of that over the life of its connection, however it
+    ; spends them (a window it opens a byte at a time counts too).
+    call    plat_clock_ns
+    test    r14, r14
+    jz      .poll
+    mov     rcx, rax
+    sub     rcx, r14
+    add     rcx, [rbx + T_STALL_NS]
+    mov     [rbx + T_STALL_NS], rcx
+    mov     rdx, SEND_STALL_NS
+    cmp     rcx, rdx
+    jb      .poll
+    NSTAT   NS_TCP_GIVEN_UP
+    mov     rdi, rbx
+    call    tcp_reset
+    jmp     .fail
+.poll:
+    mov     r14, rax
+    call    net_poll
+    call    power_late                  ; stopping and the client stalls
+    test    rax, rax
+    jz      .l
+.fail:
+    mov     eax, 1
+    jmp     .r
+.ok:
+    xor     eax, eax
+.r: add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+section .bss
+alignb 16
+g_tcp_port:     resq 1                  ; listen port, network byte order
+g_tcp_rand:     resq 1
+g_tcp_scratch:  resb T_SIZE
+g_tcbs:         resb TCP_MAX_CONN * T_SIZE

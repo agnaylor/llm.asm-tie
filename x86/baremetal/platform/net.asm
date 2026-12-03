@@ -6,8 +6,9 @@
 ; the packet ("raw": first byte in the low bits). Replies go to the Ethernet
 ; address the request came from, so no ARP cache is needed: this host only
 ; answers (ARP requests, pings) and the one thing it starts itself, DHCP, is
-; broadcast. The counterpart of aarch64/baremetal/platform/net.s, without the
-; TCP and metadata-client hooks (phases 3 and 5).
+; broadcast; TCP segments for our address go to tcp.asm. The counterpart of
+; aarch64/baremetal/platform/net.s, without the metadata-client hooks
+; (phase 5).
 ; Not done: IP fragments (dropped), IP options on output, UDP checksums on
 ; input, IPv6.
 ; ============================================================================
@@ -27,7 +28,7 @@
 
 extern nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace, g_nic_sent, g_nic_rcvd
 extern g_net_stat, g_cfg, kputs, kputu, kputc, k_atou, k_memcpy, k_memset
-extern plat_clock_ns, boot_mark
+extern plat_clock_ns, boot_mark, tcp_init, tcp_input, tcp_timers
 
 section .text
 global net_start, net_poll, ip_send, inet_sum, net_put_ip, parse_ip
@@ -68,6 +69,9 @@ net_start:
     mov     [rel g_dhcp_xid], eax
     mov     edi, BOOT_NIC
     call    boot_mark
+    call    tcp_init
+    test    rax, rax
+    jnz     .fail
     lea     rbx, [rel g_cfg]
     mov     rdi, [rbx + CFG_IP]
     test    rdi, rdi
@@ -224,6 +228,25 @@ put_hex2:
 ; ----------------------------------------------------------------------------
 net_poll:
     push    rbx
+    ; how long since the last look: a stall of this loop (the engine, the
+    ; console, anything that waits) shows here and nowhere else
+    call    plat_clock_ns
+    mov     rcx, [rel g_poll_at]
+    mov     [rel g_poll_at], rax
+    test    rcx, rcx
+    jz      .rx
+    sub     rax, rcx
+    xor     edx, edx
+    mov     ecx, 1000000
+    div     rcx
+    cmp     rax, [rel g_net_stat + 8 * NS_POLL_GAP_MS]
+    jbe     .gap
+    mov     [rel g_net_stat + 8 * NS_POLL_GAP_MS], rax
+.gap:
+    cmp     rax, 1000
+    jb      .rx
+    NSTAT   NS_POLL_GAPS
+.rx:
     mov     ebx, 32
 .l: lea     rdi, [rel g_net_rx]
     call    nic_rx
@@ -235,6 +258,13 @@ net_poll:
     dec     ebx
     jnz     .l
 .timers:
+    mov     eax, 32
+    sub     eax, ebx
+    cmp     rax, [rel g_net_stat + 8 * NS_RX_BURST]
+    jbe     .burst
+    mov     [rel g_net_stat + 8 * NS_RX_BURST], rax
+.burst:
+    call    tcp_timers
     call    dhcp_timer
     pop     rbx
     ret
@@ -366,8 +396,10 @@ eth_input:
     movzx   eax, byte [r13 + 9]
     cmp     eax, 17
     je      .udp
+    cmp     eax, 6
+    je      .tcp
     cmp     eax, 1
-    jne     .drop                       ; (TCP: phase 3)
+    jne     .drop
     ; ---- ICMP echo request -> reply ----
     mov     ecx, [rel g_net_ip]
     test    ecx, ecx
@@ -407,6 +439,18 @@ eth_input:
     lea     rdi, [r14 + 8]
     lea     esi, [rbp - 8]
     call    dhcp_input
+    jmp     .drop
+.tcp:
+    mov     ecx, [rel g_net_ip]
+    test    ecx, ecx
+    jz      .drop
+    cmp     [r13 + 16], ecx             ; broadcasts get no TCP answer
+    jne     .drop
+    mov     rdi, rbx
+    mov     rsi, r13
+    mov     rdx, r14
+    mov     ecx, ebp
+    call    tcp_input
 .drop:
     add     rsp, 8
     pop     rbp
@@ -749,6 +793,7 @@ g_net_gw:       resq 1
 g_ip_id:        resq 1
 g_dhcp_state:   resq 1
 g_dhcp_xid:     resq 1
+g_poll_at:      resq 1                  ; net_poll: when it last looked (ns)
 g_dhcp_offer:   resq 1
 g_dhcp_server:  resq 1
 g_dhcp_at:      resq 1
