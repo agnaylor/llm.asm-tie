@@ -111,7 +111,8 @@ tables_init:
 
 ; ----------------------------------------------------------------------------
 ; cpu_regs_init(): FPU, SSE and AVX state (and AVX-512 where the CPU has it)
-; enabled for this core, MXCSR and the PAT at their defaults. Run on every
+; enabled for this core, MXCSR at its default, the PAT at its default but
+; for entry 1 (write-combining, for plat_map_wc). Run on every
 ; core. Clobbers rax, rcx, rdx.
 ; ----------------------------------------------------------------------------
 cpu_regs_init:
@@ -156,8 +157,8 @@ cpu_regs_init:
     fninit
     mov     dword [rsp - 8], 0x1F80
     ldmxcsr [rsp - 8]
-    mov     ecx, 0x277                  ; IA32_PAT: WB, WT, UC-, UC (twice)
-    mov     eax, 0x00070406
+    mov     ecx, 0x277                  ; IA32_PAT: WB, WC, UC-, UC; WB, WT, UC-, UC
+    mov     eax, 0x00070106             ; (entry 1 WC, as Linux: plat_map_wc)
     mov     edx, 0x00070406
     wrmsr
     pop     r12

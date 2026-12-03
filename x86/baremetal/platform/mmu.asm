@@ -16,6 +16,10 @@
 ;
 ; Device memory above that end (64-bit PCI BARs outside the map) is mapped
 ; when a driver asks for it: plat_map_mmio adds uncacheable 2 MiB pages.
+; plat_map_wc makes a mapped range write-combining (PWT alone: PAT entry 1,
+; which cpu_regs_init sets to WC on every core, as Linux does), splitting a
+; 2 MiB page into 4 KiB pages where the range covers only part of it: ENA's
+; LLQ memory BAR.
 ; ============================================================================
 
 %include "bm.inc"
@@ -33,7 +37,7 @@
 extern plat_alloc, plat_alloc_low, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 
 section .text
-global mmu_init, plat_map_mmio, g_pml4, g_map_top
+global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top
 
 ; mmu_init() -> rax = 0 (own tables in CR3), or 1 (the firmware's kept)
 mmu_init:
@@ -244,6 +248,116 @@ plat_map_mmio:
     mov     rax, -1
 .ret:
     pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; plat_map_wc(rdi = address, rsi = bytes) -> rax = 0, or -1 (no memory for a
+; table, or the range is not in the map: call plat_map_mmio first). The pages
+; of the range become write-combining (PWT, not PCD: PAT entry 1); a 2 MiB
+; page the range does not cover whole is split into 4 KiB pages that keep
+; its attributes. The calling core's TLB is flushed; the other cores never
+; touch device memory.
+; ----------------------------------------------------------------------------
+%define PTE_ADDR        0x000FFFFFFFFFF000
+plat_map_wc:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    test    rsi, rsi
+    jz      .done
+    mov     r12, rdi
+    and     r12, ~0xFFF                 ; current page
+    lea     r13, [rdi + rsi]            ; end
+.page:
+    cmp     r12, r13
+    jae     .done
+    mov     rax, [rel g_pml4]
+    mov     rcx, r12
+    shr     rcx, 39
+    and     ecx, 511
+    mov     rax, [rax + rcx * 8]
+    test    eax, PTE_P
+    jz      .fail
+    mov     rdx, PTE_ADDR
+    and     rax, rdx
+    mov     rcx, r12
+    shr     rcx, 30
+    and     ecx, 511
+    mov     rax, [rax + rcx * 8]
+    test    eax, PTE_P
+    jz      .fail
+    test    eax, PTE_PS                 ; 1 GiB pages: not made by mmu.asm
+    jnz     .fail
+    and     rax, rdx
+    mov     rcx, r12
+    shr     rcx, 21
+    and     ecx, 511
+    lea     rbx, [rax + rcx * 8]        ; the PDE
+    mov     rax, [rbx]
+    test    eax, PTE_P
+    jz      .fail
+    test    eax, PTE_PS
+    jz      .pte
+    test    r12, 0x1FFFFF               ; a whole 2 MiB page inside the range?
+    jnz     .split
+    lea     rcx, [r12 + 0x200000]
+    cmp     rcx, r13
+    ja      .split
+    and     rax, ~PTE_PCD
+    or      rax, PTE_PWT
+    mov     [rbx], rax
+    mov     r12, rcx
+    jmp     .page
+.split:
+    mov     r14, rax
+    mov     edi, 4096
+    call    plat_alloc                  ; zeroed
+    test    rax, rax
+    jz      .fail
+    mov     rdx, r14
+    and     rdx, 0x000FFFFFFFE00000     ; the 2 MiB frame
+    mov     r8, r14
+    and     r8, PTE_P | PTE_RW | PTE_PWT | PTE_PCD
+    or      rdx, r8
+    xor     ecx, ecx
+.fill:
+    mov     [rax + rcx * 8], rdx
+    add     rdx, 4096
+    inc     ecx
+    cmp     ecx, 512
+    jb      .fill
+    or      rax, PTE_P | PTE_RW
+    mov     [rbx], rax
+.pte:
+    mov     rdx, PTE_ADDR
+    and     rax, rdx
+    mov     rcx, r12
+    shr     rcx, 12
+    and     ecx, 511
+    lea     rax, [rax + rcx * 8]
+    mov     rdx, [rax]
+    and     rdx, ~PTE_PCD
+    or      rdx, PTE_PWT
+    mov     [rax], rdx
+    add     r12, 4096
+    jmp     .page
+.done:
+    mov     rax, cr3
+    mov     cr3, rax
+    xor     eax, eax
+    jmp     .ret
+.fail:
+    mov     rax, cr3
+    mov     cr3, rax
+    mov     rax, -1
+.ret:
+    add     rsp, 8
     pop     r14
     pop     r13
     pop     r12

@@ -11,13 +11,14 @@
 ; plus retry() and json() (or 0), as on ARM. All polled. nic_init tries each
 ; driver of nic_drivers in turn; nic_json reports the counters for
 ; /v1/internal/boot. The counterpart of aarch64/baremetal/platform/nic.s,
-; with the virtio-net driver only so far.
+; with the ENA and virtio-net drivers so far.
 ; ============================================================================
 
 %include "bm.inc"
 
 extern g_cfg, cfg_num, pci_dump, k_memcpy, ob_s, ob_c, ob_u
 extern virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac
+extern ena_probe, ena_tx, ena_rx, ena_mac
 
 section .text
 global nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace
@@ -130,6 +131,7 @@ nic_json:
 section .data
 align 8
 nic_drivers:
+    dq      ena_probe, ena_tx, ena_rx, ena_mac, s_ena, 0, 0
     dq      virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac, s_virtio, 0, 0
     dq      0
 ; largest IP packet the network carries (a driver may lower it in probe)
@@ -138,6 +140,7 @@ net_stat_names: dq s_ns0, s_ns1, s_ns2, s_ns3, s_ns4, s_ns5, s_ns6, s_ns7, s_ns8
                 dq s_ns10, s_ns11, s_ns12, s_ns13, s_ns14, s_ns15, s_ns16, s_ns17, s_ns18
 
 section .rodata
+s_ena:          db "ena", 0
 s_virtio:       db "virtio-net", 0
 s_none:         db "none", 0
 s_j_driver:     db `{"driver":"`, 0

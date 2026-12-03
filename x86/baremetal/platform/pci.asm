@@ -15,7 +15,7 @@
 extern acpi_find, plat_map_mmio, kputs, kputu, kputx
 
 section .text
-global pci_find, pci_bar, pci_enable, pci_bdf, pci_dump
+global pci_find, pci_bar, pci_bar_size, pci_enable, pci_bdf, pci_dump
 
 ; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8.
 pci_ecam:
@@ -156,6 +156,53 @@ pci_bar:
     shl     rdx, 32
     or      rax, rdx
 .r: ret
+
+; pci_bar_size(rdi = function's page, esi = BAR index) -> rax = bytes the
+; BAR decodes (0 for an I/O BAR or none). Memory decoding is off while the
+; BAR is probed with all ones, then the BAR and the command register are put
+; back. 64-bit BARs sized whole.
+pci_bar_size:
+    push    rbx
+    push    r12
+    lea     rbx, [rdi + 0x10 + rsi * 4]
+    movzx   r12d, word [rdi + 4]
+    mov     ecx, [rbx]
+    xor     eax, eax
+    test    ecx, 1                      ; I/O space
+    jnz     .r
+    mov     r8d, ecx                    ; original low half
+    mov     edx, ecx
+    and     edx, 6
+    xor     r9d, r9d                    ; original high half
+    mov     r10d, 0xFFFFFFFF            ; probed high half (32-bit BAR: all ones)
+    mov     ax, r12w
+    and     ax, ~2
+    mov     [rdi + 4], ax               ; memory decoding off
+    cmp     edx, 4
+    jne     .lo
+    mov     r9d, [rbx + 4]
+    mov     dword [rbx + 4], 0xFFFFFFFF
+    mov     r10d, [rbx + 4]
+    mov     [rbx + 4], r9d
+.lo:
+    mov     dword [rbx], 0xFFFFFFFF
+    mov     eax, [rbx]
+    mov     [rbx], r8d
+    mov     [rdi + 4], r12w             ; command register back
+    and     eax, 0xFFFFFFF0
+    cmp     edx, 4
+    je      .wide
+    test    eax, eax                    ; 32-bit BAR with nothing behind it
+    jz      .r
+.wide:
+    shl     r10, 32
+    or      rax, r10
+    test    rax, rax
+    jz      .r
+    neg     rax                         ; size = ~mask + 1
+.r: pop     r12
+    pop     rbx
+    ret
 
 ; pci_enable(rdi = function's page): memory space, bus master, no INTx
 pci_enable:
