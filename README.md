@@ -78,7 +78,7 @@ Graviton5 has two NUMA nodes. Its row is against llama.cpp under `numactl --inte
 
 Time to first response: prompts are read 32 tokens at a time. On a c8g.4xlarge (Graviton4, 16 threads, Qwen3-0.6B) a 512-token prompt takes 0.44 s and a 2,000-token prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Every Graviton generation: [TTFR](docs/BENCHMARKS.md#time-to-first-response-ttfr).
 
-Decoding 16 sequences together on a Graviton3: 1,220 tok/s against llama.cpp's 987 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)). The server batches concurrent requests the same way: on 12 Graviton3 CPUs one engine serves 196 tok/s to one client and 524 tok/s to four, each answer byte-identical to what it would be alone ([server/README.md](server/README.md#slots)).
+Decoding 16 sequences together: 1,221 tok/s against llama.cpp's 999 on a Graviton3, 1,355 against 1,035 on a Graviton4 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)). The server batches concurrent requests the same way: on 12 Graviton3 CPUs one engine serves 221 tok/s to one client and 540 tok/s to four, each answer byte-identical to what it would be alone ([server/README.md](server/README.md#slots)).
 
 Instance size matters on Graviton5: on a 16-vCPU c9g.4xlarge one request's decode stops gaining at about 8 threads, and a c9g.16xlarge decodes twice as fast at 16 threads. A c8g.4xlarge (Graviton4) scales to all 16 vCPUs. [Which size to pick](docs/BENCHMARKS.md#thread-count-and-instance-size).
 

@@ -529,20 +529,23 @@ per token. The pages are given back when its request ends, so memory
 follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
 the model plus `SLOTS` full caches fit.
 
-On 12 CPUs of a Graviton3 with Qwen3-0.6B Q8_0 and 64-token answers (the
-x86 engine's slots have not been measured yet):
+On 12 CPUs of a Graviton3 (c7g.4xlarge) with Qwen3-0.6B Q8_0, answers of
+46 tokens (64 at most), median answer time (`scripts/load/slots.sh`; the x86
+engine's slots have not been measured yet). The 2-slot, 8-slot and workers
+rows are from an earlier run with an older server and engine:
 
 | setting | one client | at full load |
 |---|---|---|
-| 1 slot | 196 tok/s, 234 ms | the same |
+| 1 slot | 221 tok/s, 208 ms | the same |
 | 2 slots | 192 tok/s, 239 ms | 335 tok/s, 274 ms (2 clients) |
-| 4 slots (default) | 195 tok/s, 235 ms | 524 tok/s, 350 ms (4 clients) |
+| 4 slots (default) | 214 tok/s, 215 ms | 540 tok/s, 341 ms (4 clients) |
 | 8 slots | 188 tok/s, 244 ms | 603 tok/s, 611 ms (8 clients) |
-| 16 slots | 188 tok/s, 244 ms | 634 tok/s, 1,161 ms (16 clients) |
+| 16 slots | 223 tok/s, 206 ms | 675 tok/s, 1,090 ms (16 clients) |
 | 4 workers x 3 threads, 1 slot each | 89 tok/s, 519 ms | 241 tok/s, 761 ms (4 clients) |
 
-Four slots give 2.7 times the throughput of one at 1.5 times the answer
-time; four workers give 1.2 times at 3.3 times. Slots are the way to serve
+Four slots give 2.4 times the throughput of one at 1.6 times the answer
+time; in the earlier run four workers gave 1.2 times the throughput of one
+slot at 3.3 times the answer time. Slots are the way to serve
 many clients; workers are for engines that run one slot.
 
 ### Decisions in a slot
