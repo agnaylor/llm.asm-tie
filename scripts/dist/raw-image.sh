@@ -2,20 +2,28 @@
 # raw-image.sh [--dry-run] ROW -- the bare-metal ARM64 UEFI disk image for one
 # model row: the canonical artifact the cloud images are made from.
 #   WEIGHTS=FILE   the model file (.asmbin or stock .gguf), under 4 GiB
-#   STEPS="build" (default), or any of: build sign upload
+#   STEPS="build" (default), or any of: build pack sign upload
 #
 # build    BOOTAA64.EFI (make baremetal-a64, fast engine), an LLM.CFG, the
 #          licence texts and notice, and the model on one FAT32 EFI system
 #          partition (aarch64/baremetal/mkimage.sh), as
 #            build/dist/ROW/raw/PROJECT-ROW-vVERSION-arm64.img
 #          with .img.sha256 (sha256sum format) and .img.json (what is inside).
-# sign     cosign sign-blob -> .img.sigstore.json (keyless in the release
-#          workflow, or COSIGN_KEY as in sign.sh)
+# pack     gzip -9n of the image: .img.gz and .img.gz.sha256.
+# sign     cosign sign-blob of the .img and of the .img.gz -> .sigstore.json
+#          bundles beside them (keyless in the release workflow, or
+#          COSIGN_KEY as in sign.sh)
 # upload   gh release upload to the release vVERSION of $GH_REPO (default:
-#          the repository of SOURCE_URL). A release that does not exist is
-#          created as a draft, so nothing is public until it is published by
-#          hand. A file of 2 GiB or more is uploaded in parts (GitHub's limit
-#          per asset); `cat IMG.part-* > IMG` puts it together again.
+#          the repository of SOURCE_URL): the .img.gz with its .sha256 and
+#          bundle, and the .img's .sha256, bundle and .json (to check the
+#          image after gunzip). Refused unless LLM.CFG passes cfg_gate
+#          (config.sh: no token=, no metadata=off, no metadata_addr=) and the
+#          .img.gz unpacks to the checked .img. A release that does not exist
+#          is created as a draft, so nothing is public until it is published
+#          by hand. On a draft, files of the same name are replaced (a job run
+#          again); on a published release they are refused. A .img.gz of
+#          2 GiB or more is uploaded in parts (GitHub's limit per asset);
+#          `cat IMG.gz.part-* > IMG.gz` puts it together again.
 #
 # LLM.CFG of a released image: mode=server, model=MODEL.BIN, port, name. No
 # trace, and NO token: a released image must not carry a secret. On a cloud
@@ -28,7 +36,7 @@
 #   BAKE_TOKEN=yes TOKEN_FILE=file   put token=<first line of file> into LLM.CFG
 #   EXTRA_CFG="key=value ..."        more LLM.CFG lines (no token= here)
 . "$(dirname "$0")/config.sh"
-[ $# -eq 1 ] || die "usage: raw-image.sh [--dry-run] ROW   (WEIGHTS=file, STEPS=\"build sign upload\")"
+[ $# -eq 1 ] || die "usage: raw-image.sh [--dry-run] ROW   (WEIGHTS=file, STEPS=\"build pack sign upload\")"
 row "$1"
 has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version; cert_identity
@@ -38,10 +46,11 @@ dist_names; dist_version; cert_identity
 OUT="$WORK/raw"
 NAME="$PROJECT-$ROW-v$VERSION-arm64.img"
 IMG="$OUT/$NAME"
+GZ="$IMG.gz"
 LIMIT=2147483648                                # GitHub: each release asset under 2 GiB
 
 for S in $STEPS; do
-	case $S in build|sign|upload) ;; *) die "STEPS: build, sign, upload" ;; esac
+	case $S in build|pack|sign|upload) ;; *) die "STEPS: build, pack, sign, upload" ;; esac
 done
 
 step_build() {
@@ -102,17 +111,34 @@ step_build() {
 		"$NAME" "$IBYTES" "$ISHA" "$ROW" "$R_MODEL" "$R_QUANT" "${WEIGHTS##*.}" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" \
 		"$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" > "$IMG.json"
 	say "$IMG: $IBYTES bytes, sha256 $ISHA"
-	[ "$IBYTES" -lt "$LIMIT" ] || say "# note: 2 GiB or more: the upload step sends it in parts"
+}
+
+step_pack() {
+	need_tool gzip
+	if [ -n "$DRY_RUN" ]; then
+		say "+ gzip -9 -n -c $IMG > $GZ; write $GZ.sha256"
+		return 0
+	fi
+	[ -f "$IMG" ] || die "no $IMG: run the build step first"
+	gzip -9 -n -c "$IMG" > "$GZ.tmp"
+	mv "$GZ.tmp" "$GZ"
+	ZSHA=$(sha256_of "$GZ")
+	ZBYTES=$(wc -c < "$GZ" | tr -d ' ')
+	printf '%s  %s\n' "$ZSHA" "$NAME.gz" > "$GZ.sha256"
+	say "$GZ: $ZBYTES bytes, sha256 $ZSHA"
+	[ "$ZBYTES" -lt "$LIMIT" ] || say "# note: 2 GiB or more: the upload step sends it in parts"
 }
 
 step_sign() {
 	need_tool cosign
 	[ -n "$DRY_RUN" ] || [ -f "$IMG" ] || die "no $IMG: run the build step first"
+	_files=$IMG
+	if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi
 	if [ -n "${COSIGN_KEY:-}" ]; then
-		run cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$IMG.sigstore.json" "$IMG"
+		for _f in $_files; do run cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
 		[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}${KEYLESS_INTERACTIVE:-}" ] || say "# keyless: outside GitHub Actions this would be refused (COSIGN_KEY, or KEYLESS_INTERACTIVE=1)"
-		run cosign sign-blob --yes --bundle "$IMG.sigstore.json" "$IMG"
+		for _f in $_files; do run cosign sign-blob --yes --bundle "$_f.sigstore.json" "$_f"; done
 	else
 		die "keyless signing needs the OIDC token of a GitHub Actions run; set COSIGN_KEY, or KEYLESS_INTERACTIVE=1"
 	fi
@@ -123,33 +149,52 @@ step_upload() {
 	: "${GH_REPO:=${SOURCE_URL#https://github.com/}}"
 	case $GH_REPO in */*) ;; *) die "GH_REPO=$GH_REPO is not OWNER/NAME" ;; esac
 	case $GH_REPO in *://*) die "SOURCE_URL is not on github.com: set GH_REPO=OWNER/NAME" ;; esac
-	if [ -z "$DRY_RUN" ]; then
-		[ -f "$IMG" ] && [ -f "$IMG.sha256" ] || die "no $IMG with its .sha256: run the build step first"
-		if grep -q '"token_baked":true' "$IMG.json"; then die "$IMG carries a token: it is not uploaded"; fi
-		sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
-		IBYTES=$(wc -c < "$IMG" | tr -d ' ')
-	else
-		IBYTES=${IBYTES:-0}
-		say "+ check $IMG against $IMG.sha256 (and its signature bundle, if there is one)"
-	fi
-	FILES="$IMG.sha256 $IMG.json"
-	[ -f "$IMG.sigstore.json" ] && FILES="$FILES $IMG.sigstore.json"
-	if [ "$IBYTES" -ge "$LIMIT" ]; then
-		run split -b 1900m "$IMG" "$IMG.part-"
-		if [ -n "$DRY_RUN" ]; then FILES="$FILES $IMG.part-*"; else FILES="$FILES $(ls "$IMG".part-*)"; fi
-	else
-		FILES="$IMG $FILES"
-	fi
 	TAG="v$VERSION"
+	if [ -z "$DRY_RUN" ]; then
+		for _f in "$IMG" "$IMG.sha256" "$IMG.json" "$GZ" "$GZ.sha256"; do
+			[ -f "$_f" ] || die "no $_f: run the build and pack steps first"
+		done
+		# a release asset is public once the release is: the gate of publish-*.sh
+		VISIBILITY=public cfg_gate "$IMG"
+		sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
+		sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
+		_unz=$(gzip -dc "$GZ" | sha256sum | cut -d ' ' -f 1)
+		[ "$_unz" = "$(cut -d ' ' -f 1 < "$IMG.sha256")" ] || die "$GZ does not unpack to $IMG"
+		ZBYTES=$(wc -c < "$GZ" | tr -d ' ')
+	else
+		ZBYTES=${ZBYTES:-0}
+		say "+ check LLM.CFG of $IMG (no token=, no metadata=off, no metadata_addr=), $IMG and $GZ against their .sha256 and bundles, and that $GZ unpacks to $IMG"
+	fi
+	FILES="$GZ.sha256 $IMG.sha256 $IMG.json"
+	for _b in "$GZ.sigstore.json" "$IMG.sigstore.json"; do
+		if [ -f "$_b" ] || [ -n "$DRY_RUN" ]; then FILES="$FILES $_b"; fi
+	done
+	if [ "$ZBYTES" -ge "$LIMIT" ]; then
+		[ -n "$DRY_RUN" ] || rm -f "$GZ".part-*
+		run split -b 1900m "$GZ" "$GZ.part-"
+		if [ -n "$DRY_RUN" ]; then FILES="$FILES $GZ.part-*"; else FILES="$FILES $(ls "$GZ".part-*)"; fi
+	else
+		FILES="$GZ $FILES"
+	fi
+	CLOBBER=""
 	if [ -n "$DRY_RUN" ]; then
 		say "+ gh release view $TAG --repo $GH_REPO   # if there is no such release:"
 		say "+ $(q gh release create "$TAG" --repo "$GH_REPO" --draft --verify-tag --title "$PROJECT $TAG" --notes "Draft made by scripts/dist/raw-image.sh.")"
-	elif ! gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+		say "# a draft: files of the same name are replaced (--clobber); a published release: refused if it has one"
+	elif ! _rel=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft,assets --jq '(.isDraft|tostring), .assets[].name' 2>/dev/null); then
 		gh release create "$TAG" --repo "$GH_REPO" --draft --verify-tag --title "$PROJECT $TAG" \
 			--notes "Draft made by scripts/dist/raw-image.sh."
+	elif [ "$(printf '%s\n' "$_rel" | head -n 1)" = true ]; then
+		CLOBBER=--clobber
+	else
+		for _f in $FILES; do
+			if printf '%s\n' "$_rel" | tail -n +2 | grep -qxF "$(basename "$_f")"; then
+				die "release $TAG is published and has $(basename "$_f") already: a published asset is not replaced"
+			fi
+		done
 	fi
 	# shellcheck disable=SC2086
-	run gh release upload "$TAG" --repo "$GH_REPO" $FILES
+	run gh release upload "$TAG" --repo "$GH_REPO" $CLOBBER $FILES
 }
 
 for S in $STEPS; do "step_$S"; done

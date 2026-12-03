@@ -1,7 +1,8 @@
 name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
-# with the scripts in scripts/dist/. It runs only when started by hand or by
+# with the scripts in scripts/dist/, and builds, signs and attaches the raw
+# bare-metal images to the draft GitHub release of the tag. It runs only when started by hand or by
 # a tag v*, and does nothing unless the repository has these variables
 # (Settings -> Secrets and variables -> Actions -> Variables):
 #   DIST_PROJECT            project name (image names, labels)
@@ -32,9 +33,9 @@ on:
         default: "qwen3-0.6b-q8_0"
         type: string
       kinds:
-        description: "Image kinds: server, eval or both"
+        description: "Image kinds: server, eval, raw (raw: signed and attached only when run on a tag)"
         required: true
-        default: "server eval"
+        default: "server eval raw"
         type: string
   push:
     tags: ["v*"]
@@ -63,6 +64,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      raw: ${{ steps.matrix.outputs.raw }}
       version: ${{ steps.matrix.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -73,30 +75,39 @@ jobs:
         env:
           IN_VERSION: ${{ inputs.version }}
           IN_ROWS: ${{ inputs.rows || vars.DIST_ROWS }}
-          IN_KINDS: ${{ inputs.kinds || 'server eval' }}
+          IN_KINDS: ${{ inputs.kinds || 'server eval raw' }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=${GITHUB_REF_NAME#v}; else VERSION=$IN_VERSION; fi
           case "$VERSION" in
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::version '$VERSION' is not MAJOR.MINOR.PATCH"; exit 1 ;;
           esac
-          python3 - "$IN_ROWS" "$IN_KINDS" > matrix.json <<'PY'
+          python3 - "$IN_ROWS" "$IN_KINDS" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
-          out = []
+          images, raw = [], []
           for name in sys.argv[1].split():
               if name not in rows:
                   sys.exit("::error::no row %s in scripts/dist/models.tsv" % name)
+              forms = rows[name]["forms"].split(",")
               for kind in sys.argv[2].split():
-                  if kind not in ("server", "eval"):
-                      sys.exit("::error::kind %s is not server or eval" % kind)
-                  if kind in rows[name]["forms"].split(","):
-                      out.append({"row": name, "kind": kind})
-          print(json.dumps(out))
+                  if kind not in ("server", "eval", "raw"):
+                      sys.exit("::error::kind %s is not server, eval or raw" % kind)
+                  if kind not in forms:
+                      continue
+                  if kind == "raw":
+                      raw.append({"row": name})
+                  else:
+                      images.append({"row": name, "kind": kind})
+          json.dump(images, open("matrix.json", "w"))
+          json.dump(raw, open("raw.json", "w"))
           PY
-          echo "matrix=$(cat matrix.json)" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          cat matrix.json
+          {
+            echo "matrix=$(cat matrix.json)"
+            echo "raw=$(cat raw.json)"
+            echo "version=$VERSION"
+          } >> "$GITHUB_OUTPUT"
+          cat matrix.json raw.json
 
   image:
     name: ${{ matrix.kind }} ${{ matrix.row }}
@@ -156,7 +167,8 @@ jobs:
         # On a re-run the tag may exist: build-push.sh takes it up when an
         # earlier attempt of this run pushed it or this ref's workflow signed it
         run: |
-          export CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
           sh scripts/dist/build-push.sh "$ROW" "$KIND"
 
       - name: Log in to Docker Hub
@@ -189,7 +201,8 @@ jobs:
           VERIFY_WAIT: "300"   # a registry may answer "not there" for minutes after the push (ECR Public did)
         run: |
           # exactly this workflow at exactly this ref
-          export CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
           DIGEST=$(cat "build/dist/$ROW/$KIND.digest")
           for repo in "$REGISTRY/$OWNER/$IMAGE_NAME" $MIRRORS; do
             sh scripts/dist/verify.sh "$repo@$DIGEST"
@@ -200,7 +213,8 @@ jobs:
         env:
           VERIFY_WAIT: "300"
         run: |
-          export CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
           sh scripts/dist/promote.sh "$ROW" "$KIND"
 
       - name: Summary
@@ -212,5 +226,118 @@ jobs:
               echo "\`$REGISTRY/$OWNER/$IMAGE_NAME@$(cat "build/dist/$ROW/$KIND.digest")\`"
             else
               echo "no digest: the build did not finish"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # One job creates the draft release, so that the raw jobs of several rows
+  # do not each create one (GitHub allows several drafts for one tag).
+  draft:
+    name: draft release
+    needs: plan
+    if: github.ref_type == 'tag' && needs.plan.outputs.raw != '[]' && needs.plan.outputs.raw != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write      # create the release
+    steps:
+      - name: Draft release for the tag, unless it has one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists"
+          else
+            gh release create "$TAG" --draft --verify-tag --title "$PROJECT $TAG" \
+              --notes "Draft made by the release workflow. Publish it by hand."
+          fi
+
+  # The raw bare-metal image of each row with a raw form: built, gzipped,
+  # checksummed; on a tag also signed (keyless, like the containers), checked
+  # as a user would, and attached to the release. Upload refuses an image
+  # whose LLM.CFG has token=, metadata=off or metadata_addr= (cfg_gate in
+  # scripts/dist/config.sh, the check publish-*.sh use).
+  raw:
+    name: raw ${{ matrix.row }}
+    needs: [plan, draft]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.raw != '[]' && needs.plan.outputs.raw != '' &&
+      (needs.draft.result == 'success' || needs.draft.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write      # upload to the release
+      id-token: write      # keyless signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.raw) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false   # only the upload step gets a token
+
+      - name: Free disk space for the weights
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        if: github.ref_type == 'tag'
+
+      - name: Tools (cross binutils, FAT and GPT tools, numpy for the export)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu \
+            dosfstools mtools gdisk python3-numpy
+
+      - name: Model file (pinned sources)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
+        run: sh scripts/dist/fetch-weights.sh "$ROW"
+
+      - name: Build and gzip the raw image
+        run: STEPS="build pack" sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: Sign (keyless, this run's identity)
+        if: github.ref_type == 'tag'
+        run: STEPS=sign sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: Verify what a user would verify
+        if: github.ref_type == 'tag'
+        run: |
+          # exactly this workflow at exactly this ref
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
+          sh scripts/dist/verify.sh --raw "$IMG"
+          sh scripts/dist/verify.sh --raw "$IMG.gz"
+
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          STEPS=upload sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: Summary
+        if: always()
+        run: |
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
+          {
+            echo "### raw $ROW v$VERSION"
+            if [ -s "$IMG.gz.sha256" ]; then
+              echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
+              [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
+            else
+              echo "no image: the build did not finish"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

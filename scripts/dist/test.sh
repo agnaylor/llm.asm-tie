@@ -7,10 +7,13 @@
 #                  release's own image, refused otherwise
 #   publish-aws.sh the plan, the gate, block public access for AMIs, EBS
 #                  encryption by default, the checks of LLM.CFG, AMI_ID
+#   raw-image.sh   build, pack, sign and upload as the release workflow runs
+#                  them: what is attached, drafts and published releases, the
+#                  refusal of an image with a token
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
-# build/ of this tree is not touched. publish-aws.sh needs mtools,
-# dosfstools and gdisk for a small raw image; without them that part is
-# skipped.
+# build/ of this tree is not touched. publish-aws.sh and raw-image.sh need
+# mtools, dosfstools and gdisk for a small raw image; without them those
+# parts are skipped.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
@@ -19,7 +22,8 @@ trap 'rm -rf "${T:?}"' EXIT
 unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST_URL \
 	CERT_IDENTITY_REGEXP CERT_ISSUER COSIGN_PUBKEY COSIGN_KEY VERIFY_WAIT VERIFY_BACKOFF \
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
-	PUBLISH_REGIONS AWS_REGION VISIBILITY 2>/dev/null || true
+	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
+	GH_REPO GH_TOKEN 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -46,6 +50,10 @@ PATH="$T/bin:$PATH"; export PATH
 cat > "$T/bin/cosign" <<'EOF'
 #!/bin/sh
 echo "cosign $*" >> "$STUB/calls"
+if [ "$1" = sign-blob ]; then
+	prev=""; for a in "$@"; do [ "$prev" = --bundle ] && echo '{"stub":"bundle"}' > "$a"; prev=$a; done
+	exit 0
+fi
 case $1 in verify) f=$STUB/cosign.verify ;; verify-attestation) f=$STUB/cosign.att ;; *) exit 0 ;; esac
 n=$(cat "$f.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$f.n"
 total=$(wc -l < "$f"); [ "$n" -le "$total" ] || n=$total
@@ -79,7 +87,15 @@ EOF
 cat > "$T/bin/make" <<'EOF'
 #!/bin/sh
 echo "make $*" >> "$STUB/calls"
-for a in "$@"; do case $a in DOCKER_FLAGS=*) flags=${a#DOCKER_FLAGS=} ;; esac; done
+flags=""; dir=.; prev=""
+for a in "$@"; do
+	case $a in DOCKER_FLAGS=*) flags=${a#DOCKER_FLAGS=} ;; esac
+	[ "$prev" = -C ] && dir=$a; prev=$a
+done
+case " $* " in *" baremetal-a64 "*)
+	mkdir -p "$dir/build/a64/bm/asmllm-fast"
+	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-fast/BOOTAA64.EFI" ;;
+esac
 eval "set -- $flags"
 while [ $# -gt 0 ]; do
 	case $1 in --metadata-file) printf '{"containerimage.digest":"sha256:%064d"}\n' 7 > "$2" ;; --label) echo "label $2" >> "$STUB/labels" ;; esac
@@ -110,6 +126,16 @@ case "$1 $2" in
 "ec2 copy-image") echo "ami-$region" ;;
 "ec2 describe-images") case "$*" in *OwnerId*) echo 111122223333 ;; *) echo available ;; esac ;;
 "iam get-role") echo '{}' ;;
+esac
+exit 0
+EOF
+# gh: release view answers from $STUB/gh.release (first line isDraft, then
+# the asset names); no such file: there is no release
+cat > "$T/bin/gh" <<'EOF'
+#!/bin/sh
+echo "gh $*" >> "$STUB/calls"
+case "$1 $2" in
+"release view") [ -f "$STUB/gh.release" ] || { echo "release not found" >&2; exit 1; }; cat "$STUB/gh.release" ;;
 esac
 exit 0
 EOF
@@ -336,9 +362,103 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: private: registered" calls_have "register-image"
 	check "publish-aws: private: never public" calls_lack "Group=all"
 	check "publish-aws: private: account setting not read" calls_lack "image-block-public-access"
+
+	# --- raw-image.sh ----------------------------------------------------------
+	RAWW="$T/raw-weights.asmbin"
+	head -c 5000 /dev/urandom > "$RAWW"
+	RAWD="$WORK/raw"
+	RI="$RAWD/tie-$ROW-v0.5.0-arm64.img"
+	ri() { runs env WEIGHTS="$RAWW" "$@" sh "$D/raw-image.sh" "$ROW"; }
+	cfg_has() { MTOOLS_SKIP_CHECK=1 mtype -i "$RI@@1048576" ::/LLM.CFG | grep -q "$1"; }
+	up() { : > "$STUB/calls"; runs env WEIGHTS="$RAWW" STEPS=upload sh "$D/raw-image.sh" "$ROW"; }
+
+	reset; ri DRY_RUN=1 STEPS="build pack sign upload"
+	check "raw-image --dry-run: all steps" rc_is 0
+	check "raw-image --dry-run: no build, no gh, no cosign" [ ! -s "$STUB/calls" ]
+	check "raw-image --dry-run: LLM.CFG without a token" out_has "LLM.CFG gets no token"
+	check "raw-image --dry-run: shows the gzip" out_has "gzip -9 -n"
+
+	reset; ri STEPS="build pack"
+	check "raw-image build pack" rc_is 0
+	check "raw-image: built through make baremetal-a64" calls_have "baremetal-a64 BM_ENGINE=asmllm A64_EXACT=0"
+	check "raw-image: image" [ -s "$RI" ]
+	check "raw-image: manifest" [ -s "$RI.json" ]
+	check "raw-image: checksum matches" [ "$(cut -d ' ' -f 1 < "$RI.sha256")" = "$(sha256sum "$RI" | cut -d ' ' -f 1)" ]
+	check "raw-image: .gz checksum names the .gz" grep -q "  tie-$ROW-v0.5.0-arm64.img.gz\$" "$RI.gz.sha256"
+	check "raw-image: .gz checksum matches" [ "$(cut -d ' ' -f 1 < "$RI.gz.sha256")" = "$(sha256sum "$RI.gz" | cut -d ' ' -f 1)" ]
+	check "raw-image: .gz unpacks to the image" [ "$(gzip -dc "$RI.gz" | sha256sum | cut -d ' ' -f 1)" = "$(cut -d ' ' -f 1 < "$RI.sha256")" ]
+	check "raw-image: LLM.CFG has no token" sh -c "! (MTOOLS_SKIP_CHECK=1 mtype -i '$RI@@1048576' ::/LLM.CFG | grep -q '^token')"
+	check "raw-image: LLM.CFG leaves the metadata lookup on" sh -c "! (MTOOLS_SKIP_CHECK=1 mtype -i '$RI@@1048576' ::/LLM.CFG | grep -q '^metadata')"
+	check "raw-image: LLM.CFG serves the model" cfg_has '^mode=server'
+	check "raw-image: licences on the volume" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$RI@@1048576' ::/LICENSES | grep -q NOTICE.TXT"
+	check "raw-image: manifest says no token" grep -q '"token_baked":false' "$RI.json"
+
+	runs env WEIGHTS="$RAWW" STEPS=sign sh "$D/raw-image.sh" "$ROW"
+	check "raw-image sign outside Actions without a key: refused" rc_not0
+	runs env WEIGHTS="$RAWW" STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$ROW"
+	check "raw-image sign (keyless in Actions)" rc_is 0
+	check "raw-image sign: the .img" calls_have "sign-blob --yes --bundle $RI.sigstore.json $RI"
+	check "raw-image sign: the .img.gz" calls_have "sign-blob --yes --bundle $RI.gz.sigstore.json $RI.gz"
+
+	rm -f "$STUB/gh.release"; up
+	check "raw-image upload: no release yet" rc_is 0
+	check "raw-image upload: draft created for the tag" calls_have "release create v0.5.0 --repo jpr5/llm.asm --draft --verify-tag"
+	check "raw-image upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $RI.gz $RI.gz.sha256 $RI.sha256 $RI.json $RI.gz.sigstore.json $RI.sigstore.json"
+	check "raw-image upload: both bundles checked" [ "$(count verify-blob)" = 2 ]
+	check "raw-image upload: not the unpacked image" calls_lack "$RI "
+
+	printf 'true\ntie-%s-v0.5.0-arm64.img.gz\n' "$ROW" > "$STUB/gh.release"; up
+	check "raw-image upload to a draft: replaces" rc_is 0
+	check "raw-image upload to a draft: --clobber" calls_have "release upload v0.5.0 --repo jpr5/llm.asm --clobber"
+	check "raw-image upload to a draft: no new release" calls_lack "release create"
+
+	printf 'false\nother.txt\n' > "$STUB/gh.release"; up
+	check "raw-image upload to a published release without those files" rc_is 0
+	check "raw-image upload to a published release: no --clobber" calls_lack "--clobber"
+
+	printf 'false\ntie-%s-v0.5.0-arm64.img.json\n' "$ROW" > "$STUB/gh.release"; up
+	check "raw-image upload: a published asset is not replaced" rc_not0
+	check "raw-image upload: refused before any upload" calls_lack "release upload"
+	rm -f "$STUB/gh.release"
+
+	printf 'other\n' | gzip -n > "$RI.gz"
+	(cd "$RAWD" && sha256sum "$(basename "$RI").gz" > "$(basename "$RI").gz.sha256")
+	rm -f "$RI.gz.sigstore.json"; up
+	check "raw-image upload: a .gz that is not the image: refused" rc_not0
+	check "raw-image upload: says so" out_has "does not unpack"
+	check "raw-image upload: nothing uploaded" calls_lack "release upload"
+
+	printf 'tok3n\n' > "$T/token"
+	reset; ri STEPS="build pack" BAKE_TOKEN=yes TOKEN_FILE="$T/token"
+	check "raw-image: private build with a token" rc_is 0
+	check "raw-image: the token is in LLM.CFG" cfg_has '^token=tok3n'
+	up
+	check "raw-image upload: image with token=: refused" rc_not0
+	check "raw-image upload: names the token line" out_has "token= line"
+	check "raw-image upload: token image: no gh call" calls_lack "gh release"
+
+	reset; ri STEPS="build pack"
+	sh "$D/set-config.sh" "$RI" metadata=off >/dev/null
+	(cd "$RAWD" && sha256sum "$(basename "$RI")" > "$(basename "$RI").sha256")
+	gzip -9 -n -c "$RI" > "$RI.gz"
+	(cd "$RAWD" && sha256sum "$(basename "$RI").gz" > "$(basename "$RI").gz.sha256")
+	up
+	check "raw-image upload: metadata=off without a token: refused" rc_not0
+	check "raw-image upload: metadata=off: no gh call" calls_lack "gh release"
+
+	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
+	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
+	reset; runs env IMG="$T/crtoken.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
+	check "cfg_gate: token= after a CR: refused" rc_not0
+	check "cfg_gate: CR token: no aws call" [ ! -s "$STUB/calls" ]
+	head -c 65536 /dev/zero > "$T/nofat.img"; (cd "$T" && sha256sum nofat.img > nofat.img.sha256)
+	reset; runs env IMG="$T/nofat.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
+	check "cfg_gate: no readable LLM.CFG: refused" rc_not0
+	check "cfg_gate: says so" out_has "cannot read LLM.CFG"
 else
-	echo "test.sh: publish-aws.sh part skipped (needs mkfs.fat, mtools, sgdisk)"
+	echo "test.sh: publish-aws.sh and raw-image.sh parts skipped (needs mkfs.fat, mtools, sgdisk)"
 fi
+
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

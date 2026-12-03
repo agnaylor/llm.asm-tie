@@ -165,10 +165,31 @@ cap() {
 # a name a cloud accepts: lower-case letters, digits and hyphens
 safe() { printf '%s' "$1" | tr 'A-Z._' 'a-z--' | tr -cd 'a-z0-9-'; }
 
+# cfg_gate IMG: refuse an image whose LLM.CFG must not go public. Under
+# VISIBILITY=public (the default) these are refused: a token= line (a secret
+# in the image), metadata=off without a token (the API would be open to
+# whoever reaches the port), metadata_addr= (a test setting). An image whose
+# LLM.CFG cannot be read is refused too. CR counts as a line end, as in
+# platform/cfg.s.
+cfg_gate() {
+	: "${VISIBILITY:=public}"
+	_raw=$(MTOOLS_SKIP_CHECK=1 mtype -i "$1@@1048576" ::/LLM.CFG 2>/dev/null) || die "$1: cannot read LLM.CFG (mtools)"
+	_cfg=$(printf '%s\n' "$_raw" | tr '\r' '\n')
+	if printf '%s\n' "$_cfg" | grep -q '^token='; then
+		[ "$VISIBILITY" = private ] || die "$1 has a token= line in LLM.CFG: an image with a secret is never made public (VISIBILITY=private for your own account)"
+	elif printf '%s\n' "$_cfg" | grep -q '^metadata=off'; then
+		[ "$VISIBILITY" = private ] || die "$1 has metadata=off and no token: its API would be open to whoever reaches the port; such an image is not made public"
+		say "# note: LLM.CFG has metadata=off and no token: the API of this image is open to whoever reaches its port"
+	fi
+	if printf '%s\n' "$_cfg" | grep -q '^metadata_addr='; then
+		[ "$VISIBILITY" = private ] || die "$1 has metadata_addr= in LLM.CFG (a test setting): not made public"
+	fi
+	if printf '%s\n' "$_cfg" | grep -q '^trace=1'; then say "# note: LLM.CFG has trace=1 (verbose console)"; fi
+	return 0
+}
+
 # raw_image: IMG (default: what raw-image.sh built for the row), checked
-# against its .sha256; GIB its size rounded up. A public image must not hold
-# a token, nor metadata=off (without TIE_TOKEN from the cloud's user data and
-# without token= the API would be open) or metadata_addr= (a test setting).
+# against its .sha256 and by cfg_gate; GIB its size rounded up.
 raw_image() {
 	: "${VISIBILITY:=public}"
 	case $VISIBILITY in public|private) ;; *) die "VISIBILITY is public or private" ;; esac
@@ -182,18 +203,7 @@ raw_image() {
 	fi
 	sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
 	GIB=$(( ($(wc -c < "$IMG") + 1073741823) / 1073741824 ))
-	_cfg=$(MTOOLS_SKIP_CHECK=1 mtype -i "$IMG@@1048576" ::/LLM.CFG 2>/dev/null | tr -d '\r') || die "$IMG: cannot read LLM.CFG (mtools)"
-	if printf '%s\n' "$_cfg" | grep -q '^token='; then
-		[ "$VISIBILITY" = private ] || die "$IMG has a token= line in LLM.CFG: an image with a secret is never made public (VISIBILITY=private for your own account)"
-	elif printf '%s\n' "$_cfg" | grep -q '^metadata=off'; then
-		[ "$VISIBILITY" = private ] || die "$IMG has metadata=off and no token: its API would be open to whoever reaches the port; such an image is not made public"
-		say "# note: LLM.CFG has metadata=off and no token: the API of this image is open to whoever reaches its port"
-	fi
-	if printf '%s\n' "$_cfg" | grep -q '^metadata_addr='; then
-		[ "$VISIBILITY" = private ] || die "$IMG has metadata_addr= in LLM.CFG (a test setting): not made public"
-	fi
-	if printf '%s\n' "$_cfg" | grep -q '^trace=1'; then say "# note: LLM.CFG has trace=1 (verbose console)"; fi
-	return 0
+	cfg_gate "$IMG"
 }
 
 # publish_gate: after the plan was printed. Under --dry-run the commands are
