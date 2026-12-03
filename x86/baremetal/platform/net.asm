@@ -6,9 +6,9 @@
 ; the packet ("raw": first byte in the low bits). Replies go to the Ethernet
 ; address the request came from, so no ARP cache is needed: this host only
 ; answers (ARP requests, pings) and the one thing it starts itself, DHCP, is
-; broadcast; TCP segments for our address go to tcp.asm. The counterpart of
-; aarch64/baremetal/platform/net.s, without the metadata-client hooks
-; (phase 5).
+; broadcast; TCP segments for our address go to tcp.asm, ARP replies and the
+; segments of its own connection to the metadata client (metadata.asm). The
+; counterpart of aarch64/baremetal/platform/net.s.
 ; Not done: IP fragments (dropped), IP options on output, UDP checksums on
 ; input, IPv6.
 ; ============================================================================
@@ -29,6 +29,7 @@
 extern nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace, g_nic_sent, g_nic_rcvd
 extern g_net_stat, g_cfg, kputs, kputu, kputc, k_atou, k_memcpy, k_memset
 extern plat_clock_ns, boot_mark, tcp_init, tcp_input, tcp_timers
+extern md_arp_input, md_tcp_input, g_md_lport, g_md_ip
 
 section .text
 global net_start, net_poll, ip_send, inet_sum, net_put_ip, parse_ip
@@ -317,6 +318,12 @@ eth_input:
     ; ---- ARP: answer requests for our address ----
     cmp     r12, 42
     jb      .drop
+    cmp     word [rbx + 20], 0x0200     ; reply: the metadata client asked
+    jne     .arp_req
+    mov     rdi, rbx
+    call    md_arp_input
+    jmp     .drop
+.arp_req:
     cmp     word [rbx + 20], 0x0100     ; request
     jne     .drop
     mov     r13d, [rel g_net_ip]
@@ -446,6 +453,22 @@ eth_input:
     jz      .drop
     cmp     [r13 + 16], ecx             ; broadcasts get no TCP answer
     jne     .drop
+    mov     eax, [rel g_md_lport]       ; the metadata client's connection
+    test    eax, eax
+    jz      .tcp_srv
+    cmp     ebp, 4
+    jb      .drop
+    cmp     [r14 + 2], ax
+    jne     .tcp_srv
+    mov     eax, [rel g_md_ip]
+    cmp     [r13 + 12], eax
+    jne     .tcp_srv
+    mov     rdi, r13
+    mov     rsi, r14
+    mov     edx, ebp
+    call    md_tcp_input
+    jmp     .drop
+.tcp_srv:
     mov     rdi, rbx
     mov     rsi, r13
     mov     rdx, r14

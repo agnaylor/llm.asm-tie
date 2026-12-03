@@ -4,15 +4,15 @@
 ; Talks to the payload only through the engine interface (docs/BAREMETAL.md).
 ; The x86 counterpart of aarch64/baremetal/platform/main.s. Server mode
 ; brings the network card up (net.asm) and serves HTTP (http.asm); without
-; a card it falls back to the console as the ARM image does. (No metadata
-; token client before phase 5: the token comes from token= alone.)
+; a card it falls back to the console as the ARM image does. Before serving,
+; md_token settles the bearer token (metadata.asm).
 ; ============================================================================
 
 %include "bm.inc"
 
 %define LINE_MAX        4096
 
-extern net_start, http_serve, g_power_console, power_poll, power_expired
+extern net_start, http_serve, md_token, g_power_console, power_poll, power_expired
 extern kputs, kputu, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
@@ -108,6 +108,7 @@ plat_main:
     call    net_start
     test    rax, rax
     jnz     .no_net
+    call    md_token                    ; TIE_TOKEN from the cloud's user data
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
     call    http_serve                  ; does not return
 .no_net:
