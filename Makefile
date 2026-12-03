@@ -2092,6 +2092,21 @@ test-pretok-x86: $(TARGET) $(Q35_TARGET) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(Q35_TARGET) --gguf $(PRETOK_GGUF35) --asmbin \
 		$(if $(PRETOK_JSON35),--tokenizer-json $(PRETOK_JSON35)) $(PRETOK_TEXTS)
 
+# Prompts of more bytes than MAX_PROMPT_TOKENS (8192): the ids of a piece longer
+# than its room for tokens against a BPE in Python on the model's merge table,
+# with and without --pretok and with the chat template; prompts of more than
+# 8192 tokens refused (exit status 3). long_ctx.asmbin: a context of 8448.
+.PHONY: test-long-prompt-x86 test-long-prompt-a64
+# TEST_LONG_GGUF="file.gguf ...": real Llama 3.x / Qwen2 GGUF files, their chat templates.
+TEST_LONG_GGUF ?=
+test-long-prompt-x86: $(TARGET) $(SYNTH_DIR)/models.json
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) scripts/test_long_prompt.py --bin $(TARGET) --model $(SYNTH_DIR)/long_ctx.asmbin --run "$(X86_RUN)" \
+		$(foreach f,$(TEST_LONG_GGUF),--gguf $(f))
+test-long-prompt-a64: $(A64_TARGET) $(SYNTH_DIR)/models.json
+	$(PYTHON) scripts/test_long_prompt.py --bin $(A64_TARGET) --model $(SYNTH_DIR)/long_ctx.asmbin --run "$(A64_RUN)" \
+		$(foreach f,$(TEST_LONG_GGUF),--gguf $(f))
+
 # The load step: models streamed into the layouts of forced kernels, files the
 # engine refuses, and a case the load step leaves to the engine.
 BM_LOAD_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-q4k.asmbin \
