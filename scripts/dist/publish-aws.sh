@@ -3,7 +3,7 @@
 # arm64 UEFI AMI, copied to each region of PUBLISH_REGIONS and made public.
 # Refuses to run without PUBLISH=yes; first it prints what it would create.
 #
-#   AWS_PROFILE (default: default), AWS_REGION (home region, default us-west-2)
+#   AWS_PROFILE (unset: the environment's credentials, as in CI), AWS_REGION (home region, default us-west-2)
 #   BUCKET            an S3 bucket in the home region for the upload (required)
 #   PUBLISH_REGIONS   regions that get a copy (default: the home region only)
 #   VISIBILITY        public (default) or private (your own account only)
@@ -45,7 +45,6 @@
 row "$1"
 has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
-: "${AWS_PROFILE:=default}"
 : "${AWS_REGION:=us-west-2}"
 : "${PUBLISH_REGIONS:=$AWS_REGION}"
 : "${PREFIX:=dist}"
@@ -54,7 +53,8 @@ dist_names; dist_version
 : "${UNBLOCK_PUBLIC_AMIS:=}"
 : "${IMDS_SUPPORT:=v2.0}"
 case $IMDS_SUPPORT in v2.0|none) ;; *) die "IMDS_SUPPORT is v2.0 or none" ;; esac
-export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
+[ -z "${AWS_PROFILE:-}" ] || export AWS_PROFILE
+export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 [ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
 raw_image
 need_tool aws "the AWS CLI"
@@ -67,7 +67,7 @@ case " $PUBLISH_REGIONS " in *" $AWS_REGION "*) ;; *) PUBLISH_REGIONS="$AWS_REGI
 # shellcheck disable=SC2086
 NREG=$(printf '%s\n' $PUBLISH_REGIONS | wc -l | tr -d ' ')
 
-say "publish-aws: $AMI_NAME ($VISIBILITY), profile $AWS_PROFILE"
+say "publish-aws: $AMI_NAME ($VISIBILITY), profile ${AWS_PROFILE:-from the environment}"
 say "  description: $DESC"
 say ""
 say "Would create:"
