@@ -97,8 +97,6 @@ default rel
 %endif
 %define WS_MAX              16          ; slots at most
 %define WS_PF               32          ; prompt tokens a slot reads per step
-%define SYS_madvise         28
-%define MADV_DONTNEED       4
 %define SL_STATE            0           ; u32 0 free, 1 reading its prompt, 2 generating
 %define SL_FLAGS            4           ; u32 DONE flags
 %define SL_POS              8           ; KV position (tokens in its cache)
@@ -161,6 +159,7 @@ extern g_prefill_batch
 extern transformer_forward_batch
 extern transformer_decode_batch
 extern kv_reserve
+extern kv_discard
 %endif
 
 ; CPUID.1:ECX bits the build needs; OSXSAVE(27) and AVX(28) in both builds
@@ -3203,23 +3202,12 @@ ws_finish:
     mov     edi, WT_DONE
     mov     esi, 40
     call    w_send_tx
-    mov     r13, [rbx + SL_POS]         ; blocks written
-    add     r13, KV_BLOCK_MASK
-    shr     r13, KV_BLOCK_SHIFT
-    xor     r14d, r14d
-.rel:
-    cmp     r14, r13
-    jae     .rel_done
-    mov     rax, [rbx + SL_KVTAB]
-    mov     rdi, [rax + r14*8]
-    lea     rax, [rel g_ctx]
-    mov     rsi, [rax + CTX_KV_BLOCK_BYTES]
-    mov     edx, MADV_DONTNEED
-    mov     eax, SYS_madvise
-    syscall
-    inc     r14
-    jmp     .rel
-.rel_done:
+    mov     rsi, [rbx + SL_POS]         ; blocks written
+    add     rsi, KV_BLOCK_MASK
+    shr     rsi, KV_BLOCK_SHIFT
+    mov     rdi, [rbx + SL_KVTAB]
+    xor     edx, edx
+    call    kv_discard
     mov     dword [rbx + SL_STATE], 0
     dec     dword [rel w_active]
     add     rsp, 8

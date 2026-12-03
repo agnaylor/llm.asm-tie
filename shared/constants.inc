@@ -10,6 +10,7 @@
 %define SYS_fstat           5
 %define SYS_mmap            9
 %define SYS_munmap          11
+%define SYS_madvise         28
 %define SYS_sched_yield     24
 %define SYS_clone           56
 %define SYS_exit            60
@@ -29,6 +30,7 @@
 %define PROT_RW             3           ; PROT_READ | PROT_WRITE
 %define MAP_PRIVATE         2
 %define MAP_PRIV_ANON       0x22        ; MAP_PRIVATE | MAP_ANONYMOUS
+%define MADV_DONTNEED       4
 %define CLOCK_MONOTONIC     1
 
 ; CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
@@ -303,9 +305,9 @@
 %define CTX_LIN_GROUP       592         ; Hv / Hk: value heads per key head (value head h reads key head h / group)
 ; Paged KV-cache geometry (see KV_BLOCK_* below)
 %define CTX_KV_MAX_BLOCKS   600         ; uint64: ceil(max_seq / KV_BLOCK_TOKENS)
-%define CTX_KV_LAYER_BYTES  608         ; uint64: bytes per layer inside one K (or V) half of a block
-%define CTX_KV_HEAD_BYTES   616         ; uint64: bytes per kv head inside one layer of a block
-%define CTX_KV_V_OFF        624         ; uint64: byte offset of the V half inside a block
+%define CTX_KV_LAYER_BYTES  608         ; uint64: stride between layers inside one K (or V) half
+%define CTX_KV_HEAD_BYTES   616         ; uint64: stride between kv heads (Linux: a whole context of positions)
+%define CTX_KV_V_OFF        624         ; uint64: offset of the V half from a block's K
 %define CTX_KV_BLOCK_BYTES  632         ; uint64: total bytes per block (K half + V half)
 %define CTX_SIZE            640
 %else
@@ -328,9 +330,9 @@
 %define CTX_BB_SIN          448         ; [B][head_dim/2]    RoPE sin per position
 ; Paged KV-cache geometry (see KV_BLOCK_* below)
 %define CTX_KV_MAX_BLOCKS   456         ; uint64: ceil(max_seq / KV_BLOCK_TOKENS)
-%define CTX_KV_LAYER_BYTES  464         ; uint64: bytes per layer inside one K (or V) half of a block
-%define CTX_KV_HEAD_BYTES   472         ; uint64: bytes per kv head inside one layer of a block
-%define CTX_KV_V_OFF        480         ; uint64: byte offset of the V half inside a block
+%define CTX_KV_LAYER_BYTES  464         ; uint64: stride between layers inside one K (or V) half
+%define CTX_KV_HEAD_BYTES   472         ; uint64: stride between kv heads (Linux: a whole context of positions)
+%define CTX_KV_V_OFF        480         ; uint64: offset of the V half from a block's K
 %define CTX_KV_BLOCK_BYTES  488         ; uint64: total bytes per block (K half + V half)
 %define CTX_SIZE            496
 %endif
@@ -359,12 +361,19 @@
 ;   the full-attention ordinal and a block holds CTX_N_FULL layers.)
 ;   K half: [layer][kv_head][pos & KV_BLOCK_MASK][head_dim] f32
 ;   V half: same, starting at CTX_KV_V_OFF
+; That is the bare-metal pool, where sessions share physical memory. Linux
+; has one context and virtual memory: there the whole context is one mapping,
+; [K|V][layer][kv_head][pos][head_dim], and block i points at position
+; i * KV_BLOCK_TOKENS of the first strip, so the same offsets (CTX_KV_LAYER_BYTES,
+; CTX_KV_HEAD_BYTES, CTX_KV_V_OFF) reach every strip and a head's positions are
+; contiguous over the whole context. Pages are backed on first write, so
+; memory still grows with the conversation (see kv_reserve).
 %define KV_BLOCK_SHIFT      5
 %define KV_BLOCK_TOKENS     (1 << KV_BLOCK_SHIFT)
 %define KV_BLOCK_MASK       (KV_BLOCK_TOKENS - 1)
-; Attention walks one head's rows block by block; the hardware prefetchers
-; lose the stream at every block boundary, so it prefetches the row
-; KV_PF_ROWS positions ahead itself, through the block table.
+; Attention walks one head's rows block by block; in the pool the hardware
+; prefetchers lose the stream at every block boundary, so it prefetches the
+; row KV_PF_ROWS positions ahead itself, through the block table.
 %define KV_PF_ROWS          16
 
 ; --- Context shift (shared/ctxshift.asm) ---
