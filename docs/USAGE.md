@@ -57,7 +57,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - Upstream's `AVX1=1` build (Sandy Bridge, Ivy Bridge: `make inference os AVX1=1`, `make isa-check AVX1=1`) and `SSE2=1` build of its bare-metal OS (`make BUILD=build-sse2 SSE2=1 os`) work as upstream describes ([01-qwen3-inference/README.md](../01-qwen3-inference/README.md)). An `AVX1=1` engine runs Q8_0 files (v1, v2), with the pre-tokenizer; it has no Q4 kernels (a Q4 file is a bad header there) and there is no `AVX1=1` Qwen3.5 build.
 - A `--worker` mode, see [Worker mode and server](#worker-mode-and-server).
 - `--no-batch-prompt`, the same as `--no-batch` (both engines accept both names), see [Prompts in chunks](#prompts-in-chunks-batched-decode).
-- An AVX-512 VNNI kernel for prompt chunks and batched decode, chosen at startup by CPUID (AVX512F, DQ, BW, VL and AVX512_VNNI, with ZMM state enabled by the OS: Sapphire Rapids, Zen 4 and later), with the bytes of the AVX2 kernel ([Prompts in chunks](#prompts-in-chunks-batched-decode)). `--kernel avx2` keeps the AVX2 kernel; any other `--kernel` name keeps the automatic choice.
+- AVX-512 VNNI kernels for prompt chunks, batched decode and decode, chosen at startup by CPUID (AVX512F, DQ, BW, VL and AVX512_VNNI, with ZMM state enabled by the OS: Sapphire Rapids, Zen 4 and later), with the bytes of the AVX2 kernel ([Prompts in chunks](#prompts-in-chunks-batched-decode)). The decode kernel is used on Intel CPUs only: on Zen 4 decode was slower with it at 4 threads. `--kernel avx2` keeps the AVX2 kernels, `--kernel vnni` uses both VNNI kernels on any CPU that has them, and any other `--kernel` name keeps the automatic choice.
 - A Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) from an upstream pull request, see [MODELS.md](MODELS.md#qwen35).
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
 - `--dump-all-logits <path>` writes the logits of every prompt position (used by `scripts/eval_quant.py`).
@@ -182,8 +182,10 @@ Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: 
 
 ## Prompts in chunks, batched decode
 
-Both engines read a prompt in chunks of up to 32 tokens through a batched
-matmul, with the same output as one token at a time. The x86 engine does it
+Both engines read a prompt in chunks through a batched matmul, with the same
+output as one token at a time: up to 32 tokens on ARM and in the x86
+bare-metal kernel, up to 128 in the x86 Linux engine (each weight matrix is
+then streamed from memory once per 128 prompt tokens). The x86 engine does it
 for Qwen3 models with Q8_0 weights (upstream pull request #80); `FAST_Q8=0`,
 Qwen3.5 and Q4 weights read one token at a time. On a CPU with AVX-512 VNNI
 the x86 engine's batched matmul is `q8v_batch_range` (`shared/matmul.asm`)
@@ -192,8 +194,15 @@ tokens, each weight vector loaded once per tile, with the AVX2 kernel's
 integer lane dots, scale products, fused multiply-adds and reduction order,
 so the output bytes are the AVX2 kernel's, the x86 recordings' and the ARM
 exact build's (`make test-q8b` compares the kernels byte for byte;
-`make bench-q8b` times them). A prompt chunk's attention runs as one pool job
-over every token's (head, chunk) items, as batched decode's does. The ARM fast build (every
+`make bench-q8b` times them). On Intel CPUs with VNNI the 1-token matmul of
+decode is `q8v_range`, the same arithmetic two rows at a time. A prompt chunk's
+attention runs as one pool job; with pairs of query heads (Qwen3) an item is
+a pair of heads, a chunk of 512 positions and 8 of the chunk's tokens, which
+read each cached K row and each block of 32 V rows once for all 8, with each
+token's own operations in its own order (`ga_block`). The x86 thread pool
+hands out rows and items in chunks from a shared counter, so a slow thread
+takes fewer of them; a 1-token matmul keeps one fixed slice of rows per
+thread. Rows are independent, so the output does not change. The ARM fast build (every
 kernel: `il8mmla`, `il16sdot`, `r2pf512`, `r1legacy`, `r1none`) and the ARM
 exact build do it for Qwen3 models with Q8_0, Q4_0 or Q4_K weights (every
 Q4 kernel: `q4il`, `q4r1`) and for Qwen3.5 models (Kev included), all but

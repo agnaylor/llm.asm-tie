@@ -633,6 +633,43 @@ On Graviton, quiet machines, the same comparison: c6g.4xlarge (Graviton2, no i8m
 
 On Graviton3 the default `il8mmla` already read prompts in chunks before this change; it stays ahead of `il16sdot` with chunks (10 to 40% on prompts, decode within about 3%), so the default kernel is unchanged. Decode speed is the same with chunks on or off on both machines.
 
+### x86, reading the prompt with AVX-512 VNNI
+
+c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each, Qwen3 Q8_0 GGUF files, prompt tok/s: the x86 engine before the VNNI work / with it (the VNNI kernels, prompt attention blocked over tokens, 128-token chunks, chunked pool jobs) / llama.cpp b12855 (`-DGGML_NATIVE=ON`: AMX on the c7i), `scripts/load/ctxbench.sh`, median of 3. Output bytes are the same before and after.
+
+| machine | model | threads | 512 tokens | 2,048 tokens | 3,072 tokens |
+|---|---|---:|---:|---:|---:|
+| c7i | 0.6B | 4 | 206 / 407 / 731 | 152 / 294 / 454 | 132 / 241 / 357 |
+| c7i | 0.6B | 8 | 260 / 690 / 1,261 | 211 / 507 / 794 | 197 / 423 / 635 |
+| c7i | 0.6B | 16 | 166 / 601 / 1,395 | 192 / 484 / 894 | 164 / 412 / 703 |
+| c7i | 1.7B | 4 | 72 / 148 / 307 | 66 / 130 / 244 | 62 / 118 / 212 |
+| c7i | 1.7B | 8 | 131 / 258 / 542 | 106 / 229 / 429 | 100 / 209 / 388 |
+| c7i | 1.7B | 16 | 120 / 246 / 618 | 103 / 224 / 515 | 95 / 206 / 432 |
+| c7a | 0.6B | 4 | 259 / 409 / 386 | 203 / 291 / 298 | 178 / 241 / 252 |
+| c7a | 0.6B | 8 | 478 / 761 / 727 | 370 / 557 / 511 | 326 / 460 / 432 |
+| c7a | 0.6B | 16 | 691 / 1,282 / 1,304 | 538 / 957 / 1,023 | 471 / 814 / 793 |
+| c7a | 1.7B | 4 | 95 / 148 / 149 | 86 / 128 / 134 | 82 / 118 / 124 |
+| c7a | 1.7B | 8 | 182 / 281 / 292 | 165 / 244 / 246 | 155 / 224 / 225 |
+| c7a | 1.7B | 16 | 308 / 506 / 517 | 282 / 445 / 465 | 259 / 412 / 413 |
+
+- On the c7a, prompt reading is level with llama.cpp: 0.94 to 1.09 of its speed.
+- On the c7i llama.cpp reads prompts with AMX, which produces one integer per 32-weight block; the x86 engine's output bytes need the 8 partial sums per block of the AVX2 kernel, so it reads prompts at 0.40 to 0.68 of llama.cpp's speed there.
+- Decode with the same build gained on the c7i (4 threads, Qwen3-0.6B, no context: 57 to 68 tok/s) and lost on the c7a at 4 threads (100 to 66), from the 1-token changes; the cause was the VNNI 1-token kernel on Zen 4, so the c7a now decodes with the AVX2 kernel (and every CPU with fixed row slices for 1-token matmuls). Decode, tok/s, median of 5 (empty context) or 3 (2048 tokens), main before these changes / this build / this build with `--kernel vnni`:
+
+| | threads | c7a | c7i |
+|---|---:|---|---|
+| Qwen3-0.6B, empty context | 4 | 114.9 / 115.0 / 77.9 | 59.2 / 67.3 / 67.3 |
+| | 8 | 117.0 / 116.7 / 112.0 | 109.4 / 123.5 / 123.4 |
+| | 16 | 100.9 / 100.9 / 102.2 | 107.2 / 105.3 / 105.1 |
+| Qwen3-0.6B, 2048 tokens | 4 | 54.1 / 51.4 / 42.2 | 34.4 / 34.8 / 34.7 |
+| | 8 | 64.2 / 60.9 / 59.9 | 65.2 / 63.6 / 63.5 |
+| | 16 | 59.7 / 60.7 / 60.0 | 41.7 / 63.8 / 63.9 |
+| Qwen3-1.7B, empty context | 4 | 37.5 / 37.5 / 26.9 | 22.9 / 24.0 / 24.1 |
+| | 8 | 40.3 / 40.3 / 39.3 | 42.9 / 44.9 / 44.8 |
+| | 16 | 39.4 / 39.7 / 39.1 | 45.0 / 43.2 / 43.3 |
+
+At 2048 tokens and 4 to 8 threads the c7a decodes about 5% slower than before these changes; not yet explained.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).

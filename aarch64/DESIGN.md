@@ -2694,7 +2694,7 @@ Tests: `aarch64/tests/slots_test.py` (`make test-slots-a64`,
 Qwen3 with Q8_0 weights; the AVX1, FAST_Q8=0 and Qwen3.5 builds and a Q4
 model report one slot. The protocol and the scheduling are the ARM
 engine's above; the data differ, because the x86 batched path already
-keeps per-row activations in the 32-row `CTX_BB_*` buffers of prompt
+keeps per-row activations in the `CTX_BB_*` buffers of prompt
 chunks, so between forward passes the only per-sequence state is the KV
 cache and the sampler.
 
@@ -2739,7 +2739,9 @@ cache and the sampler.
   lane in `ROWDOT`'s order), so each row has the bytes of
   `transformer_forward` for that sequence. Prompt chunks build the same row
   contexts (`bb_rows_init`, every row on `g_ctx`'s block table at
-  consecutive positions), so their attention is one `ga_rows` job too.
+  consecutive positions), so their attention is one job too: `ga_block`
+  with pairs of query heads (items of 8 tokens that share each K row and V
+  block, every token's operations in its own order), else `ga_rows`.
 - When a request ends, `kv_discard` gives back the pages of every KV
   block its slot wrote, in every layer and head (`madvise(MADV_DONTNEED)`:
   the next request reads zeros).
