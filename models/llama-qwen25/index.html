@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=2">
+<link rel="stylesheet" href="/models.css?v=3">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -33,7 +33,7 @@
     <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
   </nav>
 </header>
-<main id="main" class="wrap article v">
+<main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Llama 3.x and Qwen2.5</p>
   <h1>Llama 3.x, Qwen2.5 and R1 distills (GGUF)</h1>
   <p class="lede">TIE loads the standard GGUF files of Llama 3.x and Qwen2 / Qwen2.5 as they are, on ARM64 and x86-64, and uses the chat format stored in each file. There is no image for these: download the file and point the server at it.</p>
@@ -102,7 +102,7 @@ TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/qwen2.5-0.5b-instruct-q8_0.gguf -e MODEL_NAME=qwen2.5-0.5b-instruct-q8_0 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Pin a release with the versioned tag <code>server-qwen3-0.6b-q8_0-v0.5.4</code> or the digest <code>sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe</code>.</li>
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3-0.6b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
       <li>For Llama-3.2-1B-Instruct: <code>https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf</code>. This upload differs slightly from the file we tested (1,321,083,008 bytes against 1,321,082,528).</li>

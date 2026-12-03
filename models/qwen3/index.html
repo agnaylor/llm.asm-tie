@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=2">
+<link rel="stylesheet" href="/models.css?v=3">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -33,7 +33,7 @@
     <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
   </nav>
 </header>
-<main id="main" class="wrap article v">
+<main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Qwen3</p>
   <h1>Qwen3 0.6B and 1.7B</h1>
   <p class="lede">Qwen3 is Alibaba&#39;s model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has: container images, bare-metal images (no operating system) and public AWS images (AMIs). Both answer chat and decisions.</p>
@@ -99,31 +99,17 @@
   </table></div>
 
   <h2 id="get">Get it</h2>
-  <p>Container images, signed with cosign, for linux/amd64 and linux/arm64, release 0.5.4. Mirrored with the same tags and digests at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Image</th><th>Kind</th><th>Digest</th></tr></thead>
+  <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll"><table class="bench">
+    <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code></td><td class="q">server</td><td class="q"><code class="digest">sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe</code></td></tr>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0</code></td><td class="q">server</td><td class="q"><code class="digest">sha256:cd37d290348bee2da239fe82c4f5c238da56bb99a14ef1a5d01a74d428b95c3c</code></td></tr>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code></td><td class="q">eval (engine only, chat REPL)</td><td class="q"><code class="digest">sha256:4549f18873ff8438d137e5027f9b2474ceaadf87ad0b3503846840f7aa70562b</code></td></tr>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0</code></td><td class="q">eval (engine only, chat REPL)</td><td class="q"><code class="digest">sha256:e5f838dc0602baeb834415a1ae4c05b393b21c6e5fd54cd884b8ccb238143c16</code></td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code></td><td class="q">API server</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0</code></td><td class="q">API server</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code></td><td class="q">Engine only, chat in a terminal</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0</code></td><td class="q">Engine only, chat in a terminal</td></tr>
     </tbody>
   </table></div>
-  <p>Bare-metal images, arm64, no operating system, on <a href="https://github.com/jpr5/llm.asm/releases/tag/v0.5.4">the GitHub release</a> with their checksums and Sigstore signatures:</p>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Raw image</th><th>sha256 of the .gz</th></tr></thead>
-    <tbody>
-      <tr><td class="k"><code>tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz</code></td><td class="q"><code class="digest">81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1</code></td></tr>
-      <tr><td class="k"><code>tie-qwen3-1.7b-q8_0-v0.5.4-arm64.img.gz</code></td><td class="q"><code class="digest">c6a0ca1a2efec95b00479547ba6386278073e2db501a73bb74ac2c8f8a46381e</code></td></tr>
-    </tbody>
-  </table></div>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Public AMI, v0.5.4</th><th>us-west-2</th><th>us-east-1</th><th>eu-west-1</th></tr></thead>
-    <tbody>
-      <tr><td class="k">Qwen3-0.6B</td><td><code>ami-0987ddbc6b3c27511</code></td><td><code>ami-0e60f4f5541bf0541</code></td><td><code>ami-0e930d693db938212</code></td></tr>
-      <tr><td class="k">Qwen3-1.7B</td><td><code>ami-063294fcebd183b87</code></td><td><code>ami-0086acab42a36d4ba</code></td><td><code>ami-000a288e64da17bfc</code></td></tr>
-    </tbody>
-  </table></div>
+  <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the same images are in us-west-2, us-east-1 and eu-west-1; the AWS command below finds the newest.</p>
   <h3 id="source">From source</h3>
   <p>On an ARM64 Linux machine (needs only the GNU assembler and linker); on x86-64, <code>make inference</code> builds the x86 engine with <code>nasm</code>. Download the model from Hugging Face into <code>models/</code> first.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -140,7 +126,7 @@ build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Pin a release with the versioned tag <code>server-qwen3-0.6b-q8_0-v0.5.4</code> or the digest <code>sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe</code>.</li>
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3-0.6b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
       <li>For 1.7B use <code>server-qwen3-1.7b-q8_0</code>. The <code>eval</code> images have the engine and no server: <code>docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0</code> gives you a chat in the terminal.</li>
@@ -192,7 +178,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   </section>
   <section class="recipe">
     <h3 id="aws-ami">AWS, bare-metal AMI <span class="badge ok">run by us</span></h3>
-    <p>Public arm64 AMIs, no operating system. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest release of Qwen3-0.6B by name, among AMIs owned by our release account only, so it keeps working as releases ship; to pin one version, use its id from the table above.</p>
+    <p>Public arm64 AMIs, no operating system. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest release of Qwen3-0.6B by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of <code>v*</code>.</p>
     <div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
   --filters &#39;Name=name,Values=tie-qwen3-0.6b-q8_0-v*&#39; \
   --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
@@ -212,11 +198,13 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
   <section class="recipe">
     <h3 id="azure-bm">Azure, bare-metal image <span class="badge warn">untested as written</span></h3>
     <p>There is no Azure Marketplace image. The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -LO https://github.com/jpr5/llm.asm/releases/download/v0.5.4/tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
-echo &quot;81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1  tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz&quot; | shasum -a 256 -c &amp;&amp; gunzip tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
+curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
+shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
 TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
-./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img
+./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
 ./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh
 TOKEN=$TOKEN ./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
@@ -229,12 +217,14 @@ TOKEN=$TOKEN ./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><bu
   <section class="recipe">
     <h3 id="gcp-bm">Google Cloud, bare-metal image <span class="badge warn">untested as written</span></h3>
     <p>The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it on an Axion (C4A) instance. The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
-    <div class="cmd multi"><pre class="snippet"><code>curl -LO https://github.com/jpr5/llm.asm/releases/download/v0.5.4/tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
-echo &quot;81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1  tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz&quot; | shasum -a 256 -c &amp;&amp; gunzip tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
+curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
+shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
 git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/gcp
 export PROJECT=your-project
 TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
-./0-check.sh c4a-standard-4 &amp;&amp; ./1-prebuilt.sh ../../../../tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img
+./0-check.sh c4a-standard-4 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
 USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4
 TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">

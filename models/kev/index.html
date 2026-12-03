@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=2">
+<link rel="stylesheet" href="/models.css?v=3">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -33,7 +33,7 @@
     <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
   </nav>
 </header>
-<main id="main" class="wrap article v">
+<main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Kev</p>
   <h1>Kev decision models</h1>
   <p class="lede"><a href="https://github.com/jaredpalmer/kev">Kev</a> is the open-source (Apache-2.0) take on TypeSafe&#39;s <a href="https://docs.typesafe.ai/api">Jev</a>, with the same <code>/v1/systemone</code> request and response shape. Its author measures Kev-4B within about four accuracy points of Jev on kinds of data it wasn&#39;t trained on, and slightly ahead on the kinds it was. It only makes decisions: route this, flag that, how bad is it. You send some text and typed questions; it returns a probability for every allowed answer. Nothing is generated.</p>
@@ -102,11 +102,11 @@
   </table></div>
 
   <h2 id="get">Get it</h2>
-  <p>Container images, signed with cosign, for linux/amd64 and linux/arm64, release 0.5.4. Mirrored with the same tags and digests at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Image</th><th>Kind</th><th>Digest</th></tr></thead>
+  <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll"><table class="bench">
+    <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-kev-4b-q8_0</code></td><td class="q">server, /v1/systemone</td><td class="q"><code class="digest">sha256:05cf50a92a75dafb66d270d3d39b10faf9018b10ba2ae06d6e708f32b396ce14</code></td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-kev-4b-q8_0</code></td><td class="q">API server with Kev&#39;s decision endpoint, <code>/v1/systemone</code></td></tr>
     </tbody>
   </table></div>
   <p class="note">There is no bare-metal image of Kev yet: the 4.5 GB model file is over the 4 GiB file-size limit of the image&#39;s disk format (FAT32), and the bare-metal server has no <code>/v1/systemone</code>.</p>
@@ -120,7 +120,7 @@
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-kev-4b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>Pin a release with the versioned tag <code>server-kev-4b-q8_0-v0.5.4</code> or the digest <code>sha256:05cf50a92a75dafb66d270d3d39b10faf9018b10ba2ae06d6e708f32b396ce14</code>.</li>
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-kev-4b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-kev-4b-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
       <li>Give it at least 8 GB of memory: the model alone is 4.5 GB.</li>
