@@ -127,6 +127,9 @@ TEST_Q4_OBJS := \
 	$(BUILD)/matmul.o \
 	$(BUILD)/test_q4.o
 
+TEST_Q8B := $(BUILD)/test_q8b
+TEST_Q8B_OBJS := $(BUILD)/syscalls.o $(BUILD)/math.o $(BUILD)/matmul.o $(BUILD)/test_q8b.o
+
 # --- Phase 2: Bare-Metal Bootable LLM OS (Multiboot 1 kernel) ---
 P2_DIR     := 02-baremetal-os
 OS_BUILD   := $(BUILD)/os$(OS_SUFFIX)
@@ -227,6 +230,23 @@ q4-avx-guard:
 .PHONY: test-q4
 test-q4: $(TEST_Q4)
 	$(PYTHON) scripts/test_q4.py --bin $(TEST_Q4)
+
+# Batched Q8_0 kernels byte for byte: AVX2, AVX-512 VNNI (where the CPU has
+# it) and the 1-token kernel (python3 + numpy). Q8B_FLAGS=--need-vnni fails
+# on a CPU without VNNI; make bench-q8b times the two batched kernels.
+Q8B_FLAGS ?=
+$(BUILD)/test_q8b.o: $(P1_DIR)/test_q8b.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
+	$(NASM) $(AFLAGS) $< -o $@
+
+$(TEST_Q8B): $(TEST_Q8B_OBJS) | q4-avx-guard
+	$(LD) $(LDFLAGS) $(TEST_Q8B_OBJS) -o $@
+
+.PHONY: test-q8b bench-q8b
+test-q8b: $(TEST_Q8B)
+	$(PYTHON) scripts/test_q8b.py --bin $(TEST_Q8B) $(Q8B_FLAGS)
+
+bench-q8b: $(TEST_Q8B)
+	$(PYTHON) scripts/test_q8b.py --bin $(TEST_Q8B) --bench
 
 check: $(TARGET)
 	ls -la $(TARGET)
