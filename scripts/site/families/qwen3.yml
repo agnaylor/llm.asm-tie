@@ -13,7 +13,7 @@ glance:
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
   Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
-  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) the images read prompts with the faster 8-bit path, about twice as fast (1.7B: 226 to 418 tok/s on c7i.4xlarge); output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
+  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) the images read prompts with the faster 8-bit path, about twice as fast (Qwen3-1.7B went from 226 to 418 tok/s on c7i.4xlarge); output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
 what:
   - >-
     Qwen3-0.6B and 1.7B are the smallest Qwen3 models. TIE converts them to its own `.asmbin` format at
