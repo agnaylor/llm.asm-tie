@@ -285,7 +285,7 @@ void main() {
   const mapPointer = () => {
     if (!fresh) return;
     fresh = false;
-    const r = host.getBoundingClientRect();
+    const r = canvas.getBoundingClientRect();   // the canvas can sit offset inside the host
     pointer.x = (cx - r.left) / r.width;
     pointer.y = (cy - r.top) / r.height;
   };
