@@ -2279,6 +2279,7 @@ BMX_ENGINE   ?= echo
 BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic virtio_net net tcp http api power
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
+BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
 BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
@@ -2313,7 +2314,7 @@ $(BMX_BUILD)/$(1)/BOOTX64.EFI: $(BMX_BUILD)/$(1)/image.elf
 	truncate -s %4096 $$@
 	@ls -l $$@
 endef
-$(foreach t,echo,$(eval $(call BMX_IMAGE_RULES,$(t))))
+$(foreach t,echo asmllm,$(eval $(call BMX_IMAGE_RULES,$(t))))
 
 baremetal-image-x86: $(BMX_EFI)
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG)
