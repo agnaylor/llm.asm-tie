@@ -7,16 +7,21 @@ give what the same requests give one after another on a worker without
 the READY slots field, CANCEL of one slot (during its prompt and while it
 generates) leaving the others alone, a busy slot, a slot number out of
 range, SCORE while slots are busy, EOF with slots running, and a model the
-slots do not support (one slot). Fast build, il8mmla.
+slots do not support (one slot). Group `long`: prompts and replies past 512
+positions (chunked attention), 16 requests on 16 slots, and joins while
+others read long prompts. Group `real` (with --real-model): a real model.
+ARM: fast build, il8mmla. x86: --kernel "" (the default build).
 
   slots_test.py --bin FAST_BIN --models DIR [--q35-models DIR] [--run "qemu-aarch64 -cpu max"]
+  slots_test.py --bin build/asm-llm --kernel "" --models DIR [--q35-bin build/asm-llm-qwen35 --q35-models DIR]
 """
-import argparse, os, shlex, struct, subprocess, sys, tempfile, time, select
+import argparse, os, random, shlex, struct, subprocess, sys, tempfile, time, select
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from worker_test import (frame, generate_payload, score_payload, seg_tokens, seg_text, template_segments,
-                         T_GENERATE, T_CANCEL, T_SCORE, T_READY, T_TOKEN, T_DONE, T_ERROR, T_LOGPROBS,
-                         S_EOS, S_MAX, S_CANCEL, D_KV_DISCARDED, E_FRAME)
+from worker_test import (frame, generate_payload, score_payload, point_payload, seg_tokens, seg_text, seg_chat,
+                         template_segments, mutate, T_GENERATE, T_CANCEL, T_SCORE, T_POINT, T_READY, T_TOKEN,
+                         T_DONE, T_ERROR, T_LOGPROBS, T_SCORED, T_HIDDEN, S_EOS, S_MAX, S_CANCEL, D_KV_DISCARDED,
+                         E_FRAME, EXIT_WORKER)
 
 E_BUSY = 13
 FAILS = []
@@ -30,8 +35,11 @@ def check(cond, msg):
 
 
 class SlotWorker:
-    def __init__(self, cfg, model, slots=None, threads=2):
-        argv = cfg.run + [cfg.bin, "-m", model, "-t", str(threads), "--kernel", "il8mmla", "--worker"]
+    def __init__(self, cfg, model, slots=None, threads=2, binary=None, extra=()):
+        argv = cfg.run + [binary or cfg.bin, "-m", model, "-t", str(threads)]
+        if cfg.kernel:
+            argv += ["--kernel", cfg.kernel]
+        argv += list(extra) + ["--worker"]
         if slots is not None:
             argv += ["--slots", str(slots)]
         self.cfg = cfg
@@ -122,8 +130,8 @@ def requests():
     ]
 
 
-def reference(cfg, model, reqs):
-    w = SlotWorker(cfg, model)
+def reference(cfg, model, reqs, extra=()):
+    w = SlotWorker(cfg, model, extra=extra)
     out = []
     for r in reqs:
         r = dict(r)
@@ -256,12 +264,12 @@ def g_cancel(cfg):
 
 def g_unsupported(cfg):
     # Qwen3.5 (DeltaNet) or Q4 models: one slot; READY still says so
-    models = [os.path.join(cfg.models, "synth-q1-q4k.asmbin")]
+    models = [(os.path.join(cfg.models, "synth-q1-q4k.asmbin"), cfg.bin)]
     if cfg.q35_models:
-        models.append(os.path.join(cfg.q35_models, "synth-q1-v3.asmbin"))
-    for model in models:
+        models.append((os.path.join(cfg.q35_models, "synth-q1-v3.asmbin"), cfg.q35_bin or cfg.bin))
+    for model, binary in models:
         check(os.path.exists(model), "missing " + model)
-        w = SlotWorker(cfg, model, 4)
+        w = SlotWorker(cfg, model, 4, binary=binary)
         check(len(w.ready) in (40, 80) and w.ready[-4:] == struct.pack("<I", 1), "%s: READY slots %r" % (model, w.ready[-4:]))
         w.gen(0, [seg_tokens([5, 6])], max_tokens=3)
         r = w.collect([0])[0]
@@ -271,7 +279,243 @@ def g_unsupported(cfg):
         check(w.stop() == 0, "%s: exit" % model)
 
 
-GROUPS = [("equal", g_equal), ("cancel", g_cancel), ("unsupported", g_unsupported)]
+def run_mixed(cfg, w, reqs, slots, start_after):
+    """Requests in order onto free slots; another starts whenever a running
+    one has sent start_after tokens, or when none runs -> {request: result}"""
+    pending = list(range(len(reqs)))
+    busy, done, free = {}, {}, list(range(slots))
+    def start():
+        s, i = free.pop(0), pending.pop(0)
+        r = dict(reqs[i])
+        w.gen(s, r.pop("segs"), **r)
+        busy[s] = i
+    start()
+    while busy:
+        f = w.read()
+        assert f is not None, "EOF"
+        t, s, p = f
+        d = done.setdefault(busy[s], dict(raw=b"", ids=[]))
+        if t in (T_TOKEN, T_LOGPROBS):
+            d["raw"] += bytes([t]) + p
+            if t == T_TOKEN:
+                d["ids"].append(1)
+                if len(d["ids"]) == start_after and pending and free:
+                    start()
+        elif t in (T_DONE, T_ERROR):
+            if t == T_DONE:
+                stop, flags, npr, ngen, pre, dec, pos, mseq = struct.unpack("<IIIIQQII", p)
+                d.update(kind="done", stop=stop, n_gen=ngen, n_prompt=npr, pos=pos)
+            else:
+                d.update(kind="error")
+            del busy[s]
+            free.append(s)
+            if pending and not busy:
+                start()
+    return done
+
+
+def g_long(cfg):
+    # synth-s3 (context 4096, GQA ratio 1) and synth-s1 (ratio 2): prompts
+    # of 1 to ~900 tokens, replies that cross position 512, 16 at once
+    words = b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+    for model, ctx in (("synth-s3-v2.asmbin", "4096"), ("synth-s1-v2.asmbin", "512")):
+        n = 16 if model.startswith("synth-s3") else 6
+        reqs = []
+        for i in range(n):
+            text = words * (1 + (i * 7) % 13) if model.startswith("synth-s3") else words * (1 + i)
+            text = text[: 30 + (i * 397) % 2600] if model.startswith("synth-s3") else text[: 20 + 40 * i]
+            kw = dict(max_tokens=(20 + i * 37) % 160 + 5)
+            if i % 3 == 1:
+                kw.update(temp=0.9, top_p=0.8, seed=1000 + i)
+            if i % 5 == 2:
+                kw.update(top_n=2)
+            segs = [seg_text(text)] if i % 4 else [seg_tokens([5 + i])]
+            reqs.append(dict(segs=segs, **kw))
+        if model.startswith("synth-s3"):
+            # a long prompt that ends past 512, and a reply that crosses it
+            reqs.append(dict(segs=[seg_text(words * 40)], max_tokens=40))
+            reqs.append(dict(segs=[seg_text(words * 9)], max_tokens=200))
+        else:
+            reqs.append(dict(segs=[seg_text(words * 5)], max_tokens=600))   # context full
+        extra = ("-c", ctx)
+        ref = reference(cfg, model, reqs, extra)
+        if model.startswith("synth-s3"):
+            check(any(r["n_prompt"] + r["n_gen"] > 600 for r in ref), "%s: no request past 512" % model)
+        else:
+            check(any(r.get("stop") == 3 for r in ref), "%s: no request filled the context" % model)
+        for slots, threads in ((16, 2), (3, 1)):
+            w = SlotWorker(cfg, model, slots, threads, extra=extra)
+            n = min(slots, len(reqs))
+            for i in range(n):
+                r = dict(reqs[i])
+                w.gen(i, r.pop("segs"), **r)
+            res = w.collect(list(range(n)))
+            for i in range(n):
+                same("%s slots %d, together, request %d" % (model, slots, i), res[i], ref[i])
+            done = run_mixed(cfg, w, reqs, slots, 2)
+            for i in range(len(reqs)):
+                same("%s slots %d, joining, request %d" % (model, slots, i), done.get(i, {}), ref[i])
+            check(w.stop() == 0, "%s slots %d: exit" % (model, slots))
+
+
+def g_real(cfg):
+    if not cfg.real_model:
+        print("  (no --real-model)")
+        return
+    reqs = requests()
+    reqs.append(dict(segs=template_segments(b"Write a short poem about the sea."), max_tokens=30))
+    reqs.append(dict(segs=template_segments(b"What is 17 times 23? " * 30), max_tokens=10))
+    extra = ("-c", "2048")
+    ref = reference(cfg, cfg.real_model, reqs, extra)
+    w = SlotWorker(cfg, cfg.real_model, 4, 2, extra=extra)
+    done = run_mixed(cfg, w, reqs, 4, 3)
+    for i in range(len(reqs)):
+        same("real model, 4 slots, request %d" % i, done.get(i, {}), ref[i])
+    check(w.stop() == 0, "real model: exit")
+
+
+def exclusive_run(w, ftype, payload, slot):
+    """SCORE or POINT on a slot -> (frames for it in order, DONE payload)"""
+    w.send(frame(ftype, payload, reserved=slot))
+    got = []
+    while True:
+        t, s, p = w.read()
+        check(s == slot, "frame for slot %d, sent on %d" % (s, slot))
+        if t in (T_DONE, T_ERROR):
+            return got, (t, p[:16])
+        got.append((t, p))
+
+
+def g_exclusive(cfg):
+    """SCORE and POINT on a slot other than 0, with the slots free: the same
+    bytes as a worker without --slots, every frame carrying that slot; then
+    a GENERATE on another slot works. x86: CANCEL of a long SCORE on its
+    own slot ends it (stop 4)."""
+    model = "synth-s1-v2.asmbin"
+    sp = score_payload([seg_text(b"the quick brown")], [([seg_tokens([7])], [[seg_tokens([4])], [seg_text(b"ab")]]),
+                                                        ([], [[seg_tokens([9, 10, 11])]])])
+    pp = point_payload([seg_tokens([1, 2, 3])], [[[seg_tokens([4])], [seg_text(b"ab")]], [[seg_tokens([7, 8])]]])
+    ref = SlotWorker(cfg, model)
+    want_s = exclusive_run(ref, T_SCORE, sp, 0)
+    want_p = exclusive_run(ref, T_POINT, pp, 0)
+    gref = reference(cfg, model, [dict(segs=[seg_text(b"hello world")], max_tokens=12)])[0]
+    check(ref.stop() == 0, "exclusive: reference exit")
+    w = SlotWorker(cfg, model, 3)
+    check(exclusive_run(w, T_SCORE, sp, 2) == want_s, "SCORE on slot 2 != without slots")
+    check(exclusive_run(w, T_POINT, pp, 1) == want_p, "POINT on slot 1 != without slots")
+    w.gen(1, [seg_text(b"hello world")], max_tokens=12)
+    same("GENERATE after SCORE and POINT", w.collect([1])[1], gref)
+    if not cfg.kernel:
+        long_cands = [[seg_tokens([5 + (i % 50)] * 30)] for i in range(30)]
+        w.send(frame(T_SCORE, score_payload([seg_text(b"x" * 100)], [([], long_cands)]), reserved=2))
+        w.send(frame(T_CANCEL, reserved=2))
+        got, (t, p) = [], (None, b"")
+        while True:
+            t, s, p = w.read()
+            check(s == 2, "SCORE cancel: frame for slot %d" % s)
+            if t in (T_DONE, T_ERROR):
+                break
+        check(t == T_DONE and struct.unpack("<I", p[:4])[0] == S_CANCEL, "SCORE on slot 2 cancelled: %r" % ((t, p[:8]),))
+    check(w.stop() == 0, "exclusive: exit")
+
+
+def g_fuzz(cfg):
+    """Mutated GENERATE / SCORE / POINT frames, CANCELs, slot numbers in and
+    out of range, lying lengths and garbage, sent to a 4-slot worker without
+    waiting for answers: every frame it sends must be well formed and name
+    one of its slots, it must exit 0 or 5, and at EOF (exit 0) no request
+    may be left without its DONE or ERROR."""
+    rng = random.Random(cfg.seed)
+    model = "synth-s1-v2.asmbin"
+    gbases = [
+        generate_payload([seg_chat(b"Hello!")], max_tokens=3),
+        generate_payload(template_segments(b"Hi there"), max_tokens=12, temp=0.7, seed=9),
+        generate_payload([seg_tokens([1, 2, 3, 151644]), seg_text(b"abc" * 30)], max_tokens=20),
+        generate_payload([seg_text("\u00fc".encode() * 5), seg_chat(b"x")], max_tokens=1, think=True),
+        generate_payload([seg_chat(b"Hello!")], max_tokens=6, top_n=3, bias=[(5, 1.0), (6, -2.0)]),
+        generate_payload([seg_text(b"abc")], max_tokens=0),
+    ]
+    sbases = [score_payload([seg_tokens([1, 2, 3])], [([], [[seg_tokens([4])], [seg_text(b"ab")]])])]
+    pbases = [point_payload([seg_tokens([1, 2, 3])], [[[seg_tokens([4])], [seg_text(b"ab")]]])]
+    types = (T_READY, T_TOKEN, T_DONE, T_ERROR, T_SCORED, T_LOGPROBS, T_HIDDEN)
+    w, last, stats = None, {}, dict(frames=0, done=0, errors=0, exits=0)
+
+    def drain(timeout):
+        while True:
+            try:
+                f = w.read(timeout=timeout)
+            except TimeoutError:
+                return True
+            if f is None:
+                return False
+            t, slot, p = f
+            if not check(t in types and slot < 4, "fuzz: frame type 0x%x slot %d" % (t, slot)):
+                return False
+            last[slot] = t
+            if t == T_DONE:
+                stats["done"] += 1
+            elif t == T_ERROR:
+                stats["errors"] += 1
+
+    for i in range(cfg.fuzz_iters):
+        if w is None:
+            w = SlotWorker(cfg, model, 4, 2, extra=("-c", rng.choice(["64", "300", "512"])))
+            last = {}
+        slot = rng.choice([0, 1, 2, 3, 3, 4, 0x8000])
+        k = rng.random()
+        if k < 0.40:
+            p = rng.choice(gbases)
+            data = frame(T_GENERATE, mutate(rng, p) if rng.random() < 0.5 else p, reserved=slot)
+        elif k < 0.55:
+            data = frame(T_CANCEL, reserved=slot)
+        elif k < 0.65:
+            data = frame(rng.choice([T_SCORE, T_POINT]), mutate(rng, rng.choice(sbases + pbases)), reserved=slot)
+        elif k < 0.75:
+            data = frame(rng.choice([0, 2, 3, 0x81, 0xFF]), rng.choice(gbases), reserved=slot)
+        elif k < 0.85:
+            p = rng.choice(gbases)
+            data = frame(T_GENERATE, p, reserved=slot, length=rng.choice([0, len(p) - 1, len(p) + 1, 65537]))
+        else:
+            data = bytes(rng.randrange(256) for _ in range(rng.randint(1, 48)))
+        try:
+            w.send(data)
+            alive = drain(0.05 if rng.random() < 0.8 else 0.5)
+        except (BrokenPipeError, OSError):
+            alive = False
+        if alive and rng.random() < 0.04:
+            w.p.stdin.close()
+            alive = drain(cfg.timeout)
+        if not alive:
+            try:
+                w.p.stdin.close()
+            except OSError:
+                pass
+            try:
+                while w.read(timeout=cfg.timeout) is not None:
+                    pass
+            except (AssertionError, TimeoutError):
+                pass
+            rc = w.p.wait(cfg.timeout)
+            stats["exits"] += 1
+            if not check(rc in (0, EXIT_WORKER), "fuzz iter %d: exit status %d, input %s" % (i, rc, data.hex())):
+                break
+            if rc == 0:
+                hanging = [s for s, t in last.items() if t in (T_TOKEN, T_LOGPROBS)]
+                check(not hanging, "fuzz iter %d: EOF left slots %r without DONE" % (i, hanging))
+            w.errf.close()
+            w = None
+    if w is not None:
+        w.p.stdin.close()
+        drain(cfg.timeout)
+        check(w.p.wait(cfg.timeout) == 0, "fuzz: final exit")
+        hanging = [s for s, t in last.items() if t in (T_TOKEN, T_LOGPROBS)]
+        check(not hanging, "fuzz: EOF left slots %r without DONE" % hanging)
+    print("  fuzz: %d inputs, %d DONE, %d ERROR, %d process exits" % (cfg.fuzz_iters, stats["done"],
+                                                                     stats["errors"], stats["exits"]))
+
+
+GROUPS = [("equal", g_equal), ("cancel", g_cancel), ("unsupported", g_unsupported), ("long", g_long),
+          ("real", g_real), ("exclusive", g_exclusive), ("fuzz", g_fuzz)]
 
 
 def main():
@@ -282,11 +526,18 @@ def main():
     ap.add_argument("--timeout", type=float, default=600.0)
     ap.add_argument("--group", default="")
     ap.add_argument("--q35-models", default="", help="the Qwen3.5 fixtures (one slot)")
+    ap.add_argument("--q35-bin", default="", help="binary for the Qwen3.5 fixtures (x86: the qwen35 build)")
+    ap.add_argument("--kernel", default="il8mmla", help='--kernel for the engine; "" for none (x86)')
+    ap.add_argument("--real-model", default="", help="a real Qwen3 Q8_0 .asmbin for group real")
+    ap.add_argument("--fuzz-iters", type=int, default=300)
+    ap.add_argument("--seed", type=int, default=1)
     cfg = ap.parse_args()
     cfg.run = shlex.split(cfg.run)
     cfg.bin = os.path.abspath(cfg.bin)
     cfg.models = os.path.abspath(cfg.models)
     cfg.q35_models = os.path.abspath(cfg.q35_models) if cfg.q35_models else ""
+    cfg.q35_bin = os.path.abspath(cfg.q35_bin) if cfg.q35_bin else ""
+    cfg.real_model = os.path.abspath(cfg.real_model) if cfg.real_model else ""
     want = set(filter(None, cfg.group.split(",")))
     t0 = time.monotonic()
     for name, fn in GROUPS:

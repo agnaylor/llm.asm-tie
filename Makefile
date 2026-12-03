@@ -1451,7 +1451,8 @@ WORKER_BIN    ?= $(A64_TARGET)
 WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
-.PHONY: synth-models test-worker-a64 test-worker-x86 bench-a64 server test-server test-server-x86 \
+.PHONY: synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 bench-a64 server test-server \
+        test-server-x86 \
         image-eval image-server image-test
 
 $(SYNTH_DIR)/models.json: $(SYNTH_PY)
@@ -1476,6 +1477,15 @@ test-batch-a64: $(A64_FAST_TARGET) $(A64_EXACT_TARGET) $(WORKER_DEP)
 test-slots-a64: $(A64_FAST_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
 		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),--q35-models $(GOLDEN_Q35)/models) --run "$(A64_RUN)"
+
+# Worker slots on the x86 engine (default build; x86_64 host); the Qwen3.5
+# build is checked to keep one slot when the Qwen3.5 fixtures exist, and
+# REAL_MODEL=<Qwen3 Q8_0 .asmbin> adds a real model.
+test-slots-x86: $(TARGET) $(WORKER_DEP) $(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),$(Q35_TARGET))
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(TARGET) --kernel "" --models $(WORKER_MODELS) \
+		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),--q35-bin $(Q35_TARGET) --q35-models $(GOLDEN_Q35)/models) \
+		$(if $(REAL_MODEL),--real-model $(abspath $(REAL_MODEL))) --run "$(X86_RUN)"
 
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
 test-worker-x86: $(TARGET) $(WORKER_DEP)
