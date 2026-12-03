@@ -203,6 +203,7 @@ _start:
         STQ     xzr, opt_kernel
         STQ     xzr, opt_batch
         STQ     wzr, opt_nopfb
+        STQ     xzr, opt_pfcount
         STQ     xzr, opt_slots
         STQ     xzr, opt_midr
         STQ     xzr, opt_numa_online
@@ -334,10 +335,15 @@ _start:
         FLAG    flg_nobatch, .Lchk_nopfb        // --no-batch: x86's name
         b       .Lnopfb
 .Lchk_nopfb:
-        FLAG    flg_nopfb, .Lchk_kernel3
+        FLAG    flg_nopfb, .Lchk_pfcount
 .Lnopfb:
         mov     w10, #1
         STQ     w10, opt_nopfb
+        b       .Larg_next
+.Lchk_pfcount:
+        FLAG    flg_pfcount, .Lchk_kernel3
+        mov     x10, #1
+        STQ     x10, opt_pfcount
         b       .Larg_next
 .Lchk_kernel3:
         FLAG    flg_kernel, .Lchk_q4kernel
@@ -879,6 +885,9 @@ run_tokens:
         bl      tfb_prefill
         add     x19, x19, x26
         add     x21, x21, x26
+        LDQ     x10, pf_chunked
+        add     x10, x10, x26
+        STQ     x10, pf_chunked
         b       4b
 .Lpf_one:
         ldr     w0, [x22, x19, lsl #2]          // token_id (zero-extended)
@@ -904,6 +913,16 @@ run_tokens:
 5:
         bl      sys_clock_ns
         STQ     x0, tm_prefill_end
+        // --print-prompt-chunks (not in the usage text, for tests): the
+        // prompt tokens read so far through the chunked path
+        LDQ     x10, opt_pfcount
+        cbz     x10, .Lpf_counted
+        PUTS    2, msg_pfcount
+        mov     x0, #2
+        LDQ     x1, pf_chunked
+        bl      write_u64
+        PUTS    2, msg_nl_z
+.Lpf_counted:
 
         // Optional: dump raw float32 logits after prefill
         LDQ     x0, opt_dump_logits
@@ -3577,6 +3596,7 @@ flg_kernel:     .asciz "--kernel"
 flg_batch:      .asciz "--batch"
 flg_nopfb:      .asciz "--no-batch-prompt"
 flg_nobatch:    .asciz "--no-batch"
+flg_pfcount:    .asciz "--print-prompt-chunks"
 flg_slots:      .asciz "--slots"
 kname_il8mmla:  .asciz "il8mmla"
 flg_q4kernel:   .asciz "--q4-kernel"
@@ -3608,6 +3628,7 @@ msg_comma:      .ascii ","
 msg_slash:      .asciz "/"
 msg_ptoks:      .asciz "PROMPT_TOKENS:"
 msg_gtoks:      .asciz "GEN_TOKENS:"
+msg_pfcount:    .asciz "PROMPT_CHUNKED:"
 msg_prefill:    .asciz "[asm-llm] prefill: "
 msg_decode:     .asciz "[asm-llm] decode : "
 msg_bb_a:       .asciz "[asm-llm] batch "
@@ -3676,6 +3697,8 @@ opt_dump_logits:  .skip 8
 opt_kernel:       .skip 8
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8
+opt_pfcount:      .skip 8
+pf_chunked:       .skip 8
 opt_slots:        .skip 8
 opt_q4_kernel:    .skip 8
 opt_q4_id:        .skip 8

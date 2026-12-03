@@ -1466,9 +1466,10 @@ test-worker-a64: $(WORKER_BIN) $(WORKER_DEP)
 		--run "$(A64_RUN)" $(WORKER_ARGS)
 
 # Batched decode (fast build): --batch B against single runs, chunked prompt
-# reading against one token at a time (aarch64/DESIGN.md, "Batched decode").
-test-batch-a64: $(A64_FAST_TARGET) $(WORKER_DEP)
-	$(PYTHON) $(A64_DIR)/tests/batch_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
+# reading against one token at a time (aarch64/DESIGN.md, "Batched decode"),
+# per Q8 kernel and in the exact build.
+test-batch-a64: $(A64_FAST_TARGET) $(A64_EXACT_TARGET) $(WORKER_DEP)
+	$(PYTHON) $(A64_DIR)/tests/batch_test.py --bin $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) --models $(WORKER_MODELS) \
 		--run "$(A64_RUN)"
 
 # Worker slots (--slots): requests side by side against one at a time.
