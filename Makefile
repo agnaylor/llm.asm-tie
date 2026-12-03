@@ -1455,7 +1455,7 @@ WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
 .PHONY: synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 bench-a64 server test-server \
-        test-server-x86 test-server-arch-a64 \
+        test-server-x86 test-server-arch-a64 test-server-arch-x86 \
         image-eval image-server image-test
 
 $(SYNTH_DIR)/models.json: $(SYNTH_PY)
@@ -1667,6 +1667,14 @@ test-server-arch-a64: $(A64_TARGET)
 	@test -n "$(strip $(ARCH_GGUF))" || { echo "$@: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
 	cd server && ASMLLM_ENGINE=$(abspath $(A64_TARGET)) ASMLLM_ARCH_GGUF="$(abspath $(ARCH_GGUF))" \
 		ENGINE_RUN="$(A64_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
+
+# The same with the x86 engine (default build; x86_64 host), natively.
+#   make test-server-arch-x86 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
+test-server-arch-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	@test -n "$(strip $(ARCH_GGUF))" || { echo "$@: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
+	cd server && ASMLLM_ENGINE=$(abspath $(TARGET)) ASMLLM_ARCH_GGUF="$(abspath $(ARCH_GGUF))" \
+		ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 -timeout 2h -v -run '^TestIntegrationArchGGUF$$' .
 
 test-server-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
