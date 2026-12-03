@@ -2,7 +2,8 @@ package main
 
 // Worker slots against the real engine (integration_test.go's environment):
 // chat requests sent at once to the slots of one engine give the answers
-// they give one at a time, and a SCORE waits for the slots to be free.
+// they give one at a time, and a SCORE sent while they run gives the scores
+// it gives alone.
 // Skipped when the engine runs one slot (x86, or a CPU without i8mm).
 
 import (
@@ -119,7 +120,17 @@ func TestIntegrationSlots(t *testing.T) {
 			}
 		}
 	}
-	// a SCORE while slots generate waits for them, then runs
+	// a SCORE while slots generate (in a slot beside them, or after them on
+	// an engine that runs it only alone) gives the bits it gives alone
+	sreq := &ScoreRequest{
+		Prefix: []Segment{{Kind: segText, Text: []byte("a b c")}},
+		Groups: []ScoreGroup{{Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{5}}}, {{Kind: segTokens, Tokens: []uint32{7, 9}}}}}},
+	}
+	alone, _, err := sup.View(0).Score(context.Background(), sreq)
+	if err != nil || len(alone) != 2 {
+		t.Fatalf("score alone: %v %v", alone, err)
+	}
+	t.Logf("engine runs SCORE in a slot: %v", sup.Info().ScoresInSlot())
 	var wg sync.WaitGroup
 	for _, b := range bodies[:3] {
 		wg.Add(1)
@@ -131,12 +142,14 @@ func TestIntegrationSlots(t *testing.T) {
 		}()
 	}
 	time.Sleep(50 * time.Millisecond)
-	sc, d, err := sup.View(3).Score(context.Background(), &ScoreRequest{
-		Prefix: []Segment{{Kind: segText, Text: []byte("a b c")}},
-		Groups: []ScoreGroup{{Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{5}}}}}},
-	})
-	if err != nil || d == nil || len(sc) != 1 {
+	sc, d, err := sup.View(3).Score(context.Background(), sreq)
+	if err != nil || d == nil || len(sc) != 2 {
 		t.Fatalf("score during generation: %v %v %v", sc, d, err)
+	}
+	for i := range sc {
+		if sc[i].LogProb != alone[i].LogProb || sc[i].NTokens != alone[i].NTokens || sc[i].First != alone[i].First {
+			t.Fatalf("score during generation %+v, alone %+v", sc[i], alone[i])
+		}
 	}
 	wg.Wait()
 }
