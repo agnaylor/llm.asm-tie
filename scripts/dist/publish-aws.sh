@@ -18,6 +18,9 @@
 #   IMDS_SUPPORT      v2.0 (default): instances of the AMI get IMDSv2 only
 #                     (the image asks for its token with an IMDSv2 session);
 #                     none: leave it to the launch
+#   DEPRECATE_AFTER_DAYS  days until each AMI's deprecation time (default
+#                     365; 0: leave AWS's own). A deprecated AMI still
+#                     launches by id; it only drops out of default listings.
 #
 # How the image gets in: the file is uploaded to S3 and imported as an EBS
 # snapshot (aws ec2 import-snapshot, format RAW; the account needs the
@@ -40,6 +43,11 @@
 # on again afterwards (enable-image-block-public-access
 # --image-block-public-access-state block-new-sharing) does not make the
 # AMIs that are public private again.
+#
+# Public AMI quota: an account may have only so many public AMIs per region
+# (Service Quotas, ec2 L-0E3CBAB9; 5 by default, deprecated ones included).
+# Before anything is created the script reads that quota and counts the
+# account's public AMIs in every region, and stops if one more would not fit.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-aws.sh [--dry-run] ROW"
 row "$1"
@@ -53,6 +61,15 @@ dist_names; dist_version
 : "${UNBLOCK_PUBLIC_AMIS:=}"
 : "${IMDS_SUPPORT:=v2.0}"
 case $IMDS_SUPPORT in v2.0|none) ;; *) die "IMDS_SUPPORT is v2.0 or none" ;; esac
+: "${DEPRECATE_AFTER_DAYS:=365}"
+case $DEPRECATE_AFTER_DAYS in ''|*[!0-9]*) die "DEPRECATE_AFTER_DAYS is a number of days (0: off)" ;; esac
+[ "$DEPRECATE_AFTER_DAYS" -le 3650 ] || die "DEPRECATE_AFTER_DAYS is at most 3650 (AWS: 10 years)"
+DEPRECATE_AT=""
+if [ "$DEPRECATE_AFTER_DAYS" -gt 0 ]; then
+	DEPRECATE_AT=$(date -u -d "+$DEPRECATE_AFTER_DAYS days" +%Y-%m-%dT%H:%M:00Z 2>/dev/null) ||
+	DEPRECATE_AT=$(date -u -v+"$DEPRECATE_AFTER_DAYS"d +%Y-%m-%dT%H:%M:00Z 2>/dev/null) ||
+	die "cannot work out the date $DEPRECATE_AFTER_DAYS days from now"
+fi
 [ -z "${AWS_PROFILE:-}" ] || export AWS_PROFILE
 export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 [ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
@@ -86,11 +103,15 @@ say "                                                                     [recur
 say "  - copy-image between regions                                        [one-time: inter-region data transfer]"
 if [ "$VISIBILITY" = public ]; then
 	say "  - launch permission 'all' on each AMI: any AWS account can launch it; their instances are billed to them."
-	say "    The AMI shows this account's id as its owner. AWS sets its deprecation to 2 years after creation."
+	say "    The AMI shows this account's id as its owner."
+	say "  - checked first in each region: the account's public AMIs plus this one fit its quota"
 	if [ "$UNBLOCK_PUBLIC_AMIS" = yes ]; then
 		say "  - account setting: block public access for AMIs turned OFF in each of those regions where it is on"
 		say "    (aws ec2 disable-image-block-public-access; it stays off until turned on again)"
 	fi
+fi
+if [ -n "$DEPRECATE_AT" ]; then
+	say "  - deprecation time $DEPRECATE_AT on each AMI (DEPRECATE_AFTER_DAYS=$DEPRECATE_AFTER_DAYS): it still launches by id"
 fi
 say "To remove: aws ec2 deregister-image and aws ec2 delete-snapshot in each region (ids are kept in $STATE/aws.tsv)."
 say ""
@@ -123,6 +144,26 @@ if [ "$VISIBILITY" = public ]; then
 		cap BPA aws ec2 get-image-block-public-access-state --region "$R" --query ImageBlockPublicAccessState --output text
 		if [ "$BPA" = block-new-sharing ]; then BLOCKED="$BLOCKED $R"; fi
 	done
+	# the public AMI quota: one more AMI per region must fit
+	if [ -n "$DRY_RUN" ]; then
+		say "# in each region: stop if the account's public AMIs plus this one exceed its quota"
+		say "+ QUOTA=\$(aws service-quotas get-service-quota --region <R> --service-code ec2 --quota-code L-0E3CBAB9 --query Quota.Value --output text)   # 5 if unreadable"
+		say "+ PUBLIC=\$(aws ec2 describe-images --region <R> --owners self --include-deprecated --filters Name=is-public,Values=true --query 'length(Images)' --output text)"
+	else
+		FULL=""
+		for R in $PUBLISH_REGIONS; do
+			QUOTA=$(aws service-quotas get-service-quota --region "$R" --service-code ec2 --quota-code L-0E3CBAB9 \
+			        --query Quota.Value --output text 2>/dev/null) || QUOTA=""
+			QUOTA=${QUOTA%%.*}
+			case $QUOTA in ''|*[!0-9]*) QUOTA=5; QNOTE=" (quota not readable, AWS's default assumed)" ;; *) QNOTE="" ;; esac
+			cap PUBLIC aws ec2 describe-images --region "$R" --owners self --include-deprecated \
+				--filters Name=is-public,Values=true --query 'length(Images)' --output text
+			case $PUBLIC in ''|*[!0-9]*) die "region $R: could not count the account's public AMIs ($PUBLIC). Nothing was created." ;; esac
+			say "$R: $PUBLIC public AMIs of a quota of $QUOTA$QNOTE"
+			[ $((PUBLIC + 1)) -le "$QUOTA" ] || FULL="$FULL $R ($PUBLIC of $QUOTA)"
+		done
+		[ -z "$FULL" ] || die "the public AMI quota is full in:$FULL. Nothing was created. Raise it (Service Quotas, ec2 L-0E3CBAB9 'Public AMIs', per region), or make older public AMIs private (aws ec2 modify-image-attribute --launch-permission 'Remove=[{Group=all}]'), then run again"
+	fi
 	if [ -n "$DRY_RUN" ]; then
 		if [ "$UNBLOCK_PUBLIC_AMIS" = yes ]; then
 			say "# in each region that says block-new-sharing:"
@@ -204,6 +245,9 @@ for R in $PUBLISH_REGIONS; do
 			--query ImageId --output text
 		[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$R" "$RAMI" "(snapshot of the copy)" >> "$STATE/aws.tsv"
 		wait_ami "$R" "$RAMI"
+	fi
+	if [ -n "$DEPRECATE_AT" ]; then
+		run aws ec2 enable-image-deprecation --region "$R" --image-id "$RAMI" --deprecate-at "$DEPRECATE_AT"
 	fi
 	if [ "$VISIBILITY" = public ]; then
 		run aws ec2 modify-image-attribute --region "$R" --image-id "$RAMI" --launch-permission "Add=[{Group=all}]"

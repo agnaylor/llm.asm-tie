@@ -128,7 +128,8 @@ case "$1 $2" in
 "ec2 describe-snapshots") cat "$STUB/encrypted" 2>/dev/null || echo False ;;
 "ec2 register-image") echo ami-home ;;
 "ec2 copy-image") echo "ami-$region" ;;
-"ec2 describe-images") case "$*" in *OwnerId*) echo 111122223333 ;; *) echo available ;; esac ;;
+"ec2 describe-images") case "$*" in *OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
+"service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
 "iam get-role") echo '{}' ;;
 esac
 exit 0
@@ -342,6 +343,52 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: AMI list written" grep -q "^us-east-1 ami-us-east-1\$" "$IMGF.aws.txt"
 	check "publish-aws: AMI list names the owner and the sha256" grep -q "owner account 111122223333" "$IMGF.aws.txt"
 	check "publish-aws: S3 object removed" calls_have "s3 rm s3://b/dist/"
+	check "publish-aws: read the public AMI quota in each region" [ "$(count 'get-service-quota')" = 2 ]
+	check "publish-aws: counted public AMIs, deprecated included" calls_re "describe-images --region us-east-1 --owners self --include-deprecated --filters Name=is-public,Values=true"
+	check "publish-aws: deprecation time on both AMIs" [ "$(count 'enable-image-deprecation')" = 2 ]
+	check "publish-aws: deprecation on the copy" calls_re "enable-image-deprecation --region us-east-1 --image-id ami-us-east-1 --deprecate-at 20[0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:00Z"
+	check "publish-aws: deprecation about a year out" sh -c "y=\$(grep -o 'deprecate-at 20[0-9][0-9]' '$STUB/calls' | head -1 | cut -c14-); [ \"\$y\" -ge \$((\$(date -u +%Y) + 1)) ]"
+	rm -f "$IMGF.aws.txt"
+
+	reset; echo 4 > "$STUB/public.us-east-1"
+	pa PUBLISH=yes PUBLISH_REGIONS="us-west-2 us-east-1"
+	check "publish-aws: quota 5, 4 public: published" rc_is 0
+	check "publish-aws: names count and quota" out_has "us-east-1: 4 public AMIs of a quota of 5"
+	rm -f "$IMGF.aws.txt"
+
+	reset; echo 5 > "$STUB/public.us-east-1"
+	pa PUBLISH=yes PUBLISH_REGIONS="us-west-2 us-east-1"
+	check "publish-aws: public AMI quota full: stops" rc_not0
+	check "publish-aws: quota full: nothing created" calls_lack "s3 cp"
+	check "publish-aws: quota full: no import" calls_lack "import-snapshot"
+	check "publish-aws: quota full: names region, count and quota" out_has "us-east-1 (5 of 5)"
+	check "publish-aws: quota full: says what to do" out_has "Service Quotas"
+
+	reset; echo 5 > "$STUB/public.us-east-1"; echo 500.0 > "$STUB/quota.us-east-1"
+	pa PUBLISH=yes PUBLISH_REGIONS="us-west-2 us-east-1"
+	check "publish-aws: raised quota (500.0): published" rc_is 0
+	rm -f "$IMGF.aws.txt"
+
+	reset; echo FAIL > "$STUB/quota.us-west-2"; echo 5 > "$STUB/public.us-west-2"
+	pa PUBLISH=yes
+	check "publish-aws: quota unreadable: assumes 5 and stops at 5" rc_not0
+	check "publish-aws: quota unreadable: says so" out_has "quota not readable"
+	check "publish-aws: quota unreadable: nothing created" calls_lack "s3 cp"
+
+	reset; pa PUBLISH=yes DEPRECATE_AFTER_DAYS=0
+	check "publish-aws: DEPRECATE_AFTER_DAYS=0: published" rc_is 0
+	check "publish-aws: DEPRECATE_AFTER_DAYS=0: no deprecation call" calls_lack "enable-image-deprecation"
+	rm -f "$IMGF.aws.txt"
+
+	reset; pa PUBLISH=yes DEPRECATE_AFTER_DAYS=soon
+	check "publish-aws: DEPRECATE_AFTER_DAYS not a number: refused" rc_not0
+	check "publish-aws: DEPRECATE_AFTER_DAYS bad: no aws call" [ ! -s "$STUB/calls" ]
+
+	reset; echo 5 > "$STUB/public.us-west-2"
+	pa PUBLISH=yes VISIBILITY=private
+	check "publish-aws: private: no quota check" calls_lack "get-service-quota"
+	check "publish-aws: private: published although the public quota is full" rc_is 0
+	check "publish-aws: private: still deprecated" calls_have "enable-image-deprecation"
 	rm -f "$IMGF.aws.txt"
 
 	reset; echo True > "$STUB/ebd.us-east-1"
