@@ -13,7 +13,7 @@ glance:
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
   Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
-  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later), `ENGINE_ARGS=--fast-prompt` reads prompts 1.4 to 2.1 times as fast.
+  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) the images read prompts with the faster 8-bit path, about twice as fast (1.7B: 226 to 418 tok/s on c7i.4xlarge); output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
 what:
   - >-
     Qwen3-0.6B and 1.7B are the smallest Qwen3 models. TIE converts them to its own `.asmbin` format at
@@ -186,11 +186,11 @@ numbers:
   - what: Reading a 512 / 2,000-token prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     value: 0.44 s / 3.4 s
     where: Qwen3-0.6B
-  - what: Intel, vs llama.cpp, 4 and 8 threads, with `--fast-prompt`
-    value: "1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x (0.46 to 0.54x without it). 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x"
+  - what: Intel, vs llama.cpp, 4 and 8 threads, faster 8-bit prompt path (the images' default on AMX)
+    value: "1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x (0.46 to 0.54x in exact mode). 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x"
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU)
   - what: AMD, vs llama.cpp, 4 to 16 threads
-    value: "1.7B: writing 0.92 to 1.08x, reading 0.96 to 1.03x. Leave `--fast-prompt` off here: it reads prompts slower on AMD"
+    value: "1.7B: writing 0.92 to 1.08x, reading 0.96 to 1.03x. The images keep exact mode here: the 8-bit path reads prompts slower on AMD"
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU)
   - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)

@@ -70,5 +70,6 @@ exact:
   text: >-
     The exact build gives byte-identical output on ARM64 and x86-64, at any thread count and any number of
     slots, so an answer changes only when the model file or the request does. At `temperature` 0 (the
-    default) the server always picks the most likely token, so repeated requests match too. `--fast-prompt`
-    on Intel gives up the match with other machines for speed: its answers are still the same run to run.
+    default) the server always picks the most likely token, so repeated requests match too. On Intel with
+    AMX the images read prompts with the faster 8-bit path, which gives up that match for speed (answers
+    still repeat run to run); `TIE_EXACT=1` keeps exact mode.

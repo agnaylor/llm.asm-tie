@@ -13,7 +13,7 @@ glance:
   Good for: Using a model you already know, or a coder or reasoning model, with TIE's server.
   Shipped: No images. GGUF files from Hugging Face, loaded as they are.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 and x86-64; both give identical output on the files below.
+  Engines: ARM64 and x86-64; both give identical output on the files below in exact mode. On Intel with AMX the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
 what:
   - >-
     TIE recognizes each file's chat format, and refuses with a one-line error any file whose chat format or
