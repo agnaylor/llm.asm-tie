@@ -7,7 +7,7 @@
 //   - the usage banner names the architecture ("pure AArch64 NEON");
 //   - a startup CPU feature check (AT_HWCAP: ASIMDDP + ATOMICS) that prints
 //     msg_err_cpu and exits 4 on CPUs lacking dotprod or LSE.
-//   - default -t (no -t, or -t 0): x86's auto rule, min(32, max(1, U - 1))
+//   - default -t (no -t, or -t 0): one thread per usable CPU, min(32, U)
 //     with U = usable CPUs (affinity mask and cgroup CPU quota,
 //     tp_default_threads), computed before tp_init for the kernel choice.
 //     --cpus <n> (replaces U),
@@ -478,7 +478,7 @@ _start:
         // Usable CPUs (affinity mask and cgroup CPU quota; --cpus,
         // --cgroup-root and --proc-cgroup are test hooks). They set the
         // pool's spin budgets and, without -t or with -t 0, the thread count:
-        // tp_default_threads (x86's auto rule, max 32). See DESIGN.md.
+        // tp_default_threads (one per usable CPU, max 32). See DESIGN.md.
         LDQ     x0, opt_cpus
         bl      tp_set_cpus
         LDQ     x0, opt_cg_root

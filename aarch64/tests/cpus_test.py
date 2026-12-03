@@ -16,7 +16,7 @@ Fake cgroup trees are written to a temporary directory and passed with -g
   - usable = min(affinity, quota); -c (--cpus) replaces it;
   - spin budgets: 500 us when threads <= usable, 50 us otherwise; a build with
     A64_SPIN_US / A64_JOIN_SPIN_US given keeps them fixed;
-  - default = max(1, usable - 1), at most 32 (x86's automatic rule); asm-llm without -t or with -t 0 prints threads=<default> on its
+  - default = usable, at most 32, one less (at least 1) when the quota sets usable; asm-llm without -t or with -t 0 prints threads=<default> on its
     decode statistics line; with -t N > 0 the pool size (N clamped to [1, 64]),
     whatever the quota; stdout is the same as with an explicit -t.
 python3 stdlib only. Exit 0 if every check passes.
@@ -124,7 +124,7 @@ def run_checks(a, run, tmp):
         check(r["affinity"] == aff, "%s: affinity=%d want %d" % (name, r["affinity"], aff))
         usable = min(aff, want) if want else aff
         check(r["usable"] == usable, "%s: usable=%d want %d" % (name, r["usable"], usable))
-        check(r["default"] == min(32, max(1, usable - 1)), "%s: default=%d" % (name, r["default"]))
+        check(r["default"] == e2e.auto_threads(usable, bool(want and want < aff)), "%s: default=%d" % (name, r["default"]))
         check(r["usable"] == e2e.a64_usable_cpus(root), "%s: harness usable differs" % name)
     # /proc/self/cgroup path walk: (name, files {relpath: text}, proc text or
     # None = no proc file, expected limit)
@@ -189,7 +189,7 @@ def run_checks(a, run, tmp):
     for cpus, t in [(1, 1), (1, 2), (4, 3), (4, 4), (4, 5), (8, 16), (64, 64), (8, 64), (100, 64)]:
         r, raw = probe(run, a.probe, "-c", cpus, "-t", t)
         check(r["usable"] == cpus, "-c %d: usable=%d" % (cpus, r["usable"]))
-        check(r["default"] == min(32, max(1, cpus - 1)), "-c %d: default=%d" % (cpus, r["default"]))
+        check(r["default"] == min(32, max(1, cpus)), "-c %d: default=%d" % (cpus, r["default"]))
         check(r["threads"] == t, "-c %d -t %d: threads=%d" % (cpus, t, r["threads"]))
         want = FIT_US if t <= cpus else OVER_US
         check(r["spin_us"] == want and r["join_us"] == want,
@@ -205,9 +205,9 @@ def run_checks(a, run, tmp):
     check(r["spin_us"] == FIT_US, "quota 1.5, 1 thread: spin %d" % r["spin_us"])
     # default thread count -> always fits
     r, _ = probe(run, a.probe, "-c", 3)
-    check(r["threads"] == 2 and r["spin_us"] == FIT_US, "default -t with -c 3: %r" % r)
+    check(r["threads"] == 3 and r["spin_us"] == FIT_US, "default -t with -c 3: %r" % r)
     r, _ = probe(run, a.probe, "-c", 3, "-t", 0)
-    check(r["threads"] == 2 and r["spin_us"] == FIT_US, "tp_init(0) with -c 3: %r" % r)
+    check(r["threads"] == 3 and r["spin_us"] == FIT_US, "tp_init(0) with -c 3: %r" % r)
 
     # explicit build-time budgets stay fixed
     for cpus, t in [(1, 8), (8, 1), (8, 8)]:
@@ -225,24 +225,24 @@ def run_checks(a, run, tmp):
 
     ref_out, t = llm("-t", "1")
     check(t == 1, "asm-llm -t 1: threads=%r" % t)
-    def dflt(u):
-        return min(32, max(1, u - 1))
+    def dflt(u, quota=False):
+        return e2e.auto_threads(u, quota)
     for args, want in [
         (["--cgroup-root", os.path.join(tmp, "v2-one")], 1),
         (["--cgroup-root", os.path.join(tmp, "v1-unlimited")], dflt(aff)),
         (["--cgroup-root", os.path.join(tmp, "missing")], dflt(aff)),
         (["--cgroup-root", os.path.join(tmp, "w-v2-parent-only"),
-          "--proc-cgroup", os.path.join(tmp, "w-v2-parent-only.proc")], dflt(min(2, aff))),
+          "--proc-cgroup", os.path.join(tmp, "w-v2-parent-only.proc")], dflt(min(2, aff), 2 < aff)),
         (["--cgroup-root", os.path.join(tmp, "w-v1-cpu"),
-          "--proc-cgroup", os.path.join(tmp, "w-v1-cpu.proc")], dflt(min(2, aff))),
+          "--proc-cgroup", os.path.join(tmp, "w-v1-cpu.proc")], dflt(min(2, aff), 2 < aff)),
         (["--cgroup-root", os.path.join(tmp, "v2-one"),
           "--proc-cgroup", os.path.join(tmp, "absent.proc")], 1),
         (["--cpus", "1"], 1),
-        (["--cpus", "3"], 2),
+        (["--cpus", "3"], 3),
         (["--cpus", "33"], 32),
         (["--cpus", "100"], 32),
         (["--cpus", "5", "-t", "2"], 2),
-        (["--cpus", "5", "-t", "0"], 4),
+        (["--cpus", "5", "-t", "0"], 5),
         (["-t", "100"], 64),
         (["-t", "7", "--cgroup-root", os.path.join(tmp, "v2-one")], 7),
         (["-t", "0"], e2e.a64_default_threads()),

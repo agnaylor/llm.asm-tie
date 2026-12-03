@@ -232,6 +232,21 @@ def cmd_console(args):
                         fails += 1
                     else:
                         print("ok   %s (%d bytes)" % (name, len(got)))
+    # no threads= line: the engine's own count, every core (32 at most)
+    smp = args.smp[-1]
+    prompt, n = CONSOLE_PROMPTS[0]
+    m = Machine(args, "mode=console\nmodel=model.bin\nprompt=%s\nmax_tokens=%d\n" % (prompt, n),
+                smp, args.model[0], args.machine[0])
+    try:
+        s = m.wait_exit()
+    finally:
+        m.close()
+    if (b"threads %d\r" % min(32, smp)) not in s:
+        print("FAIL default threads smp=%d: no 'threads %d' on the console\n%s"
+              % (smp, min(32, smp), s.decode("latin1")[-1500:]))
+        fails += 1
+    else:
+        print("ok   default threads smp=%d: threads %d" % (smp, min(32, smp)))
     if args.arch == "x86":      # (the 16550 case below is the ARM virt machine's)
         return fails
     # the 16550 console code, on a QEMU pci-serial card (virt's PCI I/O window is at 0x3eff0000)

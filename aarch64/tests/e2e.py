@@ -33,9 +33,10 @@ Comparison rules (the ONLY transformations applied; see DESIGN.md):
      in A64 stderr (the golden side is rewritten before comparing).
   3. Default thread count, ONLY for cases that use the automatic -t (no
      "-t" element in argv, or the last -t value parses to 0, as parse_u64
-     does): both binaries pick max(1, U - 1) threads, U = usable CPUs
-     (affinity mask capped by the cgroup CPU quota), at most 32, so the
-     value depends on the machine. The recording stores the
+     does): both binaries pick one thread per usable CPU U (affinity mask
+     capped by the cgroup CPU quota), at most 32, one less when the quota
+     set U or (x86 only) the CPUs include SMT siblings, so the value depends
+     on the machine. The recording stores the
      x86 default of the recording host in MANIFEST "x86_default_threads"
      (recordings without it are refused). In the golden stderr, each
      decode statistics line's "threads=<that value>" is rewritten to
@@ -214,14 +215,61 @@ def a64_usable_cpus(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
     return n
 
 
+def physical_cores(cpus=None, sysfs="/sys/devices/system/cpu/cpu"):
+    """(cores, CPUs): distinct (physical_package_id, core_id) among cpus
+    (default: the affinity mask), as tp_cores in shared/threads.asm; cores 0
+    = topology unreadable (the engine then divides by CPUID's threads per
+    core, which this harness does not model)."""
+    if cpus is None:
+        try:
+            cpus = sorted(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            return 0, 0
+    keys = set()
+    for c in cpus:
+        try:
+            with open("%s%d/topology/physical_package_id" % (sysfs, c)) as f:
+                pkg = int(re.match(r"\d+", f.read()).group(0))
+            with open("%s%d/topology/core_id" % (sysfs, c)) as f:
+                core = int(re.match(r"\d+", f.read()).group(0))
+        except (OSError, AttributeError, ValueError):
+            return 0, len(cpus)
+        keys.add((pkg << 20 | core) & 0xFFFFFFFF)
+    return len(keys), len(cpus)
+
+
+def quota_caps(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
+    """True when the cgroup quota is below the affinity CPU count (it sets U)."""
+    try:
+        n = len(os.sched_getaffinity(0)) or 1
+    except (AttributeError, OSError):
+        n = 1
+    lim = cgroup_cpu_limit(root, proc)
+    return lim is not None and lim < n
+
+
+def auto_threads(u, less):
+    """The engines' automatic -t for u usable CPUs: min(32, u), one less (at
+    least 1) when less (a quota set u, or SMT on x86)."""
+    if less and u > 1:
+        u -= 1
+    return min(X86_MAX_DEFAULT, max(1, u))
+
+
+def has_smt(cpus=None):
+    cores, n = physical_cores(cpus)
+    return 0 < cores < n
+
+
 def a64_default_threads(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
-    """A64 engine automatic -t: the x86 rule, max(1, U - 1), at most 32."""
-    return min(X86_MAX_DEFAULT, max(1, a64_usable_cpus(root, proc) - 1))
+    """A64 engine automatic -t: one thread per usable CPU, at most 32, one
+    less under a quota that sets U."""
+    return auto_threads(a64_usable_cpus(root, proc), quota_caps(root, proc))
 
 
 def x86_default_threads(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
-    """x86 engine automatic -t (upstream's rule): max(1, U - 1), at most 32."""
-    return min(X86_MAX_DEFAULT, max(1, a64_usable_cpus(root, proc) - 1))
+    """x86 engine automatic -t: as A64, and one less as well with SMT."""
+    return auto_threads(a64_usable_cpus(root, proc), quota_caps(root, proc) or has_smt())
 
 
 def parse_u64(s):
