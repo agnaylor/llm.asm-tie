@@ -1411,7 +1411,8 @@ transformer_forward:
 // the single-sequence code (transformer_forward for prefill, the attention
 // job, the norms) runs on that sequence unchanged. Slot 0 is the model's own
 // arena. Supported: Qwen3 layers (type 0), Q8_0 weights, W_proj in one
-// piece, the il8mmla kernel; tfb_init refuses anything else.
+// piece, the il8mmla kernel; tfb_init refuses anything else. Prompt chunks
+// also take Qwen3.5 layers and W_proj with pieces (tfb_pieces).
 //
 //   tfb_init(x0 B) -> 0, -1 (unsupported model or kernel, or B out of
 //                    range), -4 (no memory)
@@ -1529,8 +1530,10 @@ tfb_setup:
         ldr     x21, [x19, #CTX_LAYER_TAB]
         ldr     x22, [x19, #CTX_N_LAYERS]
 1:
-        ldr     x9, [x21, #LT_NPC]
-        cbnz    x9, 8f
+        ldr     x9, [x21, #LT_NPC]              // projection pieces (Qwen3.5 GGUF
+        cbz     x9, 18f                         // files): prompt chunks only
+        cbnz    x24, 8f
+18:
         ldr     x9, [x21, #LT_TYPE]
         cbz     x9, 16f
         cmp     x9, #LAYER_TYPE_LINEAR_ATTN
@@ -1952,9 +1955,12 @@ tfb_run:
         .size tfb_run, . - tfb_run
 
 // tfb_mm(x0 W, x1 M, x2 K, x3 output field): out_s = W @ (the quantized
-// inputs in q8b_px / q8b_ps) for every sequence s, one batched matmul
+// inputs in q8b_px / q8b_ps) for every sequence s, one batched matmul.
+// tfb_mmo: the same with x5 bytes added to each sequence's output pointer.
         .type tfb_mm, %function
 tfb_mm:
+        mov     x5, #0
+tfb_mmo:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
         ADDR    x9, tfb_n
@@ -1965,6 +1971,7 @@ tfb_mm:
         mov     x13, #0
 1:
         ldr     x14, [x11, x3]
+        add     x14, x14, x5
         str     x14, [x12, x13, lsl #3]
         add     x11, x11, #TFB_SZ
         add     x13, x13, #1
@@ -1982,6 +1989,41 @@ tfb_mm:
         ldp     x29, x30, [sp], #16
         ret
         .size tfb_mm, . - tfb_mm
+
+// tfb_pieces(x0 layer-table entry): the pieces of the layer's projection
+// that are matrices of their own (LT_NPC, LT_PC), as proj_pieces does for one
+// token: buf_q[row ..] = piece @ input for every sequence, each piece with its
+// weight type. Nothing to do when W_proj is the whole projection.
+        .type tfb_pieces, %function
+tfb_pieces:
+        ldr     x9, [x0, #LT_NPC]
+        cbz     x9, 2f
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        ADDR    x19, g_ctx
+        add     x20, x0, #LT_PC
+        mov     x21, x9
+1:
+        ldr     x0, [x20, #LT_PC_WT]
+        bl      matmul_set_wq4
+        ldr     x0, [x20, #LT_PC_PTR]
+        ldr     w1, [x20, #LT_PC_M]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_Q
+        ldr     w5, [x20, #LT_PC_ROW]
+        lsl     x5, x5, #2
+        bl      tfb_mmo
+        add     x20, x20, #LT_PC_SIZE
+        subs    x21, x21, #1
+        b.ne    1b
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+2:
+        ret
+        .size tfb_pieces, . - tfb_pieces
 
 // embedding row of token x0 into buf_x (Q8_0 or Q4_0 embedding; ids without
 // a row: zeros), as transformer_forward step 1
@@ -2386,6 +2428,8 @@ transformer_forward_batch:
         PROF_B
         TRC_B   TRC_K_QKV
         bl      tfb_mm
+        mov     x0, x27
+        bl      tfb_pieces                      // rows of another weight type (Qwen3.5 GGUF files)
         PROF_E 0
         TRC_E   TRC_K_QKV
         ldr     x9, [sp, #TB_FULL]
@@ -2461,6 +2505,8 @@ transformer_forward_batch:
         PROF_B
         TRC_B   TRC_K_QKV
         bl      tfb_mm
+        mov     x0, x27
+        bl      tfb_pieces                      // rows of another weight type (Qwen3.5 GGUF files)
         PROF_E 0
         TRC_E   TRC_K_QKV
         mov     x0, x27

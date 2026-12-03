@@ -2956,9 +2956,11 @@ own code.
   layer's W_proj (`LT_PROJ_M` rows, `LT_WT_PROJ`), each further one a
   piece in the layer table (`LT_NPC`, `LT_PC`: pointer, first row, rows,
   weight type). The forward pass multiplies W_proj and then each piece
-  into its rows of the projection buffer (`proj_pieces`), setting the
-  weight type before each; a row's result does not depend on the matrix
-  it is in, so the split changes no value. A stock Q4_K_M file needs it:
+  into its rows of the projection buffer (`proj_pieces`; `tfb_pieces` for
+  every token of a prompt chunk), setting the weight type before each; a
+  row's result does not depend on the matrix it is in, so the split changes
+  no value, and a file with pieces reads its prompts in chunks like one
+  without. A stock Q4_K_M file needs it:
   attn_qkv is Q5_K (Q8_0 in the engine) beside a Q4_K attn_gate, and
   attn_v is Q6_K between Q4_K q, k and gate rows in some layers (three
   matrices). An `.asmbin` has no pieces. gate | up stay one matrix: when
