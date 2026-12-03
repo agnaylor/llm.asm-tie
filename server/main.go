@@ -27,6 +27,7 @@ type Config struct {
 	Listen             string
 	EnginePath         string
 	EngineRun          string
+	EngineArgs         string
 	ModelPath          string
 	ModelName          string
 	Threads            int
@@ -103,6 +104,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.Listen, "listen", "LISTEN", ":8080", "listen address")
 	str(&c.EnginePath, "engine", "ENGINE_PATH", "/asm-llm", "asm-llm binary")
 	str(&c.EngineRun, "engine-run", "ENGINE_RUN", "", "runner prefix for the engine, e.g. 'qemu-aarch64 -cpu max'")
+	str(&c.EngineArgs, "engine-args", "ENGINE_ARGS", "", "extra engine flags, e.g. --fast-prompt (x86 with AMX)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
 	str(&c.ModelName, "model-name", "MODEL_NAME", "", "model id served by the API (default qwen3-0.6b; a Llama 3.x or Qwen2 GGUF file: its file name without .gguf)")
 	str(&c.LogFormat, "log-format", "LOG_FORMAT", "text", "log format: text or json")
@@ -236,6 +238,7 @@ func engineArgvThreads(c Config, threads int) []string {
 	argv := strings.Fields(c.EngineRun)
 	argv = append(argv, c.EnginePath, "-m", c.ModelPath, "-c", strconv.Itoa(c.CtxLen))
 	argv = append(argv, "-t", strconv.Itoa(threads))
+	argv = append(argv, strings.Fields(c.EngineArgs)...)
 	if c.Slots > 1 {
 		argv = append(argv, "--slots", strconv.Itoa(c.Slots))
 	}

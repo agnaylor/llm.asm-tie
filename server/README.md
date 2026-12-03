@@ -648,6 +648,7 @@ Every flag has an environment variable; the flag wins.
 | `-listen` | `LISTEN` | `:8080` | listen address |
 | `-engine` | `ENGINE_PATH` | `/asm-llm` | engine binary |
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
+| `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks, e.g. `--fast-prompt` on Intel CPUs with AMX (Sapphire Rapids and later): prompts read with AMX, generation unchanged (the output differs from the default's) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2 or granite GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (usable CPUs - 1, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
