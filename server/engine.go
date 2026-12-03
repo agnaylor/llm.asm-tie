@@ -175,6 +175,78 @@ func (p *workerProc) dispatch() {
 	}
 }
 
+// --------------------------------------------------------------- slot gate --
+
+// slotGate lets shared holders (requests in their own slots) run side by
+// side and an exclusive holder (SCORE and POINT on an engine that runs them
+// only with every slot free, or any request without slots) run alone. A
+// waiting exclusive holder keeps new shared ones out, so it is not starved.
+// Unlike a sync.RWMutex every wait ends when its context does: a request
+// waiting here for its turn still times out and still notices that its
+// client went away.
+type slotGate struct {
+	mu      sync.Mutex
+	shared  int
+	excl    bool
+	waiting int           // exclusive holders waiting
+	wake    chan struct{} // closed (and replaced) when the gate may have opened
+}
+
+func (g *slotGate) broadcast() {
+	if g.wake != nil {
+		close(g.wake)
+		g.wake = nil
+	}
+}
+
+func (g *slotGate) lock(ctx context.Context, exclusive bool) error {
+	g.mu.Lock()
+	if exclusive {
+		g.waiting++
+	}
+	for {
+		if exclusive && !g.excl && g.shared == 0 {
+			g.waiting--
+			g.excl = true
+			g.mu.Unlock()
+			return nil
+		}
+		if !exclusive && !g.excl && g.waiting == 0 {
+			g.shared++
+			g.mu.Unlock()
+			return nil
+		}
+		if g.wake == nil {
+			g.wake = make(chan struct{})
+		}
+		wake := g.wake
+		g.mu.Unlock()
+		select {
+		case <-wake:
+			g.mu.Lock()
+		case <-ctx.Done():
+			g.mu.Lock()
+			if exclusive {
+				g.waiting--
+				g.broadcast() // shared holders held back by this one may go
+			}
+			g.mu.Unlock()
+			return ctx.Err()
+		}
+	}
+}
+
+func (g *slotGate) unlock(exclusive bool) {
+	g.mu.Lock()
+	if exclusive {
+		g.excl = false
+	} else {
+		g.shared--
+	}
+	g.broadcast()
+	g.mu.Unlock()
+}
+
 // ------------------------------------------------------------ supervisor --
 
 type SupervisorConfig struct {
@@ -196,9 +268,8 @@ type Supervisor struct {
 	log      *slog.Logger
 	mu       sync.Mutex
 	cur      *workerProc
-	gen      sync.Mutex   // one request at a time (no slots)
-	excl     sync.RWMutex // slots: a request per slot (read), SCORE and POINT alone (write)
-	wmu      sync.Mutex   // slots: one frame at a time on the engine's stdin
+	gate     slotGate   // one request at a time (no slots); slots: a request per slot, SCORE and POINT alone
+	wmu      sync.Mutex // slots: one frame at a time on the engine's stdin
 	ready    atomic.Bool
 	restarts atomic.Uint64
 	stop     chan struct{}
@@ -526,17 +597,11 @@ func (s *Supervisor) write(p *workerProc, data []byte, slot int) error {
 // then.
 func (s *Supervisor) run(ctx context.Context, slot int, exclusive bool, data []byte, onToken func(uint32, []byte) error,
 	onLogprobs func(*TokenLogprob), onScored func(Scored), onHidden func(Hidden)) (*Done, error) {
-	switch {
-	case s.cfg.Slots <= 1:
-		s.gen.Lock()
-		defer s.gen.Unlock()
-	case exclusive:
-		s.excl.Lock()
-		defer s.excl.Unlock()
-	default:
-		s.excl.RLock()
-		defer s.excl.RUnlock()
+	exclusive = exclusive || s.cfg.Slots <= 1
+	if err := s.gate.lock(ctx, exclusive); err != nil {
+		return nil, err
 	}
+	defer s.gate.unlock(exclusive)
 	s.mu.Lock()
 	p := s.cur
 	s.mu.Unlock()

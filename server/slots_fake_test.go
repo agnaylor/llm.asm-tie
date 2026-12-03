@@ -10,7 +10,9 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"math"
@@ -265,5 +267,49 @@ func TestQueueFollowsReportedSlots(t *testing.T) {
 		if c := <-codes; c != 200 {
 			t.Fatalf("status %d", c)
 		}
+	}
+}
+
+// A SCORE waiting for the slots to be free (an engine that runs it only
+// alone) still ends with its context, and the requests held back behind it
+// go on as soon as it gives up, instead of waiting for the long request.
+func TestSlotWaitEndsWithContext(t *testing.T) {
+	sup, _ := newSlotSupervisor(t, "slots:2", 2)
+	long := make(chan error, 1)
+	go func() {
+		_, err := sup.View(0).Generate(context.Background(), simpleReq(600), func(uint32, []byte) error { return nil })
+		long <- err
+	}()
+	waitFor(t, "the long request to start", func() bool {
+		sup.gate.mu.Lock()
+		defer sup.gate.mu.Unlock()
+		return sup.gate.shared == 1
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	sreq := &ScoreRequest{Groups: []ScoreGroup{{Own: []Segment{{Kind: segTokens, Tokens: []uint32{1}}},
+		Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{2}}}}}}}
+	if _, _, err := sup.View(1).Score(ctx, sreq); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("score behind a long request: %v", err)
+	}
+	if d := time.Since(t0); d > time.Second {
+		t.Fatalf("score gave up after %v, its timeout was 200ms", d)
+	}
+	t0 = time.Now()
+	d, err := sup.View(1).Generate(context.Background(), simpleReq(2), func(uint32, []byte) error { return nil })
+	if err != nil || d.NGen != 2 {
+		t.Fatalf("second request: %v %+v", err, d)
+	}
+	if d := time.Since(t0); d > time.Second {
+		t.Fatalf("second request took %v beside the long one", d)
+	}
+	select {
+	case err := <-long:
+		t.Fatalf("long request already ended: %v", err)
+	default:
+	}
+	if err := <-long; err != nil {
+		t.Fatal(err)
 	}
 }
