@@ -44,6 +44,20 @@
 <% end -%>
   </dl>
 
+<% if f['compare'] -%>
+  <h2 id="compare"><%= h f['compare']['title'] %></h2>
+  <div class="table-scroll"><table class="bench">
+    <thead><tr><% f['compare']['head'].each_with_index do |c,i| %><th<%= i.zero? ? ' colspan="2"' : '' %>><%= h c %></th><% end %></tr></thead>
+    <tbody>
+<% f['compare']['rows'].each do |r| -%>
+<% r = r.dup; r.insert(1, '') if r.size == 3 -%>
+      <tr><td class="k"><%= h r[0] %></td><td class="q"><%= h r[1] %></td><td class="n"><%= h r[2] %></td><td class="n"><%= h r[3] %></td></tr>
+<% end -%>
+    </tbody>
+  </table></div>
+  <p class="note"><%= md f['compare']['note'] %></p>
+<% end -%>
+
   <h2 id="what">What it is</h2>
 <% f['what'].each do |para| -%>
   <p><%= md para %></p>

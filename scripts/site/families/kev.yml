@@ -5,9 +5,11 @@ title: Kev decision models
 summary: Kev-4B answers typed questions about a piece of text with a probability for every allowed answer. Trained for decisions, not chat. Container image for x86-64 and ARM64.
 card: Kev-4B shipped as a server image. Kev-0.8B not shipped.
 lede: >-
-  [Kev](https://github.com/jaredpalmer/kev) is a family of models trained only to make decisions: route this,
-  flag that, how bad is it. You send a state and typed questions; it returns a probability for every allowed
-  answer. Nothing is generated.
+  [Kev](https://github.com/jaredpalmer/kev) is the open-source (Apache-2.0) take on TypeSafe's
+  [Jev](https://docs.typesafe.ai/api), with the same `/v1/systemone` request and response shape. Its author puts
+  Kev-4B within about four points of Jev on new sources, and slightly ahead on the sources it was trained on.
+  It is trained only to make decisions: route this, flag that, how bad is it. You send a state and typed
+  questions; it returns a probability for every allowed answer. Nothing is generated.
 glance:
   What it is: A LoRA adapter and a trained pointer head over a frozen Qwen3.5 base, by Jared Palmer. Apache-2.0.
   Good for: Routing, triage, classification, escalation, scoring on a fixed scale.
@@ -24,6 +26,19 @@ what:
   - >-
     TIE builds the model by merging the adapter into the base weights and quantizing to Q8_0, and reads
     Kev's head file itself. The engine runs on ARM64 and x86-64; the server does the head arithmetic.
+compare:
+  title: Kev-4B and Jev, as Kev's author measured them
+  head: [" ", Jev, Kev-4B]
+  rows:
+    - [New sources, accuracy, "0.857", "0.817"]
+    - [Trained sources, accuracy, "0.845", "0.873"]
+    - [New sources, Brier (lower is better), "0.211", "0.269"]
+    - [Decision Index, "54.0", "38.0"]
+  note: >-
+    From [Kev's README](https://github.com/jaredpalmer/kev). Accuracy and Brier are on the development sets:
+    Jev has only been run on those, so its test-set numbers are not available. Kev's author notes that Jev's
+    training data is not known, so this is not a controlled comparison. Our own numbers for Kev-4B are under
+    [Sizing and speed](#sizing).
 good_for:
   - Ticket and message routing, where the answer is one of a known set of teams.
   - Escalation flags, where you want a probability to threshold, not a word to parse.
@@ -108,12 +123,12 @@ numbers:
   - what: Accuracy, Kev's `transfer-v4` test suite, 656 clean items
     value: 0.840 (Graviton4, Graviton3), 0.838 (EPYC), 0.837 (Sapphire Rapids)
     where: Kev publishes 0.838. Same answers on every machine.
-  - what: Time per request, median, this release
-    value: 1.6 s (c8g.4xlarge), 2.6 s (c7g.4xlarge, 12 threads), 4.7 s (c7a.4xlarge), 5.2 s (c7i.4xlarge)
-    where: all 764 questions of the suite, 16-vCPU instances
-  - what: Time per request, median, next release
-    value: 452 ms (c8g.4xlarge), 533 ms (c7g.4xlarge)
-    where: prompts read in chunks on ARM, same answers; on main, not in 0.5.3
+  - what: Time per request, median, release 0.5.4
+    value: 452 ms (Graviton4, c8g.4xlarge), 444 ms (Graviton5, c9g.4xlarge), 533 ms (Graviton3, c7g.4xlarge)
+    where: all 764 questions of the suite, 16-vCPU instances, prompts read in chunks on ARM
+  - what: Time per request, median, x86
+    value: 4.7 s (c7a.4xlarge), 5.2 s (c7i.4xlarge)
+    where: measured with release 0.5.3; x86 not re-measured since
 how: [threads, chunks]
 how_extra:
   - title: Why a trained pointer head, not a chat model asked for JSON
@@ -151,3 +166,5 @@ docs:
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#kev-decision-models
   - label: Kev on GitHub
     url: https://github.com/jaredpalmer/kev
+  - label: TypeSafe's System One API (Jev)
+    url: https://docs.typesafe.ai/api

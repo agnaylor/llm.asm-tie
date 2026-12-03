@@ -72,8 +72,8 @@ numbers:
     value: 9% (Graviton2), 20% (Graviton3), 21% (Graviton4)
     where: .16xlarge instances
   - what: Prompt reading in chunks against one token at a time
-    value: 3.3 to 5.4x faster, same output
-    where: Graviton3 and Graviton4, 512 and 2,000 tokens; on main, not in 0.5.3
+    value: 3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output
+    where: 512 and 2,000 tokens, 16 threads; Q4_K_M GGUF files read in chunks too, on main, in the next release
 how: [q8, threads, chunks, decide, exact]
 how_extra:
   - title: Why the context costs less here

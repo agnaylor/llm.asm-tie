@@ -166,9 +166,12 @@ class Page
     out = []
     out << {
       'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI', 'status' => 'tested',
-      'text' => "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command launches #{b['labels'][row]}; the AMI ids of the others are in the table above.",
-      'code' => "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-                "aws ec2 run-instances --region us-west-2 --image-id #{a['us-west-2']} \\\n" \
+      'text' => "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship; to pin one version, use its id from the table above.",
+      'code' => "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
+                "  --filters 'Name=name,Values=tie-#{row}-v*' \\\n" \
+                "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
+                "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+                "aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
                 "  --instance-type #{b['instance']} --user-data file://ud.txt \\\n" \
                 "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
                 "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX",
