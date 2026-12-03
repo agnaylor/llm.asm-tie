@@ -1398,7 +1398,10 @@ transformer_forward:
 //                    logits of every sequence in its own buffer; ends with
 //                    slot 0 in g_ctx
 // Prompt chunks (tfb_prefill_init) use up to TFB_PF_MAX slots; the ones from
-// TFB_MAX on are only ever lent to tfb_prefill and get no KV cache.
+// TFB_MAX on are only ever lent to tfb_prefill and get no KV cache. They run
+// with every Q8 kernel and in the exact build: kernels other than il8mmla
+// take the batched matmuls through q8b_plain (matmul.s), one vector at a time
+// per tile of rows.
 // ============================================================================
         .equ    TFB_MAX, 16                     // --batch, --slots
         .if     TFB_PF_MAX < TFB_MAX
@@ -1449,14 +1452,17 @@ tfb_init:
         cmp     x0, #TFB_MAX
         b.hi    1f
         mov     x1, x0                          // every slot with its own KV cache
+        mov     x2, #1                          // batched decode: il8mmla
         b       tfb_setup
 1:
         mov     x0, #-1
         ret
         .size tfb_init, . - tfb_init
 
-// tfb_setup(x0 B (2..TFB_PF_MAX), x1 n_kv): as tfb_init; slots n_kv .. B-1
-// get arenas without a KV cache (tfb_prefill points them at the sequence's)
+// tfb_setup(x0 B (2..TFB_PF_MAX), x1 n_kv, x2 decode): as tfb_init; slots
+// n_kv .. B-1 get arenas without a KV cache (tfb_prefill points them at the
+// sequence's). decode 1: the kernel must run batched decode (q8b_supported),
+// 0: prompt chunks only (q8b_pf_supported: any Q8 kernel)
         .type tfb_setup, %function
 tfb_setup:
         stp     x29, x30, [sp, #-80]!
@@ -1472,7 +1478,12 @@ tfb_setup:
         b.lo    8f
         cmp     x20, #TFB_PF_MAX
         b.hi    8f
+        cbz     x2, 11f
         bl      q8b_supported
+        b       12f
+11:
+        bl      q8b_pf_supported
+12:
         cbz     x0, 8f
         ldr     w9, [x19, #CTX_Q4_LAYERS]
         ldr     w10, [x19, #CTX_Q4_EMBED]
@@ -1874,6 +1885,7 @@ tfb_prefill_init:
         str     x19, [sp, #16]
         mov     x19, x0
         mov     x1, #TFB_MAX                    // slots a worker can own: KV caches
+        mov     x2, #0                          // prompt chunks: any Q8 kernel
         bl      tfb_setup
         cbnz    x0, 1f
         ADDR    x9, tfb_pf_max

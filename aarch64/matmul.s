@@ -200,14 +200,11 @@ dequant_row_q8_0:
 //                    element, whose code is -127, so the sum is never 0.
 //   q8_xi8[b]      : int32 8 * (sum of block b's codes) (fast Q4_0 kernels)
 // Clobbers x4, x5, x9-x17, v0-v7, v16-v30.
+//
+// QXQ sums: its body, x0 = x, x10 = nb, codes to x11, scales to x12; sums =
+// 1: also q8_xsum / q8_xi8 (q8b_quant_plain: 0). Clobbers as above.
 // ----------------------------------------------------------------------------
-        .type quantize_x_q8_0, %function
-quantize_x_q8_0:
-        lsr     x10, x1, #5                     // nb
-        adrp    x11, q8_xq
-        add     x11, x11, :lo12:q8_xq
-        adrp    x12, q8_xs
-        add     x12, x12, :lo12:q8_xs
+.macro  QXQ sums
         adrp    x13, .Lq8c
         add     x13, x13, :lo12:.Lq8c
         ldr     s25, [x13, #0]                  // 1/127
@@ -215,10 +212,12 @@ quantize_x_q8_0:
         movi    v27.16b, #0x81                  // int8 -127
         movi    v28.4s, #0x4F, lsl #24          // 2^31 = 0x4F000000
         movi    v29.4s, #0x80, lsl #24          // 0x80000000
+        .if     \sums
         adrp    x4, q8_xsum
         add     x4, x4, :lo12:q8_xsum
         adrp    x5, q8_xi8
         add     x5, x5, :lo12:q8_xi8
+        .endif
         mov     x9, #0                          // b
 1:
         cmp     x9, x10
@@ -289,6 +288,7 @@ quantize_x_q8_0:
         smax    v5.16b, v5.16b, v27.16b
         add     x14, x11, x9, lsl #5
         stp     q4, q5, [x14]
+        .if     \sums
         saddlv  h0, v4.16b                      // block sum of the int8 codes
         saddlv  h1, v5.16b
         smov    w15, v0.h[0]
@@ -300,9 +300,20 @@ quantize_x_q8_0:
         ldr     s1, [x12, x9, lsl #2]           // scale_x
         fmul    s0, s0, s1                      // q8_xsum[b] = float(sum) * scale_x
         str     s0, [x4, x9, lsl #2]
+        .endif
         add     x9, x9, #1
         b       1b
 4:
+.endm
+
+        .type quantize_x_q8_0, %function
+quantize_x_q8_0:
+        lsr     x10, x1, #5                     // nb
+        adrp    x11, q8_xq
+        add     x11, x11, :lo12:q8_xq
+        adrp    x12, q8_xs
+        add     x12, x12, :lo12:q8_xs
+        QXQ     1
         ret
         .size quantize_x_q8_0, . - quantize_x_q8_0
 
@@ -321,6 +332,14 @@ quantize_x_q8_0:
         .endif
         .if     Q8_RTSEL && A64_EXACT
         .error  "Q8_RTSEL=1 needs A64_EXACT=0"
+        .endif
+        // Prompt chunks through q8b_plain (below): the run-time selection
+        // build and the exact build (not A64_PORTABLE)
+        .set    Q8B_PLAIN, Q8_RTSEL
+        .if     A64_EXACT
+        .ifndef A64_PORTABLE
+        .set    Q8B_PLAIN, 1
+        .endif
         .endif
 
         .if     A64_EXACT
@@ -357,19 +376,30 @@ quantize_x_q8_0:
 // acc0..acc3 (x86 ymm0..ymm3) = (v16,v17) (v18,v19) (v20,v21) (v22,v23).
 // Per row: 4-block (128 B) groups, then 1-block tail into acc0, then
 // ((acc0+acc1)+(acc2+acc3)), hadd x2 within each half, lo + hi.
+// While q8b_n is not 0 (prompt chunks): q8b_plain runs q8e_range_x, this
+// kernel on x7 = codes / x8 = scales of each vector, per tile of rows.
 // ----------------------------------------------------------------------------
         .type matmul_q8_0_range, %function
 matmul_q8_0_range:
         adrp    x16, q8_wtype
         ldr     w16, [x16, :lo12:q8_wtype]
         cbnz    w16, q4_plain_dispatch          // Q4_0 / Q4_K weights (q4.inc)
-        subs    x6, x5, x4                      // rows_left
-        b.le    9f
-        add     x2, x2, x4, lsl #2              // out_ptr = out + r0*4
+        .if     Q8B_PLAIN
+        adrp    x16, q8b_n
+        ldr     x16, [x16, :lo12:q8b_n]
+        cbz     x16, .Lq8e_one
+        adr     x1, q8e_range_x
+        b       q8b_plain
+.Lq8e_one:
+        .endif
         adrp    x7, q8_xq
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
+q8e_range_x:
+        subs    x6, x5, x4                      // rows_left
+        b.le    9f
+        add     x2, x2, x4, lsl #2              // out_ptr = out + r0*4
         and     x9, x3, #~127                   // K_128
         movz    w16, #0x7FC0, lsl #16           // A64 default NaN
         movz    w17, #0xFFC0, lsl #16           // x86 default NaN
@@ -1321,8 +1351,17 @@ matmul_q8_0_range:
 // Plain fast kernel body (A2/A5 per Q8_ARITH, walk per the Q8_* knobs as set
 // at the point of expansion): same interface and contract as the exact kernel
 // (weights in [-127, 127]):
-//   (x0 W, x1 x (unused), x2 out, x3 K, x4 r0, x5 r1), reads q8_xq / q8_xs.
+//   (x0 W, x1 x (unused), x2 out, x3 K, x4 r0, x5 r1), reads the activation
+// codes at x7 and their scales at x8: Q8XG before it points them at q8_xq /
+// q8_xs (a kernel's entry); its _x entry (prompt chunks, q8b_plain) is after.
 // ----------------------------------------------------------------------------
+.macro  Q8XG
+        adrp    x7, q8_xq
+        add     x7, x7, :lo12:q8_xq
+        adrp    x8, q8_xs
+        add     x8, x8, :lo12:q8_xs
+.endm
+
 .macro  Q8PLAIN
         subs    x6, x5, x4                      // rows_left
         b.le    9f
@@ -1337,10 +1376,6 @@ matmul_q8_0_range:
         stp     d14, d15, [sp, #112]
         .endif
         add     x2, x2, x4, lsl #2              // out_ptr = out + r0*4
-        adrp    x7, q8_xq
-        add     x7, x7, :lo12:q8_xq
-        adrp    x8, q8_xs
-        add     x8, x8, :lo12:q8_xs
         and     x9, x3, #~127                   // K_128
         adrp    x10, g_fp16_scales
         ldr     w10, [x10, :lo12:g_fp16_scales]
@@ -1450,6 +1485,7 @@ matmul_q8_0_range:
         b       q8i_range_t
 93:
         .endif
+        Q8XG
         Q8PLAIN
         .size matmul_q8_0_range, . - matmul_q8_0_range
 
@@ -1467,12 +1503,16 @@ matmul_q8_0_range:
         .set    Q8_R1_LEGACY, 1
         .type q8k_r1legacy, %function
 q8k_r1legacy:
+        Q8XG
+q8k_r1legacy_x:
         Q8PLAIN
         .size q8k_r1legacy, . - q8k_r1legacy
 
         .set    Q8_R1_LEGACY, 0                 // (b) one row, no software prefetch
         .type q8k_r1none, %function
 q8k_r1none:
+        Q8XG
+q8k_r1none_x:
         Q8PLAIN
         .size q8k_r1none, . - q8k_r1none
 
@@ -1482,6 +1522,8 @@ q8k_r1none:
         .set    Q8_N_PFSCALE, 1
         .type q8k_r2pf512, %function
 q8k_r2pf512:
+        Q8XG
+q8k_r2pf512_x:
         Q8PLAIN
         .size q8k_r2pf512, . - q8k_r2pf512
 
@@ -1491,6 +1533,125 @@ q8k_r2pf512:
         .endif  // Q8_RTSEL
 
         .endif  // A64_EXACT
+
+        .if     Q8B_PLAIN
+// ============================================================================
+// Prompt chunks with a one-vector kernel (every Q8 kernel but il8mmla, and the
+// exact kernel): the B inputs are quantized one after the other
+// (q8b_quant_plain: quantize_x_q8_0's arithmetic, codes of vector s at
+// q8b_px + s*K, scales at q8b_ps + s*K/8). q8b_plain then walks [r0, r1) in
+// tiles of Q8B_TILE rows and runs the kernel's own one-vector range on the
+// tile for each vector in turn, so a tile is read from memory once for all B
+// and stays in cache for the others. Each output row is that kernel's row
+// result for that vector: the bytes of reading the prompt one token at a time.
+// ============================================================================
+        .equ    Q8B_TILE, 16                    // rows per tile (power of 2)
+        .global q8b_quant_plain
+
+// q8b_plain(x0 W as the kernel takes it, x1 kernel entry (x7 codes, x8
+// scales, x2 out, x3 K, x4 r0, x5 r1), x3 K, x4 r0, x5 r1): q8b_out[s] rows
+// [r0, r1) for s < q8b_n. Clobbers what the kernel clobbers.
+        .type q8b_plain, %function
+q8b_plain:
+        cmp     x4, x5
+        b.hs    9f
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        mov     x19, x0                         // W
+        mov     x20, x1                         // kernel
+        mov     x21, x3                         // K
+        mov     x22, x4                         // tile start
+        mov     x23, x5                         // r1
+        adrp    x24, q8b_n
+        ldr     x24, [x24, :lo12:q8b_n]         // B
+        lsr     x25, x3, #3                     // scale bytes per vector
+1:
+        orr     x26, x22, #(Q8B_TILE - 1)
+        add     x26, x26, #1
+        cmp     x26, x23
+        csel    x26, x23, x26, hi               // tile end
+        mov     x27, #0                         // s
+2:
+        mov     x0, x19
+        adrp    x7, q8b_px
+        add     x7, x7, :lo12:q8b_px
+        madd    x7, x27, x21, x7
+        adrp    x8, q8b_ps
+        add     x8, x8, :lo12:q8b_ps
+        madd    x8, x27, x25, x8
+        adrp    x9, q8b_out
+        add     x9, x9, :lo12:q8b_out
+        ldr     x2, [x9, x27, lsl #3]
+        mov     x3, x21
+        mov     x4, x22
+        mov     x5, x26
+        blr     x20
+        add     x27, x27, #1
+        cmp     x27, x24
+        b.lo    2b
+        mov     x22, x26
+        cmp     x22, x23
+        b.lo    1b
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #96
+9:
+        ret
+        .size q8b_plain, . - q8b_plain
+
+// q8b_quant_plain(x0 const float *x, x1 K, x2 s): vector s of a batch into
+// q8b_px / q8b_ps as above. Thread-safe for distinct s. Clobbers x0, x4,
+// x5, x9-x17, v0-v7, v16-v30.
+        .type q8b_quant_plain, %function
+q8b_quant_plain:
+        lsr     x10, x1, #5                     // nb
+        adrp    x11, q8b_px
+        add     x11, x11, :lo12:q8b_px
+        madd    x11, x2, x1, x11
+        adrp    x12, q8b_ps
+        add     x12, x12, :lo12:q8b_ps
+        lsl     x13, x10, #2
+        madd    x12, x2, x13, x12
+        QXQ     0
+        ret
+        .size q8b_quant_plain, . - q8b_quant_plain
+
+        .if     A64_EXACT
+// Exact build: q8b_quant (x0 x, x1 K, x2 s, x3 B) is q8b_quant_plain; prompt
+// chunks run (q8b_pf_supported), --batch / --slots do not (q8b_supported 0,
+// in the stubs below). Buffers as in q8il.inc (Q8B_MAX = TFB_PF_MAX vectors).
+        .equ    Q8B_MAX, 32
+        .global q8b_quant
+        .global q8b_pf_supported
+        .global q8b_n
+        .global q8b_out
+        .type q8b_quant, %function
+q8b_quant:
+        b       q8b_quant_plain
+        .size q8b_quant, . - q8b_quant
+        .type q8b_pf_supported, %function
+q8b_pf_supported:
+        mov     x0, #1
+        ret
+        .size q8b_pf_supported, . - q8b_pf_supported
+        .bss
+        .balign 64
+q8b_px:  .skip   Q8B_MAX * Q8_MAX_K
+q8b_ps:  .skip   Q8B_MAX * (Q8_MAX_K / 32) * 4
+        .balign 8
+q8b_n:   .skip   8
+q8b_out: .skip   Q8B_MAX * 8
+        .text
+        .endif
+        .endif  // Q8B_PLAIN
 
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
 
@@ -1588,22 +1749,34 @@ q8_rt_init:
         ret
         .size q8_rt_init, . - q8_rt_init
 // Batched decode (q8il.inc in the run-time selection build): not here.
+// Prompt chunks: in the exact build (Q8B_PLAIN above), not in the others.
         .global q8b_supported
-        .global q8b_quant
-        .global q8b_n
-        .global q8b_out
         .type q8b_supported, %function
 q8b_supported:
+        mov     x0, #0
+        ret
+        .size q8b_supported, . - q8b_supported
+        .if     !Q8B_PLAIN
+        .global q8b_quant
+        .global q8b_pf_supported
+        .global q8b_n
+        .global q8b_out
+        .type q8b_pf_supported, %function
+q8b_pf_supported:
         .type q8b_quant, %function
 q8b_quant:
         mov     x0, #0
         ret
         .size q8b_quant, . - q8b_quant
-        .size q8b_supported, . - q8b_supported
+        .size q8b_pf_supported, . - q8b_pf_supported
         .bss
         .balign 8
 q8b_n:   .skip   8
 q8b_out: .skip   32 * 8                  // = Q8B_MAX in q8il.inc
+        .text
+        .endif
+        .bss
+        .balign 8
         .global q8_prefer_mmla
 q8_prefer_mmla: .skip 8
         .text

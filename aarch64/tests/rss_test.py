@@ -19,11 +19,12 @@ placement on and off:
     and under qemu-user the emulator itself);
   - stdout and stderr (timing and kernel name masked) of a single-shot run
     equal to the plain kernel's.
-il8mmla is held to the weights rule with prompt chunks off
-(--no-batch-prompt). With them on (the default), its idle RSS may exceed
-that by at most the buffers of the extra prompt-chunk sequences:
-(TFB_PF_MAX - 1) arenas without a KV cache, sized from the model header,
-each rounded up to a 2 MiB huge page.
+Every Q8 kernel reads prompts in chunks, so the weights rule is checked
+with prompt chunks off (--no-batch-prompt). With them on (the default),
+each kernel's idle RSS may exceed that by at most the buffers of the extra
+prompt-chunk sequences: (TFB_PF_MAX - 1) arenas without a KV cache, sized
+from the model header, each rounded up to a 2 MiB huge page. (A model with
+Q4 layers reads prompts one token at a time: --q4 is unchanged.)
 The model (gen_synth_model.py --shapes rss) has large layers next to its
 embedding. Under qemu-user the counts are those of the qemu process.
 python3 stdlib only.
@@ -117,13 +118,14 @@ def main():
             have_i8mm = " i8mm" in open("/proc/cpuinfo").read()
         except OSError:
             pass
-    copy_cases = [["--kernel", "r2pf512", "--numa-interleave=1"], ["--kernel", "r1legacy", "--numa-interleave=1"],
-                  ["--kernel", "il16sdot", "--numa-interleave=0"], ["--kernel", "il16sdot", "--numa-interleave=1"]]
+    off = ["--no-batch-prompt"]
+    copy_cases = [["--kernel", "r2pf512", "--numa-interleave=1"] + off, ["--kernel", "r1legacy", "--numa-interleave=1"] + off,
+                  ["--kernel", "il16sdot", "--numa-interleave=0"] + off, ["--kernel", "il16sdot", "--numa-interleave=1"] + off]
     if have_i8mm:
-        copy_cases.append(["--kernel", "il8mmla", "--numa-interleave=0", "--no-batch-prompt"])
+        copy_cases.append(["--kernel", "il8mmla", "--numa-interleave=0"] + off)
     else:
         print("SKIP  il8mmla (CPU without i8mm)")
-    nocopy = ["--kernel", "r2pf512", "--numa-interleave=0"]
+    nocopy = ["--kernel", "r2pf512", "--numa-interleave=0"] + off
     if a.q4:
         # every layer matrix is Q4: its copies follow the Q4 kernel
         copy_cases = [["--q4-kernel", "q4r1", "--numa-interleave=1"], ["--q4-kernel", "q4il", "--numa-interleave=0"],
@@ -135,13 +137,16 @@ def main():
     check(f"{' '.join(nocopy)}: idle RSS {plain['VmRSS'] / 1e6:.1f} MB, peak {plain['VmHWM'] / 1e6:.1f} MB "
           f"(file {fsize / 1e6:.1f} MB)",
           plain["VmRSS"] <= fsize + (64 << 20) and plain["VmHWM"] - plain["VmRSS"] <= scratch + (2 << 20))
-    for extra in copy_cases:
-        r = idle_rss(run, a.bin, a.model, extra)
-        tag = " ".join(extra)
-        check(f"{tag}: idle RSS {r['VmRSS'] / 1e6:.1f} MB against {plain['VmRSS'] / 1e6:.1f} MB",
-              abs(r["VmRSS"] - plain["VmRSS"]) <= 0.05 * fsize + (2 << 20))
-        check(f"{tag}: peak RSS {r['VmHWM'] / 1e6:.1f} MB", r["VmHWM"] - r["VmRSS"] <= scratch + (2 << 20))
-        if have_i8mm and not a.q4 and "--no-batch-prompt" in extra:
+    for extra in [None] + copy_cases:
+        if extra is None:  # the plain kernel itself: only its prompt-chunk check
+            extra, r = nocopy, plain
+        else:
+            r = idle_rss(run, a.bin, a.model, extra)
+            tag = " ".join(extra)
+            check(f"{tag}: idle RSS {r['VmRSS'] / 1e6:.1f} MB against {plain['VmRSS'] / 1e6:.1f} MB",
+                  abs(r["VmRSS"] - plain["VmRSS"]) <= 0.05 * fsize + (2 << 20))
+            check(f"{tag}: peak RSS {r['VmHWM'] / 1e6:.1f} MB", r["VmHWM"] - r["VmRSS"] <= scratch + (2 << 20))
+        if not a.q4 and "--no-batch-prompt" in extra:
             # the same kernel with prompt chunks: their buffers on top, no more
             on = [e for e in extra if e != "--no-batch-prompt"]
             c = idle_rss(run, a.bin, a.model, on)
@@ -156,7 +161,7 @@ def main():
         return r[0], r[1], re.sub(rb", (kernel|q4)=[a-z0-9]+", b"", r[2][0]), r[2][1]
 
     ref = masked(single(run, a.bin, a.model, nocopy))
-    out_cases = copy_cases + [[e for e in c if e != "--no-batch-prompt"] for c in copy_cases
+    out_cases = copy_cases + [[e for e in c if e != "--no-batch-prompt"] for c in [nocopy] + copy_cases
                               if "--no-batch-prompt" in c]
     for extra in out_cases:
         r = masked(single(run, a.bin, a.model, extra))

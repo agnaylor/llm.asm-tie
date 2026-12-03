@@ -2056,6 +2056,8 @@ ws_init:
         LDQ     x19, opt_slots
         cmp     x19, #2
         b.lo    9f
+        bl      q8b_supported                   // prompt chunks alone are not
+        cbz     x0, 9f                          // enough: batched decode
         mov     x10, #WS_MAX
         cmp     x19, x10
         csel    x19, x10, x19, hi

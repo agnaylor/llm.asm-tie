@@ -218,6 +218,7 @@ q8i_range\sfx:
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
+q8i_range\sfx\()_x:                             // x7 codes, x8 scales (q8b_plain)
         and     x9, x3, #~127
         movz    w10, #0x7FC0, lsl #16
         dup     v30.4s, w10
@@ -1200,6 +1201,9 @@ q8b_out: .skip   Q8B_MAX * 8
         .global q8b_quant
         .type q8b_quant, %function
 q8b_quant:
+        adrp    x4, q8_hit_xfn                  // 0: il8mmla (q8b_range), else
+        ldr     x4, [x4, :lo12:q8_hit_xfn]      // q8b_plain: one vector after
+        cbnz    x4, q8b_quant_plain             // the other
         lsr     x10, x1, #5                     // nb
         lsr     x4, x2, #1                      // pair
         lsl     x11, x10, #6

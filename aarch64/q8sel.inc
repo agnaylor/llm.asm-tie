@@ -113,6 +113,15 @@ q8_kdesc:
         .quad   q8_kn2, q8k_r2pf512, q8k_r2pf512, 0
         .quad   q8_kn3, q8i_range_il16, q8k_r2pf512, q8_repack_rows_il16
         .quad   q8_kn4, q8i_range_il8m, q8k_r2pf512, q8_repack_rows_il8m
+// Per kernel, for prompt chunks (q8b_plain): its entry taking the activation
+// codes / scales in x7 / x8, for registered W and for any other W. 0: il8mmla,
+// which has its own batched kernel (q8b_range) and pair layout (q8b_quant).
+q8_kxdesc:
+        .quad   q8k_r1legacy_x, q8k_r1legacy_x
+        .quad   q8k_r1none_x, q8k_r1none_x
+        .quad   q8k_r2pf512_x, q8k_r2pf512_x
+        .quad   q8i_range_il16_x, q8k_r2pf512_x
+        .quad   0, 0
 q8_kn0: .asciz  "r1legacy"
 q8_kn1: .asciz  "r1none"
 q8_kn2: .asciz  "r2pf512"
@@ -144,6 +153,8 @@ q8_miss_fn:     .quad   q8k_r2pf512             // any other W
                 .quad   matmul_q4_0_range
                 .quad   matmul_q4k_range
 q8_rp_fn:       .quad   0, 0, 0                 // repack for q8_register (0: none)
+q8_hit_xfn:     .quad   q8k_r2pf512_x           // Q8_0, prompt chunks (q8_kxdesc)
+q8_miss_xfn:    .quad   q8k_r2pf512_x
 q8_sel_id:      .quad   Q8K_DEFAULT
         .global q8_prefer_mmla
 q8_prefer_mmla: .quad   0
@@ -188,6 +199,14 @@ matmul_q8_0_range:
         mov     x7, x17
         b       90b
 91:
+        adrp    x16, q8b_n                      // prompt chunks (q8b_quant inputs)
+        ldr     x16, [x16, :lo12:q8b_n]
+        cbz     x16, 95f
+        cbnz    w9, 95f
+        adrp    x16, q8_miss_xfn
+        ldr     x1, [x16, :lo12:q8_miss_xfn]
+        cbnz    x1, q8b_plain
+95:
         adrp    x16, q8_miss_fn
         add     x16, x16, :lo12:q8_miss_fn
         ldr     x16, [x16, x9, lsl #3]
@@ -198,7 +217,10 @@ matmul_q8_0_range:
         ldr     x16, [x16, :lo12:q8b_n]
         cbz     x16, 94f
         cbnz    w9, 94f
-        b       q8b_range
+        adrp    x16, q8_hit_xfn
+        ldr     x1, [x16, :lo12:q8_hit_xfn]
+        cbnz    x1, q8b_plain                   // other kernels: one vector at a time
+        b       q8b_range                       // il8mmla
 94:
         adrp    x16, q8_hit_fn
         add     x16, x16, :lo12:q8_hit_fn
@@ -221,6 +243,15 @@ q8b_supported:
         cset    x0, eq
         ret
         .size q8b_supported, . - q8b_supported
+
+// q8b_pf_supported() -> x0 = 1: prompt chunks run with every Q8 kernel
+// (il8mmla: q8b_range, the others: q8b_plain). Leaf.
+        .global q8b_pf_supported
+        .type q8b_pf_supported, %function
+q8b_pf_supported:
+        mov     x0, #1
+        ret
+        .size q8b_pf_supported, . - q8b_pf_supported
 
 // ----------------------------------------------------------------------------
 // const char *q8_kernel_name_of(x0 id): name, or 0 for id >= Q8K_N. Leaf.
@@ -406,6 +437,14 @@ q8_kernel_set:
         adrp    x11, q8i_scratch                // test drivers: unregistered W
         add     x11, x11, :lo12:q8i_scratch     // repacked per call, same kernel
 2:
+        adrp    x9, q8_kxdesc
+        add     x9, x9, :lo12:q8_kxdesc
+        add     x9, x9, x0, lsl #4
+        ldp     x13, x14, [x9]
+        adrp    x9, q8_hit_xfn
+        str     x13, [x9, :lo12:q8_hit_xfn]
+        adrp    x9, q8_miss_xfn
+        str     x14, [x9, :lo12:q8_miss_xfn]
         adrp    x9, q8_hit_fn
         str     x10, [x9, :lo12:q8_hit_fn]
         adrp    x9, q8_miss_fn
