@@ -3253,7 +3253,7 @@ gg_find:
 // ----------------------------------------------------------------------------
 // gg_tpl_compile(): the template of GG_TPLK (arch_tpls) with its special
 // tokens found by text in the vocabulary: g_tpl_seq, CTX_EOS_1 / CTX_EOS_2,
-// g_tok_tpl = 1. gg_tokenizer's x24 / x26 (token pointers, hash) are used by
+// g_tok_tpl = the kind. gg_tokenizer's x24 / x26 (token pointers, hash) are used by
 // gg_lookup and left as they are. A text that is no token fails.
 // x19 = template, x20 = g_tpl_seq, x21 = sequence, x22 = source, x23 = out,
 // x25 = items left
@@ -3325,8 +3325,9 @@ gg_tpl_compile:
         tbnz    x0, #63, 7f
         ADDR    x9, g_ctx
         str     x0, [x9, #CTX_EOS_2]
+        ADDR    x9, g_gg
+        ldr     x10, [x9, #GG_TPLK]
         ADDR    x9, g_tok_tpl
-        mov     x10, #1
         str     x10, [x9]
         ldp     x23, x25, [sp, #48]
         ldp     x21, x22, [sp, #32]

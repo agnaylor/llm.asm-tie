@@ -1638,6 +1638,42 @@ worker_main:
         str     w10, [x24, #80]
         mov     x1, #76
 2:
+        // a llama / qwen2 GGUF file: 28 more bytes (64 in all), its chat
+        // template: the kind (gg_tpl_sniff), then its special-token ids in
+        // the order they first appear in g_tpl_seq, 0-padded to 6
+        LDQ     x10, g_tok_tpl
+        cbz     x10, 6f
+        str     w10, [x24, #44]
+        add     x12, x24, #48
+        stp     wzr, wzr, [x12]
+        stp     wzr, wzr, [x12, #8]
+        stp     wzr, wzr, [x12, #16]
+        ADDR    x11, g_tpl_seq
+        mov     x13, #0                         // ids written
+        mov     x14, #(4 * TPL_ITEMS)           // items in all (kind 0: none)
+4:
+        ldp     x15, x10, [x11], #16
+        cmp     x15, #1
+        b.ne    5f
+        mov     x15, #0
+7:
+        cmp     x15, x13
+        b.hs    8f
+        ldr     w16, [x12, x15, lsl #2]
+        cmp     x16, x10
+        b.eq    5f
+        add     x15, x15, #1
+        b       7b
+8:
+        cmp     x13, #6
+        b.hs    5f
+        str     w10, [x12, x13, lsl #2]
+        add     x13, x13, #1
+5:
+        subs    x14, x14, #1
+        b.ne    4b
+        mov     x1, #64
+6:
         LDQ     x10, opt_slots                  // --slots: one more u32, the slots
         cbz     x10, 3f
         add     x11, x24, #8

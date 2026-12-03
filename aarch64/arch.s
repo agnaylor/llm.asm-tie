@@ -292,7 +292,8 @@ g_tpl_force:                                    // tok_tpl_chat: -1: a conversat
 
         .bss
         .balign 8
-g_tok_tpl:                                      // 1: g_tpl_seq holds the file's template
+g_tok_tpl:                                      // the kind (1..6, arch_tpls) of the file's template
+                                                // in g_tpl_seq; 0: none (Qwen3, Qwen3.5)
         .skip   8
 g_tpl_seq:                                      // 4 sequences of TPL_ITEMS {u64 kind, u64 value}:
         .skip   4 * TPL_ITEMS * 16              // 1 token id, 2 text (len, bytes); kind 0 ends
