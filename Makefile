@@ -1740,6 +1740,7 @@ clean:
 #   make test-ena-a64 / test-gvnic-a64                  ENA / gVNIC driver against a device model
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
+#   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-big-a64                         644 MB model
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
@@ -1769,7 +1770,7 @@ BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
 .PHONY: baremetal-a64 baremetal-image-a64 baremetal-run-a64 test-baremetal-a64 \
         test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
         test-baremetal-power-a64 test-power-scan-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
-        test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64
+        test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64
 baremetal-a64: $(BM_EFI)
 
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
@@ -2042,6 +2043,13 @@ test-baremetal-sec-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 
+# The bearer token from the instance metadata service (tests/md_test.py): a
+# stand-in for each cloud's service on the host, reached through QEMU's user
+# network; user data with and without TIE_TOKEN, token= of LLM.CFG as fallback,
+# no answer, a silent service, no ARP answer, oversized and malformed answers
+test-baremetal-md-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
+	$(PYTHON) $(BM_DIR)/tests/md_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI
+
 # the stop request (power button over QMP, HTTP route) on the GED and PL061 machines
 test-baremetal-power-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI test-power-scan-a64
 	$(PYTHON) $(BM_TEST_PY) power --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
@@ -2117,4 +2125,4 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64
+                    test-baremetal-sec-a64 test-baremetal-md-a64
