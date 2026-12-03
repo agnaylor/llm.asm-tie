@@ -940,7 +940,8 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 
 With prompts read in chunks (the default, [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode);
 `q8_prefer_mmla`, cleared when they are off), a row's `il16sdot` becomes `il8mmla` on a CPU with
-i8mm, because the batched path works on `il8mmla`'s layout. A forced
+i8mm, because `il8mmla` has its own batched kernel (`q8b_range`); the
+other kernels read chunks through `q8b_plain`. A forced
 `--kernel` still wins.
 
 The rows come from native sweeps of the forced kernels with the inline-scale
@@ -1656,9 +1657,11 @@ Not done:
 
 ## Batched decode, prompt chunks and paired attention
 
-Fast build, `Q8_RTSEL` (the run-time selection build) only. Code:
-`aarch64/q8il.inc` (the batched kernel), `aarch64/transformer.s` (the
-`tfb_*` routines, `gqa_attn_range`).
+Batched decode: fast build, `Q8_RTSEL` (the run-time selection build), the
+`il8mmla` kernel. Prompt chunks: also the other Q8 kernels and the exact
+build (`q8b_plain`, below). Code: `aarch64/q8il.inc` (the batched kernel),
+`aarch64/matmul.s` (`q8b_plain`), `aarch64/transformer.s` (the `tfb_*`
+routines, `gqa_attn_range`).
 
 ### Sequences in slots
 
@@ -1668,7 +1671,8 @@ buffers and KV cache: `tfb_init(B)` keeps the bytes `CTX_BUF_X` to
 slot 0 being the model's own arena and slots 1.. arenas of their own from
 `ctx_alloc_arena`. `tfb_swap(s)` puts slot s into `g_ctx`, so single-sequence
 code runs on that sequence unchanged. Supported: Qwen3 layers (type 0),
-Q8_0 weights, the fused `W_proj`, the `il8mmla` kernel; anything else makes
+Q8_0 weights, the fused `W_proj`, the `il8mmla` kernel (prompt chunks: any
+Q8 kernel); anything else makes
 `tfb_init` fail and the caller falls back to one sequence at a time.
 
 ### One step (`transformer_forward_batch`)
@@ -1697,6 +1701,22 @@ the 4 x 2 tiles throughout. Per vector the arithmetic is the single-vector
 `F[block % 4]`, `((F0+F1)+(F2+F3))+t`, the NaN mapping. Each vector's output
 therefore has the bytes of that kernel, and a batched sequence produces the
 same tokens as the same sequence run alone.
+
+### Prompt chunks with the other kernels (`q8b_plain`)
+
+With any other Q8 kernel, and in the exact build, `q8b_quant` quantizes each
+token's input on its own (`q8b_quant_plain`, `quantize_x_q8_0`'s arithmetic:
+codes of token s at `q8b_px + s*K`, scales at `q8b_ps + s*K/8`), and
+`matmul_q8_0_range` sends the row range to `q8b_plain` with the kernel's
+`_x` entry (the same kernel, taking the activation codes / scales in x7 /
+x8 instead of `q8_xq` / `q8_xs`; table `q8_kxdesc`). `q8b_plain` splits the
+range into tiles of `Q8B_TILE` (16) rows and runs the kernel on the tile for
+each token in turn: the tile is read from memory once and comes from cache
+for the other tokens. Each output row is that kernel's row result for that
+token, as x86's `matmul_q8_0_batch_range`, so the bytes are those of one
+token at a time (the exact build stays byte-identical to x86). `--batch`
+and `--slots` still need `il8mmla` (`q8b_supported`); prompt chunks ask
+`q8b_pf_supported`.
 
 ### Prompt chunks (`tfb_prefill`)
 

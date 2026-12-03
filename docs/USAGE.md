@@ -180,11 +180,12 @@ Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: 
 Both engines read a prompt in chunks of up to 32 tokens through a batched
 matmul, with the same output as one token at a time. The x86 engine does it
 for Qwen3 models with Q8_0 weights (upstream pull request #80); `FAST_Q8=0`,
-Qwen3.5 and Q4 weights read one token at a time. The ARM fast build does it
-for Qwen3 models with Q8_0 weights when the `il8mmla` kernel runs (CPUs with
-i8mm), all but the prompt's last token; Qwen3.5, Q4 matrices and the other
-kernels read one token at a time. `--no-batch` or `--no-batch-prompt` turns
-it off; both engines take both names, in worker mode too.
+Qwen3.5 and Q4 weights read one token at a time. The ARM fast build (every
+kernel: `il8mmla`, `il16sdot`, `r2pf512`, `r1legacy`, `r1none`) and the ARM
+exact build do it for Qwen3 models with Q8_0 weights, all but the prompt's
+last token; Qwen3.5 and Q4 matrices read one token at a time. `--no-batch`
+or `--no-batch-prompt` turns it off; both engines take both names, in worker
+mode too.
 
 `--batch B` (2 to 16) benchmarks batched decode: B copies of the `-p` prompt,
 sequence s starting from prompt token s, decoded together for `-n` tokens,
