@@ -2951,7 +2951,8 @@ bb_j_silu:
 
 ; Items (row b, KV head g), b * n_kv_heads + g: QK-norm and RoPE of the
 ; query heads of g and of k head g, k and v head g stored into the row's
-; KV cache at its position.
+; KV cache at its position. With one attention job for all rows
+; ([frame + 248]), also the row's chunks-left counters of those query heads.
 ; [rsp] = q_b, [rsp + 8] = head_bytes, [rsp + 16] = count,
 ; [rsp + 24] = q of the group's first head, [rsp + 32] = cursor, then k_g
 bb_j_prep:
@@ -3063,11 +3064,73 @@ bb_j_prep:
     cmp     rax, r9
     jb      .cp
 
+    cmp     qword [rbp + 248], 0
+    je      .next
+    mov     rax, r14
+    imul    rax, rax, CTX_GA_SIZE
+    lea     rcx, [rel bb_rctx]
+    add     rax, rcx                    ; the row's context
+    mov     rcx, [rax + CTX_GA_NCHUNK]
+    cmp     rcx, 1
+    je      .next
+    mov     rdx, [rax + CTX_GA_LEFT]
+    mov     eax, [rbp + 116]
+    mov     r8, rax
+    imul    rax, r15                    ; first query head of g
+    shl     rax, 6
+    add     rdx, rax
+.gl:
+    mov     [rdx], ecx
+    add     rdx, 64
+    dec     r8
+    jnz     .gl
 .next:
     inc     r12
     jmp     .lp
 .done:
     BB_JOB_LEAVE 40
+
+; Items [i0, i1) of the attention of every row in one job (several
+; sequences): row r owns items bb_att_first[r] .. bb_att_first[r + 1] - 1,
+; gqa_attn_range's items of that row, run in its row context (bb_rctx).
+ga_rows:
+    BB_JOB_ENTER 8
+    lea     r14, [rel bb_att_first]
+    xor     r15d, r15d                  ; row
+.find:
+    cmp     r12, [r14 + r15 * 8 + 8]
+    jb      .run
+    inc     r15
+    jmp     .find
+.run:
+    cmp     r12, r13
+    jae     .done
+    mov     rbx, [r14 + r15 * 8 + 8]    ; end of the row's items
+    cmp     rbx, r13
+    jbe     .end_ok
+    mov     rbx, r13
+.end_ok:
+    mov     rdi, [rbp + 120]            ; layer_off
+    mov     rsi, [rbp + 208]
+    mov     rsi, [rsi + r15 * 8]        ; the row's position
+    mov     edx, [rbp + 116]
+    shl     rdx, 32
+    mov     eax, [rbp + 112]
+    or      rdx, rax
+    mov     rcx, r12
+    sub     rcx, [r14 + r15 * 8]
+    mov     r8,  rbx
+    sub     r8,  [r14 + r15 * 8]
+    mov     r9,  r15
+    imul    r9,  r9, CTX_GA_SIZE
+    lea     rax, [rel bb_rctx]
+    add     r9,  rax
+    call    gqa_attn_ctx
+    mov     r12, rbx
+    inc     r15
+    jmp     .run
+.done:
+    BB_JOB_LEAVE 8
 
 ; ----------------------------------------------------------------------------
 ; void transformer_forward_batch(const uint32 *tokens, uint64 pos0, uint64 B,
@@ -3103,6 +3166,7 @@ transformer_forward_batch:
     ; [rsp + 208] = positions, u64 per row   [rsp + 232] = position of row b
     ; [rsp + 216] = KV block tables per row  [rsp + 240] = saved CTX_KV_TABLE
     ; [rsp + 224] = logits, vocab floats per row
+    ; [rsp + 248] = attention items of all rows (one job, ga_rows), else 0
     ; bb_j_norm: [rsp + 256] = norm weights, [rsp + 264] = add BXB first,
     ; [rsp + 272] = output rows (BXB or BX)
     mov     [rel bb_frame], rsp
@@ -3120,6 +3184,8 @@ transformer_forward_batch:
     mov     [rsp + 224], rax
     mov     rax, [rbx + CTX_KV_TABLE]
     mov     [rsp + 240], rax
+    mov     rax, [rel bb_att_items]
+    mov     [rsp + 248], rax
 
     mov     rax, [rbx + CTX_HEAD_DIM]
     vcvtsi2ss xmm0, xmm0, rax
@@ -3195,11 +3261,23 @@ transformer_forward_batch:
     call    bb_matmul
 
     ; 2c. Per token and KV head: QK-norm, RoPE, KV store; then causal
-    ; attention row by row
+    ; attention, every row in one job (several sequences) or row by row
     lea     rdi, [rel bb_j_prep]
     mov     rsi, [rsp + 136]
     imul    rsi, [rbx + CTX_N_KV_HEADS]
     call    tp_run
+    cmp     qword [rsp + 248], 0
+    je      .att_each
+    mov     eax, [rsp + 116]            ; pairs with an even GQA ratio, as
+    not     eax                         ; transformer_forward (bb_rows_init
+    and     eax, 1                      ; counted the items so)
+    mov     [rel ga_pair], rax
+    lea     rdi, [rel ga_rows]
+    mov     rsi, [rsp + 248]
+    call    tp_run
+    mov     qword [rel ga_pair], 0
+    jmp     .att_tok_done
+.att_each:
     mov     qword [rsp + 144], 0
 .att_tok_lp:
     mov     rax, [rsp + 144]
@@ -3381,20 +3459,169 @@ transformer_forward_batch:
 ; with that block table in g_ctx. The caller maps every position written.
 ; ----------------------------------------------------------------------------
 transformer_decode_batch:
-    sub     rsp, 8
+    push    rbx
+    push    r12
+    push    r13
+    sub     rsp, 16                     ; 3 pushes + 16 + ret = 48
     mov     [rel bb_pos], rsi
     mov     [rel bb_kv], rcx
     mov     [rel bb_logits], r8
+    mov     r12, rdi
+    mov     r13, rdx
+    mov     rdi, rdx
+    call    bb_rows_init
+    mov     rdi, r12
     xor     esi, esi
+    mov     rdx, r13
     mov     ecx, 1
     call    transformer_forward_batch
     xor     eax, eax
     mov     [rel bb_pos], rax
     mov     [rel bb_kv], rax
     mov     [rel bb_logits], rax
-    add     rsp, 8
+    mov     [rel bb_att_items], rax
+    add     rsp, 16
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
+; ----------------------------------------------------------------------------
+; Internal: bb_rows_init(B rdi), for transformer_decode_batch (bb_pos, bb_kv
+; set). Row r gets a context (bb_rctx[r]): a copy of g_ctx with the row's KV
+; block table, its q (BQKV[r]) and attention output (BATT[r]), its own
+; attention scratch and chunks-left lines, and the chunk count of its
+; position, so that one attention job (ga_rows) can run every row's items.
+; bb_att_items = the items of all rows; it stays 0 when the scratch cannot
+; be mapped (attention then runs row by row).
+; Scratch per row: BUF_ATT_SCR's bytes (scores, then chunk results), then
+; n_heads 64-byte lines; one mapping for PREFILL_BATCH_MAX rows, made at the
+; first call and again when the model's shape changes.
+; ----------------------------------------------------------------------------
+bb_rows_init:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rdi                    ; B
+    lea     rbx, [rel g_ctx]
+    mov     qword [rel bb_att_items], 0
+
+    mov     rax, [rbx + CTX_N_HEADS]
+    imul    rax, [rbx + CTX_MAX_SEQ]
+    shl     rax, 2                      ; scores
+    mov     rcx, [rbx + CTX_MAX_SEQ]
+    shr     rcx, ATT_CHUNK_SHIFT
+    inc     rcx
+    imul    rcx, [rbx + CTX_N_HEADS]
+    mov     rdx, [rbx + CTX_HEAD_DIM]
+    lea     rdx, [rdx * 4 + 64]
+    imul    rcx, rdx                    ; chunk results
+    add     rax, rcx
+    add     rax, 63
+    and     rax, -64
+    mov     r14, rax                    ; offset of the chunks-left lines
+    mov     rcx, [rbx + CTX_N_HEADS]
+    shl     rcx, 6
+    add     rax, rcx
+    add     rax, 4095
+    and     rax, -4096
+    mov     r13, rax                    ; stride
+    mov     rdi, [rel bb_scr]
+    test    rdi, rdi
+    jz      .map
+    cmp     r13, [rel bb_scr_stride]
+    jne     .remap
+    cmp     r14, [rel bb_scr_left]
+    je      .mapped
+.remap:
+    mov     rsi, [rel bb_scr_stride]
+    imul    rsi, rsi, PREFILL_BATCH_MAX
+    call    sys_munmap
+    mov     qword [rel bb_scr], 0
+.map:
+    mov     rdi, r13
+    imul    rdi, rdi, PREFILL_BATCH_MAX
+    call    sys_mmap_anon
+    test    rax, rax
+    js      .out
+    mov     [rel bb_scr], rax
+    mov     [rel bb_scr_stride], r13
+    mov     [rel bb_scr_left], r14
+.mapped:
+    ; items per row: units (heads, or pairs of heads with an even GQA
+    ; ratio, as transformer_forward) times the row's chunks
+    mov     rax, [rbx + CTX_N_HEADS]
+    xor     edx, edx
+    div     qword [rbx + CTX_N_KV_HEADS]
+    mov     rcx, [rbx + CTX_N_HEADS]
+    test    eax, 1
+    jnz     .units
+    shr     rcx, 1
+.units:
+    mov     [rsp], rcx
+    xor     r15d, r15d                  ; row
+    xor     ebp, ebp                    ; items before it
+.row:
+    cmp     r15, r12
+    jae     .rows_done
+    lea     rax, [rel bb_att_first]
+    mov     [rax + r15 * 8], rbp
+    mov     r14, r15
+    imul    r14, r14, CTX_GA_SIZE
+    lea     rax, [rel bb_rctx]
+    add     r14, rax
+    mov     rdi, r14
+    mov     rsi, rbx
+    mov     ecx, CTX_SIZE / 8
+    cld
+    rep     movsq
+    mov     rax, [rel bb_kv]
+    mov     rax, [rax + r15 * 8]
+    mov     [r14 + CTX_KV_TABLE], rax
+    mov     rax, [rbx + CTX_Q_DIM]
+    add     rax, [rbx + CTX_KV_DIM]
+    add     rax, [rbx + CTX_KV_DIM]
+    shl     rax, 2
+    imul    rax, r15
+    add     rax, [rbx + CTX_BB_QKV]
+    mov     [r14 + CTX_BUF_Q], rax
+    mov     rax, [rbx + CTX_Q_DIM]
+    shl     rax, 2
+    imul    rax, r15
+    add     rax, [rbx + CTX_BB_ATT]
+    mov     [r14 + CTX_BUF_ATT_OUT], rax
+    mov     rax, [rel bb_scr_stride]
+    imul    rax, r15
+    add     rax, [rel bb_scr]
+    mov     [r14 + CTX_BUF_ATT_SCR], rax
+    add     rax, [rel bb_scr_left]
+    mov     [r14 + CTX_GA_LEFT], rax
+    mov     rax, [rel bb_pos]
+    mov     rax, [rax + r15 * 8]
+    shr     rax, ATT_CHUNK_SHIFT
+    inc     rax
+    mov     [r14 + CTX_GA_NCHUNK], rax
+    imul    rax, [rsp]
+    add     rbp, rax
+    inc     r15
+    jmp     .row
+.rows_done:
+    lea     rax, [rel bb_att_first]
+    mov     [rax + r15 * 8], rbp
+    mov     [rel bb_att_items], rbp
+.out:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
 %endif
 
 %ifdef QWEN35
@@ -4406,7 +4633,14 @@ bb_n:  resq 1                           ; tokens in the current batched forward
 bb_pos: resq 1                          ; transformer_decode_batch: positions per row
 bb_kv: resq 1                           ; ... KV block tables per row
 bb_logits: resq 1                       ; ... logits rows
+bb_att_items: resq 1                    ; ... attention items of all rows (bb_rows_init), or 0
 bb_frame: resq 1                        ; transformer_forward_batch's frame (its jobs read it)
+bb_scr: resq 1                          ; per-row attention scratch (bb_rows_init)
+bb_scr_stride: resq 1
+bb_scr_left: resq 1
+bb_att_first: resq PREFILL_BATCH_MAX + 1 ; first attention item of each row
+alignb 64
+bb_rctx: resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; row contexts
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
