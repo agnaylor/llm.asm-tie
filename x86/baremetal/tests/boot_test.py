@@ -317,7 +317,7 @@ def main():
         for name, dev in (("dhcp", "virtio-net-pci"), ("dhcp, modern-only card", "virtio-net-pci,disable-legacy=on")):
             b = Boot(args, "trace=1\n", smp=2, stdin=True, netdev="user,id=n0", nicdev=dev)
             try:
-                ok = b.wait_for("Ctrl-D powers off", args.timeout)
+                ok = b.wait_for("http: listening", args.timeout)
                 t = b.text()
                 check(name + ": address from the DHCP server", ok and
                       "net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" in t
@@ -334,7 +334,7 @@ def main():
         w = Wire()
         b = Boot(args, NET_CFG, smp=2, stdin=True, netdev=w.netdev(), nicdev="virtio-net-pci,disable-legacy=on")
         try:
-            ok = b.wait_for("Ctrl-D powers off", args.timeout)
+            ok = b.wait_for("http: listening", args.timeout)
             check("ping: static address up", ok and "net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2"
                   in b.text(), b.text()[-2000:])
             check("ping: ARP request answered", w.arp() is not None, b.text()[-500:])

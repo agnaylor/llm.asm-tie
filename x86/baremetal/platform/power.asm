@@ -21,11 +21,11 @@
 %define WHY_HTTP_OFF    3
 %define WHY_HTTP_RESET  4
 
-extern plat_clock_ns, plat_exit, con_getc, cfg_num, kputs, g_cfg
+extern plat_clock_ns, plat_exit, con_getc, cfg_num, kputs, ob_s, ob_u, g_cfg
 
 section .text
 global power_poll, power_request, power_expired, power_late, power_off
-global g_power_at, g_power_cut
+global power_json, g_power_at, g_power_cut
 
 ; power_poll() -> rax = 1 once a stop has been requested. Looks at the
 ; console at most every POLL_NS.
@@ -93,6 +93,49 @@ power_request:
     jmp     power_hit
 .r: ret
 
+; power_json(): append {"source":..,..} to the HTTP body buffer (http.asm ob_*):
+; no source yet, and the request if there has been one
+power_json:
+    sub     rsp, 8
+    lea     rdi, [rel s_j_src]
+    call    ob_s
+    mov     rdi, [rel g_power_grace]
+    test    rdi, rdi
+    jnz     .g
+    mov     rdi, [rel g_cfg + CFG_STOP_MS]
+    mov     eax, DEF_STOP_MS
+    test    rdi, rdi
+    jz      .d
+    call    cfg_num
+.d: mov     rdi, rax
+    jmp     .u
+.g: mov     rax, rdi
+    xor     edx, edx
+    mov     ecx, 1000000
+    div     rcx
+    mov     rdi, rax
+.u: call    ob_u
+    lea     rdi, [rel s_j_req]
+    call    ob_s
+    lea     rax, [rel why_names]
+    mov     rcx, [rel g_power_why]
+    mov     rdi, [rax + rcx * 8]
+    call    ob_s
+    lea     rdi, [rel s_j_act]
+    call    ob_s
+    lea     rdi, [rel s_a_none]
+    cmp     qword [rel g_power_at], 0
+    je      .a
+    lea     rdi, [rel s_a_off]
+    cmp     qword [rel g_power_reset], 0
+    je      .a
+    lea     rdi, [rel s_a_reset]
+.a: call    ob_s
+    lea     rdi, [rel s_j_end]
+    call    ob_s
+    add     rsp, 8
+    ret
+
 ; power_expired() -> rax = 1 if a stop was requested more than stop_ms ago
 power_expired:
     cmp     qword [rel g_power_at], 0
@@ -150,6 +193,13 @@ s_reboot:       db "reboot", 0
 s_w_none:       db "none", 0
 s_w_console:    db "console", 0
 s_w_http:       db "HTTP", 0
+s_a_none:       db "none", 0
+s_a_off:        db "poweroff", 0
+s_a_reset:      db "reset", 0
+s_j_src:        db `{"source":"none","stop_ms":`, 0
+s_j_req:        db `,"request":"`, 0
+s_j_act:        db `","action":"`, 0
+s_j_end:        db `"}`, 0
 
 section .data
 align 8
