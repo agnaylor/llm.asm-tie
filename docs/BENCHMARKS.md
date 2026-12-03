@@ -259,6 +259,38 @@ Kev-4B on Kev's `transfer-v4` test suite through `/v1/systemone` (the server's S
 
 The answers and logits are the same as one token at a time on every question (150 compared on each machine, and all 764 against the earlier Graviton4 run), so accuracy stays 0.840. Graviton3 is 2.6 s per request in [MODELS.md](MODELS.md#kev-decision-models) with 12 threads and one token at a time. In a 32-token chunk of the Kev export at 16 threads on Graviton4, the DeltaNet head jobs and phases take 7% of the time and the serial part (embeddings, the conv over the chunk's tokens) 4%; the rest is the batched matmuls.
 
+Graviton5 and Graviton2. Same prompts and answers, median of 3, prompt tok/s with chunks / one token at a time (`--no-batch-prompt`), decode tok/s with chunks. The logits and the 48 generated tokens are the same in every mode, at every thread count and on all three machines, and on c9g.16xlarge also with `--numa-interleave=0`:
+
+| model | machine | threads | prompt 512 | prompt 2000 | decode |
+|---|---|---:|---:|---:|---:|
+| Qwen3.5-2B Q8_0 | c6g.4xlarge | 8 | 151 / 65 | 141 / 61 | 45 to 49 |
+| Qwen3.5-2B Q8_0 | c6g.4xlarge | 16 | 288 / 81 | 266 / 78 | 61 to 62 |
+| Qwen3.5-2B Q8_0 | c9g.4xlarge | 8 | 528 / 96 | 489 / 96 | 74 |
+| Qwen3.5-2B Q8_0 | c9g.4xlarge | 16 | 915 / 99 | 730 / 95 | 73 to 75 |
+| Qwen3.5-2B Q8_0 | c9g.16xlarge | 16 | 937 / 161 | 874 / 150 | 109 to 117 |
+| Qwen3.5-2B Q8_0 | c9g.16xlarge | 32 | 1,457 / 158 | 1,355 / 145 | 117 |
+| Qwen3.5-2B Q8_0 | c9g.16xlarge | 64 | 1,811 / 140 | 1,644 / 138 | 113 to 115 |
+| Kev-4B export | c6g.4xlarge | 8 | 58 / 26 | 54 / 24 | 19 to 22 |
+| Kev-4B export | c6g.4xlarge | 16 | 113 / 33 | 105 / 32 | 27 to 29 |
+| Kev-4B export | c9g.4xlarge | 8 | 213 / 40 | 191 / 38 | 33 to 34 |
+| Kev-4B export | c9g.4xlarge | 16 | 369 / 38 | 333 / 37 | 32 |
+| Kev-4B export | c9g.16xlarge | 16 | 386 / 61 | 356 / 59 | 49 to 51 |
+| Kev-4B export | c9g.16xlarge | 32 | 638 / 64 | 579 / 60 | 54 |
+| Kev-4B export | c9g.16xlarge | 64 | 799 / 62 | 740 / 58 | 53 to 55 |
+
+On the two-node c9g.16xlarge the default placement (weights interleaved over both nodes) matters for decode: with `--numa-interleave=0` Qwen3.5-2B decodes at 74 to 77 tok/s and the Kev export at 31 to 35, against 109 to 117 and 49 to 55 interleaved; prompt reading changes by 1 to 15%.
+
+Kev-4B on all 764 questions of `transfer-v4` on c9g.4xlarge (Graviton5, 16 vCPU, all threads): median 444 ms per request, logits identical to the Graviton4 run on every question, so accuracy 0.840 on the 656 clean items (0.823 on all 764).
+
+Stock Qwen3.5 GGUF files. The Q8_0 file (unsloth `Qwen3.5-2B-Q8_0.gguf`) already read its prompts in chunks. A Q4_K_M file has projections whose rows are of more than one weight type in the engine (attn_qkv Q5_K beside a Q4_K attn_gate, attn_v Q6_K in some layers), which the layer table keeps as pieces; prompt chunks now multiply each piece for every token of the chunk too, where they used to read such a file one token at a time. Unsloth `Qwen3.5-2B-Q4_K_M.gguf`, c9g.4xlarge, prompt tok/s with chunks / the commit before, same logits and tokens as one token at a time:
+
+| threads | prompt 512 | prompt 2000 |
+|---:|---:|---:|
+| 8 | 256 / 122 | 246 / 121 |
+| 16 | 395 / 124 | 381 / 116 |
+
+and on c9g.16xlarge 395 / 160 at 16 threads, 711 / 177 at 32 and 1,107 / 169 at 64 (512 tokens); on c6g.4xlarge (Graviton2) 109 / 71 at 8 threads and 211 / 98 at 16 (512 tokens), 103 / 65 and 201 / 94 (2000 tokens). Decode is unchanged (84 to 90 tok/s on c9g.4xlarge, 47 to 71 on c6g.4xlarge).
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.
