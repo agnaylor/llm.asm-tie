@@ -1713,6 +1713,13 @@ image-eval-multi: image-multi-check
 image-server-multi: image-multi-check
 	$(DOCKER) buildx build $(MULTI_ARGS) --target server -t $(IMAGE) .
 
+# The release scripts (scripts/dist/) against stand-ins for cosign, docker,
+# make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up
+# its own version tag, publish-aws.sh's checks. No registry, no cloud.
+.PHONY: test-dist
+test-dist:
+	sh scripts/dist/test.sh
+
 # Runs the worker and server tests (make test-worker-x86 test-server-x86 or
 # test-worker-a64 test-server) inside a PLATFORM build, on that platform.
 image-test:

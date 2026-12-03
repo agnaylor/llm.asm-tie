@@ -1,0 +1,344 @@
+#!/bin/sh
+# test.sh -- the distribution scripts against stand-ins for cosign, docker,
+# make, aws and sleep: no registry, no cloud, no build. Run: make test-dist
+#   verify.sh      waiting while a registry says "not there yet", and failing
+#                  at once on a signature or attestation that does not verify
+#   build-push.sh  a version tag that exists: taken up when it is this
+#                  release's own image, refused otherwise
+#   publish-aws.sh the plan, the gate, block public access for AMIs, EBS
+#                  encryption by default, the checks of LLM.CFG, AMI_ID
+# The scripts run from a copy in a repository of its own under $TMPDIR, so
+# build/ of this tree is not touched. publish-aws.sh needs mtools,
+# dosfstools and gdisk for a small raw image; without them that part is
+# skipped.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$HERE/../.." && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/dist-test.XXXXXX")
+trap 'rm -rf "${T:?}"' EXIT
+unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST_URL \
+	CERT_IDENTITY_REGEXP CERT_ISSUER COSIGN_PUBKEY COSIGN_KEY VERIFY_WAIT VERIFY_BACKOFF \
+	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
+	PUBLISH_REGIONS AWS_REGION VISIBILITY 2>/dev/null || true
+
+R="$T/repo"
+mkdir -p "$R/scripts" "$R/aarch64/baremetal"
+cp -R "$HERE" "$R/scripts/dist"
+rm -f "$R/scripts/dist/config.local.sh"
+cp -R "$SRC/licenses" "$R/licenses"
+cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
+git -C "$R" init -q
+git -C "$R" add -A
+git -C "$R" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm test
+D="$R/scripts/dist"
+REV=$(git -C "$R" rev-parse HEAD)
+
+export PROJECT=tie OWNER=jpr5 VERSION=0.5.0 SOURCE_URL=https://github.com/jpr5/llm.asm
+export COPYRIGHT_NOTICE='Copyright (c) 2026 Test' MIRRORS=public.ecr.aws/alias/tie
+export STUB="$T/stub"
+mkdir -p "$STUB" "$T/bin"
+PATH="$T/bin:$PATH"; export PATH
+
+# --- stand-ins -------------------------------------------------------------
+# cosign: verify / verify-attestation answer from $STUB/cosign.verify and
+# $STUB/cosign.att, one line per call ("ok" or cosign's error text), the
+# last line again once they run out.
+cat > "$T/bin/cosign" <<'EOF'
+#!/bin/sh
+echo "cosign $*" >> "$STUB/calls"
+case $1 in verify) f=$STUB/cosign.verify ;; verify-attestation) f=$STUB/cosign.att ;; *) exit 0 ;; esac
+n=$(cat "$f.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$f.n"
+total=$(wc -l < "$f"); [ "$n" -le "$total" ] || n=$total
+line=$(sed -n "${n}p" "$f")
+if [ "$line" = ok ]; then
+	if [ "$1" = verify-attestation ]; then
+		p=$(printf '{"predicate":{"Data":"{\\"row\\":\\"stub\\"}","Timestamp":"x"}}' | base64 | tr -d '\n')
+		printf '{"payloadType":"application/vnd.in-toto+json","payload":"%s"}\n' "$p"
+	else
+		echo '[{"critical":{}}]'
+	fi
+	exit 0
+fi
+printf 'Error: %s\nmain.go:74: error during command execution: %s\n' "$line" "$line" >&2
+exit 1
+EOF
+# docker: imagetools inspect answers from $STUB/docker.digest and
+# $STUB/docker.image.json; no $STUB/docker.digest: the tag does not exist
+cat > "$T/bin/docker" <<'EOF'
+#!/bin/sh
+echo "docker $*" >> "$STUB/calls"
+[ "$1 $2 $3" = "buildx imagetools inspect" ] || exit 0
+[ -f "$STUB/docker.digest" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
+case "$*" in
+*".Manifest.Digest"*) cat "$STUB/docker.digest" ;;
+*"json .Image"*) cat "$STUB/docker.image.json" ;;
+*) echo "Name: $4" ;;
+esac
+EOF
+# make: the build; writes the digest into the --metadata-file of DOCKER_FLAGS
+cat > "$T/bin/make" <<'EOF'
+#!/bin/sh
+echo "make $*" >> "$STUB/calls"
+for a in "$@"; do case $a in DOCKER_FLAGS=*) flags=${a#DOCKER_FLAGS=} ;; esac; done
+eval "set -- $flags"
+while [ $# -gt 0 ]; do
+	case $1 in --metadata-file) printf '{"containerimage.digest":"sha256:%064d"}\n' 7 > "$2" ;; --label) echo "label $2" >> "$STUB/labels" ;; esac
+	shift
+done
+EOF
+cat > "$T/bin/sleep" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$STUB/sleeps"
+EOF
+# aws: canned answers; block public access per region in $STUB/bpa.REGION
+cat > "$T/bin/aws" <<'EOF'
+#!/bin/sh
+echo "aws $*" >> "$STUB/calls"
+region=us-west-2; prev=""
+for a in "$@"; do [ "$prev" = --region ] && region=$a; prev=$a; done
+case "$1 $2" in
+"ec2 get-ebs-encryption-by-default") cat "$STUB/ebd.$region" 2>/dev/null || echo False ;;
+"ec2 get-image-block-public-access-state")
+	s=$(cat "$STUB/bpa.$region" 2>/dev/null || echo unblocked)
+	case $s in pending*) n=${s#pending}; if [ "$n" -ge 1 ]; then echo "pending$((n - 1))" > "$STUB/bpa.$region"; echo block-new-sharing; else echo unblocked > "$STUB/bpa.$region"; echo unblocked; fi ;;
+	*) echo "$s" ;; esac ;;
+"ec2 disable-image-block-public-access") echo pending2 > "$STUB/bpa.$region"; echo '{"ImageBlockPublicAccessState":"unblocked"}' ;;
+"ec2 import-snapshot") echo import-snap-1 ;;
+"ec2 describe-import-snapshot-tasks") printf 'completed\tsnap-1\n' ;;
+"ec2 describe-snapshots") cat "$STUB/encrypted" 2>/dev/null || echo False ;;
+"ec2 register-image") echo ami-home ;;
+"ec2 copy-image") echo "ami-$region" ;;
+"ec2 describe-images") case "$*" in *OwnerId*) echo 111122223333 ;; *) echo available ;; esac ;;
+"iam get-role") echo '{}' ;;
+esac
+exit 0
+EOF
+chmod +x "$T/bin/"*
+
+# --- helpers ---------------------------------------------------------------
+PASS=0; FAILED=0
+reset() { rm -rf "$STUB"; mkdir -p "$STUB"; : > "$STUB/calls"; rm -rf "$R/build"; }
+check() {  # check NAME CONDITION...
+	_n=$1; shift
+	if "$@"; then PASS=$((PASS + 1)); else FAILED=$((FAILED + 1)); echo "FAIL: $_n" >&2; sed 's/^/    /' "$T/out" >&2; fi
+}
+runs() { _rc=0; "$@" > "$T/out" 2>&1 || _rc=$?; }      # sets _rc, output in $T/out
+rc_is() { [ "$_rc" -eq "$1" ]; }
+rc_not0() { [ "$_rc" -ne 0 ]; }
+out_has() { grep -q -- "$1" "$T/out"; }
+calls_have() { grep -qF -- "$1" "$STUB/calls"; }
+calls_re() { grep -q -- "$1" "$STUB/calls"; }
+calls_lack() { ! grep -qF -- "$1" "$STUB/calls"; }
+count() { grep -cF -- "$1" "$STUB/calls" || true; }
+sleeps() { [ -f "$STUB/sleeps" ] || return 0; tr '\n' ' ' < "$STUB/sleeps" | sed 's/ $//'; }
+seq_file() { printf '%s\n' "$@" > "$STUB/$F"; }
+
+REF=public.ecr.aws/alias/tie@sha256:45c7646a
+NOSIG='no signatures found'
+NOATT='no matching attestations: '
+HARDSIG='no matching signatures: none of the expected identities matched what was in the certificate, got subjects [https://github.com/other/repo/.github/workflows/x.yml@refs/heads/main] with issuer https://token.actions.githubusercontent.com'
+HARDATT='no matching attestations: none of the expected identities matched what was in the certificate'
+
+# --- verify.sh -------------------------------------------------------------
+reset; F=cosign.verify seq_file "$NOSIG" "$NOSIG" ok; F=cosign.att seq_file ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: signature late, found on the third try" rc_is 0
+check "verify: waited 5 then 10 s" [ "$(sleeps)" = "5 10" ]
+check "verify: says it is waiting" out_has "not there yet"
+
+reset; F=cosign.verify seq_file ok; F=cosign.att seq_file "$NOATT" "$NOATT" "$NOATT" ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: attestation late (the 0.5.0 case), found" rc_is 0
+check "verify: waited 5 10 20 s for it" [ "$(sleeps)" = "5 10 20" ]
+check "verify: printed the predicate" out_has '"row": "stub"'
+
+reset; F=cosign.verify seq_file ok; F=cosign.att seq_file "$NOATT"
+runs env VERIFY_WAIT=60 sh "$D/verify.sh" "$REF"
+check "verify: attestation never comes: fails" rc_not0
+check "verify: spent exactly VERIFY_WAIT=60 s waiting" [ "$(sleeps)" = "5 10 20 25" ]
+check "verify: says how long it waited" out_has "after waiting 60 s"
+
+reset; F=cosign.verify seq_file "$HARDSIG"; F=cosign.att seq_file ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: another signer fails at once" rc_not0
+check "verify: no wait for another signer" [ -z "$(sleeps)" ]
+check "verify: no attestation check after a bad signature" calls_lack verify-attestation
+
+reset; F=cosign.verify seq_file ok; F=cosign.att seq_file "$HARDATT"
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: attestation by another signer fails at once" rc_not0
+check "verify: no wait for it" [ -z "$(sleeps)" ]
+
+reset; F=cosign.verify seq_file ok; F=cosign.att seq_file 'none of the attestations matched the predicate type: https://github.com/jpr5/llm.asm/attestations/model/v1, found: https://slsa.dev/provenance/v1'
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: another predicate type fails at once" rc_not0
+check "verify: no wait for another predicate type" [ -z "$(sleeps)" ]
+
+reset; F=cosign.verify seq_file 'GET https://public.ecr.aws/v2/alias/tie/manifests/sha256-45c7646a.sig: unexpected status code 503 Service Unavailable' ok; F=cosign.att seq_file ok
+runs env VERIFY_WAIT=30 sh "$D/verify.sh" "$REF"
+check "verify: HTTP 503 is waited out" rc_is 0
+
+reset; F=cosign.verify seq_file "$NOSIG" ok; F=cosign.att seq_file ok
+runs sh "$D/verify.sh" "$REF"
+check "verify: without VERIFY_WAIT nothing is waited for" rc_not0
+check "verify: no sleep without VERIFY_WAIT" [ -z "$(sleeps)" ]
+
+reset
+runs env VERIFY_WAIT=300 sh "$D/verify.sh" --dry-run "$REF"
+check "verify --dry-run" rc_is 0
+check "verify --dry-run: no cosign call" calls_lack "cosign"
+check "verify --dry-run: says it would wait" out_has "tried again for up to 300 s"
+
+# --- build-push.sh ---------------------------------------------------------
+W="$T/qwen3-0.6b-q8_0.asmbin"
+head -c 5000 /dev/zero > "$W"
+SHA=$(sha256sum "$W" | cut -d ' ' -f 1)
+ROW=qwen3-0.6b-q8_0
+WORK="$R/build/dist/$ROW"
+OLD=sha256:$(printf '%064d' 1)
+RUNURL=https://github.com/jpr5/llm.asm/actions/runs/42
+EXACT='^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v0\.5\.0$'
+image_json() {  # image_json REVISION RUNLABEL
+	_extra=""; [ -z "$2" ] || _extra=",\"io.github.jpr5.tie.build.run\":\"$2\""
+	_l="{\"org.opencontainers.image.revision\":\"$1\",\"org.opencontainers.image.version\":\"0.5.0\",\"io.github.jpr5.tie.model.sha256\":\"$SHA\"$_extra}"
+	printf '{"linux/amd64":{"os":"linux","architecture":"amd64","config":{"Labels":%s}},"linux/arm64":{"os":"linux","architecture":"arm64","config":{"Labels":%s}},"unknown/unknown":{"os":"unknown","architecture":"unknown","config":{}}}\n' "$_l" "$_l" > "$STUB/docker.image.json"
+	echo "$OLD" > "$STUB/docker.digest"
+}
+bp() { runs env WEIGHTS="$W" "$@" sh "$D/build-push.sh" "$ROW" server; }
+
+reset
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com
+check "build-push: no tag: built" rc_is 0
+check "build-push: no tag: make ran" calls_have "make -C"
+check "build-push: digest of the build recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "sha256:$(printf '%064d' 7)" ]
+check "build-push: model.json written" [ -s "$WORK/server.model.json" ]
+check "build-push: the run's label set" grep -q "^label io.github.jpr5.tie.build.run=$RUNURL\$" "$STUB/labels"
+
+reset; image_json "$REV" "$RUNURL"
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com
+check "build-push: tag of an earlier attempt of this run: taken up" rc_is 0
+check "build-push: taken up without a build" calls_lack "make -C"
+check "build-push: taken up without asking cosign" calls_lack "cosign"
+check "build-push: existing digest recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "$OLD" ]
+check "build-push: model.json for sign.sh" grep -q "\"sha256\":\"$SHA\"" "$WORK/server.model.json"
+
+reset; image_json "$REV" ""; F=cosign.verify seq_file ok
+bp CERT_IDENTITY_REGEXP="$EXACT"
+check "build-push: tag signed by this ref's workflow: taken up" rc_is 0
+check "build-push: signature checked with this ref's identity" calls_have "cosign verify --certificate-identity-regexp $EXACT"
+check "build-push: signature checked on the canonical digest" calls_have "ghcr.io/jpr5/tie@$OLD"
+check "build-push: signed tag: no build" calls_lack "make -C"
+
+reset; image_json "$REV" ""; F=cosign.verify seq_file "$NOSIG"
+bp CERT_IDENTITY_REGEXP="$EXACT"
+check "build-push: tag neither signed nor of this run: refused" rc_not0
+check "build-push: refused: no build" calls_lack "make -C"
+check "build-push: refused: says the tag is not moved" out_has "a version tag is not moved"
+check "build-push: refused: no digest recorded" [ ! -s "$WORK/server.digest" ]
+
+reset; image_json "$REV" "https://github.com/jpr5/llm.asm/actions/runs/41"; F=cosign.verify seq_file "$HARDSIG"
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com CERT_IDENTITY_REGEXP="$EXACT"
+check "build-push: tag of another run, signed by someone else: refused" rc_not0
+
+reset; image_json "0000000000000000000000000000000000000000" "$RUNURL"; F=cosign.verify seq_file ok
+bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com
+check "build-push: tag of another commit: refused even if signed and of this run" rc_not0
+check "build-push: says which label differs" out_has "org.opencontainers.image.revision"
+
+reset; image_json "$REV" "$RUNURL"
+bp FORCE_TAG=1
+check "build-push: FORCE_TAG=1 builds over an existing tag" calls_have "make -C"
+
+reset
+bp DRY_RUN=1
+check "build-push --dry-run" rc_is 0
+check "build-push --dry-run: no build" calls_lack "make -C"
+check "build-push --dry-run: explains the take-up" out_has "take up its digest"
+
+# --- publish-aws.sh --------------------------------------------------------
+if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v sgdisk >/dev/null && command -v mtype >/dev/null; then
+	mkimg() {  # mkimg NAME CFGLINE...: a small raw image with that LLM.CFG, and its .sha256
+		_n=$1; shift
+		printf '%s\n' mode=server model=MODEL.BIN port=8080 name=qwen3-0.6b "$@" > "$T/llm.cfg"
+		head -c 4096 /dev/zero > "$T/efi"
+		sh "$R/aarch64/baremetal/mkimage.sh" "$T/$_n" "$T/efi" "$T/llm.cfg" >/dev/null
+		(cd "$T" && sha256sum "$_n" > "$_n.sha256")
+	}
+	mkimg tie-qwen3-0.6b-q8_0-v0.5.0-arm64.img
+	mkimg token.img token=s3cret
+	mkimg open.img metadata=off
+	IMGF="$T/tie-qwen3-0.6b-q8_0-v0.5.0-arm64.img"
+	ISHA=$(cut -d ' ' -f 1 < "$IMGF.sha256")
+	pa() { runs env IMG="$IMGF" BUCKET=b "$@" sh "$D/publish-aws.sh" "$ROW"; }
+
+	reset; pa
+	check "publish-aws: without PUBLISH=yes: status 2" rc_is 2
+	check "publish-aws: without PUBLISH=yes: no aws call" [ ! -s "$STUB/calls" ]
+	check "publish-aws: plan names the raw image's sha256" out_has "raw image sha256 $ISHA"
+
+	reset; pa DRY_RUN=1 UNBLOCK_PUBLIC_AMIS=yes PUBLISH_REGIONS="us-west-2 us-east-1"
+	check "publish-aws --dry-run" rc_is 0
+	check "publish-aws --dry-run: no aws call" [ ! -s "$STUB/calls" ]
+	check "publish-aws --dry-run: shows the unblock command" out_has "disable-image-block-public-access"
+	check "publish-aws --dry-run: IMDSv2 only" out_has "imds-support v2.0"
+
+	reset; echo block-new-sharing > "$STUB/bpa.us-east-1"
+	pa PUBLISH=yes PUBLISH_REGIONS="us-east-1 us-west-2"
+	check "publish-aws: blocked region without UNBLOCK_PUBLIC_AMIS: stops" rc_not0
+	check "publish-aws: stops before anything is created" calls_lack "s3 cp"
+	check "publish-aws: account setting untouched" calls_lack "disable-image-block-public-access"
+	check "publish-aws: names the blocked region" out_has "us-east-1"
+
+	reset; echo block-new-sharing > "$STUB/bpa.us-east-1"
+	pa PUBLISH=yes UNBLOCK_PUBLIC_AMIS=yes PUBLISH_REGIONS="us-east-1 us-west-2"
+	check "publish-aws: with UNBLOCK_PUBLIC_AMIS=yes: published" rc_is 0
+	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
+	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
+	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
+	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
+	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
+	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"
+	check "publish-aws: home AMI available before the copy" sh -c "grep -n . '$STUB/calls' | awk '/describe-images --region us-west-2 --image-ids ami-home/{if(!w)w=\$0+0} /copy-image/{c=\$0+0} END{exit !(w && c && w < c)}'"
+	check "publish-aws: copied to us-east-1" calls_have "copy-image --region us-east-1 --source-region us-west-2 --source-image-id ami-home"
+	check "publish-aws: both made public" [ "$(count 'launch-permission Add=[{Group=all}]')" = 2 ]
+	check "publish-aws: AMI list written" grep -q "^us-east-1 ami-us-east-1\$" "$IMGF.aws.txt"
+	check "publish-aws: AMI list names the owner and the sha256" grep -q "owner account 111122223333" "$IMGF.aws.txt"
+	check "publish-aws: S3 object removed" calls_have "s3 rm s3://b/dist/"
+	rm -f "$IMGF.aws.txt"
+
+	reset; echo True > "$STUB/ebd.us-east-1"
+	pa PUBLISH=yes UNBLOCK_PUBLIC_AMIS=yes PUBLISH_REGIONS="us-east-1"
+	check "publish-aws: EBS encryption by default in a region: stops" rc_not0
+	check "publish-aws: encryption by default: nothing created" calls_lack "s3 cp"
+
+	reset; echo True > "$STUB/encrypted"
+	pa PUBLISH=yes
+	check "publish-aws: encrypted snapshot: stops" rc_not0
+	check "publish-aws: encrypted snapshot: no AMI" calls_lack "register-image"
+
+	reset; runs env IMG="$T/token.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
+	check "publish-aws: image with token=: refused" rc_not0
+	check "publish-aws: image with token=: no aws call" [ ! -s "$STUB/calls" ]
+
+	reset; runs env IMG="$T/open.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
+	check "publish-aws: image with metadata=off and no token: refused" rc_not0
+	check "publish-aws: metadata=off: no aws call" [ ! -s "$STUB/calls" ]
+
+	reset; pa PUBLISH=yes AMI_ID=ami-tried PUBLISH_REGIONS="us-west-2 eu-west-1"
+	check "publish-aws: AMI_ID: published" rc_is 0
+	check "publish-aws: AMI_ID: no upload" calls_lack "s3 cp"
+	check "publish-aws: AMI_ID: no new registration" calls_lack "register-image"
+	check "publish-aws: AMI_ID: copied" calls_have "copy-image --region eu-west-1 --source-region us-west-2 --source-image-id ami-tried"
+	check "publish-aws: AMI_ID: made public" calls_have "modify-image-attribute --region us-west-2 --image-id ami-tried"
+	rm -f "$IMGF.aws.txt"
+
+	reset; pa PUBLISH=yes VISIBILITY=private
+	check "publish-aws: private: registered" calls_have "register-image"
+	check "publish-aws: private: never public" calls_lack "Group=all"
+	check "publish-aws: private: account setting not read" calls_lack "image-block-public-access"
+else
+	echo "test.sh: publish-aws.sh part skipped (needs mkfs.fat, mtools, sgdisk)"
+fi
+
+echo "test.sh: $PASS passed, $FAILED failed"
+[ "$FAILED" -eq 0 ]

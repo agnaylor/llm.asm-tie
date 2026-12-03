@@ -28,6 +28,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: No built binaries or large files in the tree
         run: sh scripts/check_tree.sh
+      - name: Release scripts against stand-ins (make test-dist)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mtools dosfstools gdisk
+          make test-dist
       - name: Install toolchain
         run: |
           sudo apt-get update
