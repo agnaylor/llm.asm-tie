@@ -378,6 +378,8 @@
 %else
 %define PREFILL_BATCH_MAX   128
 %endif
+%define GB_ROWS_SHIFT       3           ; prompt-chunk attention: tokens per item (ga_block)
+%define GB_ROWS             (1 << GB_ROWS_SHIFT)
 %define PREFILL_MAX_K       MODEL_MAX_K ; max matmul K of the batched path: any model that loads
 ; Quantized activation slots; strides padded off 4 KiB multiples (L1D sets)
 %define Q8B_XQ_STRIDE       (PREFILL_MAX_K + 64)

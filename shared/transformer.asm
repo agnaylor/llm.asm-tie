@@ -3214,6 +3214,7 @@ ga_rows:
 .done:
     BB_JOB_LEAVE 8
 
+
 ; ----------------------------------------------------------------------------
 ; void transformer_forward_batch(const uint32 *tokens, uint64 pos0, uint64 B,
 ;                                int compute_logits)
@@ -3393,6 +3394,35 @@ transformer_forward_batch:
     not     eax                         ; transformer_forward (bb_rows_init
     and     eax, 1                      ; counted the items so)
     mov     [rel ga_pair], rax
+%if SSE2 == 0
+%ifndef BARE_METAL
+    ; a prompt chunk with pairs of heads: blocked over its tokens (ga_block)
+    test    eax, eax
+    jz      .att_rows
+    lea     rax, [rel bb_ppos]
+    cmp     [rsp + 208], rax
+    jne     .att_rows
+    mov     rax, [rbx + CTX_N_HEADS]
+    shr     rax, 1
+    mov     [rel gb_units], rax         ; pairs of heads
+    mov     rax, [rsp + 136]
+    add     rax, GB_ROWS - 1
+    shr     rax, GB_ROWS_SHIFT
+    mov     [rel gb_groups], rax        ; groups of GB_ROWS tokens
+    mov     rsi, [rsp + 0]
+    add     rsi, [rsp + 136]
+    dec     rsi                         ; the last token's position
+    shr     rsi, ATT_CHUNK_SHIFT
+    inc     rsi                         ; chunks of the last token
+    imul    rsi, [rel gb_units]
+    imul    rsi, rax
+    lea     rdi, [rel ga_block]
+    call    tp_run
+    mov     qword [rel ga_pair], 0
+    jmp     .att_tok_done
+.att_rows:
+%endif
+%endif
     lea     rdi, [rel ga_rows]
     mov     rsi, [rsp + 248]
     call    tp_run
@@ -4526,6 +4556,411 @@ gqa_attn_ctx:
     pop     rbx
     ret
 %if SSE2 == 0
+%if PREFILL_BATCHED
+%ifndef BARE_METAL
+; ----------------------------------------------------------------------------
+; Internal tp_run job: ga_block(i0, i1), the attention of a prompt chunk
+; (bb_rows_init row contexts, consecutive positions, one KV block table) with
+; pairs of query heads, blocked over its tokens. Item i is (chunk c of
+; ATT_CHUNK positions, pair u of query heads 2u and 2u+1, group g of GB_ROWS
+; tokens): i = (c * gb_units + u) * gb_groups + g. For each of the group's
+; tokens whose position reaches c, the item does what that token's (u, c)
+; item of ga_rows does, in the same order per token, but walks the positions
+; once for the whole group: each K row is read once for every token's two
+; scores, and V is read in blocks of KV_BLOCK_TOKENS positions, each token's
+; output accumulators stored between blocks (a float32 store and load are
+; exact). Per score, softmax and output element the operations and their
+; order are gqa_attn_ctx's pair item's: the same bytes. GA_DONE per token and
+; head then merges chunks as before.
+; Frame (rsp): 0 item, 8 end, 16 head bytes, 24 t0, 32 first row, 40 end
+; row, 48 last position, 56 KV strip offset, 64 head h, 72 chunk, 80 t,
+; 88 row, 96 block end, 104 max_seq * 4, 112 scale, 120 V strip offset;
+; per row of the group (8 each): 136 q of h, 200 scores of h, 264 last
+; position, 328 out of h, 392 out of h + 1.
+; ----------------------------------------------------------------------------
+%define GB_Q     136
+%define GB_SC    200
+%define GB_T1    264
+%define GB_OA    328
+%define GB_OB    392
+ga_block:
+    BB_JOB_ENTER 456
+    mov     [rsp + 0], r12
+    mov     [rsp + 8], r13
+    mov     rax, [rbx + CTX_HEAD_DIM]
+    shl     rax, 2
+    mov     [rsp + 16], rax
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    shl     rax, 2
+    mov     [rsp + 104], rax
+    mov     eax, [rbp + 112]
+    mov     [rsp + 112], eax            ; att_scale
+
+.item:
+    mov     rax, [rsp + 0]
+    cmp     rax, [rsp + 8]
+    jae     .done
+    xor     edx, edx
+    div     qword [rel gb_groups]
+    mov     r12, rdx                    ; g
+    xor     edx, edx
+    div     qword [rel gb_units]
+    mov     r13, rdx                    ; u
+    mov     [rsp + 72], rax             ; c
+    shl     rax, ATT_CHUNK_SHIFT
+    mov     [rsp + 24], rax             ; t0
+    lea     rax, [r13 + r13]
+    mov     [rsp + 64], rax             ; h = 2u
+    ; KV strip: layer_off + (h / gqa_ratio) * kv_head_stride
+    xor     edx, edx
+    div     dword [rbp + 116]
+    imul    rax, [rbx + CTX_KV_HEAD_BYTES]
+    add     rax, [rbp + 120]
+    mov     [rsp + 56], rax
+    add     rax, [rbx + CTX_KV_V_OFF]
+    mov     [rsp + 120], rax
+    ; rows of the group whose position reaches t0 (positions ascend)
+    mov     rax, r12
+    shl     rax, GB_ROWS_SHIFT
+    lea     rcx, [rax + GB_ROWS]
+    cmp     rcx, [rbp + 136]
+    jbe     .rend
+    mov     rcx, [rbp + 136]
+.rend:
+    mov     [rsp + 40], rcx
+    mov     rsi, [rbp + 208]            ; positions
+.rfirst:
+    cmp     rax, rcx
+    jae     .next_item                  ; no token of the group reaches t0
+    mov     rdx, [rsi + rax * 8]
+    cmp     rdx, [rsp + 24]
+    jae     .rfound
+    inc     rax
+    jmp     .rfirst
+.rfound:
+    mov     [rsp + 32], rax
+    ; per row: q of h, scores of h, last position, outputs of h and h + 1
+    mov     r8, rax
+.rset:
+    cmp     r8, [rsp + 40]
+    jae     .rset_done
+    mov     r9, r8
+    and     r9, GB_ROWS - 1             ; slot in the group
+    mov     r10, r8
+    imul    r10, r10, CTX_GA_SIZE
+    lea     rax, [rel bb_rctx]
+    add     r10, rax                    ; row context
+    mov     rax, [rsp + 64]
+    imul    rax, [rsp + 16]
+    add     rax, [r10 + CTX_BUF_Q]
+    mov     [rsp + GB_Q + r9 * 8], rax
+    mov     rax, [rsp + 64]
+    imul    rax, [rsp + 104]
+    add     rax, [r10 + CTX_BUF_ATT_SCR]
+    mov     [rsp + GB_SC + r9 * 8], rax
+    mov     rax, [rsi + r8 * 8]
+    mov     rdx, [rsp + 24]
+    add     rdx, ATT_CHUNK - 1
+    cmp     rax, rdx
+    cmova   rax, rdx
+    mov     [rsp + GB_T1 + r9 * 8], rax
+    ; outputs (GA_OUT): one chunk: buf_att_out + h * hb, else the chunk slot
+    mov     rdi, [rsp + 64]
+    cmp     qword [r10 + CTX_GA_NCHUNK], 1
+    jne     .rslot
+    mov     rax, rdi
+    imul    rax, [rsp + 16]
+    add     rax, [r10 + CTX_BUF_ATT_OUT]
+    mov     [rsp + GB_OA + r9 * 8], rax
+    add     rax, [rsp + 16]
+    mov     [rsp + GB_OB + r9 * 8], rax
+    jmp     .rnext
+.rslot:
+    mov     rcx, [r10 + CTX_MAX_SEQ]
+    shr     rcx, ATT_CHUNK_SHIFT
+    inc     rcx                         ; chunk slots per head
+    mov     rax, [rsp + 16]
+    add     rax, 64                     ; slot stride
+    mov     rdx, rdi
+    imul    rdx, rcx
+    add     rdx, [rsp + 72]             ; h * n_chunk_max + c
+    imul    rdx, rax
+    mov     r11, [r10 + CTX_N_HEADS]
+    imul    r11, [r10 + CTX_MAX_SEQ]
+    lea     rdx, [rdx + r11 * 4]
+    add     rdx, [r10 + CTX_BUF_ATT_SCR]
+    mov     [rsp + GB_OA + r9 * 8], rdx
+    imul    rcx, rax                    ; one head further
+    add     rdx, rcx
+    mov     [rsp + GB_OB + r9 * 8], rdx
+.rnext:
+    inc     r8
+    jmp     .rset
+.rset_done:
+    mov     rax, [rsp + 40]
+    dec     rax
+    and     rax, GB_ROWS - 1
+    mov     rax, [rsp + GB_T1 + rax * 8]
+    mov     [rsp + 48], rax             ; last position of the group
+
+    ; Scores: per position, every row that reaches it
+    mov     rax, [rsp + 24]
+    mov     [rsp + 80], rax
+.s_t:
+    mov     rcx, [rsp + 80]
+    cmp     rcx, [rsp + 48]
+    ja      .s_done
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx * 8]
+    add     r15, [rsp + 56]
+    mov     eax, ecx
+    and     eax, KV_BLOCK_MASK
+    imul    rax, [rsp + 16]
+    add     r15, rax                    ; K row of t
+    mov     r9, [rsp + 16]
+    mov     r8, [rsp + 32]
+.s_r:
+    cmp     r8, [rsp + 40]
+    jae     .s_next
+    mov     rdx, r8
+    and     rdx, GB_ROWS - 1
+    cmp     rcx, [rsp + GB_T1 + rdx * 8]
+    ja      .s_rnext
+    mov     r14, [rsp + GB_Q + rdx * 8] ; q of h
+    lea     r10, [r14 + r9]             ; q of h + 1
+    mov     rsi, [rsp + GB_SC + rdx * 8]
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    vxorps  ymm6, ymm6, ymm6
+    vxorps  ymm7, ymm7, ymm7
+    xor     eax, eax
+.s_c:
+    vmovups ymm12, [r15 + rax]
+    vmovups ymm13, [r15 + rax + 32]
+    vmovups ymm14, [r15 + rax + 64]
+    vmovups ymm15, [r15 + rax + 96]
+    VFMADD231PS ymm0, ymm12, [r14 + rax], ymm8
+    VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
+    VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
+    VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
+    VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
+    VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
+    VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
+    VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
+    add     rax, 128
+    cmp     rax, r9
+    jb      .s_c
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vextractf128 xmm1, ymm0, 1
+    vaddps  xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmulss  xmm0, xmm0, [rsp + 112]
+    vmovss  [rsi + rcx * 4], xmm0
+    vaddps  ymm4, ymm4, ymm5
+    vaddps  ymm6, ymm6, ymm7
+    vaddps  ymm4, ymm4, ymm6
+    vextractf128 xmm5, ymm4, 1
+    vaddps  xmm4, xmm4, xmm5
+    vhaddps xmm4, xmm4, xmm4
+    vhaddps xmm4, xmm4, xmm4
+    vmulss  xmm4, xmm4, [rsp + 112]
+    add     rsi, [rsp + 104]            ; scores of h + 1
+    vmovss  [rsi + rcx * 4], xmm4
+.s_rnext:
+    inc     r8
+    jmp     .s_r
+.s_next:
+    inc     qword [rsp + 80]
+    jmp     .s_t
+.s_done:
+
+    ; Softmax per row and head, over t0 .. its last position
+    mov     rax, [rsp + 32]
+    mov     [rsp + 88], rax
+.m_r:
+    mov     r8, [rsp + 88]
+    cmp     r8, [rsp + 40]
+    jae     .m_done
+    mov     r9, r8
+    and     r9, GB_ROWS - 1
+    mov     r10, r8
+    imul    r10, r10, CTX_GA_SIZE
+    lea     rax, [rel bb_rctx]
+    add     r10, rax
+    mov     rsi, [rsp + GB_T1 + r9 * 8]
+    sub     rsi, [rsp + 24]
+    inc     rsi
+    mov     rax, [rsp + 24]
+    mov     rdi, [rsp + GB_SC + r9 * 8]
+    lea     rdi, [rdi + rax * 4]
+    xor     edx, edx
+    cmp     qword [r10 + CTX_GA_NCHUNK], 1
+    je      .m1
+    mov     rdx, [rsp + GB_OA + r9 * 8]
+    add     rdx, [rsp + 16]             ; max, sum after the outputs
+.m1:
+    call    softmax_ml_avx2
+    mov     r8, [rsp + 88]
+    mov     r9, r8
+    and     r9, GB_ROWS - 1
+    mov     r10, r8
+    imul    r10, r10, CTX_GA_SIZE
+    lea     rax, [rel bb_rctx]
+    add     r10, rax
+    mov     rsi, [rsp + GB_T1 + r9 * 8]
+    sub     rsi, [rsp + 24]
+    inc     rsi
+    mov     rax, [rsp + 24]
+    mov     rdi, [rsp + GB_SC + r9 * 8]
+    add     rdi, [rsp + 104]
+    lea     rdi, [rdi + rax * 4]
+    xor     edx, edx
+    cmp     qword [r10 + CTX_GA_NCHUNK], 1
+    je      .m2
+    mov     rdx, [rsp + GB_OB + r9 * 8]
+    add     rdx, [rsp + 16]
+.m2:
+    call    softmax_ml_avx2
+    inc     qword [rsp + 88]
+    jmp     .m_r
+.m_done:
+
+    ; V: blocks of KV_BLOCK_TOKENS positions (t0 is block aligned); per row
+    ; and 128-byte column strip, 8 accumulators from 0 (first block) or from
+    ; the row's outputs, fused multiply-adds over t ascending, stored back
+    mov     rax, [rsp + 24]
+    mov     [rsp + 80], rax             ; tb
+.v_b:
+    mov     rcx, [rsp + 80]
+    cmp     rcx, [rsp + 48]
+    ja      .v_done
+    lea     rax, [rcx + KV_BLOCK_TOKENS - 1]
+    cmp     rax, [rsp + 48]
+    cmova   rax, [rsp + 48]
+    mov     [rsp + 96], rax             ; te
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx * 8]
+    add     r15, [rsp + 120]            ; V row of tb (block aligned)
+    mov     rax, [rsp + 32]
+    mov     [rsp + 88], rax
+.v_r:
+    mov     r8, [rsp + 88]
+    cmp     r8, [rsp + 40]
+    jae     .v_bnext
+    mov     rdx, r8
+    and     rdx, GB_ROWS - 1
+    mov     rcx, [rsp + 80]
+    mov     r12, [rsp + GB_T1 + rdx * 8]
+    cmp     r12, [rsp + 96]
+    cmova   r12, [rsp + 96]             ; last t of this row in the block
+    cmp     r12, rcx
+    jb      .v_rnext
+    mov     r11, [rsp + GB_SC + rdx * 8]    ; p of h
+    mov     r10, r11
+    add     r10, [rsp + 104]                ; p of h + 1
+    mov     r14, [rsp + GB_OA + rdx * 8]
+    mov     r13, [rsp + GB_OB + rdx * 8]
+    xor     r8d, r8d                    ; column byte offset
+.v_c:
+    mov     rax, [rsp + 80]
+    cmp     rax, [rsp + 24]
+    jne     .v_load
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    vxorps  ymm6, ymm6, ymm6
+    vxorps  ymm7, ymm7, ymm7
+    jmp     .v_go
+.v_load:
+    vmovups ymm0, [r14 + r8]
+    vmovups ymm1, [r14 + r8 + 32]
+    vmovups ymm2, [r14 + r8 + 64]
+    vmovups ymm3, [r14 + r8 + 96]
+    vmovups ymm4, [r13 + r8]
+    vmovups ymm5, [r13 + r8 + 32]
+    vmovups ymm6, [r13 + r8 + 64]
+    vmovups ymm7, [r13 + r8 + 96]
+.v_go:
+    mov     rcx, [rsp + 80]
+    lea     r9, [r15 + r8]
+.v_t:
+    vbroadcastss ymm8, [r11 + rcx * 4]
+    vbroadcastss ymm9, [r10 + rcx * 4]
+    VFMADD231PS ymm0, ymm8, [r9], ymm10
+    VFMADD231PS ymm1, ymm8, [r9 + 32], ymm10
+    VFMADD231PS ymm2, ymm8, [r9 + 64], ymm10
+    VFMADD231PS ymm3, ymm8, [r9 + 96], ymm10
+    VFMADD231PS ymm4, ymm9, [r9], ymm10
+    VFMADD231PS ymm5, ymm9, [r9 + 32], ymm10
+    VFMADD231PS ymm6, ymm9, [r9 + 64], ymm10
+    VFMADD231PS ymm7, ymm9, [r9 + 96], ymm10
+    add     r9, [rsp + 16]
+    inc     rcx
+    cmp     rcx, r12
+    jbe     .v_t
+    vmovups [r14 + r8], ymm0
+    vmovups [r14 + r8 + 32], ymm1
+    vmovups [r14 + r8 + 64], ymm2
+    vmovups [r14 + r8 + 96], ymm3
+    vmovups [r13 + r8], ymm4
+    vmovups [r13 + r8 + 32], ymm5
+    vmovups [r13 + r8 + 64], ymm6
+    vmovups [r13 + r8 + 96], ymm7
+    add     r8, 128
+    cmp     r8, [rsp + 16]
+    jb      .v_c
+.v_rnext:
+    inc     qword [rsp + 88]
+    jmp     .v_r
+.v_bnext:
+    mov     rax, [rsp + 96]
+    inc     rax
+    mov     [rsp + 80], rax
+    jmp     .v_b
+.v_done:
+
+    ; Each row's two heads are done for chunk c (GA_DONE with the row's context)
+    mov     rax, [rsp + 32]
+    mov     [rsp + 88], rax
+.d_r:
+    mov     r8, [rsp + 88]
+    cmp     r8, [rsp + 40]
+    jae     .d_done
+    imul    rbx, r8, CTX_GA_SIZE
+    lea     rax, [rel bb_rctx]
+    add     rbx, rax
+    mov     r8, [rsp + 64]
+    GA_DONE r8
+    mov     r8, [rsp + 64]
+    inc     r8
+    GA_DONE r8
+    inc     qword [rsp + 88]
+    jmp     .d_r
+.d_done:
+    lea     rbx, [rel g_ctx]
+.next_item:
+    inc     qword [rsp + 0]
+    jmp     .item
+.done:
+    BB_JOB_LEAVE 456
+%endif
+%endif
+
+
 ; ----------------------------------------------------------------------------
 ; void ga_attend(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
 ;                uint64 units)
@@ -4768,6 +5203,12 @@ bb_scr_left: resq 1
 bb_att_first: resq PREFILL_BATCH_MAX + 1 ; first attention item of each row
 alignb 64
 bb_rctx: resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; row contexts
+%if SSE2 == 0
+%ifndef BARE_METAL
+gb_units: resq 1                        ; ga_block: pairs of query heads
+gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
+%endif
+%endif
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
