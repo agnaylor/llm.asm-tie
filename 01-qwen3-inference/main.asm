@@ -412,12 +412,25 @@ _start:
     lea     rsi, [rel flg_dump]
     call    str_eq
     test    eax, eax
-    jz      .chk_ptoks
+    jz      .chk_embed
     inc     rbx
     cmp     rbx, r12
     jae     .usage
     mov     rax, [r13 + rbx*8]
     mov     [rel opt_dump_logits], rax
+    jmp     .arg_next
+
+.chk_embed:
+    mov     rdi, r14
+    lea     rsi, [rel flg_embed]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_ptoks
+    inc     rbx
+    cmp     rbx, r12
+    jae     .usage
+    mov     rax, [r13 + rbx*8]
+    mov     [rel opt_embed], rax
     jmp     .arg_next
 
 .chk_ptoks:
@@ -1508,6 +1521,18 @@ run_tokens:
     mov     r12, rdi                    ; r12 = n_prompt
     lea     rbp, [rel g_ctx]
 
+    ; --embed: the prompt ends with <|endoftext|>, whose final-norm vector
+    ; is the embedding (Qwen3-Embedding's last-token pooling)
+    cmp     qword [rel opt_embed], 0
+    je      .embed_eos_done
+    cmp     r12, MAX_PROMPT_TOKENS
+    jae     .embed_eos_done
+    mov     rax, [rbp + CTX_BUF_PROMPT]
+    mov     rcx, [rbp + CTX_EOS_2]
+    mov     [rax + r12*4], ecx
+    inc     r12
+.embed_eos_done:
+
     ; Multi-turn KV-cache bounds check (chat mode only)
     cmp     dword [rel opt_chat], 0
     je      .ctx_room_ok
@@ -1559,6 +1584,8 @@ run_tokens:
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
     xor     ebx, ebx                    ; i = 0
     mov     r14, [rbp + CTX_BUF_PROMPT]
+    cmp     qword [rel opt_embed], 0
+    jne     .embed_run
     ; --dump-all-logits needs logits at every position: token by token
     cmp     qword [rel dump_all_fd], 0
     jge     .prefill_lp
@@ -1628,6 +1655,69 @@ run_tokens:
     inc     rbx
     inc     r13
     jmp     .prefill_lp
+
+    ; --embed <path>: all but the last token through the prefill path, the
+    ; last one stopping at the final RMSNorm; buf_x L2-normalised and
+    ; written as dim float32 values; no generation
+.embed_run:
+    lea     rsi, [r12 - 1]
+    test    rsi, rsi
+    jz      .embed_last
+    mov     rdi, r14
+    mov     rdx, r13
+    call    transformer_prefill
+.embed_last:
+    mov     edi, [r14 + r12*4 - 4]
+    lea     rsi, [r13 + r12 - 1]
+    mov     edx, 2
+    call    transformer_forward
+    mov     rsi, [rbp + CTX_BUF_X]
+    mov     rdx, [rbp + CTX_DIM]
+    xorps   xmm0, xmm0
+    xor     ecx, ecx
+.embed_ss:
+    movss   xmm1, [rsi + rcx*4]
+    mulss   xmm1, xmm1
+    addss   xmm0, xmm1
+    inc     rcx
+    cmp     rcx, rdx
+    jb      .embed_ss
+    sqrtss  xmm0, xmm0
+    xorps   xmm2, xmm2
+    ucomiss xmm0, xmm2
+    je      .embed_write
+    mov     eax, 0x3f800000
+    movd    xmm2, eax
+    divss   xmm2, xmm0
+    xor     ecx, ecx
+.embed_scale:
+    movss   xmm1, [rsi + rcx*4]
+    mulss   xmm1, xmm2
+    movss   [rsi + rcx*4], xmm1
+    inc     rcx
+    cmp     rcx, rdx
+    jb      .embed_scale
+.embed_write:
+    mov     rdi, [rel opt_embed]
+    call    sys_openat_wr
+    test    rax, rax
+    js      .embed_err
+    mov     r15, rax
+    mov     edi, r15d
+    mov     rsi, [rbp + CTX_BUF_X]
+    mov     rdx, [rbp + CTX_DIM]
+    shl     rdx, 2
+    call    sys_write_all
+    mov     rdi, r15
+    call    sys_close
+    xor     edi, edi
+    call    sys_exit_group
+.embed_err:
+    mov     edi, 2
+    lea     rsi, [rel msg_embed_open]
+    call    write_cstr
+    mov     edi, 1
+    call    sys_exit_group
 
 .prefill_done:
     call    sys_clock_ns
@@ -3628,6 +3718,8 @@ flg_temp:       db "--temp", 0
 flg_topp:       db "--topp", 0
 flg_seed:       db "--seed", 0
 flg_dump:       db "--dump-logits", 0
+flg_embed:      db "--embed", 0
+msg_embed_open: db "error: cannot open the --embed output file", 10, 0
 flg_dump_all:   db "--dump-all-logits", 0
 flg_ptoks:      db "--print-tokens", 0
 flg_chat:       db "--chat", 0
@@ -3717,6 +3809,7 @@ opt_ptest:        resq 1
 opt_ctx_len:      resq 1
 opt_tokens_csv:   resq 1
 opt_dump_logits:  resq 1
+opt_embed:        resq 1
 opt_dump_all:     resq 1
 dump_all_fd:      resq 1
 opt_rng:          resq 1

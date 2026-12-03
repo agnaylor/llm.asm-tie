@@ -4090,6 +4090,7 @@ gg_templates:
     dq 0x16df8fc8bc7d0164               ; as Unsloth's Qwen3 files carry it (4761 bytes)
     dq 0xb54ff7c6019392bd               ; as Unsloth's Qwen3-0.6B files carry it (4905 bytes)
     dq 0x959a4551391a6549               ; as ggml-org's Qwen3-0.6B-GGUF files carry it (4168 bytes)
+    dq 0x2bfdb7aa9754484e               ; as Qwen/Qwen3-Embedding-0.6B-GGUF carries it (4116 bytes)
     dq 0
 gg_templates35:
     dq 0xec78de75eacfb478               ; Qwen3.5 as Unsloth's GGUF files carry it (7816 bytes)

@@ -4119,6 +4119,9 @@ gg_templates:
                                                 // (4168 bytes): Qwen's with message content that is
                                                 // no string read as empty and tool responses found
                                                 // with startswith / endswith in a reversed loop
+        .quad   0x2bfdb7aa9754484e              // and as Qwen/Qwen3-Embedding-0.6B-GGUF carries it
+                                                // (4116 bytes): Qwen's, tool responses found with
+                                                // startswith / endswith in a reversed loop
         .quad   0
 gg_templates35:
         .quad   0xec78de75eacfb478              // Qwen3.5 as Unsloth's GGUF files carry it (7816 bytes)

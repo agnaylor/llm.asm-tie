@@ -245,6 +245,7 @@ _start:
         STQ     xzr, g_chat_pos
         STQ     xzr, opt_tokens_csv
         STQ     xzr, opt_dump_logits
+        STQ     xzr, opt_embed
         STQ     xzr, opt_kernel
         STQ     xzr, opt_batch
         STQ     wzr, opt_nopfb
@@ -345,9 +346,14 @@ _start:
         STQ     x0, opt_dump_all
         b       .Larg_next
 .Lchk_dump1:
-        FLAG    flg_dump, .Lchk_ptoks
+        FLAG    flg_dump, .Lchk_embed
         NEXTARG
         STQ     x0, opt_dump_logits
+        b       .Larg_next
+.Lchk_embed:
+        FLAG    flg_embed, .Lchk_ptoks
+        NEXTARG
+        STQ     x0, opt_embed
         b       .Larg_next
 .Lchk_ptoks:
         FLAG    flg_ptoks, .Lchk_chat
@@ -897,6 +903,18 @@ run_tokens:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
 
+        // --embed: the prompt ends with <|endoftext|>, whose final-norm
+        // vector is the embedding (Qwen3-Embedding's last-token pooling)
+        LDQ     x10, opt_embed
+        cbz     x10, 1f
+        cmp     x0, #MAX_PROMPT_TOKENS
+        b.hs    1f
+        ADDR    x11, g_ctx
+        ldr     x12, [x11, #CTX_BUF_PROMPT]
+        ldr     x13, [x11, #CTX_EOS_2]
+        str     w13, [x12, x0, lsl #2]
+        add     x0, x0, #1
+1:
         mov     x20, x0                         // n_prompt
         ADDR    x24, g_ctx
 
@@ -983,6 +1001,10 @@ run_tokens:
         add     x10, x19, #1
         cmp     x10, x20
         cset    x2, eq                          // compute_logits = (i == n_prompt - 1)
+        LDQ     x10, opt_embed
+        cbz     x10, 40f
+        lsl     x2, x2, #1                      // --embed: stop at the final RMSNorm
+40:
         LDQ     x10, dump_all_fd
         tbnz    x10, #63, 41f
         mov     x2, #1                          // dump-all: logits at every position
@@ -1015,6 +1037,50 @@ run_tokens:
         bl      trc_summary                     // trace build: totals over the chunks
         .endif
 
+        // --embed <path>: the final-norm vector of the last prompt token,
+        // L2-normalised, as dim float32 values; no generation
+        LDQ     x0, opt_embed
+        cbz     x0, .Lno_embed
+        ldr     x9, [x24, #CTX_BUF_X]
+        ldr     x10, [x24, #CTX_DIM]
+        movi    v0.2s, #0
+        mov     x11, #0
+1:
+        ldr     s1, [x9, x11, lsl #2]
+        fmadd   s0, s1, s1, s0
+        add     x11, x11, #1
+        cmp     x11, x10
+        b.lo    1b
+        fsqrt   s0, s0
+        fcmp    s0, #0.0
+        b.eq    3f
+        fmov    s2, #1.0
+        fdiv    s2, s2, s0
+        mov     x11, #0
+2:
+        ldr     s1, [x9, x11, lsl #2]
+        fmul    s1, s1, s2
+        str     s1, [x9, x11, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, x10
+        b.lo    2b
+3:
+        bl      sys_openat_wr
+        tbnz    x0, #63, 4f
+        mov     x23, x0
+        ldr     x1, [x24, #CTX_BUF_X]
+        ldr     x2, [x24, #CTX_DIM]
+        lsl     x2, x2, #2
+        bl      sys_write_all
+        mov     x0, x23
+        bl      sys_close
+        mov     x0, #0
+        bl      sys_exit_group
+4:
+        PUTS    2, msg_embed_open
+        mov     x0, #1
+        bl      sys_exit_group
+.Lno_embed:
         // Optional: dump raw float32 logits after prefill
         LDQ     x0, opt_dump_logits
         cbz     x0, 6f
@@ -4354,6 +4420,8 @@ flg_temp:       .asciz "--temp"
 flg_topp:       .asciz "--topp"
 flg_seed:       .asciz "--seed"
 flg_dump:       .asciz "--dump-logits"
+flg_embed:      .asciz "--embed"
+msg_embed_open: .asciz "error: cannot open the --embed output file\n"
 flg_ptoks:      .asciz "--print-tokens"
 flg_chat:       .asciz "--chat"
 flg_worker:     .asciz "--worker"
@@ -4467,6 +4535,7 @@ opt_threads:      .skip 8
 opt_ctx_len:      .skip 8
 opt_tokens_csv:   .skip 8
 opt_dump_logits:  .skip 8
+opt_embed:        .skip 8
 opt_kernel:       .skip 8
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8
