@@ -452,6 +452,39 @@ Each head's positions are split into chunks of 512 that run as separate work ite
 | c7a | 16 | 2048 | 50.7 | 53.1 | 66.1 |
 | c7a | 16 | 3072 | 41.0 | 47.2 | 59.4 |
 
+### ARM, attention in chunks of 512 positions
+
+The ARM engine splits attention the same way, with the same merge order as x86. Apple M5 Max, Linux VM (Docker, 12 CPUs), fast build, Qwen3-0.6B Q8_0, 64 tokens generated after N tokens of prompt; before and after alternate in 12 pairs per point, median tok/s, with the 95% bootstrap interval of the after/before ratio. The other machine load was not controlled, so differences under about 5% are below what these runs can resolve.
+
+| threads | context | before | after | after/before (95% interval) |
+|---:|---:|---:|---:|---|
+| 4 | 2000 | 77.9 | 83.2 | 1.06 (0.99 to 1.21) |
+| 4 | 3000 | 58.8 | 61.7 | 1.08 (1.03 to 1.09) |
+| 8 | 512 | 212.2 | 205.9 | 0.94 (0.90 to 0.97) |
+| 8 | 2000 | 103.7 | 112.9 | 1.10 (1.05 to 1.16) |
+| 8 | 3000 | 71.0 | 74.3 | 1.03 (0.94 to 1.11) |
+| 12 | 2000 | 98.6 | 109.8 | 1.09 (1.03 to 1.18) |
+| 12 | 3000 | 64.5 | 74.0 | 1.16 (1.05 to 1.29) |
+
+Before and after generate the same tokens at every context. At 512 tokens the 4- and 12-thread points show no difference; the 8-thread drop there is not explained.
+
+### ARM, prompts in chunks with every Q8 kernel
+
+Each kernel now reads the prompt in chunks of 32 tokens, with the same output bytes as one token at a time ([USAGE.md](USAGE.md#prompts-in-chunks-batched-decode)). The same machine as above, Qwen3-0.6B Q8_0, prompt tok/s with chunks off (`--no-batch-prompt`) and on, 16 interleaved pairs per point, median, with the 95% bootstrap interval of the ratio. Other containers were running during the il16sdot points, so the ratios are the figures to use, not the absolute speeds.
+
+| kernel | prompt | threads | off | on | on/off (95% interval) |
+|---|---:|---:|---:|---:|---|
+| exact build | 512 | 4 | 170.6 | 216.6 | 1.27 (1.26 to 1.29) |
+| exact build | 512 | 8 | 262.6 | 403.8 | 1.54 (1.50 to 1.58) |
+| exact build | 2000 | 4 | 106.9 | 145.0 | 1.38 (1.27 to 1.43) |
+| exact build | 2000 | 8 | 126.0 | 214.8 | 1.61 (1.57 to 1.74) |
+| il16sdot | 512 | 4 | 197.3 | 423.9 | 2.17 (2.01 to 2.40) |
+| il16sdot | 512 | 8 | 174.7 | 527.0 | 3.08 (2.28 to 3.61) |
+| il16sdot | 2000 | 4 | 108.0 | 208.1 | 1.92 (1.85 to 2.05) |
+| il16sdot | 2000 | 8 | 170.0 | 427.0 | 2.65 (2.47 to 2.74) |
+
+`r2pf512`, `r1legacy` and `r1none` were checked only on a loaded machine, where they went from 149 to 221, 88 to 197 and 118 to 277 tok/s.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
