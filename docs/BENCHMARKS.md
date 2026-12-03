@@ -2,6 +2,8 @@
 
 Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says otherwise ([Q4 weights](#graviton-qwen3-with-q4-weights)). Median of 3 interleaved rounds. How the numbers were taken: [Method](#method). What limits them: [Where llama.cpp wins or ties, and other caveats](#where-llamacpp-wins-or-ties-and-other-caveats).
 
+This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
+
 ## Graviton, Qwen3
 
 `.16xlarge` instances (64 vCPU).
@@ -106,6 +108,101 @@ c7g.xlarge (4 vCPU, about $0.15 an hour), the same method as above (`scripts/loa
 | 3 | 3072 | 32 | 19 | 67% |
 
 Reading the prompt at 4 threads: 350, 174 and 128 tok/s for 512, 2,048 and 3,072 tokens, against llama.cpp's 154, 67 and 50 (2.3 to 2.6x).
+
+## Time to first response (TTFR)
+
+Time to first response is nearly all the time to read the prompt: its length divided by the prompt speed. Prompts are read in chunks of up to 32 tokens by default ([USAGE.md](USAGE.md#prompts-in-chunks-batched-decode)); `--no-batch-prompt` reads them one token at a time.
+
+16 threads on a 16-vCPU instance of each Graviton generation, Qwen3-0.6B Q8_0, ARM fast build, seconds to read the prompt (prompt length / median prompt tok/s), chunks / one token at a time:
+
+| Graviton | instance | kernel with chunks | 512 tokens | 2,000 tokens |
+|---|---|---|---:|---:|
+| Graviton2 | c6g.4xlarge | `il16sdot` (default) | 0.80 / 2.66 | 5.58 / 14.96 |
+| Graviton3 | c7g.4xlarge | `il8mmla` (default) | 0.50 / 2.19 | 3.93 / 11.19 |
+| Graviton4 | c8g.4xlarge | `il8mmla` (default) | 0.44 / 1.71 | 3.36 / 8.93 |
+| Graviton5 | c9g.4xlarge | `il8mmla` | 0.52 / 2.87 | 3.81 / 14.76 |
+| Graviton5 | c9g.4xlarge | `il16sdot` | 0.42 / 2.87 | 3.37 / 14.76 |
+
+Chunks cut the time to first response 2.7 to 6.8 times at 16 threads. Graviton2 and Graviton3 come from the [chunks on / off table](#arm-prompts-in-chunks-with-every-q8-kernel). On Graviton5 the kernel table picks `r1none` above 4 threads, which these runs did not measure; `il8mmla` there gains 2 to 9% from 4 to 8 threads on 512-token prompts (Graviton4: 1.8 to 2.0 times), and `il16sdot` reads prompts 13 to 27% faster from 8 threads up. Faster `il8mmla` prompts on Graviton5 are coming.
+
+Prompt and decode speed, tok/s, c8g.4xlarge (Graviton4) and c9g.4xlarge (Graviton5), 16 vCPU each, prompts of repeated English prose, 64-token answers, median of 5 rounds. Prompt speed with chunks per kernel and one token at a time; decode with `il8mmla`, after the prompt:
+
+Graviton4, c8g.4xlarge:
+
+| threads | prompt, tokens | chunks, `il8mmla` | chunks, `il16sdot` | one token at a time | decode |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 512 | 118.7 | 85.8 | 42.9 | 28.7 |
+| 1 | 2000 | 49.1 | 42.8 | 27.6 | 16.6 |
+| 4 | 512 | 471.5 | 341.2 | 141.0 | 95.0 |
+| 4 | 2000 | 217.8 | 182.6 | 94.7 | 59.0 |
+| 8 | 512 | 832.8 | 592.3 | 237.6 | 157.8 |
+| 8 | 2000 | 364.1 | 327.2 | 151.5 | 103.6 |
+| 16 | 512 | 1156.7 | 967.1 | 299.0 | 216.2 |
+| 16 | 2000 | 594.8 | 533.6 | 223.9 | 156.9 |
+
+Graviton5, c9g.4xlarge:
+
+| threads | prompt, tokens | chunks, `il8mmla` | chunks, `il16sdot` | one token at a time | decode |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 512 | 148.2 | 101.7 | 50.6 | 33.7 |
+| 1 | 2000 | 71.0 | 59.1 | 32.4 | 19.2 |
+| 4 | 512 | 563.5 | 394.0 | 145.2 | 98.0 |
+| 4 | 2000 | 261.9 | 218.3 | 100.8 | 61.9 |
+| 8 | 512 | 611.9 | 734.5 | 194.3 | 132.1 |
+| 8 | 2000 | 342.4 | 392.3 | 135.8 | 87.2 |
+| 16 | 512 | 991.2 | 1209.9 | 178.2 | 125.4 |
+| 16 | 2000 | 524.8 | 594.0 | 135.5 | 92.9 |
+
+## Thread count and instance size
+
+One request's decode speed depends on the instance size as well as the chip: a smaller instance gets a smaller share of the chip's memory bandwidth and cache. The same measurements on the 64-vCPU sizes, c8g.16xlarge (Graviton4) and c9g.16xlarge (Graviton5), chunks on, median of 3 rounds, beside the 4xlarge figures above (median of 5), tok/s.
+
+Decode (`il8mmla`) after a 512-token prompt:
+
+| threads | c8g.4xlarge | c8g.16xlarge | c9g.4xlarge | c9g.16xlarge |
+|---:|---:|---:|---:|---:|
+| 1 | 28.7 | - | 33.7 | - |
+| 4 | 95.0 | 103.3 | 98.0 | 120.0 |
+| 8 | 157.8 | 166.7 | 132.1 | 192.7 |
+| 16 | 216.2 | 233.2 | 125.4 | 254.4 |
+| 32 | - | 259.2 | - | 238.9 |
+| 48 | - | 236.3 | - | 210.5 |
+| 63 | - | 219.9 | - | 187.3 |
+
+Decode (`il8mmla`) after a 2,000-token prompt:
+
+| threads | c8g.4xlarge | c8g.16xlarge | c9g.4xlarge | c9g.16xlarge |
+|---:|---:|---:|---:|---:|
+| 1 | 16.6 | - | 19.2 | - |
+| 4 | 59.0 | 63.9 | 61.9 | 71.8 |
+| 8 | 103.6 | 110.3 | 87.2 | 124.1 |
+| 16 | 156.9 | 168.6 | 92.9 | 186.3 |
+| 32 | - | 222.8 | - | 166.3 |
+
+Prompt speed with chunks on the 64-vCPU sizes, `il8mmla` / `il16sdot`:
+
+| threads | prompt, tokens | c8g.16xlarge | c9g.16xlarge |
+|---:|---:|---:|---:|
+| 4 | 512 | 454.7 / 347.0 | 581.6 / 401.0 |
+| 8 | 512 | 915.1 / 667.8 | 595.8 / 758.8 |
+| 16 | 512 | 1634.5 / 1219.7 | 1057.5 / 1295.3 |
+| 32 | 512 | 2025.3 / 1724.3 | 1530.4 / 1852.5 |
+| 48 | 512 | 1931.5 / 1919.9 | 1747.8 / 2055.9 |
+| 63 | 512 | 1995.9 / 1993.8 | 1861.7 / 2176.3 |
+| 4 | 2000 | 234.7 / 194.7 | 280.6 / 230.4 |
+| 8 | 2000 | 454.6 / 381.0 | 380.3 / 434.5 |
+| 16 | 2000 | 807.3 / 687.0 | 669.9 / 782.2 |
+| 32 | 2000 | 1112.2 / 1011.0 | 1042.9 / 1174.0 |
+
+- Graviton4 scales to every vCPU of a c8g.4xlarge: 216.2 tok/s at 16 threads, 7% under the c8g.16xlarge at the same thread count. The 16xlarge reaches 259.2 at 32 threads, 20% more.
+- Graviton5 on a c9g.4xlarge stops gaining decode speed at about 8 threads (132.1 at 8, 125.4 at 16). On a c9g.16xlarge it scales to 16 threads (254.4, twice the 4xlarge) and is ahead of Graviton4 at 4 to 16 threads; from 32 threads Graviton4 is ahead.
+- Prompts keep scaling past the point where decode stops: 1,850 to 2,180 tok/s with the faster kernel at 32 to 63 threads on both 16xlarge sizes.
+
+Which size to pick:
+
+- Graviton4: a c8g.4xlarge; a c8g.16xlarge at 32 threads adds about 20% per request.
+- Graviton5: for one request's decode speed, a c9g.16xlarge at 16 threads; a c9g.4xlarge gives no more decode past 8 threads, though more threads there still shorten the time to first response.
+- Long prompts: the larger size on either chip, since prompt reading scales to 32 threads and beyond.
 
 ## Graviton and Apple M5, Qwen3.5-2B
 
@@ -485,7 +582,7 @@ Each kernel now reads the prompt in chunks of 32 tokens, with the same output by
 
 `r2pf512`, `r1legacy` and `r1none` were checked only on a loaded machine, where they went from 149 to 221, 88 to 197 and 118 to 277 tok/s.
 
-On Graviton, quiet machines, the same comparison: c6g.4xlarge (Graviton2, no i8mm, default kernel `il16sdot`) and c7g.4xlarge (Graviton3), Qwen3-0.6B Q8_0, 5 interleaved rounds, median prompt tok/s, chunks off / on. The time to first token for the prompt is prompt length divided by these figures.
+On Graviton, quiet machines, the same comparison: c6g.4xlarge (Graviton2, no i8mm, default kernel `il16sdot`) and c7g.4xlarge (Graviton3), Qwen3-0.6B Q8_0, 5 interleaved rounds, median prompt tok/s, chunks off / on. Time to first response is about the prompt length divided by these figures ([TTFR](#time-to-first-response-ttfr)).
 
 | machine | build or kernel | prompt | 4 threads | 8 threads | 16 threads |
 |---|---|---:|---:|---:|---:|

@@ -1838,6 +1838,7 @@ it changes no bytes. Worker slots against one request at a time:
 ## Measured performance
 
 Decode speed against llama.cpp on every machine: [docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
+Time to first response with prompt chunks and one token at a time per Graviton generation, and thread scaling on 16- and 64-vCPU Graviton4 and Graviton5 instances: [TTFR](../docs/BENCHMARKS.md#time-to-first-response-ttfr), [Thread count and instance size](../docs/BENCHMARKS.md#thread-count-and-instance-size).
 
 ## Model shapes and the larger Qwen3 models
 

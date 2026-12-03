@@ -76,7 +76,11 @@ Method: median of 3 interleaved rounds on `.16xlarge` instances, one instance pe
 
 Graviton5 has two NUMA nodes. Its row is against llama.cpp under `numactl --interleave=all`, from a separate run; Qwen3.5-2B has no such run. Without interleaving llama.cpp is further behind on every model.
 
-Prompts are read 32 tokens at a time (16 when these numbers were measured): on a Graviton3 (16 threads, Qwen3-0.6B) about twice llama.cpp's prompt speed at 512 to 3,000 tokens, and decode 11% to 27% ahead with 512 to 3,000 tokens already in the cache. Decoding 16 sequences together: 1,220 tok/s against llama.cpp's 987 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)). The server batches concurrent requests the same way: on 12 Graviton3 CPUs one engine serves 196 tok/s to one client and 524 tok/s to four, each answer byte-identical to what it would be alone ([server/README.md](server/README.md#slots)).
+Time to first response: prompts are read 32 tokens at a time. On a c8g.4xlarge (Graviton4, 16 threads, Qwen3-0.6B) a 512-token prompt takes 0.44 s and a 2,000-token prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Every Graviton generation: [TTFR](docs/BENCHMARKS.md#time-to-first-response-ttfr).
+
+Decoding 16 sequences together on a Graviton3: 1,220 tok/s against llama.cpp's 987 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts)). The server batches concurrent requests the same way: on 12 Graviton3 CPUs one engine serves 196 tok/s to one client and 524 tok/s to four, each answer byte-identical to what it would be alone ([server/README.md](server/README.md#slots)).
+
+Instance size matters on Graviton5: on a 16-vCPU c9g.4xlarge one request's decode stops gaining at about 8 threads, and a c9g.16xlarge decodes twice as fast at 16 threads. A c8g.4xlarge (Graviton4) scales to all 16 vCPUs. [Which size to pick](docs/BENCHMARKS.md#thread-count-and-instance-size).
 
 4-bit weights on Graviton2 to Graviton5, best thread counts: Q4_0 is 2% to 22% ahead of llama.cpp Q4_0 (the better of its builds with and without KleidiAI), Q4_K 3% to 29% ahead of Q4_K_M. At one thread Q4_0 is between 8% behind and 10% ahead. Full tables for every thread count, the Apple M5 and x86 numbers, the method and the caveats: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
