@@ -39,7 +39,7 @@
     <nav aria-label="Main">
       <a href="#why">The problem</a>
       <a href="#trust">Why trust it</a>
-      <a href="#decide">Decisions</a>
+      <a href="#decide">Beyond chat</a>
       <a href="#numbers">Benchmarks</a>
       <a href="#start">Run it</a>
       <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
@@ -123,8 +123,8 @@
     </div>
   </figure>
 
-  <h2 id="decide">Decisions, not chat</h2>
-  <p>Most of these jobs are a choice: route this ticket, flag this message, pick a category. TIE answers them directly. You send the input and the questions; it scores every allowed answer in one pass and returns a probability for each. No coaxing JSON out of a model, no parsing, no answer outside the set.</p>
+  <h2 id="decide">More than chat</h2>
+  <p>TIE serves chat like any OpenAI-compatible endpoint. But most of these jobs are a choice: route this ticket, flag this message, pick a category. TIE answers those directly. You send the input and the questions; it scores every allowed answer in one pass and returns a probability for each. No coaxing JSON out of a model, no parsing, no answer outside the set.</p>
   <figure class="demo-window terminal " aria-label="Terminal calling the server on a private address">
     <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>ops@app-01: ~</span></div>
 <pre class="term"><code><span class="p"><b>ops@app-01</b>:<i>~</i>$</span> curl -s http://10.0.4.17:8080/v1/decide \
@@ -140,7 +140,7 @@
  ...}</span>
 <span class="c"># no request left the subnet</span></code></pre>
   </figure>
-  <p>Any chat model answers this way. For harder calls TIE also runs <a href="https://github.com/jaredpalmer/kev">Kev</a>, models trained only to make decisions; on CPU, Kev-4B matches its author's published accuracy. For ordinary chat, your existing OpenAI clients and SDKs work as they are, with streaming, logprobs and logit bias.</p>
+  <p>Any chat model answers this way. For harder calls TIE also runs <a href="https://github.com/jaredpalmer/kev">Kev</a>, models trained only to make decisions; on CPU, Kev-4B matches its author's published accuracy.</p>
 
   <h2>It runs on CPU you already pay for</h2>
   <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
