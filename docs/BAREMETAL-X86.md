@@ -5,7 +5,7 @@ image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that is to boot an
 x86 VM on AWS, Azure and Google Cloud straight into the inference server,
 with no operating system under it. nasm only, the style of `shared/`.
 
-Where it stands: **phases 1 to 4 of the plan below are built and run under
+Where it stands: **phases 1 to 5 of the plan below are built and run under
 QEMU** (q35, OVMF, TCG): UEFI entry and exit, its own page tables, the
 serial console, ACPI, every core started into a parallel-for pool, a
 calibrated clock, the model-free `echo` engine answering on the serial
@@ -16,15 +16,17 @@ HTTP server and the chat completions API, so the image answers
 HTTP, TCP and hostile-peer test rigs (phase 3); the inference engine of
 `01-qwen3-inference/` and `shared/`, its Linux objects unchanged, run as a
 guest through a system call layer, with the same output as the Linux binary
-on the console and over HTTP (phase 4). There is no power button and no
-cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
+on the console and over HTTP (phase 4); the ACPI fixed power button as the
+stop signal and the bearer token from the AWS, Azure and Google metadata
+services (phase 5). There is no cloud network card and no cloud run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
                 parallel-for pool, clock, power-off, console prompt loop,
                 PCI, network card interface and virtio-net driver,
                 ARP / IPv4 / ICMP / UDP / DHCP, TCP, HTTP server,
-                chat completions API, a stand-in for the stop request
+                chat completions API, the stop signal (ACPI fixed power
+                button), the metadata token client
     engine/     what answers a request; one engine is linked in
                   echo.asm       no model; platform test
                   asmllm.asm     the asm-llm engine in worker mode, run
@@ -63,7 +65,9 @@ The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
 `LLM.CFG` is read by the same parser with the same keys
 ([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
 `mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
-`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`, plus two
+`onexit`, `trace`, `uart`, `ip`, `gw`, `port`, `token`, `stop_ms`,
+`sleep_button`, `metadata`, `metadata_addr`, `power` (here `off` or
+`pm1:HEXPORT` instead of ARM's GED / PL061 addresses), plus two
 of this platform:
 
 | key | default | |
@@ -73,10 +77,11 @@ of this platform:
 | `uart` | SPCR, else COM1 | `io:HEX` (I/O port), `8250:HEX` (MMIO byte registers), `8250w:HEX` (MMIO 32-bit registers) |
 
 `mode=server` (the default) brings the network card up (DHCP, or `ip=` /
-`gw=`), then serves HTTP on `port=` (8080). Until the power button of phase
-5, a stop is asked for by `POST /v1/internal/poweroff` or `/reboot` (with a
-token) or by Ctrl-D on the serial console; the server finishes what is in
-flight and powers off. Without a card it prints the boot summary and falls
+`gw=`), settles the bearer token (the cloud's metadata service, then
+`token=`), then serves HTTP on `port=` (8080). A stop comes from the power
+button, `POST /v1/internal/poweroff` or `/reboot` (with a token), or Ctrl-D
+on the serial console; the server finishes what is in flight and powers off
+or resets. Without a card it prints the boot summary and falls
 back to the console prompt, as the ARM image does.
 
 What a boot prints (QEMU 8.2 TCG, OVMF 2024.02, `-smp 4 -m 2G`, `trace=1`,
@@ -371,6 +376,46 @@ A boot under QEMU's user network (2 cores; the firmware lines cut):
     memory bytes: payload 36, loaded 0, page tables 24576, engine 262144, in use besides payload and loaded 10096640, free 1016754176
     http: 200 GET /healthz
 
+## Phase 5: the stop signal and the metadata token
+
+About 1,800 lines (`power.asm` 425, replacing phase 3's stand-in;
+`metadata.asm` 1349, a port of `metadata.s` rule for rule; the hooks in
+`net.asm`, `main.asm`, `kernel.asm` and `console.asm`).
+
+- **The power button** (`power.asm`): q35, and the x86 machines of the
+  clouds as far as their tables go, report the stop as the ACPI
+  fixed-hardware power button: `PWRBTN_STS` (bit 8) of the PM1 status
+  register in the FADT's PM1a event block (`X_PM1a_EVT_BLK` when the 32-bit
+  field is 0), set only while `PWRBTN_EN` is on (QEMU's
+  `acpi_pm1_evt_power_down` checks it). `power_init` clears what is pending
+  and sets the enable bits; `power_poll` reads the status every 5 ms from
+  the loops that already poll, and writes the bit back to clear it. The
+  sleep button is the same pair at bit 9 (`sleep_button=off|reboot|ignore`
+  as on ARM). A button the FADT flags as a control-method device
+  (`PWR_BUTTON` / `SLP_BUTTON`) is not watched: its event is an AML
+  `Notify` this image cannot see. `power=off` stops watching;
+  `power=pm1:HEXPORT` names the block instead of the FADT; a port where
+  nothing answers (all ones, or the enable bits do not stick) is said on
+  the console and not watched. No scan of the DSDT as on ARM: x86 has the
+  fixed event. The rest is ARM's: no new connections after a request, the
+  answer in flight cut at `stop_ms`, the power-event waiters answered,
+  then power off, or reset for `/v1/internal/reboot` and a sleep button
+  set to `reboot`. The console prompt and its answers see the button too
+  (`console_poll`, as on ARM). Ctrl-D on the console stays a stop request
+  in server mode (an x86 addition). `/v1/internal/power` reports
+  `{"source":"pm1","address":1536,"power_button":true,"sleep_button":false,..}`
+  (QEMU's FADT marks its sleep button a control-method device).
+- **The metadata token** (`metadata.asm`): the ARM client, unchanged in
+  behaviour: the cloud from the card (`ena`, `netvsc`, `gvnic`; none of
+  them in this image yet, so `metadata=aws|azure|gcp` names it), ARP for
+  the next hop, its own one-connection TCP client (SYN with MSS, the request
+  in one segment, in-order receive, FIN or Content-Length, chunked bodies
+  joined, base64 for Azure), IMDSv2 with the IMDSv1 fall-back, three
+  attempts, the `TIE_TOKEN=` line of the user data, the same console lines,
+  nothing of the answer kept in memory. `net.asm` hands it ARP replies and
+  the segments of its connection.
+- Hyper-V's shutdown channel waits for phase 8 with VMBus.
+
 ## Hosting the x86 engine (phase 4)
 
 What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
@@ -534,8 +579,8 @@ Each row of the ARM verification tables
 | HTTP server alone (large bodies, slow clients, 6 clients, token, static address, boot JSON) | `bm_test.py echo --arch x86` | 3 | passes |
 | TCP against a peer that loses and repeats segments | `tcp_test.py --arch x86` | 3 | passes |
 | malformed frames and requests, fuzz | `sec_test.py --arch x86` | 3 | passes |
-| token from stand-in AWS / Azure / Google metadata services | `md_test.py --arch x86` | 5 | |
-| stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | |
+| token from stand-in AWS / Azure / Google metadata services | `test-baremetal-md-x86`: `md_test.py --arch x86` | 5 | passes |
+| stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `test-baremetal-power-x86`: `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | passes (an intermittent loss, see [limits](#not-tested-and-limits)) |
 | ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
 | ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs | 6, 7, 8 | |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
@@ -553,8 +598,8 @@ QEMU first, then the engine, then one cloud at a time.
 | 2 | PCI (ECAM), `plat_map_mmio`, virtio-net, Ethernet / ARP / IPv4 / ICMP / UDP / DHCP; DHCP under user networking and ping over a socket network in the boot test | 1500 + 140 test (the CF8 fallback left out) | done |
 | 3 | TCP, HTTP, chat API, `/v1/internal/boot`, a stand-in for the stop request; `bm_test.py`, `tcp_test.py`, `sec_test.py` with `--arch x86` and the echo engine | 4300 + 200 test | done |
 | 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, Q4_K / Q4_0 models (GGUF, Qwen3.5 and the big model left for later) | 1380 + 60 test | done |
-| 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | about 1500 | next |
-| 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; EC2 scripts with an x86 instance type (c7i), AMI boot mode `uefi` | about 1200 + scripts | |
+| 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | 1800 + 230 test | done |
+| 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; EC2 scripts with an x86 instance type (c7i), AMI boot mode `uefi` | about 1200 + scripts | next |
 | 7 | gVNIC (Google Cloud x86), and virtio-net on the older shapes; image import with `UEFI_COMPATIBLE,GVNIC` | about 2000 + scripts | |
 | 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); host-model test; Azure generation 2 x86 VHD | about 2300 + scripts | |
 | 9 | cold start and Linux baseline on x86 instance types; docs, verification tables | scripts and runs | |
@@ -582,6 +627,8 @@ was printed and that QEMU exited by itself after the power-off):
 | `make test-baremetal-tcp-x86`: ARP, 400 requests on their own connections, a lost SYN-ACK, a SYN twice and a lost handshake ACK, a port scan, abandoned handshakes, port reuse while lingering, clients that reset or vanish, 24 connections at once; the counters | pass (slowest of 400 requests 0.035 s, 24 connections answered within 2.1 s) |
 | `make test-baremetal-sec-x86` (seed 1, 20 s of fuzz): empty `token=`, control characters in the path kept off the console, 76 malformed frames and stray segments, 34 malformed requests and 54 odd JSON bodies, slowloris reset at the 30 s deadline, a slow reader and a trickling linger given up, the fuzz pass | pass |
 | the chat API against the ARM image: 55 requests to both echo images (`threads=1`), digests compared | identical |
+| `make test-baremetal-power-x86` (phase 5): QEMU's `system_powerdown` idle at 1 and 2 cores, the poweroff route (no token 403, wrong token 401, GET 405, then off with `onexit=halt`), `/v1/internal/power` and the boot JSON's copy, a waiter on the power event told for the button, `power=pm1:0x600`, the reboot route (reset, listening again) and the poweroff route, a third waiter 503, the event route without the token 401, a stop with a stalled client (`stop_ms=500`), the console prompt, `power=off`, a port with nothing there; then with the asm-llm image: new connections refused after the stop, a JSON answer run out (`stop_ms=60000`), JSON and streamed answers cut at `stop_ms=300` and 0, each powering off after | 36 pass |
+| `make test-baremetal-md-x86`: the 17 cases of `md_test.py` (IMDSv2 and IMDSv1, Azure base64, Google chunked and too big, none, empty, unreachable, silent, no ARP, status 500, bad and empty tokens, `metadata=off`, virtio-net with `auto`) | 102 pass |
 | `make test-baremetal-console-x86` (phase 4): the asm-llm engine image, `synth-s1-v2` and `synth-s3-v2`, 1 and 4 cores (`threads=` the same), three prompts each, bytes on the console against `build/asm-llm` on the host | 12 of 12 identical |
 | `make test-baremetal-models-x86`: Q4_K (`synth-q1-q4k`) and Q4_0 (`synth-q2-q40`), the same 12 cases | 12 of 12 identical |
 | `make test-baremetal-server-x86` (4 cores, `synth-s1-v2`): `/healthz`, `/readyz`, `/v1/models`, three refused paths, the request list against the Go front end driving `build/asm-llm` (all but the two long ones, see [Hosting](#hosting-the-x86-engine-phase-4)), logprobs refused, then the HTTP-alone checks with the real engine (200 KB body refused as too long for the context, 413, 7-byte pieces, six clients, a client gone mid-stream, an idle connection, a 120-token answer twice, the boot JSON with the model read whole) and the token cases | 56 pass; the two curl cases could not run (this host's `curl` is a stub of another job) |
@@ -603,12 +650,26 @@ was printed and that QEMU exited by itself after the power-off):
   network and the test peers (which lose, repeat and garble on purpose): no
   real network, no other hosts, no DHCP renewal (half the lease: 12 hours
   under QEMU) observed.
-- The stop request is a stand-in until phase 5: no ACPI power button, so a
-  monitor's `system_powerdown` or a cloud stop is not seen, and Ctrl-D on
-  the serial console stops the server (as it ends the console prompt). The
-  `/v1/internal/reboot` path (reset through `plat_exit`) has not run;
-  `bm_test.py power --arch x86` is phase 5.
-- No `TIE_TOKEN` from the cloud's user data (phase 5): `token=` only.
+- The sleep button has not been pressed: QEMU has no way to press q35's
+  (and its FADT marks it a control-method device), so `sleep_button=` and
+  the bit 9 path have not run. The X_PM1a_EVT_BLK path and a control-method
+  power button have not met a real table.
+- Intermittent, not solved: a stop by the power button in the middle of a
+  real-engine answer, with a second connection refused meanwhile, loses the
+  answer in about one run of three under QEMU 8.2 TCG (the client sees the
+  connection closed with no response). At power-off the TX ring shows the
+  answer's frames published (avail index 8) but not taken (used index 4), and
+  QEMU's trace shows the last queue notification with no `virtqueue_pop`
+  after it: the device stopped taking frames, not the image sending them.
+  Masking the 8259s and every IOAPIC entry, notifying on every frame, a 3 s
+  drain, the modern-only card and a futex spin without PAUSE all leave the
+  rate unchanged; with `power=off` (the button pressed, not seen) it does not
+  happen. Without the extra connection it is rarer;
+  `make test-baremetal-power-x86` (which has none during its cut cases)
+  passed in full on its last runs. Left for a look at QEMU's
+  `virtio_net_handle_tx_bh` (`tx_waiting` left set) or a run under KVM.
+- The metadata client has met only the stand-in services of `md_test.py`
+  (named with `metadata=`, since no cloud card is in the image yet).
 - 64 cores at most (`MAX_CPUS`), as on ARM.
 - Cores that never answer the start-up IPIs are left out after 200 ms; a
   machine where the firmware's MADT lists absent cores waits that long.
