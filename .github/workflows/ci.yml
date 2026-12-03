@@ -41,6 +41,11 @@ jobs:
         run: make all
       - name: make check-all
         run: make check-all
+      - name: ARM64 bare-metal image assembles with the runner's cross binutils
+        run: |
+          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-as --version | head -1
+          make baremetal-a64
       - name: Build Phase 6 (06-zero-app-os, pure NASM)
         run: |
           make -C 06-zero-app-os

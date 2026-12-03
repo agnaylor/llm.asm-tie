@@ -49,9 +49,9 @@ plat_main:
         ldr     x9, [x9, #LOAD_FAILED]
         cbz     x9, 0f
         ldr     x0, [x20, #ENV_ERRMSG]          // said on the firmware's console already
-        cbz     x0, 01f
+        cbz     x0, 1f
         bl      kputs
-01:     KPUTS   "engine_load failed\n"
+1:      KPUTS   "engine_load failed\n"
         mov     x0, #2
         bl      plat_exit
 0:
