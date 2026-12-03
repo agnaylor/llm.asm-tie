@@ -46,7 +46,7 @@
 
 <% if f['compare'] -%>
   <h2 id="compare"><%= h f['compare']['title'] %></h2>
-  <div class="table-scroll"><table class="bench compare">
+  <div class="table-scroll"><table class="bench versus">
     <thead><tr><% f['compare']['head'].each_with_index do |c,i| %><th<%= i.zero? ? ' colspan="2"' : '' %>><%= h c %></th><% end %></tr></thead>
     <tbody>
 <% f['compare']['rows'].each do |r| -%>
