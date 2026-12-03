@@ -1,0 +1,3606 @@
+; ============================================================================
+; gguf.asm -- GGUF files (container version 3) for the x86-64 engine.
+;
+; model_init maps the file it is given; when the file starts with "GGUF" it
+; calls gguf_load, which builds the .asmbin of the same model in anonymous
+; memory, byte for byte the file `scripts/gguf_to_asmbin.py --widen` writes,
+; and model_init carries on with that image as if it were the mapped file.
+; Everything after this point (checks, pointers, kernels) is the .asmbin path.
+;
+;   gg_parse    header (another version than 3 is "not a model file"),
+;               metadata key / value table, tensor table: the keys, checks,
+;               known chat templates and messages of aarch64/gguf.s
+;   gg_header   the .asmbin header of the model; dimensions model_check
+;               refuses (or a file for the other build) give an image of the
+;               header alone, which model_init then refuses with its own line
+;   gg_walk     the layout of scripts/gguf_to_asmbin.py, twice: once to check
+;               every tensor (type, shape, place in the file) and size the
+;               image, once to write it: the tokenizer tables built from
+;               tokenizer.ggml.tokens / token_type / merges, the matrices in
+;               the engine's row layouts, the norm vectors
+;
+; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
+; Q2_K, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. An
+; .asmbin has one weight type per projection group for all layers, so a
+; group (q|k|v, o, gate|up, down) that is not Q4_K in every layer becomes
+; Q8_0 in every layer, its Q4_K tensors through float32 as Q5_K does (the
+; ARM64 engine keeps them as Q4_K per layer); in a Qwen3.5 file every matrix
+; is Q8_0 (the x86 Qwen3.5 build has no Q4 kernels). Integer steps and single
+; correctly rounded float operations only, no FMA, software fp16: the bytes
+; of the Python reference on any x86-64 CPU.
+;
+; Every length and offset read from the file is checked against the file
+; size before it is used. A failure anywhere unwinds to gguf_load (gg_fail)
+; with one "error: ...\n" line; memory taken so far is given back.
+; ============================================================================
+
+bits 64
+default rel
+
+%include "constants.inc"
+
+extern sys_mmap_anon
+extern sys_munmap
+
+global gguf_load
+
+%define GG_MAX_STR      0x100000        ; longest string taken from the file
+%define GG_SYS_MADVISE  28              ; Linux x86-64 (gg_unmap)
+%define GG_MADV_DONTNEED 4
+%define GG_HASH_BITS    21              ; token text -> id (working memory)
+%define GG_MAX_VOCAB    (1 << 20)       ; the hash stays half empty
+%define GG_MAX_MERGES   ((MODEL_HT_MASK + 1) / 2)
+%define GG_TOK_NORMAL   1
+%define GG_TOK_UNUSED   5
+%define GT_F32          0
+%define GT_F16          1
+%define GT_Q8_0         8
+%define GT_Q2_K         10
+%define GT_Q3_K         11
+%define GT_Q4_K         12
+%define GT_Q5_K         13
+%define GT_Q6_K         14
+%define GT_BF16         30
+%define ET_Q8           0               ; engine row types
+%define ET_Q4K          2
+
+; tensor records (gg_tens): layer * TN_PER_LAYER + kind, then the embedding, the final norm
+%define TN_OFF          0               ; offset in the data section
+%define TN_TYPE         8
+%define TN_D0           16
+%define TN_D1           24
+%define TN_SEEN         32              ; 1 + number of dimensions
+%define TN_PTR          40              ; address of the data (set by gg_tensor)
+%define TN_SRS          48              ; bytes of a row in the file (set by gg_tensor)
+%define TN_SIZE         56
+%define TN_PER_LAYER    21
+%define TN_EMB          (MODEL_MAX_LAYERS * TN_PER_LAYER)
+%define TN_ONORM        (TN_EMB + 1)
+%define TN_COUNT        (TN_ONORM + 1)
+%define K_ATTN_NORM     0
+%define K_Q_NORM        1
+%define K_K_NORM        2
+%define K_FFN_NORM      3
+%define K_Q             4
+%define K_K             5
+%define K_V             6
+%define K_O             7
+%define K_GATE          8
+%define K_UP            9
+%define K_DOWN          10
+%define K_POST_NORM     11
+%define K_QKV           12
+%define K_AGATE         13
+%define K_SSM_OUT       14
+%define K_CONV          15
+%define K_SSM_A         16
+%define K_DT            17
+%define K_SSM_NORM      18
+%define K_BETA          19
+%define K_ALPHA         20
+
+%define KEY_REQUIRED    0x7FFF          ; keys 0..14
+%define KEY_Q35_FIRST   16              ; keys 16..22: qwen35 only
+%define KEY_ALIAS       22              ; key 22 + i is key i (1..9) under the qwen35 prefix
+
+; header fields (the build's constants.inc defines some of them for one build only)
+%define GH_MAGIC        0
+%define GH_VERSION      4
+%define GH_DIM          8
+%define GH_HIDDEN       12
+%define GH_LAYERS       16
+%define GH_HEADS        20
+%define GH_KV_HEADS     24
+%define GH_HEAD_DIM     28
+%define GH_VOCAB        32
+%define GH_MAX_SEQ      36
+%define GH_EPS          40
+%define GH_THETA        44
+%define GH_EOS_1        48
+%define GH_EOS_2        52
+%define GH_HT_MASK      56
+%define GH_FLAGS        60
+%define GH_OFF_TOK      64
+%define GH_OFF_EMBED    72
+%define GH_OFF_LAYERS   80
+%define GH_STRIDE       88
+%define GH_OFF_NORM     96
+%define GH_SIZE         104
+%define GH_MASK_V3      112             ; u32 projection mask of a Q4 version 3 file
+%define GH_TABLE        128             ; Qwen3.5 (version 3, layer table)
+%define GH_TYPE_MASK    136
+%define GH_LIN_KH       144
+%define GH_LIN_VH       148
+%define GH_LIN_KD       152
+%define GH_LIN_VD       156
+%define GH_CONV_K       160
+%define GH_ROT          164
+%define GH_FLAGS2       168
+%define GH_TOKS         176             ; nine u32 template ids
+%define GH_LIMIT        212
+%define GG_DESC         136             ; layer table entry: u32 type, u32 0, 16 x u64
+
+%define GQ_QKV          1               ; projection groups (Q4C_* of the default build)
+%define GQ_O            2
+%define GQ_GU           4
+%define GQ_DOWN         8
+%define GQ_ALL          15
+%define GG_FLAGS2       3               ; output gate, norms hold 1 + w
+%define LIN_DIM_V       128             ; Gated DeltaNet head dimension
+%define LIN_CONV_V      4               ; and convolution taps
+%macro FAIL 1
+    lea     rax, [rel %1]
+    jmp     gg_fail
+%endmacro
+
+section .text
+
+; ----------------------------------------------------------------------------
+; gguf_load(rdi = mapped file, rsi = its size, edx = 1: a private read-only
+; Linux file mapping whose pages may be dropped (madvise) once their matrix is
+; converted, 0: leave it)
+;   -> rax = the .asmbin image (anonymous memory, rdx = its size), or
+;      rax = 0 and rdx = an "error: ...\n" line, or rax = 0 and rdx = 0:
+;      not GGUF version 3 (the caller's "bad header").
+; The caller unmaps the file in every case and frees the image as it frees
+; a mapped file (munmap of base, size).
+; ----------------------------------------------------------------------------
+gguf_load:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r14d, edx
+    lea     rdi, [rel gg_zero_start]
+    mov     ecx, (gg_zero_end - gg_zero_start) / 8
+    xor     eax, eax
+    rep     stosq
+    mov     [rel gg_base], r12
+    mov     [rel gg_fsize], r13
+    mov     [rel gg_drop], r14
+    lea     rax, [r12 + r13]
+    mov     [rel gg_end], rax
+    mov     [rel gg_pos], r12
+    mov     [rel gg_sp], rsp
+    mov     qword [rel gg_align], 32
+
+    call    gg_parse
+    test    eax, eax
+    jnz     .not_v3
+    call    gg_header
+    test    eax, eax
+    jnz     .hdr_only
+    call    gg_prescan
+    call    gg_count_tok
+
+    mov     byte [rel gg_dry], 1        ; pass 1: check every tensor, lay the image out
+    call    gg_walk
+    mov     rdi, [rel gg_wpos]
+    mov     [rel gg_imgsz], rdi
+    call    gg_alloc
+    mov     [rel gg_img], rax
+    mov     rdi, [rel gg_hdr + GH_VOCAB]
+    mov     edi, edi
+    shl     rdi, 3                      ; a pointer per token
+    add     rdi, 4 << GG_HASH_BITS
+    mov     [rel gg_tmpsz], rdi
+    call    gg_alloc
+    mov     [rel gg_tmp], rax
+    mov     [rel gg_hash], rax
+    add     rax, 4 << GG_HASH_BITS
+    mov     [rel gg_ptrs], rax
+    mov     byte [rel gg_dry], 0        ; pass 2: write it
+    call    gg_walk
+
+    mov     rdi, [rel gg_img]           ; header (128 or 256 bytes), then the Qwen3.5 layer table
+    lea     rsi, [rel gg_hdr]
+    mov     ecx, 128 / 8
+    cmp     qword [rel gg_arch], 2
+    jne     .hdr128
+    mov     ecx, 256 / 8
+.hdr128:
+    rep     movsq
+    cmp     qword [rel gg_arch], 2
+    jne     .no_table
+    mov     rdi, [rel gg_img]
+    add     rdi, 256
+    lea     rsi, [rel gg_tab]
+    mov     ecx, [rel gg_hdr + GH_LAYERS]
+    imul    ecx, GG_DESC / 8
+    rep     movsq
+.no_table:
+    mov     rdi, [rel gg_tmp]
+    mov     rsi, [rel gg_tmpsz]
+    call    sys_munmap
+    mov     rax, [rel gg_img]
+    mov     rdx, [rel gg_imgsz]
+    jmp     .ret
+
+.hdr_only:                              ; the header alone: model_init refuses it with its line
+    mov     edi, 4096
+    mov     [rel gg_imgsz], rdi
+    call    gg_alloc
+    mov     rdi, rax
+    lea     rsi, [rel gg_hdr]
+    mov     ecx, 256 / 8
+    rep     movsq
+    mov     edx, 4096
+    jmp     .ret
+.not_v3:
+    xor     eax, eax
+    xor     edx, edx
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_fail(rax = message): from any depth back to gguf_load's frame, memory given back
+gg_fail:
+    mov     rsp, [rel gg_sp]
+    mov     [rel gg_err], rax
+    mov     rdi, [rel gg_tmp]
+    test    rdi, rdi
+    jz      .no_tmp
+    mov     rsi, [rel gg_tmpsz]
+    call    sys_munmap
+.no_tmp:
+    mov     rdi, [rel gg_img]
+    test    rdi, rdi
+    jz      .no_img
+    mov     rsi, [rel gg_imgsz]
+    call    sys_munmap
+.no_img:
+    xor     eax, eax
+    mov     rdx, [rel gg_err]
+    jmp     gguf_load.ret
+
+; gg_alloc(rdi = bytes) -> rax = zeroed memory, or fails
+gg_alloc:
+    call    sys_mmap_anon
+    cmp     rax, -4096
+    ja      .mem
+    ret
+.mem:
+    FAIL    gg_e_mem
+
+; ----------------------------------------------------------------------------
+; The cursor (gg_pos, an address in the mapped file). All fail with gg_e_meta
+; when the file ends first.
+;   gg_need(rdi = n) -> rax = address of the n bytes at the cursor
+;   gg_adv(rdi = n)  moves on;  gg_u32 / gg_u64 -> rax
+;   gg_str -> rax = bytes, rdx = length (at most GG_MAX_STR)
+; Clobber rax, rcx, rdx, rdi.
+; ----------------------------------------------------------------------------
+gg_need:
+    mov     rax, [rel gg_pos]
+    mov     rcx, [rel gg_end]
+    sub     rcx, rax
+    cmp     rdi, rcx
+    ja      gg_fail_meta
+    ret
+gg_adv:
+    call    gg_need
+    add     [rel gg_pos], rdi
+    ret
+gg_u32:
+    mov     edi, 4
+    call    gg_adv
+    mov     eax, [rax]
+    ret
+gg_u64:
+    mov     edi, 8
+    call    gg_adv
+    mov     rax, [rax]
+    ret
+gg_str:
+    call    gg_u64
+    cmp     rax, GG_MAX_STR
+    ja      gg_fail_meta
+    mov     rdi, rax
+    push    rdi
+    call    gg_adv
+    pop     rdx
+    ret
+gg_fail_meta:
+    FAIL    gg_e_meta
+
+; gg_skip_strings(rdi = count) -> rax = bytes of the strings
+gg_skip_strings:
+    push    rbx
+    push    rbp
+    push    r12
+    mov     rbx, rdi
+    xor     ebp, ebp
+.lp:
+    test    rbx, rbx
+    jz      .done
+    call    gg_str
+    add     rbp, rdx
+    dec     rbx
+    jmp     .lp
+.done:
+    mov     rax, rbp
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_walk_tokens(rdi = count) -> rax = bytes of the strings; notes in gg_spec the
+; first token with each text of gg_spec_texts (1 + its id)
+gg_walk_tokens:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     rbx, rdi                    ; count
+    xor     ebp, ebp                    ; bytes
+    xor     r12d, r12d                  ; id
+.lp:
+    cmp     r12, rbx
+    jae     .done
+    call    gg_str                      ; rax = text, rdx = length
+    add     rbp, rdx
+    lea     rcx, [rdx - 1]
+    cmp     rcx, 12                     ; the texts are 1 to 13 bytes long
+    ja      .next
+    lea     r13, [rel gg_spec_texts]
+    xor     r14d, r14d                  ; text index
+.txt:
+    movzx   ecx, byte [r13]
+    cmp     rcx, rdx
+    jne     .txt_next
+    xor     ecx, ecx
+.cmp:
+    mov     r8b, [r13 + rcx + 1]
+    cmp     r8b, [rax + rcx]
+    jne     .txt_next
+    inc     ecx
+    cmp     rcx, rdx
+    jb      .cmp
+    lea     r15, [rel gg_spec]
+    cmp     qword [r15 + r14*8], 0
+    jne     .txt_next
+    lea     rcx, [r12 + 1]
+    mov     [r15 + r14*8], rcx
+.txt_next:
+    add     r13, 16
+    inc     r14d
+    cmp     r14d, 9
+    jb      .txt
+.next:
+    inc     r12
+    jmp     .lp
+.done:
+    mov     rax, rbp
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_skip_value(edi = type): move the cursor over a value of that type
+gg_skip_value:
+    push    rbx
+    cmp     edi, 8
+    je      .str
+    cmp     edi, 9
+    je      .arr
+    cmp     edi, 12
+    ja      gg_fail_meta
+    lea     rax, [rel gg_scalar_size]
+    movzx   edi, byte [rax + rdi]
+    call    gg_adv
+    jmp     .done
+.str:
+    call    gg_str
+    jmp     .done
+.arr:
+    call    gg_u32                      ; element type
+    mov     ebx, eax
+    call    gg_u64                      ; count
+    cmp     ebx, 8
+    je      .strings
+    cmp     ebx, 9                      ; an array of arrays: not in any file we read
+    je      gg_fail_meta
+    cmp     ebx, 12
+    ja      gg_fail_meta
+    lea     rcx, [rel gg_scalar_size]
+    movzx   ecx, byte [rcx + rbx]
+    mul     rcx
+    jc      gg_fail_meta
+    mov     rdi, rax
+    call    gg_adv
+    jmp     .done
+.strings:
+    mov     rdi, rax
+    call    gg_skip_strings
+.done:
+    pop     rbx
+    ret
+
+; gg_eq(rdi = a, rsi = length of a, rdx = b, rcx = length of b) -> eax = 1 if equal. Leaf.
+gg_eq:
+    cmp     rsi, rcx
+    jne     .no
+    xor     ecx, ecx
+.lp:
+    cmp     rcx, rsi
+    jae     .yes
+    mov     al, [rdi + rcx]
+    cmp     al, [rdx + rcx]
+    jne     .no
+    inc     rcx
+    jmp     .lp
+.yes:
+    mov     eax, 1
+    ret
+.no:
+    xor     eax, eax
+    ret
+
+; gg_fnv(rdi = bytes, rsi = length, rdx = hash so far) -> rax = FNV-1a (64 bit). Leaf.
+gg_fnv:
+    mov     rax, rdx
+    mov     r8, 0x100000001b3
+.lp:
+    test    rsi, rsi
+    jz      .done
+    movzx   ecx, byte [rdi]
+    xor     rax, rcx
+    imul    rax, r8
+    inc     rdi
+    dec     rsi
+    jmp     .lp
+.done:
+    ret
+
+; Messages: gg_mb_cstr(rsi = NUL-terminated), gg_mb_mem(rsi, rdx = length)
+; append to gg_msg (cut to the buffer); gg_mb_end -> rax = gg_msg with "\n".
+gg_mb_cstr:
+    mov     rdi, [rel gg_mbp]
+    lea     rcx, [rel gg_msg + 250]
+.lp:
+    mov     al, [rsi]
+    test    al, al
+    jz      .done
+    cmp     rdi, rcx
+    jae     .done
+    mov     [rdi], al
+    inc     rdi
+    inc     rsi
+    jmp     .lp
+.done:
+    mov     [rel gg_mbp], rdi
+    ret
+gg_mb_mem:
+    mov     rdi, [rel gg_mbp]
+    lea     rcx, [rel gg_msg + 250]
+.lp:
+    test    rdx, rdx
+    jz      .done
+    cmp     rdi, rcx
+    jae     .done
+    mov     al, [rsi]
+    mov     [rdi], al
+    inc     rdi
+    inc     rsi
+    dec     rdx
+    jmp     .lp
+.done:
+    mov     [rel gg_mbp], rdi
+    ret
+gg_mb_end:
+    mov     rdi, [rel gg_mbp]
+    mov     word [rdi], 10
+    lea     rax, [rel gg_msg]
+    ret
+gg_mb_start:
+    lea     rax, [rel gg_msg]
+    mov     [rel gg_mbp], rax
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_parse -> eax = 0, or 1: not GGUF version 3. Fails with a line otherwise.
+; ----------------------------------------------------------------------------
+gg_parse:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    call    gg_u32                      ; magic (checked by the caller)
+    call    gg_u32
+    cmp     eax, 3
+    je      .v3
+    mov     eax, 1
+    jmp     .ret
+.v3:
+    call    gg_u64
+    mov     [rel gg_nt], rax
+    call    gg_u64
+    mov     r12, rax                    ; keys left
+
+    ; ---- key / value table ----
+.kv:
+    test    r12, r12
+    jz      .kv_done
+    dec     r12
+    call    gg_str                      ; key
+    mov     r13, rax
+    mov     r14, rdx
+    lea     rbx, [rel gg_keys]
+    xor     ebp, ebp                    ; key index
+.find:
+    mov     rdx, [rbx + rbp*8]
+    test    rdx, rdx
+    jz      .skip
+    mov     rcx, [rbx + rbp*8 + 8]      ; (gg_keys: address, length pairs)
+    mov     rdi, r13
+    mov     rsi, r14
+    call    gg_eq
+    test    eax, eax
+    jnz     .found
+    add     ebp, 2
+    jmp     .find
+.skip:
+    call    gg_u32                      ; not a key the engine reads
+    mov     edi, eax
+    call    gg_skip_value
+    jmp     .kv
+.found:
+    shr     ebp, 1
+    mov     [rel gg_kidx], rbp
+    xor     ecx, ecx                    ; which prefix the key has
+    lea     eax, [rbp - 1]
+    cmp     eax, 9
+    jae     .pfx2
+    mov     ecx, 1
+    jmp     .pfx
+.pfx2:
+    cmp     ebp, KEY_Q35_FIRST
+    jb      .pfx
+    mov     ecx, 2
+    cmp     ebp, KEY_ALIAS
+    jbe     .pfx
+    sub     ebp, KEY_ALIAS
+.pfx:
+    or      [rel gg_pfx], rcx
+    call    gg_u32                      ; value type
+    mov     r15d, eax
+    bts     qword [rel gg_have], rbp
+    cmp     ebp, 15
+    jae     .kv_u32
+    cmp     ebp, 14
+    je      .kv_template
+    cmp     ebp, 11
+    jae     .kv_array
+    cmp     ebp, 10
+    je      .kv_string
+    test    ebp, ebp
+    jz      .kv_string
+    cmp     ebp, 8
+    jae     .kv_f32
+.kv_u32:
+    cmp     r15d, 4                     ; UINT32
+    jne     .kv_type
+    call    gg_u32
+    cmp     ebp, 15
+    jne     .u32_store
+    lea     ecx, [rax - 1]              ; general.alignment: a power of two
+    test    eax, eax
+    jz      .kv_type
+    test    eax, ecx
+    jnz     .kv_type
+    mov     [rel gg_align], rax
+    jmp     .kv
+.u32_store:
+    cmp     ebp, KEY_Q35_FIRST
+    jb      .u32_low
+    lea     rcx, [rel gg_q35]
+    mov     [rcx + rbp*8 - 8 * KEY_Q35_FIRST], rax
+    jmp     .kv
+.u32_low:
+    lea     rcx, [rel gg_val]
+    mov     [rcx + rbp*8], rax
+    jmp     .kv
+.kv_f32:
+    cmp     r15d, 6                     ; FLOAT32
+    jne     .kv_type
+    call    gg_u32
+    lea     rcx, [rel gg_val]
+    mov     [rcx + rbp*8], rax
+    jmp     .kv
+.kv_string:                             ; general.architecture, tokenizer.ggml.model
+    cmp     r15d, 8
+    jne     .kv_type
+    call    gg_str
+    test    ebp, ebp
+    jz      .arch
+    mov     rdi, rax
+    mov     rsi, rdx
+    lea     rdx, [rel gg_s_gpt2]
+    mov     ecx, 4
+    call    gg_eq
+    test    eax, eax
+    jnz     .kv
+    FAIL    gg_e_tokmodel
+.arch:
+    mov     r13, rax
+    mov     r14, rdx
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_qwen35]      ; "qwen3": its first five characters
+    mov     ecx, 5
+    call    gg_eq
+    mov     ebx, 1
+    test    eax, eax
+    jnz     .arch_ok
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_qwen35]
+    mov     ecx, 6
+    call    gg_eq
+    mov     ebx, 2
+    test    eax, eax
+    jnz     .arch_ok
+    FAIL    gg_e_arch
+.arch_ok:
+    mov     [rel gg_arch], rbx
+    jmp     .kv
+.kv_template:
+    cmp     r15d, 8
+    jne     .kv_type
+    call    gg_str
+    mov     rdi, rax
+    mov     rsi, rdx
+    mov     rdx, 0xcbf29ce484222325
+    call    gg_fnv
+    mov     [rel gg_tplh], rax          ; (checked when the architecture is known)
+    jmp     .kv
+.kv_array:                              ; tokens, token types, merges
+    cmp     r15d, 9
+    jne     .kv_type
+    call    gg_u32                      ; element type
+    mov     r15d, eax
+    call    gg_u64                      ; count
+    mov     r13, rax
+    shr     rax, 24                     ; at most 2^24 entries
+    jnz     .kv_type
+    mov     r14, [rel gg_pos]
+    cmp     ebp, 12
+    je      .kv_types
+    cmp     r15d, 8                     ; strings
+    jne     .kv_type
+    mov     rdi, r13
+    cmp     ebp, 13
+    je      .kv_merges
+    call    gg_walk_tokens
+    mov     [rel gg_tok_off], r14
+    mov     [rel gg_tok_n], r13
+    jmp     .kv
+.kv_merges:
+    call    gg_skip_strings
+    mov     [rel gg_mg_off], r14
+    mov     [rel gg_mg_n], r13
+    jmp     .kv
+.kv_types:
+    cmp     r15d, 5                     ; INT32
+    jne     .kv_type
+    mov     [rel gg_tt_off], r14
+    mov     [rel gg_tt_n], r13
+    lea     rdi, [r13*4]
+    call    gg_adv                      ; rax = the types
+    xor     ecx, ecx                    ; id
+    xor     edx, edx                    ; 1 + the last id that is not an UNUSED entry
+.tt:
+    cmp     rcx, r13
+    jae     .tt_done
+    inc     rcx
+    cmp     dword [rax + rcx*4 - 4], GG_TOK_UNUSED
+    cmovne  rdx, rcx
+    jmp     .tt
+.tt_done:
+    mov     [rel gg_limit], rdx
+    jmp     .kv
+.kv_type:
+    mov     rax, [rel gg_kidx]
+    jmp     gg_fail_key
+
+.kv_done:
+    mov     rax, [rel gg_have]
+    mov     rbx, [rel gg_arch]
+    mov     ecx, KEY_REQUIRED
+    cmp     ebx, 2
+    jne     .req
+    or      ecx, 0x7F << 16             ; and keys 16..22
+.req:
+    mov     rdx, rcx
+    not     rax
+    and     rdx, rax                    ; required and not seen
+    jz      .req_ok
+    bsf     rax, rdx                    ; the first one missing
+    cmp     ebx, 2
+    jne     gg_fail_key
+    lea     ecx, [rax - 1]
+    cmp     ecx, 9
+    jae     gg_fail_key
+    add     eax, KEY_ALIAS
+    jmp     gg_fail_key
+.req_ok:
+    mov     rax, [rel gg_pfx]           ; no key under the other architecture's prefix
+    mov     ecx, 2
+    cmp     ebx, 2
+    jne     .pfx_chk
+    mov     ecx, 1
+.pfx_chk:
+    test    rax, rcx
+    jnz     gg_fail_meta
+    lea     rcx, [rel gg_templates]     ; the built-in template stands for the file's
+    lea     rdx, [rel gg_templates35]
+    cmp     ebx, 2
+    cmove   rcx, rdx
+    mov     rax, [rel gg_tplh]
+.tpl:
+    mov     rdx, [rcx]
+    test    rdx, rdx
+    jz      .tpl_bad
+    add     rcx, 8
+    cmp     rdx, rax
+    jne     .tpl
+    jmp     .tensors
+.tpl_bad:
+    FAIL    gg_e_template
+
+    ; ---- tensor table ----
+.tensors:
+    mov     r12, [rel gg_nt]
+.tn:
+    test    r12, r12
+    jz      .tn_done
+    dec     r12
+    call    gg_str
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    gg_classify                 ; -> rax = record, or -1: not ours
+    mov     r13, rax
+    call    gg_u32                      ; dimensions
+    cmp     eax, 4
+    ja      gg_fail_meta
+    mov     r14d, eax
+    xor     ebx, ebx                    ; d0
+    xor     ebp, ebp                    ; d1
+    xor     r15d, r15d
+.dims:
+    cmp     r15d, r14d
+    jae     .dims_done
+    call    gg_u64
+    test    r15d, r15d
+    cmovz   rbx, rax
+    cmp     r15d, 1
+    cmove   rbp, rax
+    inc     r15d
+    jmp     .dims
+.dims_done:
+    call    gg_u32                      ; type
+    mov     r15d, eax
+    call    gg_u64                      ; offset in the data section
+    test    r13, r13
+    js      .tn
+    imul    rcx, r13, TN_SIZE
+    lea     rdx, [rel gg_tens]
+    add     rcx, rdx
+    cmp     qword [rcx + TN_SEEN], 0
+    jne     gg_fail_meta                ; named twice
+    mov     [rcx + TN_OFF], rax
+    mov     [rcx + TN_TYPE], r15
+    mov     [rcx + TN_D0], rbx
+    mov     [rcx + TN_D1], rbp
+    lea     eax, [r14 + 1]
+    mov     [rcx + TN_SEEN], rax
+    jmp     .tn
+.tn_done:
+    mov     rax, [rel gg_pos]           ; tensor data: the next multiple of the alignment
+    sub     rax, [rel gg_base]
+    mov     rcx, [rel gg_align]
+    dec     rcx
+    add     rax, rcx
+    jc      gg_fail_meta
+    not     rcx
+    and     rax, rcx
+    mov     [rel gg_data], rax
+    xor     eax, eax
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_fail_key(rax = key index): "error: GGUF metadata key NAME is missing or has an unexpected type"
+gg_fail_key:
+    lea     rcx, [rel gg_keys]
+    shl     rax, 4
+    add     rcx, rax
+    push    qword [rcx + 8]
+    push    qword [rcx]
+    call    gg_mb_start
+    lea     rsi, [rel gg_m_key1]
+    call    gg_mb_cstr
+    pop     rsi
+    pop     rdx
+    call    gg_mb_mem
+    lea     rsi, [rel gg_m_key2]
+    call    gg_mb_cstr
+    call    gg_mb_end
+    jmp     gg_fail
+
+; ----------------------------------------------------------------------------
+; gg_classify(rdi = name, rsi = length) -> rax = index of the tensor's record,
+; or -1 for a tensor the engine does not read. "output.weight" fails.
+; ----------------------------------------------------------------------------
+gg_classify:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     rbx, rdi
+    mov     rbp, rsi
+    lea     rdx, [rel gg_n_emb]
+    mov     ecx, gg_n_emb_e - gg_n_emb
+    call    gg_eq
+    mov     r12d, TN_EMB
+    test    eax, eax
+    jnz     .ret
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_onorm]
+    mov     ecx, gg_n_onorm_e - gg_n_onorm
+    call    gg_eq
+    mov     r12d, TN_ONORM
+    test    eax, eax
+    jnz     .ret
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_output]
+    mov     ecx, gg_n_output_e - gg_n_output
+    call    gg_eq
+    test    eax, eax
+    jz      .blk
+    FAIL    gg_e_untied
+.blk:
+    mov     r12, -1
+    cmp     rbp, 6                      ; "blk.N.x"
+    jb      .ret
+    cmp     dword [rbx], 0x2e6b6c62     ; "blk."
+    jne     .ret
+    lea     rsi, [rbx + 4]              ; digits
+    lea     rdi, [rbx + rbp]            ; end
+    xor     r13d, r13d                  ; layer
+    xor     ecx, ecx                    ; digits seen
+.dig:
+    cmp     rsi, rdi
+    jae     .ret
+    movzx   eax, byte [rsi]
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .dig_done
+    imul    r13d, r13d, 10
+    add     r13d, eax
+    inc     ecx
+    inc     rsi
+    cmp     r13d, MODEL_MAX_LAYERS
+    jae     .ret
+    jmp     .dig
+.dig_done:
+    test    ecx, ecx
+    jz      .ret
+    cmp     byte [rsi], '.'
+    jne     .ret
+    inc     rsi                         ; suffix
+    mov     rbx, rsi
+    sub     rdi, rsi
+    mov     rbp, rdi
+    xor     r14d, r14d                  ; kind
+.sfx:
+    lea     rax, [rel gg_suffixes]
+    mov     rdx, [rax + r14*8]
+    test    rdx, rdx
+    jz      .ret
+    mov     rcx, [rax + r14*8 + 8]
+    mov     rdi, rbx
+    mov     rsi, rbp
+    call    gg_eq
+    test    eax, eax
+    jnz     .sfx_ok
+    add     r14d, 2
+    jmp     .sfx
+.sfx_ok:
+    shr     r14d, 1
+    imul    r12d, r13d, TN_PER_LAYER
+    add     r12d, r14d
+.ret:
+    mov     rax, r12
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_tname(edi = record) -> rsi = the tensor's name, rdx = its length (gg_name)
+gg_tname:
+    lea     rsi, [rel gg_n_emb]
+    mov     edx, gg_n_emb_e - gg_n_emb
+    cmp     edi, TN_EMB
+    je      .ret
+    lea     rsi, [rel gg_n_onorm]
+    mov     edx, gg_n_onorm_e - gg_n_onorm
+    cmp     edi, TN_ONORM
+    je      .ret
+    mov     eax, edi
+    xor     edx, edx
+    mov     ecx, TN_PER_LAYER
+    div     ecx                         ; eax = layer, edx = kind
+    push    rdx
+    lea     rdi, [rel gg_name]
+    mov     dword [rdi], 0x2e6b6c62     ; "blk."
+    add     rdi, 4
+    mov     ecx, 10
+    xor     edx, edx
+    div     ecx                         ; eax = layer / 10, edx = last digit
+    mov     r8d, edx
+    xor     edx, edx
+    div     ecx                         ; eax = hundreds, edx = tens
+    test    eax, eax
+    jz      .no100
+    add     al, '0'
+    mov     [rdi], al
+    inc     rdi
+    jmp     .tens
+.no100:
+    test    edx, edx
+    jz      .ones
+.tens:
+    add     dl, '0'
+    mov     [rdi], dl
+    inc     rdi
+.ones:
+    add     r8b, '0'
+    mov     [rdi], r8b
+    mov     byte [rdi + 1], '.'
+    add     rdi, 2
+    pop     rdx
+    lea     rax, [rel gg_suffixes]
+    shl     edx, 4
+    mov     rsi, [rax + rdx]
+    mov     rcx, [rax + rdx + 8]
+    rep     movsb
+    lea     rsi, [rel gg_name]
+    mov     rdx, rdi
+    sub     rdx, rsi
+.ret:
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_tensor(edi = record, esi = type wanted (-1: a matrix of any type the
+; loader converts), rdx = first dimension (weights per row), rcx = second
+; (rows; 0: a vector)) -> rax = address of the tensor's data; the record's
+; TN_PTR and TN_SRS (bytes of a row in the file) are set. Fails with a line
+; naming the tensor if it is missing, of another type or shape, or not inside
+; the file. The order and lines of aarch64/gguf.s gg_tensor.
+; ----------------------------------------------------------------------------
+gg_tensor:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    imul    r12, rbx, TN_SIZE
+    lea     rax, [rel gg_tens]
+    add     r12, rax                    ; the record
+    mov     r13, rdx                    ; K
+    mov     r14, rcx                    ; M
+    lea     rbp, [rel gg_m_missing]
+    cmp     qword [r12 + TN_SEEN], 0
+    je      .named
+    mov     rax, [r12 + TN_TYPE]
+    cmp     esi, -1
+    je      .matrix
+    cmp     rax, rsi
+    jne     .type
+    lea     r8, [r13*4]                 ; F32 vector / matrix: 4 bytes a weight
+    mov     r9, r8                      ; bytes of a row
+    test    r14, r14
+    jz      .shape
+    imul    r8, r14
+    jmp     .shape
+.matrix:
+    lea     rcx, [rel gg_fmt]
+.fmt:
+    movzx   edx, byte [rcx]
+    cmp     edx, 0xFF
+    je      .type
+    cmp     rdx, rax
+    je      .fmt_ok
+    add     rcx, 4
+    jmp     .fmt
+.fmt_ok:
+    movzx   r8d, byte [rcx + 1]         ; bytes of a block
+    movzx   r9d, word [rcx + 2]         ; weights in a block
+    mov     rax, r13
+    xor     edx, edx
+    div     r9
+    test    rdx, rdx
+    jnz     .type
+    imul    rax, r8
+    mov     r9, rax                     ; bytes of a row
+    imul    rax, r14
+    mov     r8, rax                     ; bytes
+.shape:
+    lea     rbp, [rel gg_m_shape]
+    cmp     [r12 + TN_D0], r13
+    jne     .named
+    mov     eax, 2
+    test    r14, r14
+    jz      .nd
+    inc     eax
+.nd:
+    cmp     [r12 + TN_SEEN], rax
+    jne     .named
+    test    r14, r14
+    jz      .place
+    cmp     [r12 + TN_D1], r14
+    jne     .named
+.place:
+    mov     rax, [r12 + TN_OFF]
+    add     rax, [rel gg_data]
+    jc      .range
+    mov     rcx, [rel gg_fsize]
+    cmp     rax, rcx
+    ja      .range
+    sub     rcx, rax
+    cmp     r8, rcx
+    ja      .range
+    add     rax, [rel gg_base]
+    mov     [r12 + TN_PTR], rax
+    mov     [r12 + TN_SRS], r9
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.range:
+    FAIL    gg_e_range
+.type:
+    ; "error: GGUF tensor NAME has type T, which is not supported"
+    call    gg_mb_start
+    lea     rsi, [rel gg_m_tensor]
+    call    gg_mb_cstr
+    mov     edi, ebx
+    call    gg_tname
+    call    gg_mb_mem
+    lea     rsi, [rel gg_m_type]
+    call    gg_mb_cstr
+    mov     rax, [r12 + TN_TYPE]
+    lea     rsi, [rel gg_type_names]
+.tn_lp:
+    movzx   ecx, byte [rsi]
+    cmp     ecx, 0xFF
+    je      .tn_num
+    inc     rsi
+    cmp     rcx, rax
+    je      .tn_found
+.tn_skip:
+    cmp     byte [rsi], 0
+    lea     rsi, [rsi + 1]
+    jne     .tn_skip
+    jmp     .tn_lp
+.tn_found:
+    call    gg_mb_cstr
+    jmp     .tn_end
+.tn_num:                                ; a type without a name here: its number
+    lea     rsi, [rel gg_name + 63]
+    mov     byte [rsi], 0
+    mov     ecx, 10
+.num:
+    xor     edx, edx
+    div     rcx
+    add     dl, '0'
+    dec     rsi
+    mov     [rsi], dl
+    test    rax, rax
+    jnz     .num
+    call    gg_mb_cstr
+.tn_end:
+    lea     rsi, [rel gg_m_type2]
+    call    gg_mb_cstr
+    mov     rax, [rel gg_mbp]           ; (gg_m_type2 holds the newline)
+    mov     byte [rax], 0
+    lea     rax, [rel gg_msg]
+    jmp     gg_fail
+.named:
+    call    gg_mb_start
+    lea     rsi, [rel gg_m_tensor]
+    call    gg_mb_cstr
+    mov     edi, ebx
+    call    gg_tname
+    call    gg_mb_mem
+    mov     rsi, rbp
+    call    gg_mb_cstr
+    call    gg_mb_end
+    jmp     gg_fail
+
+; gg_rec(edi = record) -> rax = its address. Leaf.
+gg_rec:
+    imul    eax, edi, TN_SIZE
+    lea     rcx, [rel gg_tens]
+    add     rax, rcx
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_header -> eax = 0, or 1: the image is the header alone (dimensions the
+; engine refuses, or a file for the other build: model_init says which).
+; The .asmbin header of the model in gg_hdr (offsets come with the layout).
+; ----------------------------------------------------------------------------
+gg_header:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    lea     rbx, [rel gg_hdr]
+    mov     dword [rbx + GH_MAGIC], ASMBIN_MAGIC
+    mov     dword [rbx + GH_VERSION], 2
+    lea     rsi, [rel gg_hdr_fields]    ; dim, hidden, layers, heads, kv heads, head dim
+    lea     rdi, [rbx + GH_DIM]
+    mov     ecx, 6
+.fields:
+    movzx   eax, byte [rsi]
+    lea     rdx, [rel gg_val]
+    mov     rax, [rdx + rax*8]
+    mov     rdx, rax
+    shr     rdx, 31
+    jnz     gg_fail_meta
+    mov     [rdi], eax
+    inc     rsi
+    add     rdi, 4
+    dec     ecx
+    jnz     .fields
+    mov     rax, [rel gg_tok_n]
+    mov     [rbx + GH_VOCAB], eax
+    mov     rax, [rel gg_val + 2*8]     ; the exporter's default context, or less
+    mov     ecx, 4096
+    cmp     rax, rcx
+    cmova   rax, rcx
+    mov     [rbx + GH_MAX_SEQ], eax
+    mov     rax, [rel gg_val + 8*8]
+    mov     [rbx + GH_EPS], eax
+    mov     rax, [rel gg_val + 9*8]
+    mov     [rbx + GH_THETA], eax
+    mov     dword [rbx + GH_EOS_1], TOK_IM_END
+    mov     dword [rbx + GH_EOS_2], TOK_ENDOFTEXT
+    mov     dword [rbx + GH_HT_MASK], MODEL_HT_MASK
+    mov     dword [rbx + GH_FLAGS], HDR_FLAG_TIED_EMB | HDR_FLAG_QK_NORM | HDR_FLAG_FP16_SCALES
+    cmp     qword [rel gg_arch], 2
+    jne     .sane
+
+    ; ---- Qwen3.5: version 3 with a layer table (scripts/ASMBIN_V3.md) ----
+    mov     dword [rbx + GH_VERSION], 3
+    mov     qword [rbx + GH_TABLE], 256
+    lea     rsi, [rel gg_spec]          ; template ids: where the file has the texts
+    xor     ecx, ecx
+.spec:
+    mov     rax, [rsi + rcx*8]
+    test    rax, rax
+    jz      .spec_bad
+    dec     eax
+    mov     [rbx + GH_TOKS + rcx*4], eax
+    inc     ecx
+    cmp     ecx, 9
+    jb      .spec
+    mov     rax, [rel gg_limit]         ; ids from the first trailing UNUSED entry on are never picked
+    mov     [rbx + GH_LIMIT], eax
+    mov     eax, [rbx + GH_TOKS + 2*4]
+    mov     [rbx + GH_EOS_1], eax
+    mov     eax, [rbx + GH_TOKS]
+    mov     [rbx + GH_EOS_2], eax
+    mov     rax, [rel gg_q35 + 3*8]     ; time_step_rank: key heads
+    mov     rcx, [rel gg_q35 + 2*8]     ; group_count: value heads
+    cmp     rax, rcx                    ; grouped key heads: GGUF tensor order not verified yet
+    jne     .lingroup
+    mov     [rbx + GH_LIN_KH], eax
+    mov     [rbx + GH_LIN_VH], ecx
+    mov     rax, [rel gg_q35 + 1*8]     ; state_size
+    mov     [rbx + GH_LIN_KD], eax
+    test    rcx, rcx
+    jz      .lin
+    mov     rax, [rel gg_q35 + 4*8]     ; inner_size / group_count
+    xor     edx, edx
+    div     rcx
+    test    rdx, rdx
+    jnz     .lin
+    mov     [rbx + GH_LIN_VD], eax
+    mov     rax, [rel gg_q35]
+    mov     [rbx + GH_CONV_K], eax
+    mov     rax, [rel gg_q35 + 6*8]
+    mov     [rbx + GH_ROT], eax
+    mov     dword [rbx + GH_FLAGS2], GG_FLAGS2
+    mov     rcx, [rel gg_q35 + 5*8]     ; full_attention_interval
+    test    rcx, rcx
+    jz      .lin
+    ; shapes the image's sizes rest on: what model_check would refuse with this line
+    mov     eax, [rbx + GH_LIN_VH]
+    dec     eax
+    cmp     eax, 32 - 1
+    ja      .lin
+    cmp     dword [rbx + GH_LIN_KD], LIN_DIM_V
+    jne     .lin
+    cmp     dword [rbx + GH_LIN_VD], LIN_DIM_V
+    jne     .lin
+    cmp     dword [rbx + GH_CONV_K], LIN_CONV_V
+    jne     .lin
+    mov     r8d, [rbx + GH_LAYERS]
+    cmp     r8d, MODEL_MAX_LAYERS       ; (too many: model_check says so)
+    ja      .sane
+    xor     r9d, r9d                    ; layer
+    xor     r10d, r10d                  ; layer type mask
+    lea     r11, [rel gg_tab]
+.ltype:
+    cmp     r9d, r8d
+    jae     .ltype_done
+    lea     eax, [r9 + 1]               ; full attention when l + 1 is a multiple of the interval
+    xor     edx, edx
+    div     rcx
+    xor     eax, eax
+    test    rdx, rdx
+    setnz   al
+    mov     [r11], eax
+    jz      .ltype_full
+    bts     r10, r9
+.ltype_full:
+    add     r11, GG_DESC
+    inc     r9d
+    jmp     .ltype
+.ltype_done:
+    mov     [rbx + GH_TYPE_MASK], r10
+
+.sane:
+    ; dimensions model_check refuses before it looks at any table: the image is
+    ; the header alone, and model_init prints model_check's line
+    xor     ecx, ecx
+.zero:
+    cmp     dword [rbx + GH_DIM + rcx*4], 0
+    je      .hdr_only
+    inc     ecx
+    cmp     ecx, 8
+    jb      .zero
+    cmp     dword [rbx + GH_LAYERS], MODEL_MAX_LAYERS
+    ja      .hdr_only
+    mov     eax, [rbx + GH_DIM]
+    or      eax, [rbx + GH_HIDDEN]
+    or      eax, [rbx + GH_HEAD_DIM]
+    test    eax, 31
+    jnz     .hdr_only
+    mov     eax, [rbx + GH_HEADS]
+    xor     edx, edx
+    div     dword [rbx + GH_KV_HEADS]
+    test    edx, edx
+    jnz     .hdr_only
+    cmp     dword [rbx + GH_DIM], MODEL_MAX_K
+    ja      .hdr_only
+    cmp     dword [rbx + GH_HIDDEN], MODEL_MAX_K
+    ja      .hdr_only
+    mov     ecx, [rbx + GH_HEADS]
+    mov     edx, [rbx + GH_HEAD_DIM]
+    imul    rcx, rdx
+    cmp     rcx, MODEL_MAX_K
+    ja      .hdr_only
+    cmp     qword [rel gg_arch], 2
+    je      .build
+    cmp     dword [rbx + GH_VOCAB], TOK_THINK_END
+    jbe     .hdr_only
+.build:
+    ; a file for the other build: model_init refuses it as it refuses the .asmbin
+%ifdef QWEN35
+    cmp     qword [rel gg_arch], 2
+%else
+    cmp     qword [rel gg_arch], 1
+%endif
+    jne     .hdr_only
+    mov     eax, [rel gg_tok_n]
+    cmp     eax, GG_MAX_VOCAB
+    jae     .vocab
+    xor     eax, eax
+    jmp     .ret
+.hdr_only:
+    mov     eax, 1
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+.spec_bad:
+    FAIL    gg_e_specials35
+.lin:
+    FAIL    gg_e_lin
+.lingroup:
+    FAIL    gg_e_lingroup
+.vocab:
+    FAIL    gg_e_vocab
+
+; ----------------------------------------------------------------------------
+; gg_prescan: the engine's weight type of each projection group (Qwen3): Q4_K
+; where every tensor of the group is Q4_K in every layer, else Q8_0. Types
+; only; gg_walk checks the tensors.
+; ----------------------------------------------------------------------------
+gg_prescan:
+    xor     eax, eax
+    cmp     qword [rel gg_arch], 1
+    jne     .done
+    mov     eax, GQ_ALL
+    mov     r8d, [rel gg_hdr + GH_LAYERS]
+    xor     r9d, r9d                    ; layer
+    lea     r10, [rel gg_group_of]      ; group bit of kinds 4..10
+.layer:
+    cmp     r9d, r8d
+    jae     .done
+    mov     ecx, K_Q
+.kind:
+    imul    edx, r9d, TN_PER_LAYER
+    add     edx, ecx
+    imul    edx, edx, TN_SIZE
+    lea     rdi, [rel gg_tens]
+    add     rdi, rdx
+    movzx   edx, byte [r10 + rcx - K_Q]
+    cmp     qword [rdi + TN_SEEN], 0
+    je      .not_q4
+    cmp     qword [rdi + TN_TYPE], GT_Q4_K
+    je      .next
+.not_q4:
+    not     edx
+    and     eax, edx
+.next:
+    inc     ecx
+    cmp     ecx, K_DOWN
+    jbe     .kind
+    inc     r9d
+    jmp     .layer
+.done:
+    mov     [rel gg_q4], eax
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_count_tok: bytes of the token texts in the tokenizer section
+; (gg_tokbytes): a NORMAL token's characters, a control or user-defined
+; token's bytes, nothing for UNUSED entries.
+; ----------------------------------------------------------------------------
+gg_count_tok:
+    mov     rax, [rel gg_tt_n]
+    cmp     rax, [rel gg_tok_n]
+    jne     .types
+    mov     rsi, [rel gg_tok_off]
+    mov     r8, [rel gg_tt_off]
+    xor     ecx, ecx                    ; id
+    xor     r9d, r9d                    ; bytes
+.lp:
+    cmp     rcx, [rel gg_tok_n]
+    jae     .done
+    mov     rdx, [rsi]                  ; length (checked when the array was walked)
+    lea     rdi, [rsi + 8]
+    lea     rsi, [rdi + rdx]
+    mov     eax, [r8 + rcx*4]
+    inc     rcx
+    cmp     eax, GG_TOK_UNUSED
+    je      .lp
+    cmp     eax, GG_TOK_NORMAL
+    je      .chars
+    add     r9, rdx
+    jmp     .lp
+.chars:
+    cmp     rdi, rsi
+    jae     .lp
+    mov     al, [rdi]
+    inc     rdi
+    and     al, 0xC0
+    cmp     al, 0x80
+    je      .chars
+    inc     r9
+    jmp     .chars
+.done:
+    mov     rax, r9
+    shr     rax, 32
+    jnz     gg_fail_meta
+    mov     [rel gg_tokbytes], r9
+    ret
+.types:
+    FAIL    gg_e_toktypes
+
+; ----------------------------------------------------------------------------
+; gg_walk: the image in the order of scripts/gguf_to_asmbin.py. gg_dry = 1:
+; check each tensor and only advance gg_wpos; 0: write. Offsets go to gg_hdr
+; and gg_tab in both passes.
+; ----------------------------------------------------------------------------
+%macro PAD64 0
+    add     qword [rel gg_wpos], 63
+    and     qword [rel gg_wpos], -64
+%endmacro
+%macro WPOS_TO 1                        ; %1 (memory, 8 bytes) = gg_wpos
+    mov     rax, [rel gg_wpos]
+    mov     %1, rax
+%endmacro
+; layer record + kind -> edi
+%macro REC 1
+    lea     edi, [r12 + %1]
+%endmacro
+
+gg_walk:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel gg_hdr]
+    mov     r14d, [rbx + GH_DIM]
+    mov     r15d, [rbx + GH_HIDDEN]
+    cmp     qword [rel gg_arch], 2
+    je      gg_walk35
+    mov     qword [rel gg_wpos], 128
+    PAD64
+    WPOS_TO [rbx + GH_OFF_TOK]
+    call    gg_e_tok
+    PAD64
+    WPOS_TO [rbx + GH_OFF_EMBED]
+    mov     edi, TN_EMB                 ; (checked after the layers, as aarch64/gguf.s does)
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    xor     r8d, r8d
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [rbx + GH_OFF_LAYERS]
+    xor     ebp, ebp                    ; layer
+.layer:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .layers_done
+    imul    r12d, ebp, TN_PER_LAYER
+    PAD64
+    mov     r13, [rel gg_wpos]          ; layer start
+    REC     K_ATTN_NORM
+    mov     esi, r14d
+    call    gg_e_vec
+    REC     K_Q_NORM
+    mov     esi, [rbx + GH_HEAD_DIM]
+    call    gg_e_vec
+    REC     K_K_NORM
+    mov     esi, [rbx + GH_HEAD_DIM]
+    call    gg_e_vec
+    REC     K_FFN_NORM
+    mov     esi, r14d
+    call    gg_e_vec
+    ; q, k, v [rows, dim]
+    mov     eax, [rbx + GH_HEADS]
+    imul    eax, [rbx + GH_HEAD_DIM]
+    mov     [rsp], eax                  ; q_dim
+    PAD64
+    REC     K_Q
+    mov     esi, [rsp]
+    mov     edx, r14d
+    mov     ecx, GQ_QKV
+    call    gg_e_lmat
+    PAD64
+    REC     K_K
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    mov     ecx, GQ_QKV
+    call    gg_e_lmat
+    REC     K_Q                         ; attn_q with attn_k: one weight type in the engine
+    lea     esi, [r12 + K_K]
+    call    gg_same
+    PAD64
+    REC     K_V
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    mov     ecx, GQ_QKV
+    call    gg_e_lmat
+    PAD64
+    REC     K_O
+    mov     esi, r14d
+    mov     edx, [rsp]
+    mov     ecx, GQ_O
+    call    gg_e_lmat
+    PAD64
+    REC     K_GATE
+    mov     esi, r15d
+    mov     edx, r14d
+    mov     ecx, GQ_GU
+    call    gg_e_lmat
+    PAD64
+    REC     K_UP
+    mov     esi, r15d
+    mov     edx, r14d
+    mov     ecx, GQ_GU
+    call    gg_e_lmat
+    REC     K_GATE
+    lea     esi, [r12 + K_UP]
+    call    gg_same
+    PAD64
+    REC     K_DOWN
+    mov     esi, r14d
+    mov     edx, r15d
+    mov     ecx, GQ_DOWN
+    call    gg_e_lmat
+    PAD64
+    mov     rax, [rel gg_wpos]
+    sub     rax, r13
+    mov     [rbx + GH_STRIDE], rax
+    inc     ebp
+    jmp     .layer
+.layers_done:
+    call    gg_check_emb
+    PAD64
+    WPOS_TO [rbx + GH_OFF_NORM]
+    mov     edi, TN_ONORM
+    mov     esi, r14d
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [rbx + GH_SIZE]
+    ; Q4_K groups: version 3 with the projection mask at 112 (the script's choice)
+    mov     eax, [rel gg_q4]
+    xor     ecx, ecx
+    test    eax, GQ_QKV
+    jz      .m1
+    or      ecx, 0x07
+.m1:
+    test    eax, GQ_O
+    jz      .m2
+    or      ecx, 0x08
+.m2:
+    test    eax, GQ_GU
+    jz      .m3
+    or      ecx, 0x30
+.m3:
+    test    eax, GQ_DOWN
+    jz      .m4
+    or      ecx, 0x40
+.m4:
+    mov     [rbx + GH_MASK_V3], ecx
+    test    ecx, ecx
+    jz      gg_walk_ret
+    mov     dword [rbx + GH_VERSION], 3
+    or      dword [rbx + GH_FLAGS], HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4K
+gg_walk_ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; Qwen3.5 layers (convert_q35). [rsp] = q_dim, r13 = layer table entry.
+gg_walk35:
+    mov     eax, [rbx + GH_LAYERS]
+    imul    eax, GG_DESC
+    add     eax, 256
+    mov     [rel gg_wpos], rax
+    PAD64
+    WPOS_TO [rbx + GH_OFF_TOK]
+    call    gg_e_tok
+    PAD64
+    WPOS_TO [rbx + GH_OFF_EMBED]
+    mov     edi, TN_EMB
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    xor     r8d, r8d
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [rbx + GH_OFF_LAYERS]
+    mov     eax, [rbx + GH_HEADS]
+    imul    eax, [rbx + GH_HEAD_DIM]
+    mov     [rsp], eax
+    lea     r13, [rel gg_tab]
+    xor     ebp, ebp
+.layer:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .layers_done
+    imul    r12d, ebp, TN_PER_LAYER
+    PAD64
+    WPOS_TO [r13 + 8 + 0*8]             ; slot 0 in_norm
+    REC     K_ATTN_NORM
+    mov     esi, r14d
+    call    gg_e_vec
+    cmp     dword [r13], 0
+    jne     .lin_small
+    PAD64
+    WPOS_TO [r13 + 8 + 6*8]             ; 6 q_norm, 7 k_norm
+    REC     K_Q_NORM
+    mov     esi, [rbx + GH_HEAD_DIM]
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [r13 + 8 + 7*8]
+    REC     K_K_NORM
+    mov     esi, [rbx + GH_HEAD_DIM]
+    call    gg_e_vec
+    jmp     .post
+.lin_small:
+    PAD64
+    WPOS_TO [r13 + 8 + 6*8]             ; 6 conv_w, tap-major
+    REC     K_CONV
+    call    gg_e_conv
+    PAD64
+    WPOS_TO [r13 + 8 + 7*8]             ; 7 ssm_a
+    REC     K_SSM_A
+    mov     esi, [rbx + GH_LIN_VH]
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [r13 + 8 + 8*8]             ; 8 dt_bias
+    REC     K_DT
+    mov     esi, [rbx + GH_LIN_VH]
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [r13 + 8 + 9*8]             ; 9 ssm_norm
+    REC     K_SSM_NORM
+    mov     esi, [rbx + GH_LIN_VD]
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [r13 + 8 + 10*8]            ; 10 ssm_beta, 11 ssm_alpha: float32 rows
+    REC     K_BETA
+    call    gg_e_fmat
+    PAD64
+    WPOS_TO [r13 + 8 + 11*8]
+    REC     K_ALPHA
+    call    gg_e_fmat
+.post:
+    PAD64
+    WPOS_TO [r13 + 8 + 1*8]             ; slot 1 post_norm
+    REC     K_POST_NORM
+    mov     esi, r14d
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [r13 + 8 + 2*8]             ; slot 2 W_proj
+    cmp     dword [r13], 0
+    jne     .lin_proj
+    ; q | k | v | gate: attn_q has, per head, head_dim rows of q, then head_dim of the gate
+    cmp     byte [rel gg_dry], 0
+    je      .q_write
+    REC     K_Q
+    mov     esi, -1
+    mov     edx, r14d
+    mov     ecx, [rsp]
+    add     ecx, ecx
+    call    gg_tensor
+.q_write:
+    xor     esi, esi                    ; q rows: blocks 0, 2, 4, ...
+    call    gg_e_qhalf
+    REC     K_K
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    REC     K_V
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    mov     esi, [rbx + GH_HEAD_DIM]    ; gate rows: blocks 1, 3, 5, ...
+    call    gg_e_qhalf
+    cmp     byte [rel gg_dry], 0
+    jne     .q_done
+    REC     K_Q
+    call    gg_unmap
+.q_done:
+    PAD64
+    WPOS_TO [r13 + 8 + 3*8]             ; slot 3 o_proj
+    REC     K_O
+    mov     esi, r14d
+    mov     edx, [rsp]
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    jmp     .ffn
+.lin_proj:                              ; qkv | z, then out_proj
+    REC     K_QKV
+    mov     esi, [rbx + GH_LIN_KH]
+    imul    esi, [rbx + GH_LIN_KD]
+    add     esi, esi
+    mov     eax, [rbx + GH_LIN_VH]
+    imul    eax, [rbx + GH_LIN_VD]
+    add     esi, eax                    ; conv channels
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    REC     K_AGATE
+    mov     esi, [rbx + GH_LIN_VH]
+    imul    esi, [rbx + GH_LIN_VD]
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [r13 + 8 + 3*8]
+    REC     K_SSM_OUT
+    mov     esi, r14d
+    mov     edx, [rbx + GH_LIN_VH]
+    imul    edx, [rbx + GH_LIN_VD]
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+.ffn:
+    PAD64
+    WPOS_TO [r13 + 8 + 4*8]             ; slot 4 gate | up
+    REC     K_GATE
+    mov     esi, r15d
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    REC     K_UP
+    mov     esi, r15d
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [r13 + 8 + 5*8]             ; slot 5 down
+    REC     K_DOWN
+    mov     esi, r14d
+    mov     edx, r15d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    PAD64
+    add     r13, GG_DESC
+    inc     ebp
+    jmp     .layer
+.layers_done:
+    call    gg_check_emb
+    PAD64
+    WPOS_TO [rbx + GH_OFF_NORM]
+    mov     edi, TN_ONORM
+    mov     esi, r14d
+    call    gg_e_vec
+    PAD64
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     gg_walk_ret
+
+; gg_check_emb: the embedding, checked once the layers are (pass 1); a Qwen3
+; file with a Q4_K one is refused (no Q4_K embedding kernel)
+gg_check_emb:
+    cmp     byte [rel gg_dry], 0
+    je      .ret
+    sub     rsp, 8
+    mov     edi, TN_EMB
+    mov     esi, -1
+    mov     edx, [rel gg_hdr + GH_DIM]
+    mov     ecx, [rel gg_hdr + GH_VOCAB]
+    call    gg_tensor
+    add     rsp, 8
+    cmp     qword [rel gg_arch], 1
+    jne     .ret
+    mov     edi, TN_EMB
+    call    gg_rec
+    cmp     qword [rax + TN_TYPE], GT_Q4_K
+    je      .q4
+.ret:
+    ret
+.q4:
+    FAIL    gg_e_embq4
+
+; gg_same(edi, esi = records): pass 1, both Q4_K or neither (aarch64/gguf.s: one matrix, one type)
+gg_same:
+    cmp     byte [rel gg_dry], 0
+    je      .ret
+    call    gg_rec
+    mov     r8, [rax + TN_TYPE]
+    mov     edi, esi
+    call    gg_rec
+    mov     r9, [rax + TN_TYPE]
+    cmp     r8, GT_Q4_K
+    sete    r8b
+    cmp     r9, GT_Q4_K
+    sete    r9b
+    cmp     r8b, r9b
+    jne     .mixed
+.ret:
+    ret
+.mixed:
+    FAIL    gg_e_mixed
+
+; gg_e_lmat(edi = record, esi = rows, edx = K, ecx = GQ_* group): a Qwen3 layer
+; matrix in its group's engine type, checked in pass 1
+gg_e_lmat:
+    xor     eax, eax
+    test    [rel gg_q4], ecx
+    setnz   al
+    lea     ecx, [rax + rax]            ; ET_Q4K = 2
+    mov     r8d, 1
+    jmp     gg_e_mat
+
+; gg_e_vec(edi = record, esi = floats): an F32 vector, as it is
+gg_e_vec:
+    push    rbx
+    push    rbp
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     ebp, esi
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_F32
+    mov     edx, ebp
+    xor     ecx, ecx
+    call    gg_tensor
+    jmp     .adv
+.write:
+    call    gg_rec
+    mov     rsi, [rax + TN_PTR]
+    mov     rdi, [rel gg_img]
+    add     rdi, [rel gg_wpos]
+    lea     rcx, [rbp*4]
+    rep     movsb
+.adv:
+    lea     rax, [rbp*4]
+    add     [rel gg_wpos], rax
+    add     rsp, 8
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_mat(edi = record, esi = rows, edx = K, ecx = engine type, r8d = 1: check in pass 1)
+gg_e_mat:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    mov     r13d, ecx
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    test    r8d, r8d
+    jz      .adv
+    mov     esi, -1
+    mov     edx, r12d
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    mov     edi, ebx
+    xor     esi, esi
+    mov     edx, ebp
+    mov     ecx, r12d
+    mov     r8d, r13d
+    call    gg_rows
+    mov     edi, ebx
+    call    gg_unmap
+.adv:
+    mov     eax, r12d                   ; bytes of an engine row: K or K / 2, then K / 16
+    test    r13d, r13d
+    jz      .q8
+    shr     eax, 1
+.q8:
+    mov     ecx, r12d
+    shr     ecx, 4
+    add     eax, ecx
+    imul    rax, rbp
+    add     [rel gg_wpos], rax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_unmap(edi = record): with gg_drop, the whole pages of a converted matrix's
+; data are dropped from the process (madvise MADV_DONTNEED on a private
+; read-only file mapping: a page read again comes back from the file, so
+; tensors that share pages, in a file made so, still read right). The peak
+; resident size of a load is then about the image's, not the image's and the
+; file's. The one system call of this file, made only when the caller asks.
+gg_unmap:
+    cmp     byte [rel gg_drop], 0
+    je      .ret
+    call    gg_rec
+    mov     rdi, [rax + TN_PTR]
+    mov     rsi, [rax + TN_SRS]
+    imul    rsi, [rax + TN_D1]
+    add     rsi, rdi                    ; end
+    add     rdi, 4095
+    and     rdi, -4096
+    and     rsi, -4096
+    sub     rsi, rdi
+    jbe     .ret
+    mov     edx, GG_MADV_DONTNEED
+    mov     eax, GG_SYS_MADVISE
+    syscall
+.ret:
+    ret
+
+; gg_e_qhalf(esi = 0 for the q rows, head_dim for the gate rows) of attn_q (Qwen3.5,
+; record r12 + K_Q): per head, head_dim rows from row 2 * head_dim * h + esi
+gg_e_qhalf:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     r13d, esi
+    lea     r14d, [r12 + K_Q]
+    mov     ebx, [rel gg_hdr + GH_HEADS]
+    mov     ebp, [rel gg_hdr + GH_HEAD_DIM]
+    xor     r12d, r12d                  ; head
+.lp:
+    cmp     r12d, ebx
+    jae     .done
+    cmp     byte [rel gg_dry], 0
+    jne     .adv
+    mov     edi, r14d
+    lea     esi, [r12 + r12]
+    imul    esi, ebp
+    add     esi, r13d
+    mov     edx, ebp
+    mov     ecx, [rel gg_hdr + GH_DIM]
+    xor     r8d, r8d
+    call    gg_rows
+.adv:
+    mov     eax, [rel gg_hdr + GH_DIM]
+    mov     ecx, eax
+    shr     ecx, 4
+    add     eax, ecx
+    imul    eax, ebp
+    add     [rel gg_wpos], rax
+    inc     r12d
+    jmp     .lp
+.done:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_conv(edi = record): ssm_conv1d, F32 [channel][tap] in the file, [tap][channel] in the image
+gg_e_conv:
+    push    rbx
+    push    rbp
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     ebp, [rel gg_hdr + GH_LIN_KH]
+    imul    ebp, [rel gg_hdr + GH_LIN_KD]
+    add     ebp, ebp
+    mov     eax, [rel gg_hdr + GH_LIN_VH]
+    imul    eax, [rel gg_hdr + GH_LIN_VD]
+    add     ebp, eax                    ; channels
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_F32
+    mov     edx, LIN_CONV_V
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    call    gg_rec
+    mov     rsi, [rax + TN_PTR]
+    mov     rdi, [rel gg_img]
+    add     rdi, [rel gg_wpos]
+    xor     ecx, ecx                    ; channel
+.ch:
+    cmp     ecx, ebp
+    jae     .adv
+    xor     edx, edx                    ; tap
+.tap:
+    mov     eax, [rsi]
+    add     rsi, 4
+    mov     r8d, edx
+    imul    r8d, ebp
+    add     r8d, ecx
+    mov     [rdi + r8*4], eax
+    inc     edx
+    cmp     edx, LIN_CONV_V
+    jb      .tap
+    inc     ecx
+    jmp     .ch
+.adv:
+    imul    eax, ebp, LIN_CONV_V * 4
+    add     [rel gg_wpos], rax
+    add     rsp, 8
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_fmat(edi = record): ssm_beta / ssm_alpha [value heads][dim] as float32,
+; the file's values (not requantized)
+gg_e_fmat:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     ebx, edi
+    mov     ebp, [rel gg_hdr + GH_LIN_VH]    ; rows
+    mov     r12d, [rel gg_hdr + GH_DIM]      ; K
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, -1
+    mov     edx, r12d
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    call    gg_rec
+    mov     r13, [rax + TN_PTR]
+    mov     r14, [rel gg_img]
+    add     r14, [rel gg_wpos]
+.row:
+    test    ebp, ebp
+    jz      .done
+    mov     edi, ebx
+    call    gg_rec
+    mov     rsi, r13
+    mov     rdi, r14
+    mov     edx, r12d
+    mov     ecx, [rax + TN_TYPE]
+    add     r13, [rax + TN_SRS]
+    call    gg_frow
+    lea     r14, [r14 + r12*4]
+    dec     ebp
+    jmp     .row
+.done:
+    mov     ebp, [rel gg_hdr + GH_LIN_VH]
+.adv:
+    mov     eax, ebp
+    imul    eax, r12d
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_rows(edi = record, esi = first row, edx = rows, ecx = K, r8d = engine
+; type): engine rows of a checked tensor at the image's gg_wpos
+; ----------------------------------------------------------------------------
+gg_rows:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     ebp, edx                    ; rows
+    mov     r12d, ecx                   ; K
+    mov     r13d, r8d                   ; engine type
+    call    gg_rec
+    mov     r15, [rax + TN_TYPE]
+    mov     rbx, [rax + TN_SRS]
+    mov     r14, [rax + TN_PTR]
+    mov     eax, esi
+    imul    rax, rbx
+    add     r14, rax                    ; first row in the file
+    mov     rax, [rel gg_img]
+    add     rax, [rel gg_wpos]
+    mov     [rsp], rax                  ; destination
+.lp:
+    test    ebp, ebp
+    jz      .done
+    mov     rsi, r14
+    mov     rdi, [rsp]
+    mov     edx, r12d
+    mov     ecx, r15d
+    mov     r8d, r13d
+    call    gg_row
+    add     r14, rbx
+    mov     eax, r12d
+    test    r13d, r13d
+    jz      .q8
+    shr     eax, 1
+.q8:
+    mov     ecx, r12d
+    shr     ecx, 4
+    add     eax, ecx
+    add     [rsp], rax
+    dec     ebp
+    jmp     .lp
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_row(rsi = file row, rdi = engine row, edx = K, ecx = GGUF type, r8d = engine type)
+gg_row:
+    test    r8d, r8d
+    jnz     gg_q4k_row                  ; Q4_K kept (the group is Q4_K)
+    cmp     ecx, GT_Q8_0
+    je      gg_q8_row
+    cmp     ecx, GT_Q6_K
+    je      .ints
+    cmp     ecx, GT_Q3_K
+    je      .ints
+    push    rdi                         ; every other type through float32
+    push    rdx
+    lea     rdi, [rel gg_fbuf]
+    call    gg_fdec
+    pop     rdx
+    pop     rdi
+    lea     rsi, [rel gg_fbuf]
+    jmp     gg_f32_q8
+.ints:                                  ; w = d * v, v an integer
+    push    rdi
+    push    rdx
+    call    gg_vdec
+    pop     rdx
+    pop     rdi
+    jmp     gg_int_q8
+
+; gg_frow(rsi = file row, rdi = float32 out, edx = K, ecx = GGUF type): the file's values
+gg_frow:
+    cmp     ecx, GT_Q8_0
+    je      .q8
+    cmp     ecx, GT_Q6_K
+    je      .ints
+    cmp     ecx, GT_Q3_K
+    je      .ints
+    jmp     gg_fdec
+.q8:                                    ; q * scale
+    mov     r10d, edx
+    xor     r9d, r9d
+.q8_blk:
+    cmp     r9d, r10d
+    jae     .ret
+    push    rdi
+    movzx   edi, word [rsi]
+    call    gg_h2f
+    pop     rdi
+    xor     r8d, r8d
+.q8_w:
+    movsx   eax, byte [rsi + 2 + r8]
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, xmm0
+    movss   [rdi + r9*4], xmm1
+    inc     r9d
+    inc     r8d
+    cmp     r8d, 32
+    jb      .q8_w
+    add     rsi, 34
+    jmp     .q8_blk
+.ints:                                  ; float32(d) * v
+    push    rdi
+    push    rdx
+    call    gg_vdec
+    pop     rdx
+    pop     rdi
+    mov     r10d, edx
+    xor     r9d, r9d
+.i_lp:
+    cmp     r9d, r10d
+    jae     .ret
+    mov     eax, r9d
+    shr     eax, 8
+    lea     r8, [rel gg_dbuf]
+    push    rdi
+    movzx   edi, word [r8 + rax*2]
+    call    gg_h2f
+    pop     rdi
+    lea     r8, [rel gg_ibuf]
+    cvtsi2ss xmm1, dword [r8 + r9*4]
+    mulss   xmm0, xmm1
+    movss   [rdi + r9*4], xmm0
+    inc     r9d
+    jmp     .i_lp
+.ret:
+    ret
+
+; gg_q8_row: Q8_0 blocks (fp16 scale, 32 int8) -> K int8, then K / 32 scales. Leaf.
+gg_q8_row:
+    mov     ecx, edx
+    shr     ecx, 5
+    lea     r8, [rdi + rdx]             ; scales
+.lp:
+    movdqu  xmm0, [rsi + 2]
+    movdqu  xmm1, [rsi + 18]
+    movdqu  [rdi], xmm0
+    movdqu  [rdi + 16], xmm1
+    mov     ax, [rsi]
+    mov     [r8], ax
+    add     rsi, 34
+    add     rdi, 32
+    add     r8, 2
+    dec     ecx
+    jnz     .lp
+    ret
+
+; gg_q4k_row: Q4_K super-blocks -> the engine's row: every code byte, then per
+; super-block d, dmin, eight bytes sc | m << 4 (low four bits) and a u32 of the
+; high two bits (sc at 2j, m at 2j + 16). No arithmetic on the values. Leaf.
+gg_q4k_row:
+    push    rbx
+    push    r12
+    mov     r11d, edx
+    shr     r11d, 8                     ; super-blocks
+    mov     r9, rdi
+    mov     r10d, edx
+    shr     r10d, 1
+    add     r10, rdi                    ; headers
+.sb:
+    mov     ecx, 128 / 16
+    lea     rax, [rsi + 16]
+.codes:
+    movdqu  xmm0, [rax]
+    movdqu  [r9], xmm0
+    add     rax, 16
+    add     r9, 16
+    dec     ecx
+    jnz     .codes
+    mov     eax, [rsi]                  ; d, dmin
+    mov     [r10], eax
+    xor     ebx, ebx                    ; high bits
+    xor     ecx, ecx                    ; j
+.j:
+    call    gg_k4_scale                 ; -> eax = sc, edx = m (6 bits), from rsi + 4
+    mov     r12d, eax
+    and     r12d, 15
+    mov     r8d, edx
+    and     r8d, 15
+    shl     r8d, 4
+    or      r12d, r8d
+    mov     [r10 + 4 + rcx], r12b
+    shr     eax, 4
+    shr     edx, 4
+    shl     edx, 16
+    or      eax, edx
+    lea     r8d, [rcx + rcx]
+    xchg    ecx, r8d
+    shl     eax, cl
+    xchg    ecx, r8d
+    or      ebx, eax
+    inc     ecx
+    cmp     ecx, 8
+    jb      .j
+    mov     [r10 + 12], ebx
+    add     r10, 16
+    add     rsi, 144
+    dec     r11d
+    jnz     .sb
+    pop     r12
+    pop     rbx
+    ret
+
+; gg_k4_scale(rsi = super-block, ecx = j) -> eax = scale, edx = min (6 bits) of
+; sub-block j of a Q4_K / Q5_K super-block (12 bytes at rsi + 4). Clobbers r8d.
+gg_k4_scale:
+    cmp     ecx, 4
+    jae     .high
+    movzx   eax, byte [rsi + 4 + rcx]
+    and     eax, 63
+    movzx   edx, byte [rsi + 8 + rcx]
+    and     edx, 63
+    ret
+.high:
+    movzx   eax, byte [rsi + 8 + rcx]   ; byte 8 + (j - 4) of the 12
+    mov     edx, eax
+    and     eax, 15
+    shr     edx, 4
+    movzx   r8d, byte [rsi + 4 + rcx - 4]
+    shr     r8d, 6
+    shl     r8d, 4
+    or      eax, r8d
+    movzx   r8d, byte [rsi + 8 + rcx - 4]
+    shr     r8d, 6
+    shl     r8d, 4
+    or      edx, r8d
+    ret
+
+; gg_fdec(rsi = file row, rdi = float32 out, edx = K, ecx = type): F32, F16,
+; BF16, Q4_K, Q5_K, Q2_K -> weights, by the operations of gguf_to_asmbin.py
+; float_rows in their order: (d * sc) * q - (dmin * m), no FMA.
+gg_fdec:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     ebx, edx                    ; K
+    cmp     ecx, GT_F32
+    je      .f32
+    cmp     ecx, GT_F16
+    je      .f16
+    cmp     ecx, GT_BF16
+    je      .bf16
+    cmp     ecx, GT_Q2_K
+    je      .q2k
+    mov     r12, rsi
+    mov     r13, rdi
+    shr     ebx, 8                      ; super-blocks
+    cmp     ecx, GT_Q4_K
+    je      .k4_sb
+.k5_sb:                                 ; Q5_K: high bits at 16, codes at 48
+    call    .dmin
+%assign sb 0
+%rep 8
+    mov     ecx, sb
+    call    .scales
+    xor     r9d, r9d
+.k5_w %+ sb:
+    movzx   eax, byte [r12 + 48 + 32 * (sb / 2) + r9]
+%if sb & 1
+    shr     eax, 4
+%else
+    and     eax, 15
+%endif
+    movzx   edx, byte [r12 + 16 + r9]   ; bit sb of qh[i] is bit 4
+%if sb > 0
+    shr     edx, sb
+%endif
+    and     edx, 1
+    shl     edx, 4
+    or      eax, edx
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm2
+    subss   xmm0, xmm3
+    movss   [r13 + 128 * sb + r9*4], xmm0
+    inc     r9d
+    cmp     r9d, 32
+    jb      .k5_w %+ sb
+%assign sb sb+1
+%endrep
+    add     r13, 1024
+    add     r12, 176
+    dec     ebx
+    jnz     .k5_sb
+    jmp     .ret
+.k4_sb:                                 ; Q4_K: codes at 16
+    call    .dmin
+%assign sb 0
+%rep 8
+    mov     ecx, sb
+    call    .scales
+    xor     r9d, r9d
+.k4_w %+ sb:
+    movzx   eax, byte [r12 + 16 + 32 * (sb / 2) + r9]
+%if sb & 1
+    shr     eax, 4
+%else
+    and     eax, 15
+%endif
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm2
+    subss   xmm0, xmm3
+    movss   [r13 + 128 * sb + r9*4], xmm0
+    inc     r9d
+    cmp     r9d, 32
+    jb      .k4_w %+ sb
+%assign sb sb+1
+%endrep
+    add     r13, 1024
+    add     r12, 144
+    dec     ebx
+    jnz     .k4_sb
+    jmp     .ret
+.dmin:                                  ; d, dmin of the super-block at r12 -> [rsp + 8], [rsp + 12]
+    movzx   edi, word [r12]
+    call    gg_h2f
+    movss   [rsp + 8], xmm0
+    movzx   edi, word [r12 + 2]
+    call    gg_h2f
+    movss   [rsp + 12], xmm0
+    ret
+.scales:                                ; sub-block ecx: xmm2 = d * sc, xmm3 = dmin * m
+    mov     rsi, r12
+    call    gg_k4_scale
+    cvtsi2ss xmm2, eax
+    mulss   xmm2, [rsp + 8]
+    cvtsi2ss xmm3, edx
+    mulss   xmm3, [rsp + 12]
+    ret
+.q2k:                                   ; scales 0..15, codes 16..79, d 80, dmin 82
+    mov     r12, rsi
+    mov     r13, rdi
+    shr     ebx, 8
+.q2_sb:
+    movzx   edi, word [r12 + 80]
+    call    gg_h2f
+    movss   [rsp], xmm0
+    movzx   edi, word [r12 + 82]
+    call    gg_h2f
+    movss   [rsp + 4], xmm0
+    xor     ebp, ebp                    ; weight k of 256
+.q2_w:
+    mov     eax, ebp
+    shr     eax, 4
+    movzx   eax, byte [r12 + rax]       ; scale byte of sub-block k / 16
+    mov     edx, eax
+    and     eax, 15
+    shr     edx, 4
+    cvtsi2ss xmm2, eax
+    mulss   xmm2, [rsp]                 ; dl
+    cvtsi2ss xmm3, edx
+    mulss   xmm3, [rsp + 4]             ; ml
+    mov     eax, ebp
+    shr     eax, 7
+    shl     eax, 5                      ; 32 * (k / 128)
+    mov     edx, ebp
+    and     edx, 31
+    add     eax, edx
+    movzx   eax, byte [r12 + 16 + rax]
+    mov     ecx, ebp
+    shr     ecx, 5
+    and     ecx, 3
+    add     ecx, ecx                    ; 2 * ((k % 128) / 32)
+    shr     eax, cl
+    and     eax, 3
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm2
+    subss   xmm0, xmm3
+    movss   [r13 + rbp*4], xmm0
+    inc     ebp
+    cmp     ebp, 256
+    jb      .q2_w
+    add     r13, 1024
+    add     r12, 84
+    dec     ebx
+    jnz     .q2_sb
+    jmp     .ret
+.f32:
+    mov     ecx, ebx
+    rep     movsd
+    jmp     .ret
+.f16:
+    mov     r12, rsi
+    mov     r13, rdi
+    xor     ebp, ebp
+.f16_lp:
+    movzx   edi, word [r12 + rbp*2]
+    call    gg_h2f
+    movss   [r13 + rbp*4], xmm0
+    inc     ebp
+    cmp     ebp, ebx
+    jb      .f16_lp
+    jmp     .ret
+.bf16:
+    xor     ecx, ecx
+.bf_lp:
+    movzx   eax, word [rsi + rcx*2]
+    shl     eax, 16
+    mov     [rdi + rcx*4], eax
+    inc     ecx
+    cmp     ecx, ebx
+    jb      .bf_lp
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_vdec(rsi = file row, edx = K, ecx = type Q6_K / Q3_K): the integers v of
+; the row into gg_ibuf and each super-block's d (fp16 bits) into gg_dbuf;
+; weight = d * v (gguf_to_asmbin.py q6k_ints / q3k_ints)
+gg_vdec:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r14d, edx
+    shr     r14d, 8                     ; super-blocks
+    lea     r12, [rel gg_ibuf]
+    lea     r13, [rel gg_dbuf]
+    cmp     ecx, GT_Q3_K
+    je      .q3
+.q6_sb:                                 ; ql 0..127, qh 128..191, scales 192..207, d 208
+    mov     ax, [rsi + 208]
+    mov     [r13], ax
+    add     r13, 2
+    mov     r8, rsi                     ; half h: ql + 64 h, qh + 32 h, scales + 8 h, v + 128 h
+    lea     r9, [rsi + 128]
+    lea     r10, [rsi + 192]
+    mov     r11, r12
+    mov     ebx, 2
+.q6_h:
+%assign st 0
+%rep 4                                  ; strand st: weights 32 st .. 32 st + 31 of the half
+    xor     ecx, ecx
+.q6_i %+ st:
+    movzx   eax, byte [r8 + 32 * (st & 1) + rcx]
+%if st >= 2
+    shr     eax, 4
+%else
+    and     eax, 15
+%endif
+    movzx   edx, byte [r9 + rcx]
+%if st > 0
+    shr     edx, 2 * st
+%endif
+    and     edx, 3
+    shl     edx, 4
+    or      eax, edx
+    sub     eax, 32
+    mov     edx, ecx
+    shr     edx, 4
+    movsx   edx, byte [r10 + 2 * st + rdx]
+    imul    eax, edx
+    mov     [r11 + 128 * st + rcx*4], eax
+    inc     ecx
+    cmp     ecx, 32
+    jb      .q6_i %+ st
+%assign st st+1
+%endrep
+    add     r8, 64
+    add     r9, 32
+    add     r10, 8
+    add     r11, 512
+    dec     ebx
+    jnz     .q6_h
+    add     r12, 1024
+    add     rsi, 210
+    dec     r14d
+    jnz     .q6_sb
+    jmp     .ret
+.q3:                                    ; hmask 0..31, qs 32..95, scales 96..107, d 108
+    mov     ax, [rsi + 108]
+    mov     [r13], ax
+    add     r13, 2
+    xor     ebx, ebx                    ; sub-block s of 16 weights
+.q3_s:
+    mov     ecx, ebx
+    shr     ecx, 3
+    shl     ecx, 2                      ; 4 (s / 8)
+    mov     eax, ebx
+    and     eax, 7
+    movzx   eax, byte [rsi + 96 + rax]
+    shr     eax, cl
+    and     eax, 15
+    mov     ecx, ebx
+    shr     ecx, 2
+    add     ecx, ecx                    ; 2 (s / 4)
+    mov     edx, ebx
+    and     edx, 3
+    movzx   edx, byte [rsi + 104 + rdx]
+    shr     edx, cl
+    and     edx, 3
+    shl     edx, 4
+    or      eax, edx
+    sub     eax, 32
+    mov     r15d, eax                   ; scale
+    mov     r8d, ebx
+    shr     r8d, 3
+    shl     r8d, 5                      ; 32 (s / 8)
+    mov     eax, ebx
+    and     eax, 1
+    shl     eax, 4                      ; 16 (s % 2)
+    add     r8d, eax                    ; at
+    mov     r9d, eax                    ; hmask base 16 (s % 2)
+    mov     ecx, ebx
+    shr     ecx, 1
+    and     ecx, 3
+    add     ecx, ecx                    ; code shift 2 ((s / 2) % 4)
+    mov     r10d, ebx
+    shr     r10d, 1                     ; hmask bit s / 2
+    xor     ebp, ebp
+.q3_w:
+    lea     eax, [r8 + rbp]
+    movzx   eax, byte [rsi + 32 + rax]
+    shr     eax, cl
+    and     eax, 3
+    lea     edx, [r9 + rbp]
+    movzx   edx, byte [rsi + rdx]
+    xchg    ecx, r10d
+    shr     edx, cl
+    xchg    ecx, r10d
+    and     edx, 1
+    shl     edx, 2
+    add     eax, edx
+    sub     eax, 4                      ; code - 4 (1 - high)
+    imul    eax, r15d
+    mov     edx, ebx
+    shl     edx, 4
+    add     edx, ebp
+    mov     [r12 + rdx*4], eax
+    inc     ebp
+    cmp     ebp, 16
+    jb      .q3_w
+    inc     ebx
+    cmp     ebx, 16
+    jb      .q3_s
+    add     r12, 1024
+    add     rsi, 110
+    dec     r14d
+    jnz     .q3
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_f32_q8(rsi = float32 weights, rdi = engine row, edx = K): export_weights.py's
+; Q8_0 rule: per 32 weights scale = fp16(max |w| / 127), q = rint(w * (1 / scale))
+; kept in -127..127 with the rounded scale; scale 0: zeros. Four weights at a
+; time with SSE2: the same single float operations per weight, and cvtps2dq
+; rounds to nearest even as cvtss2si does (MXCSR default).
+gg_f32_q8:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    sub     rsp, 8
+    mov     r12, rsi
+    mov     r13, rdi
+    mov     ebp, edx
+    lea     rbx, [rdi + rdx]            ; scales
+    shr     ebp, 5
+.blk:
+    movaps  xmm7, [rel gg_absmask]
+    movups  xmm0, [r12]
+    andps   xmm0, xmm7
+%assign o 16
+%rep 7
+    movups  xmm1, [r12 + o]
+    andps   xmm1, xmm7
+    maxps   xmm0, xmm1
+%assign o o+16
+%endrep
+    movaps  xmm1, xmm0                  ; max |w| of the 32
+    shufps  xmm1, xmm1, 0x4E
+    maxps   xmm0, xmm1
+    movaps  xmm1, xmm0
+    shufps  xmm1, xmm1, 0xB1
+    maxps   xmm0, xmm1
+    divss   xmm0, [rel gg_f127]
+    call    gg_f2h
+    mov     [rbx], ax
+    movzx   edi, ax
+    call    gg_h2f
+    xorps   xmm2, xmm2                  ; 1 / scale, or 0
+    xorps   xmm1, xmm1
+    comiss  xmm0, xmm1
+    jbe     .inv
+    movss   xmm2, [rel gg_f1]
+    divss   xmm2, xmm0
+.inv:
+    shufps  xmm2, xmm2, 0
+    movdqa  xmm6, [rel gg_w127]
+    movdqa  xmm5, [rel gg_wm127]
+%assign g 0
+%rep 2
+    movups  xmm0, [r12 + g*64]
+    mulps   xmm0, xmm2
+    cvtps2dq xmm0, xmm0
+    movups  xmm1, [r12 + g*64 + 16]
+    mulps   xmm1, xmm2
+    cvtps2dq xmm1, xmm1
+    packssdw xmm0, xmm1
+    movups  xmm3, [r12 + g*64 + 32]
+    mulps   xmm3, xmm2
+    cvtps2dq xmm3, xmm3
+    movups  xmm4, [r12 + g*64 + 48]
+    mulps   xmm4, xmm2
+    cvtps2dq xmm4, xmm4
+    packssdw xmm3, xmm4
+    pminsw  xmm0, xmm6                  ; kept in -127..127
+    pmaxsw  xmm0, xmm5
+    pminsw  xmm3, xmm6
+    pmaxsw  xmm3, xmm5
+    packsswb xmm0, xmm3
+    movdqu  [r13 + g*16], xmm0
+%assign g g+1
+%endrep
+    add     r12, 128
+    add     r13, 32
+    add     rbx, 2
+    dec     ebp
+    jnz     .blk
+    add     rsp, 8
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_int_q8(rdi = engine row, edx = K; gg_ibuf, gg_dbuf): w = d * v -> Q8_0. Per
+; 32: m = max |v|, q8 = sign(v) * ((2 |v| 127 + m) / (2 m)) in integers,
+; scale = fp16(float32(d) * float32(m) / 127); m = 0: zeros.
+gg_int_q8:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    mov     r13, rdi
+    lea     rbx, [rdi + rdx]            ; scales
+    mov     ebp, edx
+    shr     ebp, 5
+    lea     r12, [rel gg_ibuf]
+    xor     r14d, r14d                  ; block
+.blk:
+    xor     r8d, r8d                    ; m
+    xor     ecx, ecx
+.m:
+    mov     eax, [r12 + rcx*4]
+    mov     edx, eax
+    neg     edx
+    cmovl   edx, eax                    ; |v|
+    cmp     edx, r8d
+    cmova   r8d, edx
+    inc     ecx
+    cmp     ecx, 32
+    jb      .m
+    test    r8d, r8d
+    jnz     .nz
+    mov     word [rbx], 0               ; (the row is zeroed memory: q8 stays 0)
+    xor     ecx, ecx
+.z:
+    mov     byte [r13 + rcx], 0
+    inc     ecx
+    cmp     ecx, 32
+    jb      .z
+    jmp     .next
+.nz:
+    lea     r9d, [r8 + r8]              ; 2 m <= 2^14
+    mov     rax, (1 << 35) - 1          ; r11 = ceil(2^35 / 2 m): then for every
+    add     rax, r9                     ; numerator below 2^21, (n r11) >> 35 is
+    xor     edx, edx                    ; n / (2 m) rounded down
+    div     r9
+    mov     r11, rax
+    xor     ecx, ecx
+.q:
+    mov     eax, [r12 + rcx*4]
+    mov     r10d, eax
+    mov     edx, eax
+    neg     edx
+    cmovl   edx, eax
+    imul    eax, edx, 254
+    add     eax, r8d                    ; 254 |v| + m < 2^21 (|v| <= m <= 4096)
+    imul    rax, r11
+    shr     rax, 35
+    test    r10d, r10d
+    jns     .pos
+    neg     eax
+.pos:
+    mov     [r13 + rcx], al
+    inc     ecx
+    cmp     ecx, 32
+    jb      .q
+    mov     eax, r14d
+    shr     eax, 3
+    lea     rcx, [rel gg_dbuf]
+    movzx   edi, word [rcx + rax*2]
+    call    gg_h2f                      ; d
+    cvtsi2ss xmm1, r8d
+    mulss   xmm0, xmm1
+    divss   xmm0, [rel gg_f127]
+    call    gg_f2h
+    mov     [rbx], ax
+.next:
+    add     r12, 128
+    add     r13, 32
+    add     rbx, 2
+    inc     r14d
+    cmp     r14d, ebp
+    jb      .blk
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_h2f(edi = fp16 bits) -> xmm0. Clobbers eax, ecx, edx.
+gg_h2f:
+    mov     eax, edi
+    and     eax, 0x7FFF
+    mov     edx, edi
+    and     edx, 0x8000
+    shl     edx, 16                     ; sign
+    cmp     eax, 0x7C00
+    jae     .infnan
+    cmp     eax, 0x0400
+    jb      .sub
+    shl     eax, 13
+    add     eax, (127 - 15) << 23
+    or      eax, edx
+    movd    xmm0, eax
+    ret
+.infnan:
+    shl     eax, 13
+    or      eax, 0x7F800000
+    or      eax, edx
+    movd    xmm0, eax
+    ret
+.sub:                                   ; m * 2^-24, exact
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, [rel gg_f2m24]
+    movd    eax, xmm0
+    or      eax, edx
+    movd    xmm0, eax
+    ret
+
+; gg_f2h(xmm0) -> eax = fp16 bits, rounded to nearest even (overflow: inf).
+; Clobbers ecx, edx, r8d-r10d.
+gg_f2h:
+    movd    eax, xmm0
+    mov     edx, eax
+    shr     edx, 16
+    and     edx, 0x8000                 ; sign
+    mov     ecx, eax
+    shr     ecx, 23
+    and     ecx, 0xFF                   ; exponent
+    and     eax, 0x7FFFFF               ; mantissa
+    cmp     ecx, 0xFF
+    je      .infnan
+    sub     ecx, 127 - 15
+    jle     .sub
+    cmp     ecx, 31
+    jge     .inf
+    mov     r8d, eax
+    and     r8d, 0x1FFF
+    shr     eax, 13
+    shl     ecx, 10
+    or      eax, ecx
+    cmp     r8d, 0x1000
+    jb      .done
+    ja      .up
+    test    eax, 1
+    jz      .done
+.up:
+    inc     eax                         ; a carry into the exponent is right (up to inf)
+.done:
+    or      eax, edx
+    ret
+.inf:
+    mov     eax, 0x7C00
+    or      eax, edx
+    ret
+.infnan:
+    test    eax, eax
+    jz      .inf
+    mov     eax, 0x7E00
+    or      eax, edx
+    ret
+.sub:
+    cmp     ecx, -10
+    jl      .zero
+    or      eax, 0x800000
+    mov     r9d, 14
+    sub     r9d, ecx                    ; 14 - e: 14 .. 24
+    mov     ecx, r9d
+    mov     r8d, eax
+    shr     eax, cl
+    mov     r10d, 1
+    shl     r10d, cl
+    dec     r10d
+    and     r8d, r10d                   ; the bits shifted out
+    dec     ecx
+    mov     r10d, 1
+    shl     r10d, cl                    ; half of the last place
+    cmp     r8d, r10d
+    jb      .done
+    ja      .up
+    test    eax, 1
+    jz      .done
+    jmp     .up
+.zero:
+    mov     eax, edx
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_e_tok: the tokenizer section of an .asmbin (export_weights.py's layout):
+; 64-byte header {off byte table, off token offsets, off token bytes, off
+; merge table}, u32 byte table[256], u32 token offsets[vocab + 1], token
+; bytes, merge table 2^19 x {u64 left << 32 | right, u32 merged, u32 rank}
+; (Fibonacci hash, linear probing, in merge order). A NORMAL token's
+; characters are the GPT-2 byte alphabet, one byte each; control and
+; user-defined tokens are their text; UNUSED entries are empty.
+; ----------------------------------------------------------------------------
+gg_e_tok:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 56
+    mov     ebp, [rel gg_hdr + GH_VOCAB]
+    lea     rax, [rbp*4 + 4 + 1088 + 63]
+    and     rax, -64
+    mov     [rsp], rax                  ; token bytes at
+    add     rax, [rel gg_tokbytes]
+    add     rax, 63
+    and     rax, -64
+    mov     [rsp + 8], rax              ; merge table at
+    add     rax, TOK_HT_BYTES           ; (a multiple of 64)
+    cmp     byte [rel gg_dry], 0
+    jne     .adv
+
+    mov     rbx, [rel gg_img]
+    add     rbx, [rel gg_wpos]          ; the section
+    mov     qword [rbx], 64
+    mov     qword [rbx + 8], 1088
+    mov     rax, [rsp]
+    mov     [rbx + 16], rax
+    mov     rax, [rsp + 8]
+    mov     [rbx + 24], rax
+    ; ---- every token: its text into the token bytes, its string into the hash ----
+    mov     r12, [rel gg_tok_off]       ; cursor in the tokens array
+    mov     r13, rbx
+    add     r13, [rsp]                  ; token bytes cursor
+    xor     r14d, r14d                  ; id
+.tk:
+    cmp     r14d, ebp
+    jae     .tk_done
+    mov     rax, [rel gg_ptrs]
+    mov     [rax + r14*8], r12
+    mov     rax, r13
+    sub     rax, rbx
+    sub     rax, [rsp]
+    mov     [rbx + 1088 + r14*4], eax
+    mov     r15, [r12]                  ; length
+    lea     rsi, [r12 + 8]
+    mov     rax, [rel gg_tt_off]
+    mov     eax, [rax + r14*4]
+    cmp     eax, GG_TOK_UNUSED
+    je      .tk_hash
+    cmp     eax, GG_TOK_NORMAL
+    je      .tk_bpe
+    mov     rdi, r13                    ; control, user-defined: the text as it is
+    mov     rcx, r15
+    rep     movsb
+    mov     r13, rdi
+    jmp     .tk_hash
+.tk_bpe:
+    lea     rdi, [rsi + r15]            ; end
+.bpe:
+    cmp     rsi, rdi
+    jae     .tk_hash
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     eax, 0x80
+    jb      .bpe_byte
+    mov     edx, eax
+    and     edx, 0xE0
+    cmp     edx, 0xC0
+    jne     .notbpe                     ; the alphabet ends at U+0143: two bytes at most
+    cmp     rsi, rdi
+    jae     .notbpe
+    movzx   edx, byte [rsi]
+    inc     rsi
+    mov     ecx, edx
+    and     ecx, 0xC0
+    cmp     ecx, 0x80
+    jne     .notbpe
+    and     eax, 0x1F
+    shl     eax, 6
+    and     edx, 0x3F
+    or      eax, edx
+    cmp     eax, 0x100
+    jb      .bpe_byte
+    lea     edx, [rax - 0x100]          ; 0x100 .. 0x120: bytes 0 .. 0x20
+    cmp     eax, 0x120
+    jbe     .bpe_put
+    lea     edx, [rax - (0x121 - 0x7F)] ; 0x121 .. 0x142: bytes 0x7F .. 0xA0
+    cmp     eax, 0x142
+    jbe     .bpe_put
+    mov     edx, 0xAD                   ; 0x143: byte 0xAD
+    cmp     eax, 0x143
+    je      .bpe_put
+.notbpe:
+    FAIL    gg_e_notbpe
+.bpe_byte:
+    mov     edx, eax
+.bpe_put:
+    mov     [r13], dl
+    inc     r13
+    jmp     .bpe
+.tk_hash:
+    lea     rdi, [r12 + 8]
+    mov     rsi, r15
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup                   ; -> rax = id or -1, r8 = the free slot
+    test    rax, rax
+    jns     .tk_next                    ; a text seen before keeps its first id
+    lea     eax, [r14 + 1]
+    mov     [r8], eax
+.tk_next:
+    lea     r12, [r12 + 8 + r15]
+    inc     r14d
+    jmp     .tk
+.tk_done:
+    mov     rax, r13
+    sub     rax, rbx
+    sub     rax, [rsp]
+    mov     [rbx + 1088 + rbp*4], eax
+
+    ; ---- byte table: the token whose text is the character of byte b ----
+    xor     r14d, r14d
+.b2t:
+    mov     eax, r14d                   ; itself if printable, else 0x100 + its rank among the others
+    lea     ecx, [r14 - 0x21]
+    cmp     ecx, 0x7E - 0x21
+    jbe     .b2t_c
+    lea     ecx, [r14 - 0xA1]
+    cmp     ecx, 0xAC - 0xA1
+    jbe     .b2t_c
+    cmp     r14d, 0xAE
+    jae     .b2t_c
+    lea     eax, [r14 + 0x100]          ; 0 .. 0x20
+    cmp     r14d, 0x20
+    jbe     .b2t_c
+    lea     eax, [r14 + 0x121 - 0x7F]   ; 0x7F .. 0xA0
+    cmp     r14d, 0xA0
+    jbe     .b2t_c
+    mov     eax, 0x143                  ; 0xAD
+.b2t_c:
+    lea     rdi, [rsp + 16]
+    cmp     eax, 0x80
+    jae     .b2t_2
+    mov     [rdi], al
+    mov     esi, 1
+    jmp     .b2t_look
+.b2t_2:
+    mov     ecx, eax
+    shr     ecx, 6
+    or      ecx, 0xC0
+    mov     [rdi], cl
+    and     eax, 0x3F
+    or      eax, 0x80
+    mov     [rdi + 1], al
+    mov     esi, 2
+.b2t_look:
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .nobyte
+    mov     [rbx + 64 + r14*4], eax
+    inc     r14d
+    cmp     r14d, 256
+    jb      .b2t
+
+    ; ---- merge table ----
+    mov     rdi, rbx
+    add     rdi, [rsp + 8]
+    mov     [rsp + 8], rdi              ; (now its address)
+    mov     ecx, MODEL_HT_MASK + 1
+    mov     rax, 0xFFFFFFFF00000000     ; merged 0, rank empty
+.ht0:
+    mov     qword [rdi], 0
+    mov     [rdi + 8], rax
+    add     rdi, 16
+    dec     ecx
+    jnz     .ht0
+    mov     rax, [rel gg_mg_off]
+    mov     [rel gg_pos], rax
+    mov     r15, [rel gg_mg_n]
+    cmp     r15, GG_MAX_MERGES          ; half full at most: probing stays short
+    ja      .merges
+    xor     r14d, r14d                  ; rank
+.mg:
+    cmp     r14, r15
+    jae     .mg_done
+    call    gg_str                      ; "left right"
+    xor     ecx, ecx
+.sp:
+    cmp     rcx, rdx
+    jae     .mg_bad
+    cmp     byte [rax + rcx], ' '
+    je      .sp_ok
+    inc     rcx
+    jmp     .sp
+.sp_ok:
+    mov     [rsp + 16], rax             ; left, its length
+    mov     [rsp + 24], rcx
+    lea     rsi, [rax + rcx + 1]
+    mov     [rsp + 32], rsi             ; right, its length
+    sub     rdx, rcx
+    dec     rdx
+    mov     [rsp + 40], rdx
+    mov     rdi, rax
+    mov     rsi, rcx
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .mg_bad
+    mov     r12, rax                    ; left id
+    mov     rdi, [rsp + 32]
+    mov     rsi, [rsp + 40]
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .mg_bad
+    mov     r13, rax                    ; right id
+    mov     rdi, [rsp + 16]
+    mov     rsi, [rsp + 24]
+    mov     rdx, [rsp + 32]
+    mov     rcx, [rsp + 40]
+    call    gg_lookup                   ; the two joined
+    test    rax, rax
+    js      .mg_bad
+    shl     r12, 32
+    or      r12, r13                    ; key
+    mov     rcx, FIB_MULT_64
+    mov     rdx, r12
+    imul    rdx, rcx
+    shr     rdx, HT_SHIFT
+    mov     rdi, [rsp + 8]
+.probe:
+    mov     rcx, rdx
+    shl     rcx, 4
+    cmp     dword [rdi + rcx + HT_RANK], HT_EMPTY_RANK
+    je      .slot
+    inc     edx
+    and     edx, MODEL_HT_MASK
+    jmp     .probe
+.slot:
+    mov     [rdi + rcx + HT_KEY], r12
+    mov     [rdi + rcx + HT_MERGED], eax
+    mov     [rdi + rcx + HT_RANK], r14d
+    inc     r14
+    jmp     .mg
+.mg_done:
+    ; ---- the ids the engine has built in must be these tokens (Qwen3; the ids
+    ; of a Qwen3.5 file are where gg_parse found the texts) ----
+    cmp     qword [rel gg_arch], 2
+    je      .write_done
+    lea     r12, [rel gg_specials]
+.spc:
+    mov     eax, [r12]
+    test    eax, eax
+    jz      .write_done
+    cmp     eax, ebp
+    jae     .specials
+    mov     ecx, [rbx + 1088 + rax*4]
+    mov     edx, [rbx + 1088 + rax*4 + 4]
+    sub     edx, ecx                    ; length
+    mov     rdi, rbx
+    add     rdi, [rsp]
+    add     rdi, rcx
+    movzx   ecx, byte [r12 + 4]         ; {u32 id, u8 length, text}
+    lea     r8, [r12 + 5]
+    mov     rsi, rdx
+    mov     rdx, r8
+    call    gg_eq
+    test    eax, eax
+    jz      .specials
+    movzx   ecx, byte [r12 + 4]
+    lea     r12, [r12 + 5 + rcx]
+    jmp     .spc
+.write_done:
+    mov     rax, [rsp + 8]
+    sub     rax, rbx
+    add     rax, TOK_HT_BYTES
+.adv:
+    add     [rel gg_wpos], rax
+    add     rsp, 56
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.nobyte:
+    FAIL    gg_e_nobyte
+.merges:
+    FAIL    gg_e_merges
+.mg_bad:
+    FAIL    gg_e_merge
+.specials:
+    FAIL    gg_e_specials
+
+; gg_lookup(rdi = a, rsi = its length, rdx = b, rcx = its length) -> rax = id
+; of the token whose string in the file is a followed by b, or -1; r8 = the
+; hash slot where the search ended (free when the result is -1).
+; Clobbers r9-r11.
+gg_lookup:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r14, rdx
+    mov     r15, rcx
+    mov     rdx, 0xcbf29ce484222325
+    call    gg_fnv
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rdx, rax
+    call    gg_fnv
+    mov     rbx, rax
+    shr     rbx, 32
+    xor     rbx, rax
+    and     ebx, (1 << GG_HASH_BITS) - 1
+    lea     rbp, [r13 + r15]            ; length of the whole
+.probe:
+    mov     r8, [rel gg_hash]
+    lea     r8, [r8 + rbx*4]
+    mov     eax, [r8]
+    test    eax, eax
+    jz      .none
+    dec     eax
+    mov     r9, [rel gg_ptrs]
+    mov     r9, [r9 + rax*8]            ; candidate: length, then bytes
+    cmp     [r9], rbp
+    jne     .next
+    add     r9, 8
+    xor     ecx, ecx
+.ca:
+    cmp     rcx, r13
+    jae     .cb0
+    mov     r10b, [r12 + rcx]
+    cmp     r10b, [r9 + rcx]
+    jne     .next
+    inc     rcx
+    jmp     .ca
+.cb0:
+    add     r9, r13
+    xor     ecx, ecx
+.cb:
+    cmp     rcx, r15
+    jae     .found
+    mov     r10b, [r14 + rcx]
+    cmp     r10b, [r9 + rcx]
+    jne     .next
+    inc     rcx
+    jmp     .cb
+.found:
+    jmp     .ret
+.next:
+    inc     ebx
+    and     ebx, (1 << GG_HASH_BITS) - 1
+    jmp     .probe
+.none:
+    mov     rax, -1
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ============================================================================
+section .rodata
+align 16
+gg_absmask:     dd 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF
+gg_w127:        times 8 dw 127
+gg_wm127:       times 8 dw -127
+gg_f127:        dd 127.0
+gg_f1:          dd 1.0
+gg_f2m24:       dd 0x33800000           ; 2^-24
+gg_scalar_size: db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
+; key index (in gg_val) of the header's dim, hidden_dim, n_layers, n_heads, n_kv_heads, head_dim
+gg_hdr_fields:  db 3, 4, 1, 5, 6, 7
+; group bit (GQ_*) of kinds K_Q .. K_DOWN
+gg_group_of:    db GQ_QKV, GQ_QKV, GQ_QKV, GQ_O, GQ_GU, GQ_GU, GQ_DOWN
+; GGUF matrix types the loader turns into engine rows: {type, bytes of a block, u16 weights in it}
+gg_fmt:
+    db GT_F32, 128
+    dw 32
+    db GT_F16, 64
+    dw 32
+    db GT_BF16, 64
+    dw 32
+    db GT_Q8_0, 34
+    dw 32
+    db GT_Q2_K, 84
+    dw 256
+    db GT_Q3_K, 110
+    dw 256
+    db GT_Q4_K, 144
+    dw 256
+    db GT_Q5_K, 176
+    dw 256
+    db GT_Q6_K, 210
+    dw 256
+    db 0xFF, 0, 0, 0
+gg_s_qwen35:    db "qwen35"
+gg_s_gpt2:      db "gpt2"
+gg_n_emb:       db "token_embd.weight"
+gg_n_emb_e:
+gg_n_onorm:     db "output_norm.weight"
+gg_n_onorm_e:
+gg_n_output:    db "output.weight"
+gg_n_output_e:
+
+%macro KS 2
+%1: db %2
+%1_e:
+%endmacro
+KS gk0,  "general.architecture"
+KS gk1,  "qwen3.block_count"
+KS gk2,  "qwen3.context_length"
+KS gk3,  "qwen3.embedding_length"
+KS gk4,  "qwen3.feed_forward_length"
+KS gk5,  "qwen3.attention.head_count"
+KS gk6,  "qwen3.attention.head_count_kv"
+KS gk7,  "qwen3.attention.key_length"
+KS gk8,  "qwen3.attention.layer_norm_rms_epsilon"
+KS gk9,  "qwen3.rope.freq_base"
+KS gk10, "tokenizer.ggml.model"
+KS gk11, "tokenizer.ggml.tokens"
+KS gk12, "tokenizer.ggml.token_type"
+KS gk13, "tokenizer.ggml.merges"
+KS gk14, "tokenizer.chat_template"
+KS gk15, "general.alignment"
+KS gk16, "qwen35.ssm.conv_kernel"
+KS gk17, "qwen35.ssm.state_size"
+KS gk18, "qwen35.ssm.group_count"
+KS gk19, "qwen35.ssm.time_step_rank"
+KS gk20, "qwen35.ssm.inner_size"
+KS gk21, "qwen35.full_attention_interval"
+KS gk22, "qwen35.rope.dimension_count"
+KS gk23, "qwen35.block_count"           ; keys 1..9 of a Qwen3.5 file
+KS gk24, "qwen35.context_length"
+KS gk25, "qwen35.embedding_length"
+KS gk26, "qwen35.feed_forward_length"
+KS gk27, "qwen35.attention.head_count"
+KS gk28, "qwen35.attention.head_count_kv"
+KS gk29, "qwen35.attention.key_length"
+KS gk30, "qwen35.attention.layer_norm_rms_epsilon"
+KS gk31, "qwen35.rope.freq_base"
+KS gx0,  "attn_norm.weight"
+KS gx1,  "attn_q_norm.weight"
+KS gx2,  "attn_k_norm.weight"
+KS gx3,  "ffn_norm.weight"
+KS gx4,  "attn_q.weight"
+KS gx5,  "attn_k.weight"
+KS gx6,  "attn_v.weight"
+KS gx7,  "attn_output.weight"
+KS gx8,  "ffn_gate.weight"
+KS gx9,  "ffn_up.weight"
+KS gx10, "ffn_down.weight"
+KS gx11, "post_attention_norm.weight"   ; from here on: Qwen3.5
+KS gx12, "attn_qkv.weight"
+KS gx13, "attn_gate.weight"
+KS gx14, "ssm_out.weight"
+KS gx15, "ssm_conv1d.weight"
+KS gx16, "ssm_a"
+KS gx17, "ssm_dt.bias"
+KS gx18, "ssm_norm.weight"
+KS gx19, "ssm_beta.weight"
+KS gx20, "ssm_alpha.weight"
+
+align 8
+%macro KP 1
+    dq %1, %1_e - %1
+%endmacro
+gg_keys:
+%assign i 0
+%rep 32
+    KP gk %+ i
+%assign i i+1
+%endrep
+    dq 0, 0
+gg_suffixes:
+%assign i 0
+%rep 21
+    KP gx %+ i
+%assign i i+1
+%endrep
+    dq 0, 0
+; FNV-1a (64 bit) of the chat templates the built-in template stands for (aarch64/gguf.s)
+gg_templates:
+    dq 0x25c53352722a3ce6               ; Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)
+    dq 0x16df8fc8bc7d0164               ; as Unsloth's Qwen3 files carry it (4761 bytes)
+    dq 0xb54ff7c6019392bd               ; as Unsloth's Qwen3-0.6B files carry it (4905 bytes)
+    dq 0x959a4551391a6549               ; as ggml-org's Qwen3-0.6B-GGUF files carry it (4168 bytes)
+    dq 0
+gg_templates35:
+    dq 0xec78de75eacfb478               ; Qwen3.5 as Unsloth's GGUF files carry it (7816 bytes)
+    dq 0
+; texts of the template tokens of a Qwen3.5 file, in the order of the v3 header
+; fields: 16 bytes each, the length first
+align 16
+gg_spec_texts:
+    db 13, "<|endoftext|>"
+    align 16, db 0
+    db 12, "<|im_start|>"
+    align 16, db 0
+    db 10, "<|im_end|>"
+    align 16, db 0
+    db 7, "<think>"
+    align 16, db 0
+    db 8, "</think>"
+    align 16, db 0
+    db 4, "user"
+    align 16, db 0
+    db 9, "assistant"
+    align 16, db 0
+    db 2, 0xC4, 0x8A                    ; "\n" in the byte-level BPE alphabet (U+010A)
+    align 16, db 0
+    db 4, 0xC4, 0x8A, 0xC4, 0x8A        ; "\n\n"
+    align 16, db 0
+; token ids the engine has built in, and the text each must have: {u32 id, u8 length, text}
+gg_specials:
+    dd TOK_ENDOFTEXT
+    db 13, "<|endoftext|>"
+    dd TOK_IM_START
+    db 12, "<|im_start|>"
+    dd TOK_IM_END
+    db 10, "<|im_end|>"
+    dd TOK_THINK_START
+    db 7, "<think>"
+    dd TOK_THINK_END
+    db 8, "</think>"
+    dd TOK_USER
+    db 4, "user"
+    dd TOK_ASSISTANT
+    db 9, "assistant"
+    dd TOK_NL
+    db 1, 10
+    dd TOK_NL2
+    db 2, 10, 10
+    dd 0
+; GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
+gg_type_names:
+    db 0, "F32", 0
+    db 1, "F16", 0
+    db 2, "Q4_0", 0
+    db 3, "Q4_1", 0
+    db 6, "Q5_0", 0
+    db 7, "Q5_1", 0
+    db 8, "Q8_0", 0
+    db 10, "Q2_K", 0
+    db 11, "Q3_K", 0
+    db 12, "Q4_K", 0
+    db 13, "Q5_K", 0
+    db 14, "Q6_K", 0
+    db 30, "BF16", 0
+    db 0xFF
+gg_m_key1:      db "error: GGUF metadata key ", 0
+gg_m_key2:      db " is missing or has an unexpected type", 0
+gg_m_tensor:    db "error: GGUF tensor ", 0
+gg_m_missing:   db " is missing", 0
+gg_m_shape:     db " does not have the shape the model's dimensions give", 0
+gg_m_type:      db " has type ", 0
+gg_m_type2:     db ", which is not supported", 10, 0
+gg_e_meta:      db "error: GGUF metadata is malformed, or the file ends inside it", 10, 0
+gg_e_mem:       db "error: not enough memory for the model", 10, 0
+gg_e_range:     db "error: a tensor in the model header lies outside the file", 10, 0
+gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
+gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
+gg_e_tokmodel:  db "error: GGUF tokenizer is not byte-level BPE (tokenizer.ggml.model is not gpt2)", 10, 0
+gg_e_template:  db "error: the chat template in the GGUF file is not a known Qwen template", 10, 0
+gg_e_toktypes:  db "error: GGUF tokenizer: token types and tokens differ in number", 10, 0
+gg_e_mixed:     db "error: GGUF tensors that the engine runs as one matrix (attn_q with attn_k, ffn_gate with ffn_up) have different types", 10, 0
+gg_e_embq4:     db "error: GGUF tensor token_embd.weight has type Q4_K, which is not supported for the embedding", 10, 0
+gg_e_notbpe:    db "error: GGUF tokenizer: a token is not text of the byte-level BPE alphabet", 10, 0
+gg_e_nobyte:    db "error: GGUF tokenizer: a byte value has no token", 10, 0
+gg_e_merges:    db "error: GGUF tokenizer: more merges than the merge table holds", 10, 0
+gg_e_merge:     db "error: GGUF tokenizer: a merge names a token that is not in the vocabulary", 10, 0
+gg_e_specials35: db "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary", 10, 0
+gg_e_lingroup:  db "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)", 10, 0
+gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses", 10, 0
+gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
+gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
+
+; ============================================================================
+section .bss
+alignb 16
+gg_fbuf:        resd MODEL_MAX_K        ; one row as float32
+gg_ibuf:        resd MODEL_MAX_K        ; one row as integers (Q6_K, Q3_K)
+gg_dbuf:        resw MODEL_MAX_K / 256  ; their super-blocks' d
+gg_msg:         resb 256
+gg_name:        resb 64
+alignb 8
+gg_zero_start:                          ; zeroed by gguf_load
+gg_hdr:         resb 256                ; the .asmbin header being built
+gg_tab:         resb MODEL_MAX_LAYERS * GG_DESC ; Qwen3.5 layer table
+gg_base:        resq 1                  ; the mapped file
+gg_end:         resq 1
+gg_fsize:       resq 1
+gg_pos:         resq 1                  ; cursor
+gg_data:        resq 1                  ; file offset of the tensor data
+gg_align:       resq 1
+gg_sp:          resq 1                  ; stack pointer gg_fail unwinds to
+gg_err:         resq 1
+gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
+gg_kidx:        resq 1
+gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, bit 1: a qwen35.* key
+gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35
+gg_tplh:        resq 1                  ; FNV-1a of the chat template
+gg_val:         resq 10                 ; values of keys 1..9 (u32, or float bits)
+gg_q35:         resq 7                  ; values of keys 16..22
+gg_tok_off:     resq 1                  ; tokens: address of the first string's length
+gg_tok_n:       resq 1
+gg_tt_off:      resq 1                  ; token types
+gg_tt_n:        resq 1
+gg_mg_off:      resq 1                  ; merges
+gg_mg_n:        resq 1
+gg_nt:          resq 1                  ; tensors
+gg_spec:        resq 9                  ; 1 + id of the first token with each text of gg_spec_texts
+gg_limit:       resq 1                  ; 1 + id of the last token that is not an UNUSED entry
+gg_tokbytes:    resq 1                  ; bytes of the token texts in the image
+gg_q4:          resq 1                  ; GQ_* groups kept as Q4_K
+gg_wpos:        resq 1                  ; layout position
+gg_img:         resq 1
+gg_imgsz:       resq 1
+gg_tmp:         resq 1                  ; working memory: hash, pointer per token
+gg_tmpsz:       resq 1
+gg_hash:        resq 1
+gg_ptrs:        resq 1
+gg_mbp:         resq 1
+gg_dry:         resq 1
+gg_drop:        resq 1                  ; the file's pages may be dropped (gguf_load)
+gg_tens:        resb TN_COUNT * TN_SIZE
+gg_zero_end:

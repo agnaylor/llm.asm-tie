@@ -53,6 +53,7 @@ extern sys_openat_ro
 extern sys_close
 extern sys_fstat
 extern sys_mmap_file
+extern gguf_load
 %endif
 extern sys_mmap_anon
 extern sys_munmap
@@ -326,6 +327,33 @@ model_init:
 
     test    r15, r15
     js      .err_mmap
+
+    ; A GGUF file: the .asmbin image of the same model, built in memory
+    ; (gguf.asm), takes the mapped file's place from here on
+    cmp     r14, 4
+    jb      .not_gguf
+    cmp     dword [r15], GGUF_MAGIC
+    jne     .not_gguf
+    mov     rdi, r15
+    mov     rsi, r14
+    mov     edx, 1                      ; its pages may be dropped as tensors are converted
+    call    gguf_load                   ; -> rax image or 0, rdx size or error line
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+    mov     rdi, r15
+    mov     rsi, r14
+    call    sys_munmap
+    mov     r15, [rsp]
+    mov     r14, [rsp + 8]
+    test    r15, r15
+    jnz     .not_gguf
+    mov     rax, -3                     ; not GGUF version 3: as a bad header
+    test    r14, r14
+    jz      .ret
+    mov     [rel g_model_err], r14
+    mov     rax, -5
+    jmp     .ret
+.not_gguf:
 %endif
 
     ; The whole fixed header must be there before any field is read

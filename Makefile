@@ -103,7 +103,8 @@ P1_SHARED_OBJS := \
 	$(BUILD)/threads.o \
 	$(BUILD)/tokenizer.o \
 	$(BUILD)/pretok.o \
-	$(BUILD)/transformer.o
+	$(BUILD)/transformer.o \
+	$(BUILD)/gguf.o
 
 P1_OBJS := $(P1_SHARED_OBJS) $(BUILD)/main.o
 
@@ -117,7 +118,7 @@ TEST_OBJS := \
 Q35_BUILD  := $(BUILD)/q35
 Q35_TARGET := $(BUILD)/asm-llm-qwen35
 Q35_AFLAGS := -f elf64 -DFAST_Q8=1 -DQWEN35=1 -I$(SHARED_DIR)/
-Q35_OBJS   := $(foreach o,syscalls math matmul threads tokenizer pretok transformer main,$(Q35_BUILD)/$(o).o)
+Q35_OBJS   := $(foreach o,syscalls math matmul threads tokenizer pretok transformer gguf main,$(Q35_BUILD)/$(o).o)
 
 TEST_Q4_OBJS := \
 	$(BUILD)/syscalls.o \

@@ -47,6 +47,7 @@
 ; --- .asmbin Header Offsets (128 bytes) ---
 %endif
 %define ASMBIN_MAGIC        0x4C4D5341  ; "ASML"
+%define GGUF_MAGIC          0x46554747  ; "GGUF" (gguf.asm)
 %ifdef QWEN35
 %define ASMBIN_VERSION_V3   3
 %else
