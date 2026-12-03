@@ -2035,7 +2035,7 @@ test-quality: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json
 		--fast $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) \
 		$(if $(LLAMA_PERPLEXITY),--llama-perplexity "$(LLAMA_PERPLEXITY)")
 
-# Llama 3.x and Qwen2 / Qwen2.5 GGUF files (Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen):
+# Llama 3.x, Mistral v0.3 and Qwen2 / Qwen2.5 GGUF files (Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen):
 # tokenizer, chat template, logits against scripts/arch_ref.py (numpy; jinja2 for
 # the template check), a greedy answer. Real files only, given by path.
 #   make test-arch-a64 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
@@ -2045,6 +2045,16 @@ test-arch-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	@test -n "$(strip $(ARCH_GGUF))" || { echo "test-arch-a64: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/arch_test.py $(foreach f,$(ARCH_GGUF),--gguf $(f)) --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(ARCH_TEST_FLAGS)
+
+# SentencePiece vocabularies (tokenizer.ggml.model llama: Mistral v0.3): small llama files with a
+# made-up vocabulary and, with SPM_VOCAB, a real file's (its first megabytes are enough), against
+# scripts/arch_ref.py: raw and chat prompt ids, READY, logits, the bytes of a fixed answer, refusals.
+#   make test-spm-a64 [SPM_VOCAB=Mistral-7B-Instruct-v0.3-Q8_0.gguf]
+SPM_VOCAB ?=
+.PHONY: test-spm-a64
+test-spm-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/spm_test.py --run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) \
+		--bin fast=$(A64_FAST_TARGET) $(if $(SPM_VOCAB),--vocab-from $(SPM_VOCAB)) $(SPM_TEST_FLAGS)
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \

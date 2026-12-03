@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""arch_ref.py -- numpy reference for the llama and qwen2 GGUF families.
+"""arch_ref.py -- numpy reference for the llama and qwen2 GGUF families
+(Llama 3.x, Mistral v0.3, Qwen2 / Qwen2.5).
 
   arch_ref.py --gguf MODEL.gguf -p TEXT [--raw] [--tokens 1,2,3] [--act-quant]
               [--engine-logits FILE --engine-tokens 1,2,3] [--out logits.f32]
@@ -13,7 +14,9 @@ architectures, so that it checks the engine's reading of the GGUF file too:
   runs of up to three; qwen2 and deepseek-r1-qwen: Qwen2's), matched by hand
   with Python's Unicode classes, then BPE by merge rank. llama-bpe has
   ignore_merges (a piece that is a token is that token), as the reference
-  tokenizer and llama.cpp have it.
+  tokenizer and llama.cpp have it. A SentencePiece vocabulary
+  (tokenizer.ggml.model llama: Mistral v0.3) is tokenized as llama.cpp's
+  SPM tokenizer does (SPMTokenizer), with BOS in front of a raw prompt.
 - Chat prompt: the file's own tokenizer.chat_template rendered with jinja2
   (one user message, add_generation_prompt), then tokenized as above.
 - Forward pass in float64 from the dequantized Q8_0 / F32 tensors, per
@@ -33,6 +36,7 @@ top tokens agree. Exit status 1 when the top token differs or the KL
 divergence is above --max-kl.
 """
 import argparse
+import heapq
 import math
 import os
 import sys
@@ -199,6 +203,139 @@ class Tokenizer:
             else:
                 out += s.encode()
         return out.decode("utf-8", "replace")
+
+    def raw(self, text):
+        """The ids of text with no chat template (the engine's --raw)."""
+        return self.encode(text, specials=False)
+
+
+class SPMTokenizer:
+    """SentencePiece vocabulary (tokenizer.ggml.model llama), as llama.cpp's
+    llm_tokenizer_spm: special tokens split off first, each piece of text
+    with a space in front (add_space_prefix) and its spaces written as U+2581,
+    cut into characters; then the adjacent pair whose joined text is a token
+    with the highest score is joined, again and again (equal scores: the
+    leftmost pair); a piece that is no token goes out as its bytes' <0xNN>
+    tokens. The token texts are those of the file, every type (llama.cpp's
+    text_to_token; a text that two ids have is the later one's)."""
+
+    def __init__(self, g):
+        kv = g.kv
+        self.btokens = list(kv["tokenizer.ggml.tokens"])
+        self.tokens = [t.decode("utf-8", "replace") for t in self.btokens]
+        self.types = kv["tokenizer.ggml.token_type"]
+        self.scores = kv["tokenizer.ggml.scores"]
+        self.id = {t: i for i, t in enumerate(self.tokens)}
+        self.bos = kv.get("tokenizer.ggml.bos_token_id", 1)
+        self.add_bos = bool(kv.get("tokenizer.ggml.add_bos_token", True))
+        self.space_prefix = bool(kv.get("tokenizer.ggml.add_space_prefix", True))
+        # CONTROL, USER_DEFINED and UNKNOWN texts, longest first (llama.cpp's
+        # cache_special_tokens); with parse_special off only USER_DEFINED
+        self.special = sorted((t for t, ty in zip(self.tokens, self.types) if ty in (2, 3, 4) and t),
+                              key=len, reverse=True)
+        self.user_def = [t for t in self.special if self.types[self.id[t]] == 4]
+
+    def byte_token(self, b):
+        t = self.id.get("<0x%02X>" % b)
+        return t if t is not None else self.id[chr(b)]
+
+    def spm(self, text):
+        """One piece of text (its space prefix already in front)."""
+        chars = list(text.replace(" ", "▁"))
+        if not chars:
+            return []
+        n = len(chars)
+        sym = [[c, i - 1, i + 1 if i + 1 < n else -1] for i, c in enumerate(chars)]   # text, prev, next
+        heap = []
+
+        def bigram(left, right):
+            if left < 0 or right < 0:
+                return
+            t = self.id.get(sym[left][0] + sym[right][0])
+            if t is None:
+                return
+            heapq.heappush(heap, (-self.scores[t], left, right, len(sym[left][0]) + len(sym[right][0])))
+        for i in range(1, n):
+            bigram(i - 1, i)
+        while heap:
+            _, left, right, size = heapq.heappop(heap)
+            a, b = sym[left], sym[right]
+            if not a[0] or not b[0] or len(a[0]) + len(b[0]) != size:
+                continue
+            a[0] += b[0]
+            b[0] = ""
+            a[2] = b[2]
+            if b[2] >= 0:
+                sym[b[2]][1] = left
+            bigram(a[1], left)
+            bigram(left, a[2])
+        out, i = [], 0
+        while i != -1:
+            t = self.id.get(sym[i][0])
+            if t is not None:
+                out.append(t)
+            else:
+                out += [self.byte_token(b) for b in sym[i][0].encode("utf-8")]
+            i = sym[i][2]
+        return out
+
+    def fragments(self, text, specials):
+        """text cut at the special tokens' texts: [(True, id) or (False, text)]."""
+        sp = self.special if specials else self.user_def
+        out, i, start = [], 0, 0
+        while i < len(text):
+            for s in sp:
+                if text.startswith(s, i):
+                    if i > start:
+                        out.append((False, text[start:i]))
+                    out.append((True, self.id[s]))
+                    i += len(s)
+                    start = i
+                    break
+            else:
+                i += 1
+        if start < len(text):
+            out.append((False, text[start:]))
+        return out
+
+    def encode(self, text, specials=True, bos=False):
+        ids = [self.bos] if bos and self.add_bos else []
+        for is_tok, f in self.fragments(text, specials):
+            if is_tok:
+                ids.append(f)
+            else:
+                ids += self.spm((" " if self.space_prefix else "") + f)
+        return ids
+
+    def raw(self, text):
+        """--raw: BOS (add_bos_token), then the text as one piece."""
+        return self.encode(text, specials=False, bos=True)
+
+    def piece(self, t):
+        """The bytes the engine writes for token t: a NORMAL token's text with
+        U+2581 as a space, a BYTE token's byte, any other its text (llama.cpp's
+        token_to_piece with special = true)."""
+        if self.types[t] == 6:
+            return bytes([int(self.tokens[t][3:5], 16)])
+        if self.types[t] == 1:
+            return self.btokens[t].replace("▁".encode(), b" ")
+        return self.btokens[t]
+
+    def decode(self, ids, strip=False):
+        out = b"".join(self.piece(t) for t in ids)
+        if strip and out.startswith(b" "):
+            out = out[1:]
+        return out.decode("utf-8", "replace")
+
+
+def tokenizer(g):
+    """The tokenizer of tokenizer.ggml.model: gpt2 (byte-level BPE) or llama (SentencePiece)."""
+    model = g.kv.get("tokenizer.ggml.model", b"").decode()
+    if model == "llama":
+        return SPMTokenizer(g)
+    if model == "gpt2":
+        return Tokenizer(g)
+    raise SystemExit("arch_ref.py: tokenizer model %r not implemented" % model)
 
 
 def chat_prompt(g, prompt):
@@ -377,13 +514,13 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     g = ga.GGUF(a.gguf)
-    tok = Tokenizer(g)
+    tok = tokenizer(g)
     status = 0
     if a.tokens:
         ids = [int(t) for t in a.tokens.split(",")]
     else:
         text = a.prompt if a.raw else chat_prompt(g, a.prompt)
-        ids = tok.encode(text, specials=not a.raw)
+        ids = tok.raw(text) if a.raw else tok.encode(text)
         print("prompt text: %r" % text)
     print("prompt ids (%d): %s" % (len(ids), ",".join(map(str, ids))))
     if a.engine_tokens:

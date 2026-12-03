@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """arch_test.py -- the engine on real llama / qwen2 GGUF files (Llama 3.x,
-Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen) against scripts/arch_ref.py.
-Either engine: the ARM64 builds (make test-arch-a64) or the x86 default build
-(make test-arch-x86); the command line and output they share.
+Mistral v0.3, Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen) against
+scripts/arch_ref.py. Either engine: the ARM64 builds (make test-arch-a64) or
+the x86 default build (make test-arch-x86; no SentencePiece files); the
+command line and output they share.
 
   arch_test.py --gguf FILE [--gguf FILE ...] --bin NAME=PATH [--bin ...]
                [--run "qemu-aarch64 -cpu max"] [-t N] [--quick]
@@ -14,7 +15,8 @@ Per file and engine binary:
           mode") as the reference vocabulary has them, the end-of-turn ids
   tok     raw text (--raw): the engine's PROMPT_TOKENS are the reference
           tokenizer's ids (the file's vocabulary and merges, the
-          pre-tokenizer of tokenizer.ggml.pre), on texts with numbers,
+          pre-tokenizer of tokenizer.ggml.pre; a SentencePiece vocabulary:
+          BOS and the text as one piece), on texts with numbers,
           punctuation, whitespace runs, contractions and non-ASCII letters
   chat    the chat prompt: the engine's ids are those of the file's own
           tokenizer.chat_template rendered by jinja2 (one user message,
@@ -84,6 +86,7 @@ READY_KINDS = [
     (5, ("<|im_start|>", "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."),
      ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
     (6, ("<|im_start|>",), ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
+    (7, ("[INST]", "[/INST]"), ["<s>", "[INST]", "[/INST]", "</s>"], ["</s>", "</s>"]),
 ]
 
 
@@ -137,7 +140,7 @@ def main():
     texts = TOK_TEXTS[:2] if a.quick else TOK_TEXTS
     for path in a.gguf:
         g = ga.GGUF(path)
-        tok = arch_ref.Tokenizer(g)
+        tok = arch_ref.tokenizer(g)
         name = os.path.basename(path)
         ref_logits = None
         chat_ids = None
@@ -149,7 +152,7 @@ def main():
             report(ok, "%s %s ready: %s" % (name, bname, msg))
             for i, text in enumerate(texts):
                 rc, out, err = run(eng + ["--raw", "-p", text, "-n", "1", "--print-tokens"], a.timeout)
-                got, want = ptoks(err), tok.encode(text, specials=False)
+                got, want = ptoks(err), tok.raw(text)
                 report(rc == 0 and got == want, "%s %s tok[%d]%s" % (name, bname, i,
                        "" if got == want else ": engine %s, reference %s" % (got, want)))
             with tempfile.TemporaryDirectory() as td:
