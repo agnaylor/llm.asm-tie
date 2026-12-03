@@ -603,10 +603,15 @@ type handlers struct {
 	onSent     func()
 }
 
-// write sends one frame to the engine for a slot.
+// write sends one frame to the engine for a slot. An engine that does not
+// take a frame within the cancel timeout (its stdin pipe stays full) is
+// treated as hung: the caller fails it, as when a cancel goes unanswered.
 func (s *Supervisor) write(p *workerProc, data []byte, slot int) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	if s.cfg.CancelTimeout > 0 {
+		_ = p.stdin.SetWriteDeadline(time.Now().Add(s.cfg.CancelTimeout))
+	}
 	_, err := p.stdin.Write(setSlot(data, slot))
 	return err
 }

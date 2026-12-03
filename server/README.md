@@ -426,7 +426,8 @@ a stream). When the client disconnects or the timeout fires, the server sends
 the worker a CANCEL frame for the request's slot; the worker checks for it
 before every piece of the prompt and after every generated token, stops,
 and answers with its final frame. If it does not answer within `ENGINE_CANCEL_TIMEOUT` it is killed and
-restarted.
+restarted, and so is an engine that does not take a request frame from its
+input within that time.
 
 A client that stops reading its answer does not keep the engine. The engine
 is released as soon as it finishes generating: a streamed answer goes through

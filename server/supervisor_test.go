@@ -47,6 +47,9 @@ func fakeWorker(mode string) {
 	le.PutUint32(ready[16:], 8192)
 	le.PutUint32(ready[32:], 1)
 	send(frameReady, ready)
+	if mode == "noread" { // hung: never reads its input
+		time.Sleep(time.Hour)
+	}
 	frames := make(chan frame)
 	go func() {
 		r := bufio.NewReader(os.Stdin)
@@ -315,5 +318,39 @@ func TestSupervisorStopEndsWorker(t *testing.T) {
 	}
 	if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); err == nil {
 		t.Fatalf("worker %d still exists after Stop", pid)
+	}
+}
+
+// An engine that stops reading its input does not hold a request (or the
+// writer lock of every slot) forever: a frame that cannot be written within
+// the cancel timeout fails the engine, which is restarted.
+func TestSupervisorFailsEngineThatStopsReading(t *testing.T) {
+	s := newTestSupervisor(t, "noread", 200*time.Millisecond)
+	waitReady(t, s, true)
+	big := &GenRequest{Segments: []Segment{{Kind: segText, Text: make([]byte, 65490)}}, MaxTokens: 1, TopP: 1}
+	for i := range big.Segments[0].Text {
+		big.Segments[0].Text[i] = 'a'
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	res := make(chan error, 1)
+	go func() {
+		_, err := s.Generate(ctx, big, func(uint32, []byte) error { return nil })
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		if !errors.Is(err, errEngineDied) {
+			t.Fatalf("got %v, want errEngineDied", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("request still blocked on a full pipe after 5 s")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Restarts() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if s.Restarts() < 1 {
+		t.Fatal("not restarted")
 	}
 }
