@@ -6,6 +6,9 @@
 #   WEIGHTS=FILE   the model file that goes into the image as it is: an
 #                  exported .asmbin, or a stock .gguf for a gguf row. A Kev
 #                  row also needs FILE.kev beside it (export_weights.py --kev).
+#   MODEL_REVISION, EXTRA_REVISION   the commits of the upstream and of the
+#                  extra upstream the file was made from, where models.tsv
+#                  does not pin them (fetch-weights.sh sets both for a Kev row)
 #
 # It wraps `make image-<KIND>-multi` (docker buildx) and adds: the licence
 # texts and the notice (/licenses), OCI labels (source, revision, version,
@@ -51,6 +54,8 @@ if [ "$R_KIND" = kev ]; then
 	[ -f "$WEIGHTS.kev" ] || die "row $ROW needs the head file $WEIGHTS.kev (export_weights.py --kev writes it)"
 fi
 : "${OCI_OUT:=}"
+: "${MODEL_REVISION:=$R_REVISION}" "${EXTRA_REVISION:=}"
+case "$MODEL_REVISION$EXTRA_REVISION" in *[!0-9a-f]*) die "MODEL_REVISION and EXTRA_REVISION are commit ids" ;; esac
 IMAGE="$IMAGE_REPO:$T_VERSION"
 
 say "# row $ROW ($R_MODEL, $R_QUANT, $R_KIND), $KIND image for $R_PLATFORMS"
@@ -82,8 +87,8 @@ fi
 
 # the attestation sign.sh attaches, written beside the digest
 model_json() {
-	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"%s"}\n' \
-		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" "$LICENSES" \
+	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"}\n' \
+		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$MODEL_REVISION" "$R_EXTRA" "$EXTRA_REVISION" "$VERSION" "$REVISION" "$LICENSES" \
 		> "$WORK/$KIND.model.json"
 }
 LICENSES="MIT AND Apache-2.0"
@@ -165,8 +170,8 @@ label "$LABEL_NS.model.quant" "$R_QUANT"
 label "$LABEL_NS.model.sha256" "$SHA"
 label "$LABEL_NS.model.bytes" "$BYTES"
 label "$LABEL_NS.model.format" "$EXT"
-label "$LABEL_NS.model.upstream" "$R_UPSTREAM${R_REVISION:+@$R_REVISION}"
-[ -n "$R_EXTRA" ] && label "$LABEL_NS.model.upstream.extra" "$R_EXTRA"
+label "$LABEL_NS.model.upstream" "$R_UPSTREAM${MODEL_REVISION:+@$MODEL_REVISION}"
+[ -n "$R_EXTRA" ] && label "$LABEL_NS.model.upstream.extra" "$R_EXTRA${EXTRA_REVISION:+@$EXTRA_REVISION}"
 [ -n "$RUN_URL" ] && label "$LABEL_NS.build.run" "$RUN_URL"
 flag --build-context; flag "licenses=$LIC"
 flag --build-arg; flag "MODEL_ARCH=$R_ARCH"

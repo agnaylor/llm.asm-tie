@@ -11,9 +11,23 @@
 #       one file from the row's GGUF repository, only with all three pins:
 #       EXTRA_REVISION (commit of that repository), GGUF_SHA256, and
 #       GGUF_FILE if the name is not <Model>-<QUANT>.gguf.
-# Every other row (Q4_K exports, Qwen3-4B, Qwen3.5, Kev) has no pinned
-# recipe yet: export it by hand (docs/MODELS.md) and pass WEIGHTS=file to
-# build-push.sh / raw-image.sh. The script says so and exits with status 3.
+#   kev rows
+#       every file of the base and of the Kev checkpoint from the pin file
+#       scripts/dist/pins/ROW.tsv (repository, commit, file, sha256; see
+#       below), then scripts/export_weights.py --kev. Writes ROW.asmbin and
+#       ROW.asmbin.kev; the downloads are deleted afterwards.
+# Every other row (Q4_K exports, Qwen3-4B, Qwen3.5, a kev row without a pin
+# file) has no pinned recipe yet: export it by hand (docs/MODELS.md) and
+# pass WEIGHTS=file to build-push.sh / raw-image.sh. The script says so and
+# exits with status 3.
+#
+# Pin file: tab-separated, '#' comments. A line per file:
+#   REPOSITORY  COMMIT  FILE  SHA256
+# REPOSITORY is the row's upstream (the base, from models.tsv) or its
+# extra_upstream (the Kev checkpoint); COMMIT the full 40-hex commit id;
+# FILE a plain name in that repository's top directory. One optional line
+#   export  -  ROW.asmbin  SHA256
+# pins the exported file as well.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: fetch-weights.sh [--dry-run] ROW"
 row "$1"
@@ -52,6 +66,77 @@ gguf:*)
 		fi
 	else
 		say "+ curl -fsSL --retry 5 -o $DEST $URL   # then check sha256 $GGUF_SHA256"
+	fi
+	done_with "$DEST" ;;
+kev:*)
+	PINS="$DIST/pins/$ROW.tsv"
+	[ -f "$PINS" ] || { say "fetch-weights: row $ROW has no pin file $PINS (docs/DISTRIBUTION.md, Kev rows)." >&2; exit 3; }
+	need_tool curl
+	SRC="$WORK/src"
+	DEST="$WORK/weights/$ROW.asmbin"
+	EXPORT_SHA=""
+	_tab=$(printf '\t')
+	# check every line before anything is downloaded
+	NBASE=0; NKEV=0; BASE_COMMIT=""; KEV_COMMIT=""
+	while IFS=$_tab read -r P_REPO P_COMMIT P_FILE P_SHA P_MORE; do
+		case $P_REPO in ""|"#"*) continue ;; esac
+		[ -z "$P_MORE" ] || die "$PINS: more than four fields in the line of $P_FILE"
+		case $P_SHA in *[!0-9a-f]*|"") die "$PINS: $P_FILE: sha256 is not 64 hex digits" ;; esac
+		[ ${#P_SHA} -eq 64 ] || die "$PINS: $P_FILE: sha256 is not 64 hex digits"
+		if [ "$P_REPO" = export ]; then
+			[ "$P_FILE" = "$ROW.asmbin" ] || die "$PINS: the export line names $P_FILE, not $ROW.asmbin"
+			EXPORT_SHA=$P_SHA; continue
+		fi
+		case $P_COMMIT in *[!0-9a-f]*|"") die "$PINS: $P_FILE: commit is not 40 hex digits" ;; esac
+		[ ${#P_COMMIT} -eq 40 ] || die "$PINS: $P_FILE: commit is not 40 hex digits"
+		case $P_FILE in ""|*/*|.*) die "$PINS: '$P_FILE' is not a plain file name" ;; esac
+		if [ "$P_REPO" = "$R_UPSTREAM" ]; then
+			[ "$NBASE" -eq 0 ] || [ "$P_COMMIT" = "$BASE_COMMIT" ] || die "$PINS: two commits of $P_REPO"
+			BASE_COMMIT=$P_COMMIT; NBASE=$((NBASE + 1))
+		elif [ "$P_REPO" = "$R_EXTRA" ]; then
+			[ "$NKEV" -eq 0 ] || [ "$P_COMMIT" = "$KEV_COMMIT" ] || die "$PINS: two commits of $P_REPO"
+			KEV_COMMIT=$P_COMMIT; NKEV=$((NKEV + 1))
+		else die "$PINS: $P_REPO is neither the row's upstream ($R_UPSTREAM) nor its extra_upstream ($R_EXTRA)"
+		fi
+	done < "$PINS"
+	[ "$NBASE" -gt 0 ] && [ "$NKEV" -gt 0 ] || die "$PINS: needs files of both $R_UPSTREAM and $R_EXTRA"
+	[ -z "$R_REVISION" ] || [ "$R_REVISION" = "$BASE_COMMIT" ] || die "$PINS: $R_UPSTREAM at $BASE_COMMIT, models.tsv says $R_REVISION"
+	# the revisions, for the notice (licenses.sh) and the labels and attestation (build-push.sh)
+	say "MODEL_REVISION=$BASE_COMMIT"
+	say "EXTRA_REVISION=$KEV_COMMIT"
+	if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then
+		printf 'MODEL_REVISION=%s\nEXTRA_REVISION=%s\n' "$BASE_COMMIT" "$KEV_COMMIT" >> "$GITHUB_ENV"
+	fi
+	if [ -z "$DRY_RUN" ]; then mkdir -p "$SRC/base" "$SRC/kev" "$WORK/weights"; fi
+	while IFS=$_tab read -r P_REPO P_COMMIT P_FILE P_SHA P_MORE; do
+		case $P_REPO in ""|"#"*|export) continue ;; esac
+		if [ "$P_REPO" = "$R_UPSTREAM" ]; then D="$SRC/base"; else D="$SRC/kev"; fi
+		URL="$HF_ENDPOINT/$P_REPO/resolve/$P_COMMIT/$P_FILE"
+		if [ -n "$DRY_RUN" ]; then
+			say "+ curl -fsSL --retry 5 -o $D/$P_FILE $URL   # then check sha256 $P_SHA"
+			continue
+		fi
+		if [ -f "$D/$P_FILE" ] && [ "$(sha256_of "$D/$P_FILE")" = "$P_SHA" ]; then continue; fi
+		if [ -n "${HF_TOKEN:-}" ]; then
+			curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$D/$P_FILE.part" "$URL"
+		else
+			curl -fsSL --retry 5 --retry-delay 5 -o "$D/$P_FILE.part" "$URL"
+		fi
+		GOT=$(sha256_of "$D/$P_FILE.part")
+		[ "$GOT" = "$P_SHA" ] || die "$URL: sha256 is $GOT, expected $P_SHA"
+		mv "$D/$P_FILE.part" "$D/$P_FILE"
+	done < "$PINS"
+	run python3 "$REPO/scripts/export_weights.py" --model-dir "$SRC/base" --kev "$SRC/kev" --out "$DEST"
+	if [ -z "$DRY_RUN" ]; then
+		[ -s "$DEST" ] && [ -s "$DEST.kev" ] || die "the export wrote no $DEST with $DEST.kev"
+		if [ -n "$EXPORT_SHA" ]; then
+			GOT=$(sha256_of "$DEST")
+			[ "$GOT" = "$EXPORT_SHA" ] || die "$DEST: sha256 is $GOT, the pin file says $EXPORT_SHA"
+		fi
+		rm -rf "${SRC:?}"
+	else
+		[ -z "$EXPORT_SHA" ] || say "+ check sha256 $EXPORT_SHA of $DEST"
+		say "+ rm -rf $SRC"
 	fi
 	done_with "$DEST" ;;
 *)

@@ -10,6 +10,8 @@
 #   raw-image.sh   build, pack, sign and upload as the release workflow runs
 #                  them: what is attached, drafts and published releases, the
 #                  refusal of an image with a token
+#   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
+#                  and exporter
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
 # build/ of this tree is not touched. publish-aws.sh and raw-image.sh need
 # mtools, dosfstools and gdisk for a small raw image; without them those
@@ -23,7 +25,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	CERT_IDENTITY_REGEXP CERT_ISSUER COSIGN_PUBKEY COSIGN_KEY VERIFY_WAIT VERIFY_BACKOFF \
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
-	GH_REPO GH_TOKEN 2>/dev/null || true
+	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -138,6 +140,14 @@ case "$1 $2" in
 "release view") [ -f "$STUB/gh.release" ] || { echo "release not found" >&2; exit 1; }; cat "$STUB/gh.release" ;;
 esac
 exit 0
+EOF
+# curl: writes the URL and a newline as the file's content
+cat > "$T/bin/curl" <<'EOF'
+#!/bin/sh
+echo "curl $*" >> "$STUB/calls"
+out=""; prev=""; url=""
+for a in "$@"; do [ "$prev" = -o ] && out=$a; case $a in http*) url=$a ;; esac; prev=$a; done
+printf '%s\n' "$url" > "$out"
 EOF
 chmod +x "$T/bin/"*
 
@@ -459,6 +469,94 @@ else
 	echo "test.sh: publish-aws.sh and raw-image.sh parts skipped (needs mkfs.fat, mtools, sgdisk)"
 fi
 
+
+# --- fetch-weights.sh: Kev rows from a pin file -------------------------------
+mkdir -p "$D/pins"
+cat > "$R/scripts/export_weights.py" <<'EOF'
+import sys
+a = sys.argv[1:]
+out = a[a.index("--out") + 1]
+open(sys.argv[0] + ".args", "w").write(" ".join(a))
+open(out, "wb").write(b"export")
+open(out + ".kev", "wb").write(b"head")
+EOF
+HF=https://huggingface.co
+BASEC=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+KEVC=cccccccccccccccccccccccccccccccccccccccc
+pin() {  # pin REPO COMMIT FILE: a pin line for what the stand-in curl writes
+	printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(printf '%s\n' "$HF/$1/resolve/$2/$3" | sha256sum | cut -d ' ' -f 1)"
+}
+KP="$D/pins/kev-4b-q8_0.tsv"
+goodpins() {
+	{ echo "# test"
+	  pin Qwen/Qwen3.5-4B-Base "$BASEC" config.json
+	  pin Qwen/Qwen3.5-4B-Base "$BASEC" model-00001-of-00002.safetensors
+	  pin jaredpalmer/kev-4b "$KEVC" head.pt
+	  pin jaredpalmer/kev-4b "$KEVC" adapter_model.safetensors; } > "$KP"
+}
+fw() { runs env GITHUB_ENV="$T/ghenv" sh "$D/fetch-weights.sh" kev-4b-q8_0; }
+KW="$R/build/dist/kev-4b-q8_0/weights/kev-4b-q8_0.asmbin"
+
+reset; rm -f "$KP"; fw
+check "fetch-weights kev: no pin file: status 3" rc_is 3
+check "fetch-weights kev: names the pin file" out_has "pins/kev-4b-q8_0.tsv"
+
+reset; goodpins; : > "$T/ghenv"; fw
+check "fetch-weights kev: pinned" rc_is 0
+check "fetch-weights kev: base at its commit" calls_have "$HF/Qwen/Qwen3.5-4B-Base/resolve/$BASEC/model-00001-of-00002.safetensors"
+check "fetch-weights kev: Kev at its commit" calls_have "$HF/jaredpalmer/kev-4b/resolve/$KEVC/head.pt"
+check "fetch-weights kev: exported with --kev" grep -qF -- "--kev $R/build/dist/kev-4b-q8_0/src/kev --out $KW" "$R/scripts/export_weights.py.args"
+check "fetch-weights kev: model" [ -s "$KW" ]
+check "fetch-weights kev: head" [ -s "$KW.kev" ]
+check "fetch-weights kev: downloads removed" [ ! -d "$R/build/dist/kev-4b-q8_0/src" ]
+check "fetch-weights kev: WEIGHTS for the next steps" grep -qx "WEIGHTS=$KW" "$T/ghenv"
+check "fetch-weights kev: base revision for the notice and labels" grep -qx "MODEL_REVISION=$BASEC" "$T/ghenv"
+check "fetch-weights kev: Kev revision for the notice and labels" grep -qx "EXTRA_REVISION=$KEVC" "$T/ghenv"
+
+reset; goodpins; printf 'export\t-\tkev-4b-q8_0.asmbin\t%s\n' "$(printf 'export' | sha256sum | cut -d ' ' -f 1)" >> "$KP"; fw
+check "fetch-weights kev: export pin that matches" rc_is 0
+reset; goodpins; printf 'export\t-\tkev-4b-q8_0.asmbin\t%064d\n' 0 >> "$KP"; fw
+check "fetch-weights kev: export pin that does not match: refused" rc_not0
+
+reset; goodpins; sed -i "3s/[0-9a-f]*\$/$(printf '%064d' 0)/" "$KP"; fw
+check "fetch-weights kev: wrong sha256: refused" rc_not0
+check "fetch-weights kev: wrong sha256: no export" [ ! -f "$KW" ]
+
+reset; goodpins; pin someone/else "$KEVC" head.pt >> "$KP"; fw
+check "fetch-weights kev: a third repository: refused" rc_not0
+check "fetch-weights kev: refused before any download" calls_lack "curl"
+reset; goodpins; pin jaredpalmer/kev-4b cccccccc x.json >> "$KP"; fw
+check "fetch-weights kev: short commit: refused" rc_not0
+reset; goodpins; pin jaredpalmer/kev-4b "$KEVC" ../x >> "$KP"; fw
+check "fetch-weights kev: a path as file name: refused" rc_not0
+check "fetch-weights kev: path: no download" calls_lack "curl"
+reset; goodpins; pin jaredpalmer/kev-4b "$BASEC" y.json >> "$KP"; fw
+check "fetch-weights kev: two commits of one repository: refused" rc_not0
+
+reset; { pin Qwen/Qwen3.5-0.8B-Base "$BASEC" config.json; pin jaredpalmer/kev-0.8b "$KEVC" head.pt; } > "$D/pins/kev-0.8b-q8_0.tsv"
+runs sh "$D/fetch-weights.sh" kev-0.8b-q8_0
+check "fetch-weights kev: base commit other than models.tsv's: refused" rc_not0
+check "fetch-weights kev: says which" out_has "models.tsv says dc7cdfe2"
+rm -f "$D/pins/kev-0.8b-q8_0.tsv"
+
+reset; goodpins
+runs sh "$D/fetch-weights.sh" --dry-run kev-4b-q8_0
+check "fetch-weights kev --dry-run" rc_is 0
+check "fetch-weights kev --dry-run: no download" calls_lack "curl"
+rm -f "$KP"
+
+# --- build-push.sh: a Kev row names both revisions -----------------------------
+reset; ROW=kev-4b-q8_0; WORK="$R/build/dist/$ROW"
+printf 'm' > "$T/kev.asmbin"; printf 'h' > "$T/kev.asmbin.kev"
+runs env WEIGHTS="$T/kev.asmbin" MODEL_REVISION="$BASEC" EXTRA_REVISION="$KEVC" sh "$D/build-push.sh" "$ROW" server
+check "build-push kev: built" rc_is 0
+check "build-push kev: base revision label" grep -qx "label io.github.jpr5.tie.model.upstream=Qwen/Qwen3.5-4B-Base@$BASEC" "$STUB/labels"
+check "build-push kev: Kev revision label" grep -qx "label io.github.jpr5.tie.model.upstream.extra=jaredpalmer/kev-4b@$KEVC" "$STUB/labels"
+check "build-push kev: head as KEV_HEAD" calls_have "KEV_HEAD=/model/model.asmbin.kev"
+check "build-push kev: attestation names both revisions" grep -q "\"upstream_revision\":\"$BASEC\".*\"extra_upstream_revision\":\"$KEVC\"" "$WORK/server.model.json"
+check "build-push kev: notice names the Kev commit" grep -qF "jaredpalmer/kev-4b (revision $KEVC)" "$WORK/licenses-server/NOTICE.TXT"
+runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" "$ROW" eval
+check "build-push kev: no eval image" rc_not0
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
