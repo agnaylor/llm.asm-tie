@@ -117,6 +117,9 @@ global matmul_isa_init
 global q8v_quant
 global g_q8vnni
 global g_q8vnni1
+global g_q8fast
+global q8f_row1
+global q8v_xc
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -212,7 +215,7 @@ dequant_row_q8_0:
 ; ----------------------------------------------------------------------------
 quantize_x_q8_0:
 %if Q8V
-    cmp     dword [rel g_q8vnni1], 0
+    cmp     dword [rel g_q8prep1], 0
     jne     q8v_quant1
 %endif
     lea     rdx, [rel q8_xq]
@@ -588,6 +591,8 @@ matmul_q8_0_range:
     jne     matmul_q4_dispatch          ; Q4_0 / Q4_K weights (.asmbin v4)
 %endif
 %if Q8V
+    cmp     dword [rel g_q8fast], 0
+    jne     q8f_range
     cmp     dword [rel g_q8vnni1], 0
     je      .avx2
     test    ecx, 127                    ; whole 128-byte groups only
@@ -1045,6 +1050,8 @@ matmul_q4_dispatch:
 ; ----------------------------------------------------------------------------
 matmul_q8_0_batch_range:
 %if Q8V
+    cmp     dword [rel g_q8fast], 0
+    jne     q8f_batch_range
     cmp     dword [rel g_q8vnni], 0
     je      .avx2
     test    ecx, 127                    ; whole 128-byte groups only
@@ -1171,6 +1178,8 @@ align 16
 ; In: rdi = W, rdx = out, rcx = K, r8 = r0, r9 = r1 (matmul_q8_0_batch_range).
 ; ----------------------------------------------------------------------------
 %define Q8V_STRIDE      (PREFILL_MAX_K + 64)
+%define Q8F_BG_STRIDE   (PREFILL_MAX_K * 16)          ; per 16 tokens: K/32 blocks x 512 B
+%define Q8F_SG_STRIDE   ((PREFILL_MAX_K / 32) * 64)  ; per 16 tokens: K/32 blocks x 64 B
 %define Q8V_RB          32
 %define Q8V_FRAME       (128 + 4096 + 8)   ; locals, 2 x 512 f32 row scales; 16B aligned
 %define Q8V_SW0         128
@@ -1797,6 +1806,13 @@ q8v_quant:
     mov     rsi, r14
     mov     r8, r12
     call    q8v_prep
+    cmp     dword [rel g_q8amx], 0
+    je      .done
+    mov     rdi, r13
+    mov     rsi, rbx
+    mov     rdx, r14
+    mov     rcx, r12
+    call    q8f_amx_prep
 .done:
     add     rsp, 8
     pop     r14
@@ -1804,6 +1820,10 @@ q8v_quant:
     pop     r12
     pop     rbx
     ret
+%endif
+
+%if Q8V
+%include "matmul_fast.inc"
 %endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
@@ -2166,11 +2186,16 @@ saxpy_f32_avx2:
 ;   mode 2: both VNNI kernels on any CPU that has them
 ; Returns bit 0: batched kernel on, bit 1: 1-token kernel on. Builds
 ; without the VNNI kernels return 0. The output bytes are the same either way.
+; rsi = fast: 1 for fast mode (matmul_fast.inc), which needs AVX-512 VNNI
+; (and mode != 1): then bit 2 is set too, and bit 3 when the batched kernel
+; uses AMX (mode 0 on a CPU with AMX-INT8 that the kernel lets this process
+; use). Fast mode that cannot be had returns -1 and changes nothing.
 ; ----------------------------------------------------------------------------
 matmul_isa_init:
     push    rbx
     xor     r8d, r8d
 %if Q8V
+    mov     r11d, esi                   ; fast
     mov     r9d, edi                    ; mode
     cmp     r9d, 1
     je      .set
@@ -2213,14 +2238,43 @@ matmul_isa_init:
 .both:
     mov     r8d, 3
 .set:
+    test    r11d, r11d
+    jz      .store
+    test    r8d, 1
+    jz      .nofast                     ; fast mode needs AVX-512 VNNI
+    or      r8d, 4
+    cmp     r9d, 2
+    je      .store                      ; --kernel vnni: no AMX
+    call    q8f_amx_init
+    test    eax, eax
+    jz      .store
+    or      r8d, 8
+.store:
     mov     eax, r8d
     and     eax, 1
     mov     [rel g_q8vnni], eax
     mov     eax, r8d
     shr     eax, 1
+    and     eax, 1
     mov     [rel g_q8vnni1], eax
+    mov     eax, r8d
+    shr     eax, 2
+    and     eax, 1
+    mov     [rel g_q8fast], eax
+    or      eax, [rel g_q8vnni1]
+    mov     [rel g_q8prep1], eax
+    mov     eax, r8d
+    shr     eax, 3
+    and     eax, 1
+    mov     [rel g_q8amx], eax
+    mov     eax, r8d
+    jmp     .ret
+.nofast:
+    mov     eax, -1
+    jmp     .ret
 %endif
     mov     eax, r8d
+.ret:
     pop     rbx
     ret
 
@@ -2242,6 +2296,9 @@ q4_mask0f:    db 0x0F
 q4_eight:     db 8
 q8_one8:      db 1
 %if Q8V
+align 64
+q8f_tr:       dd 0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15  ; [q][i] -> [i][q]
+q8f_pick:     dd 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 q8v_x80:      db 0x80
 align 2
 q8v_m128w:    dw -128
@@ -2289,6 +2346,10 @@ q8v_xc:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
 alignb 4096
               resb 2048
 q8v_se:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
+alignb 4096
+q8f_b:        resb (Q8B_MAX_N / 16) * Q8F_BG_STRIDE ; fast mode, AMX: B tiles per 16 tokens
+alignb 64
+q8f_s:        resb (Q8B_MAX_N / 16) * Q8F_SG_STRIDE ; ... their block scales
 alignb 64
 q8v_xc1:      resb Q8_MAX_K             ; the 1-token vector's (q8v_quant1)
 alignb 64
@@ -2301,4 +2362,7 @@ q8b_out_stride: resq 1                  ; bytes between tokens' output vectors
 %if Q8V
 g_q8vnni:       resd 1                  ; 1: q8v_batch_range (matmul_isa_init)
 g_q8vnni1:      resd 1                  ; 1: q8v_range, the 1-token kernel
+g_q8fast:       resd 1                  ; 1: fast mode (matmul_fast.inc)
+g_q8prep1:      resd 1                  ; 1: quantize_x_q8_0 also writes q8v_xc1 / q8v_se1
+g_q8amx:        resd 1                  ; 1: fast batched kernel on AMX
 %endif

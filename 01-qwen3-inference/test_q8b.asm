@@ -242,11 +242,13 @@ _start:
     mov     rdi, [rel hdr + 24]
     call    matmul_set_fp16
     mov     edi, 2                      ; both VNNI kernels, any vendor
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     mov     [rel vnni], rax
 
     ; AVX2 batch
     mov     edi, 1
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     call    quant_all
     lea     rdi, [rel outa]
@@ -254,6 +256,7 @@ _start:
 
     ; VNNI batch (the AVX2 kernel again where there is no VNNI)
     mov     edi, 2                      ; both VNNI kernels, any vendor
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     call    quant_all
     lea     rdi, [rel outb]
@@ -261,10 +264,12 @@ _start:
 
     ; 1-token kernel per token: AVX2, then VNNI (AVX2 again without it)
     mov     edi, 1
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     lea     rdi, [rel outc]
     call    one_all
     mov     edi, 2                      ; both VNNI kernels, any vendor
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     lea     rdi, [rel outd]
     call    one_all
@@ -277,6 +282,7 @@ _start:
     cmp     qword [rel hdr + 40], 0
     je      .write
     mov     edi, 1
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     call    quant_all
     call    bench
@@ -284,6 +290,7 @@ _start:
     call    bench1
     mov     [rel tm + 16], rax
     mov     edi, 2                      ; both VNNI kernels, any vendor
+    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     call    quant_all
     call    bench
