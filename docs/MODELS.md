@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)); the ARM64 engine also reads Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build).
 
 ## Qwen3
 
@@ -271,7 +271,7 @@ Stock files of the types the loader converts or mixes, each loaded as published 
 
 ### On the x86-64 engine
 
-`-m model.gguf` works on the x86 engine as on the ARM64 engine: the default build takes Qwen3 files, the Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) Qwen3.5 files, and each refuses a file for the other build with the line it gives for the `.asmbin` of it. `shared/gguf.asm` builds, in memory, the `.asmbin` of the model that `scripts/gguf_to_asmbin.py --widen` writes for the file, byte for byte, and the engine runs that image as it runs a mapped `.asmbin`: the same checks, the same kernels, the same output as for the `.asmbin`.
+`-m model.gguf` works on the x86 engine as on the ARM64 engine: the default build takes Qwen3 files (and Llama 3.x and Qwen2 files, [below](#llama-3x-and-qwen25-on-the-x86-64-engine)), the Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) Qwen3.5 files, and each refuses a file for the other build with the line it gives for the `.asmbin` of it. `shared/gguf.asm` builds, in memory, the `.asmbin` of the model that `scripts/gguf_to_asmbin.py --widen` writes for the file, byte for byte, and the engine runs that image as it runs a mapped `.asmbin`: the same checks, the same kernels, the same output as for the `.asmbin`.
 
 The keys, the tensor names, the known chat templates, the tokenizer tables, the conversions of each type and every error line are those of the ARM64 loader. One thing differs. An `.asmbin` has one weight type per projection group (q|k|v, o, gate|up, down) for all layers, and so does the x86 forward pass, so:
 
@@ -308,7 +308,7 @@ Not done: the x86 bare-metal kernel (`02-baremetal-os`) does not read GGUF; per-
 
 ## Llama 3.x and Qwen2.5 (GGUF)
 
-GGUF files only (there is no `.asmbin` form), ARM64 engine only (the x86 engine's GGUF reader takes `qwen3` and `qwen35` files). Same tensor types as a Qwen3 GGUF file; how the engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs).
+GGUF files only (there is no `.asmbin` form), on the ARM64 engine and the x86 engine's default build. Same tensor types as a Qwen3 GGUF file; how the engines read them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs), [on the x86-64 engine](#llama-3x-and-qwen25-on-the-x86-64-engine).
 
 | | Llama 3.x (`general.architecture` = `llama`) | Qwen2 / Qwen2.5 (`qwen2`) |
 |---|---|---|
@@ -332,7 +332,29 @@ Checked under emulation (`qemu-aarch64 -cpu max`, x86-64 host) against `scripts/
 
 The tokenizer on its own, without the engine: with Llama 3's merges alone, 588 of its 126,648 NORMAL tokens that are one pre-tokenizer piece cannot be reached (Vietnamese, Turkish, Cyrillic word pieces), which is why `ignore_merges` matters; on the 345 distinct pieces of `scripts/eval_texts` it changes nothing.
 
-Not run: DeepSeek-R1-Distill-Qwen and Qwen2.5-Coder files (the tokenizer and template rules for them are from llama.cpp's source and the published templates, not from the files), Llama 3.0 / 3.1 8B / 3.3 files, files with K-type tensors, and anything on ARM hardware.
+Not run: Llama 3.0 / 3.1 8B / 3.3 files and files with K-type tensors. The Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen files (their tokenizer and template rules come from llama.cpp's source and the published templates) ran on hardware: [on the x86-64 engine](#llama-3x-and-qwen25-on-the-x86-64-engine).
+
+### Llama 3.x and Qwen2.5 on the x86-64 engine
+
+The default build reads these files with the ARM64 loader's keys, checks, templates, pre-tokenizers and error lines (`shared/gguf.asm`, `shared/arch.asm`); the Qwen3.5 build refuses them with one line (`error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)`).
+
+- Image: `gguf.asm` builds the Qwen3 `.asmbin` of the model, with zeros where the QK-norm vectors go and the end-of-turn ids of the file's template in the header. Past the end of that image come what the format has no place for: the q, k, v biases (F32, per layer in the order of the fused projection's output), `rope_freqs.weight`, `output.weight` as Q8_0 rows (an untied LM head; Q4_K refused, other types converted as any matrix is), and for `llama-bpe` the whole-token hash of `ignore_merges` (2 MB). Their addresses and the attention flags go to `arch.asm` once the image is built. `model_init` clears that state before every load, so an `.asmbin` and a Qwen3 or Qwen3.5 file run none of this code.
+- Forward pass: where Qwen3 does QK-norm and RoPE, in the one-token step and in the pool job of batched passes over (row, KV head) (and so in worker slots), a file of these families calls `arch_qk_group` for the heads of a KV head (`arch_qk` loops over them): the biases of its query heads and of its k and v heads, then RoPE on those q and k heads, on adjacent pairs for llama (`rope_pairs`), on NeoX halves for qwen2. `arch_rope_freqs` divides the inverse frequencies by `rope_freqs`. The LM head is `output.weight` when the file has one.
+- Tokenizer and template: as on ARM64 (`g_tok_num3` in `pretok.asm`, `tok_whole` and `tok_tpl_chat` in `tokenizer.asm`); `--chat` closes an assistant turn with the template's end sequence, and a worker chat segment starts a conversation on `WF_RESET`, at position 0, or in a slot.
+- A projection group that is Q4_K in every layer runs as Q4_K, as in a Qwen3 file (no such file run).
+
+Checked natively, default build, against `scripts/arch_ref.py` as above. On a 2-vCPU x86-64 host, `make test-arch-x86 ARCH_TEST_FLAGS="-t 2"`:
+
+| File | Raw-text ids (six texts) | Chat prompt ids | Logits at the last position | Greedy answer |
+|---|---|---|---|---|
+| `Llama-3.2-1B-Instruct-Q8_0.gguf` | the reference's | the template's (42) | same top token, KL 2.1e-5, largest difference 1.0% of the spread | "The capital of France is Paris.", stops at `<\|eot_id\|>` after 7 tokens |
+| `qwen2.5-0.5b-instruct-q8_0.gguf` | the reference's | the template's (36) | same top token, KL 2.7e-4, largest difference 1.5% of the spread | "The capital of France is Paris.", stops at `<\|im_end\|>` after 7 tokens |
+
+On c7a.4xlarge (EPYC Genoa) and c7i.4xlarge (Sapphire Rapids), 16 vCPUs, `make test-arch-x86 ARCH_TEST_FLAGS="--gen-n 400"` passes on four files: Llama-3.2-1B-Instruct (KL 2.1e-5, "Paris" after 7 tokens), Qwen2.5-0.5B-Instruct (KL 2.7e-4), Qwen2.5-Coder-1.5B-Instruct (KL 7.4e-6) and DeepSeek-R1-Distill-Qwen-1.5B (KL 9.0e-4; it thinks for all 400 tokens). Decode of the R1 distill on the c7a at 16 threads: about 41.8 tok/s.
+
+On the Llama and Qwen2.5 files the x86 engine and the exact ARM64 build (under `qemu-aarch64`) give the same bytes: the logits of the chat prompt, its ids, an 8-token answer, and the worker's READY frame.
+
+Worker mode on both files: a chat segment gives the CLI's prompt ids and answer, three turns without a reset give the `--chat` REPL's answers and positions, and requests on `--slots 2` give the CLI's answer. READY carries the template block of the ARM64 engine (the kind, then up to six special-token ids), so the Go server serves these files with the x86 engine too: `make test-server-arch-x86` passes on the Llama and Qwen2.5 files.
 
 ## Format versions
 
