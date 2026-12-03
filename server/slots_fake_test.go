@@ -12,10 +12,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"math"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -311,5 +313,39 @@ func TestSlotWaitEndsWithContext(t *testing.T) {
 	}
 	if err := <-long; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The time of each question of a decide counts from when the engine got the
+// request, not from before its wait for the slots to be free.
+func TestDecideTimeExcludesSlotWait(t *testing.T) {
+	sup, pool := newSlotSupervisor(t, "slots:2", 2)
+	_, ts := newTestServer(t, pool, nil)
+	go sup.View(0).Generate(context.Background(), simpleReq(80), func(uint32, []byte) error { return nil })
+	waitFor(t, "the chat to start", func() bool {
+		sup.gate.mu.Lock()
+		defer sup.gate.mu.Unlock()
+		return sup.gate.shared == 1
+	})
+	body := `{"input":"x","questions":[{"id":"a","type":"bool"},{"id":"b","type":"bool"}]}`
+	resp, err := http.Post(ts.URL+"/v1/decide", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m struct {
+		Decisions []struct{ Ms float64 } `json:"decisions"`
+		Timing    struct {
+			TotalMs float64 `json:"total_ms"`
+		} `json:"timing"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil || resp.StatusCode != 200 || len(m.Decisions) != 2 {
+		t.Fatalf("%d %v %+v", resp.StatusCode, err, m)
+	}
+	if m.Timing.TotalMs < 300 {
+		t.Fatalf("total %.0f ms: the decide did not wait for the chat", m.Timing.TotalMs)
+	}
+	if ms := m.Decisions[0].Ms; ms > 200 {
+		t.Fatalf("first question %.0f ms of a %.0f ms request: it includes the wait", ms, m.Timing.TotalMs)
 	}
 }

@@ -552,7 +552,7 @@ func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, on
 	if err != nil {
 		return nil, err
 	}
-	return s.run(ctx, slot, false, data, onToken, req.OnLogprobs, nil, nil)
+	return s.run(ctx, slot, false, data, handlers{onToken: onToken, onLogprobs: req.OnLogprobs})
 }
 
 func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]Scored, *Done, error) {
@@ -561,11 +561,11 @@ func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]
 		return nil, nil, err
 	}
 	var out []Scored
-	t0 := time.Now()
-	d, err := s.run(ctx, slot, true, data, nil, nil, func(sc Scored) {
+	var t0 time.Time
+	d, err := s.run(ctx, slot, true, data, handlers{onScored: func(sc Scored) {
 		sc.At = time.Since(t0)
 		out = append(out, sc)
-	}, nil)
+	}, onSent: func() { t0 = time.Now() }})
 	return out, d, err
 }
 
@@ -575,12 +575,22 @@ func (s *Supervisor) point(ctx context.Context, slot int, req *PointRequest) ([]
 		return nil, nil, err
 	}
 	var out []Hidden
-	t0 := time.Now()
-	d, err := s.run(ctx, slot, true, data, nil, nil, nil, func(h Hidden) {
+	var t0 time.Time
+	d, err := s.run(ctx, slot, true, data, handlers{onHidden: func(h Hidden) {
 		h.At = time.Since(t0)
 		out = append(out, h)
-	})
+	}, onSent: func() { t0 = time.Now() }})
 	return out, d, err
+}
+
+// handlers receive the frames of one request; onSent is called when the
+// request frame has been written (after any wait for a slot).
+type handlers struct {
+	onToken    func(uint32, []byte) error
+	onLogprobs func(*TokenLogprob)
+	onScored   func(Scored)
+	onHidden   func(Hidden)
+	onSent     func()
 }
 
 // write sends one frame to the engine for a slot.
@@ -595,8 +605,8 @@ func (s *Supervisor) write(p *workerProc, data []byte, slot int) error {
 // its DONE or ERROR. With slots a request holds its slot; SCORE and POINT
 // (exclusive) wait until no slot is busy, because the engine runs them only
 // then.
-func (s *Supervisor) run(ctx context.Context, slot int, exclusive bool, data []byte, onToken func(uint32, []byte) error,
-	onLogprobs func(*TokenLogprob), onScored func(Scored), onHidden func(Hidden)) (*Done, error) {
+func (s *Supervisor) run(ctx context.Context, slot int, exclusive bool, data []byte, h handlers) (*Done, error) {
+	onToken, onLogprobs, onScored, onHidden := h.onToken, h.onLogprobs, h.onScored, h.onHidden
 	exclusive = exclusive || s.cfg.Slots <= 1
 	if err := s.gate.lock(ctx, exclusive); err != nil {
 		return nil, err
@@ -620,6 +630,9 @@ func (s *Supervisor) run(ctx context.Context, slot int, exclusive bool, data []b
 	if err := s.write(p, data, slot); err != nil {
 		s.fail(p)
 		return nil, errEngineDied
+	}
+	if h.onSent != nil {
+		h.onSent()
 	}
 	cancelled := false
 	var cancelDeadline <-chan time.Time
