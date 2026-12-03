@@ -2453,22 +2453,23 @@ For an `.asmbin` v3 model 40 more bytes follow (76 in all): u32 ids of
 if THINK appends `<think>\n` to a CHAT segment's template. A front end
 that builds its own template needs them; token ids in requests are still
 accepted up to the vocabulary size.
-For a llama (Llama 3.x, Mistral, SmolLM2), qwen2 or granite GGUF file
-("Llama 3.x and Qwen2" and "SmolLM2 and Granite 3.x" below) 28 more
+For a llama (Llama 3.x, Mistral, SmolLM2), qwen2, granite or phi3 GGUF file
+("Llama 3.x and Qwen2", "SmolLM2 and Granite 3.x" and "Phi-4-mini" below) 28 more
 bytes follow instead (64 in all): u32 the chat template's kind
 (`gg_tpl_sniff`: 1 Llama 3.1+, 2 Llama 3.0, 3 DeepSeek-R1, 4 DeepSeek-R1
 with `<think>\n` after `<｜Assistant｜>`, 5 Qwen2.5's ChatML with its default
 system message, 6 ChatML without one, 7 Mistral v0.3, 8 SmolLM2's ChatML
-with its default system message, 9 Granite 3.0 / 3.1), then six u32: the template's special
-tokens in the order they first appear in its sequences (start, user prefix,
-generation prompt, end of an assistant turn), 0 after the last. Kinds 1 and
+with its default system message, 9 Granite 3.0 / 3.1, 10 Phi-4-mini), then six u32: the
+template's special tokens in the order they first appear in its sequences
+(start, user prefix, generation prompt, end of an assistant turn, then
+tokens only a front end writes), 0 after the last. Kinds 1 and
 2: `<|begin_of_text|>`, `<|start_header_id|>`, `<|end_header_id|>`,
 `<|eot_id|>`; 3: `<｜begin▁of▁sentence｜>`, `<｜User｜>`, `<｜Assistant｜>`,
 `<｜end▁of▁sentence｜>`; 4: the same with `<think>` before
 `<｜end▁of▁sentence｜>`; 5, 6 and 8: `<|im_start|>`, `<|im_end|>`; 7: `<s>`,
 `[INST]`, `[/INST]`, `</s>`; 9: `<|start_of_role|>`, `<|end_of_role|>`,
 `<|end_of_text|>` (token 0 in Granite's vocabulary, so there the third id
-is 0). EOS 1 and
+is 0); 10: `<|user|>`, `<|end|>`, `<|assistant|>`, `<|system|>`. EOS 1 and
 EOS 2 are the template's end-of-turn ids. The server builds the template
 from them (`server/archtmpl.go`). With `--slots` the slot count follows
 (68 bytes); the lengths 36, 76 and 64 with or without the slot count (and
@@ -3270,6 +3271,48 @@ normal float or the file is refused.
   newline after `<|end_of_text|>`, matches neither and is refused; only the
   granite-3.1-2b-instruct template has been seen.
 
+## Phi-4-mini (phi3)
+
+`general.architecture` = `phi3` with `tokenizer.ggml.model` gpt2 and
+`tokenizer.ggml.pre` gpt-4o: Microsoft's Phi-4-mini-instruct. (Phi-3 and
+Phi-3.5 files carry a SentencePiece vocabulary, which the engine takes in
+llama files only, and are refused.) It takes the Llama / Qwen2 path above with these changes,
+following llama.cpp's `phi3` graph:
+
+- `gg_parse`: dimension keys under `phi3.` (keys 75..83, aliases of 1..9),
+  and `phi3.rope.dimension_count`, `phi3.rope.scaling.attn_factor`,
+  `phi3.rope.scaling.original_context_length` (keys 72..74, optional; with `phi3.rope.scaling.type`, key 71, past the 64 bits of `GG_HAVE`, so they set none: none of them is required);
+  `phi3.rope.scaling.type` other than `none` is refused. The context is
+  capped at `original_context_length` (4096 for Phi-4-mini), below which
+  llama.cpp uses LongRoPE's short factors; the engine never exceeds it, so
+  the long factors are never read. `phi3.attention.sliding_window` is
+  ignored, as llama.cpp ignores it for phi3.
+- `gg_plan` (`.Lgp_phi3`): `attn_qkv` holds q | k | v rows and `ffn_up`
+  gate | up rows (2 x feed_forward_length), which are the engine's fused
+  matrices row for row: each is one run, any type a Qwen3 file's matrices
+  may have. No biases, no QK-norm. `attn_qkv` is required (llama.cpp also
+  takes separate q / k / v; no converter writes them). `CTX_ARCH` = 4 (GA_PHI3 6),
+  `CTX_AFLAGS` = `AF_NO_QKNORM`: NeoX RoPE in `arch_qk`.
+- RoPE (`.Lgp_phi3_rope`): `CTX_ROT_DIM` = `rope.dimension_count` (96 of a
+  128-dim head: the last 32 dims pass through), refused unless a multiple of
+  16 no larger than the head. `rope_factors_short.weight` is the item at
+  `CTX_ROPE_FF`, so `arch_rope_freqs` divides the inverse frequencies by it
+  (ggml's `theta / freq_factor`). `CTX_ROPE_AF` holds `attn_factor`
+  (1.190 for Phi-4-mini); `arch_rope_cs`, called where `compute_rope_cs`
+  was, multiplies cos and sin by it, which is ggml's `mscale` in
+  `rope_yarn` with `ext_factor` 0 (llama.cpp multiplies the context's
+  `yarn_attn_factor` by the file's value). The pass-through dims are not
+  scaled. A phi3 file with `rope_freqs.weight` is refused.
+- Tokenizer: `tokenizer.ggml.pre` `gpt-4o` (GG_PRE 5) sets `g_tok_gpt4o`, which selects the gpt-4o expression in `pretok_next`
+  (below), numbers in runs of up to three; no `ignore_merges`.
+- Template, kind 10: `<|user|>` text `<|end|><|assistant|>`, no start and
+  no newlines; an assistant turn ends with `<|end|>`; end of turn
+  `<|end|>`, `<|endoftext|>`. Told by `<|assistant|>` and
+  `|>' + message['content'] + '<|end|>'` in the file's template. Templates
+  now have a fifth sequence, tokens the engine never writes that READY
+  lists for a front end: Phi-4-mini's `<|system|>` (empty for the others,
+  whose READY frames are unchanged).
+
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
 
 The reference tokenizer splits text with
@@ -3310,9 +3353,31 @@ by then, 0 for every other file. The x86 matcher does the lookup in the
 Qwen3.5 build (`-DQWEN35=1`) and not in the default build; each of the two
 reads one architecture only.
 
+The gpt-4o expression (Phi-4-mini, o200k) is matched by the second half of
+`pretok_next`:
+
+    [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+C?
+    |[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*C?
+    |\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+
+
+with C the contractions, case-insensitive (U+017F counts as `s`, as the
+reference folds it). `pt_class4` splits letters into upper (Lu, Lt), lower
+(Ll) and both (Lm, Lo) and tells marks from other characters. `pg_word`
+takes, at the word's start and then one character on (the optional first
+character, tried first when c0 may be it), the run of upper / both
+characters and then the run of lower / both. The first alternative needs at
+least one character of the second run; when there is none, a backtracking
+matcher gives back upper characters until the run's last Lm, Lo or mark,
+so the word ends there. The second alternative takes any non-empty first
+run. Then the contraction, numbers, the punctuation run (marks are in it;
+`/` and CR / LF after it), whitespace as for Qwen. Words split where lower
+case turns upper ("helloWorld": "hello", "World") and an all-capital run
+keeps the lower-case letters after it ("HELLOworld").
+
 Classes: ASCII by comparison, the rest by binary search in
 `aarch64/unicode.inc` (677 ranges of `\p{L}`, 144 of `\p{N}`, 10 of
-`\s`, 321 of `\p{M}`), generated by `scripts/gen_unicode_tables.py` from the reference
+`\s`, 321 of `\p{M}`; for gpt-4o 654 of `[\p{Lu}\p{Lt}]` and 662 of
+`\p{Ll}`), generated by `scripts/gen_unicode_tables.py` from the reference
 library's own regex engine (its Unicode tables are newer than Python's
 `unicodedata`: 4302 more letters). A byte that starts no valid UTF-8
 sequence is a character in no class.

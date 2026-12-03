@@ -358,6 +358,17 @@ Stock Q8_0 GGUF files (bartowski's), c8g.4xlarge (Graviton4, 16 vCPU), fast buil
 
 SmolLM2-1.7B at 8 threads with an empty context is the one case where llama.cpp decodes faster (0.92×). Every ratio, the 512-context decode and the checks: [MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf).
 
+## Graviton4, Phi-4-mini
+
+bartowski's Phi-4-mini-instruct Q8_0 GGUF file, same setup as above (c8g.4xlarge, Graviton4, 16 vCPU, fast build, median of 3; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on). tok/s, TIE / llama.cpp:
+
+| model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
+|---|---:|---:|---:|---:|---:|
+| Phi-4-mini-instruct | 8 | 163 / 119 | 98.9 / 73.2 | 35.6 / 36.1 | 24.7 / 22.9 |
+| Phi-4-mini-instruct | 16 | 279 / 215 | 178 / 133 | 60.7 / 57.4 | 39.8 / 39.0 |
+
+At 8 threads with an empty context llama.cpp decodes slightly faster (0.99×). The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.

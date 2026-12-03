@@ -148,7 +148,7 @@ The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is 
 | | |
 |---|---|
 | Container | GGUF version 3: header, key / value table, tensor table. Another version is refused as any file that is no model (`error: failed to load .asmbin model`) |
-| Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`, `granite`: [below](#llama-3x-and-qwen25-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
+| Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`, `granite`: [below](#llama-3x-and-qwen25-gguf); `phi3`: [Phi-4-mini](#phi-4-mini-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
 | Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_0, Q5_0, the IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
 | Tokenizer | built at load from `tokenizer.ggml.tokens`, `token_type` and `merges` (`tokenizer.ggml.model` must be `gpt2`): the same tables an export has. Qwen3: the nine tokens of the chat template must be at the ids the engine has built in. Qwen3.5: their ids are taken from the vocabulary (the first token with each text) |
 | Chat template | not interpreted. The engine's built-in Qwen template is used, and a file whose `tokenizer.chat_template` is not a known Qwen template (by its hash) is refused. Known: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes) and the one in Qwen's Qwen3-Embedding-0.6B-GGUF files (4116 bytes: tool responses found with `startswith` / `endswith` in the reversed loop, nothing the built-in template renders); for `qwen35`, the template in Unsloth's Qwen3.5-2B file. A template known for one architecture is refused in a file of the other |
@@ -447,6 +447,46 @@ On the real files (Q8_0, bartowski's conversions: `SmolLM2-1.7B-Instruct`, `gran
 Ratios are TIE / llama.cpp. At 16 threads TIE decodes SmolLM2-1.7B at 115 tok/s, Granite 2B at 82 and Granite 8B at 27.6 (empty context); prompts of about 2048 tokens run at 284, 254 and 100 tok/s. Resident memory with `-c 4096`: 1.8 GB, 2.6 GB and 8.5 GB.
 
 Not run: the x86 engine (it refuses both), Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
+
+## Phi-4-mini (GGUF)
+
+`general.architecture` = `phi3` with the gpt-4o pre-tokenizer: Phi-4-mini-instruct (3.8B: dim 3072, 32 layers, 24 query and 8 KV heads of 128, feed-forward 8192, 200,064 tokens, tied embedding). ARM64 engine only, GGUF only, the tensor types of a Qwen3 GGUF file. Phi-3 / Phi-3.5 files (SentencePiece vocabulary) are refused. How the engine reads it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#phi-4-mini-phi3).
+
+| | Phi-4-mini (`phi3`) |
+|---|---|
+| Projections | `attn_qkv` (q, k, v rows) and `ffn_up` (gate, up rows) are the engine's fused matrices as they are; no biases, no QK-norm |
+| RoPE | NeoX on the first `rope.dimension_count` dims (96 of 128); frequencies divided by `rope_factors_short.weight`; cos and sin times `rope.scaling.attn_factor` (1.190) |
+| Context | at most `rope.scaling.original_context_length` (4096), where llama.cpp also uses the short factors; the long factors are never used |
+| LM head | tied (or `output.weight`) |
+| Pre-tokenizer | `gpt-4o` (o200k): words split where lower case turns upper, contractions attached, numbers in threes |
+| Chat template | `<\|role\|>` content `<\|end\|>`, no newlines, no default system message; end of turn `<\|end\|>`, `<\|endoftext\|>` |
+
+Refused with one line: `rope.scaling.type` other than `none`, a `rope.dimension_count` that is not a multiple of 16 or exceeds the head, `rope_freqs.weight`, separate `attn_q` / `attn_k` / `attn_v` instead of `attn_qkv`, another pre-tokenizer or template. `attention.sliding_window` is ignored (llama.cpp ignores it for phi3).
+
+The tokenizer follows the reference tokenizer's expression with true upper / lower-case classes. llama.cpp matches the same expression with std::regex; on the real file its ids equalled the engine's on every text tried, including twelve with cased non-ASCII words ("ÉCOLE", "écoLE", Greek, "İstanbul"). Marks after letters were not tried against llama.cpp.
+
+Checked under emulation with generated files only (`make test-phi3-a64`, [TESTING.md](TESTING.md)): fused tensors, partial RoPE with the short and long factors and the attention factor, Q4_K / Q6_K fused matrices with an untied head, against `scripts/arch_ref.py` (logits of a 24-token prompt and six greedy tokens, also through two worker slots), the chat prompt against the file's template, twelve refusals. With Phi-4-mini's real vocabulary, merges and template (from the file's metadata): the ids of hand-written texts, random texts and `scripts/eval_texts` equal the reference tokenizer's, which equals Hugging Face `tokenizers` given the same vocabulary, merges and expression; the READY frame names `<|user|>` 200021, `<|end|>` 200020, `<|assistant|>` 200019, `<|system|>` 200022. Not run under emulation: the real weights.
+
+On the real file (`bartowski/microsoft_Phi-4-mini-instruct-GGUF`, Q8_0, revision 7ff82c2, sha256 a12f242c…), Graviton4:
+
+- `make test-arch-a64` (r8g.4xlarge, 16 threads): READY, raw and chat ids against `scripts/arch_ref.py` and Hugging Face `tokenizers`; logits have the same top token, KL 9.7e-5 (exact) and 6.9e-5 (fast); the greedy answer begins "The capital of France is Paris." and stops at the end-of-turn token after 67 tokens. `make test-phi3-a64 PHI3_VOCAB=<the file>`: 62 checks pass.
+- Prompt ids match llama.cpp b12855's `llama-tokenize` on 99 raw texts, 12 texts with cased non-ASCII words and 8 chat renders.
+- `test-server-arch-a64`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
+- Resident size 3.8 GiB at `-c 4096`.
+- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, median of 3; llama.cpp the faster of flash attention off and on):
+
+| threads | | TIE, tok/s | llama.cpp, tok/s | ratio |
+|---:|---|---:|---:|---:|
+| 8 | prompt, 551 / 512 tokens | 162.6 | 118.5 | 1.37 |
+| 8 | prompt, 2151 / 2048 tokens | 98.9 | 73.2 | 1.35 |
+| 8 | decode, empty | 35.6 | 36.1 | 0.99 |
+| 8 | decode, 2048 in the cache | 24.7 | 22.9 | 1.08 |
+| 16 | prompt, 551 / 512 tokens | 279.2 | 214.8 | 1.30 |
+| 16 | prompt, 2151 / 2048 tokens | 177.5 | 133.3 | 1.33 |
+| 16 | decode, empty | 60.7 | 57.4 | 1.06 |
+| 16 | decode, 2048 in the cache | 39.8 | 39.0 | 1.02 |
+
+Not run: the x86 engine (it refuses phi3), Graviton2/3/5, Phi-4-mini files of other types (Q4_K_M), contexts past 4096 (the long RoPE factors).
 
 ## Format versions
 
