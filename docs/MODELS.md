@@ -200,7 +200,7 @@ What the loader does with each matrix type:
 |---|---|---|
 | Q8_0 | Q8_0 rows | no: the int8 values and fp16 scales are moved |
 | Q4_K | the engine's Q4_K rows, in Qwen3 and Qwen3.5 files | no: the same 4-bit codes, 6-bit scales and minimums, `d` and `dmin`, in another byte order |
-| Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file; `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file with a Q4_K embedding, or with one of the two Q4_K and the other not, is refused |
+| Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a file with an untied `output.weight` (ARM64 engine); `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file with a Q4_K embedding, or with one of the two Q4_K and the other not, is refused |
 | Q6_K, Q3_K | Q8_0 rows | yes: requantized in integers |
 | Q5_K, Q2_K | Q8_0 rows | yes: decoded to float32, then quantized |
 | F32, F16, BF16 | Q8_0 rows | yes: quantized, by the exporter's rule. An F32 matrix gets the bytes `scripts/export_weights.py` writes for the same weights |
@@ -299,7 +299,7 @@ The keys, the tensor names, the known chat templates, the tokenizer tables, the 
 | a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K where the file has Q4_K, per layer | that group Q8_0 in every layer: its Q4_K tensors go through float32 as Q5_K does ([tensor types](#tensor-types)) |
 | Qwen3.5 with Q4_K matrices | Q4_K where the file has Q4_K | every matrix Q8_0 (the x86 Qwen3.5 build has no Q4 kernels) |
 
-The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding of a Qwen3 file is refused. For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
+The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding of a Qwen3 file is refused. One difference: the ARM64 engine takes a Q4_K embedding next to an untied `output.weight` (as Q8_0: Mistral's Q4_K_M file), the x86 engine refuses it. For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
 
 Load: the file is mapped, the image built in anonymous memory, the mapping dropped. The pages of each tensor are given back (`madvise`) once it is in the image, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
 
@@ -410,6 +410,27 @@ On the real file (`bartowski/Mistral-7B-Instruct-v0.3-GGUF`, Q8_0), Graviton4:
 | 16 | decode, 2048 context | 27.3 | 23.9 | 1.14 |
 
 Resident memory 7.5 GB for the model. Not run: the x86 engine (it does not read llama-SentencePiece files), Graviton2/3/5.
+
+The Q4_K_M file of the same revision (4,372,812,000 bytes) holds `attn_q`, `attn_k`, `attn_output`, `ffn_gate`, `ffn_up` and `token_embd` as Q4_K in every layer, `attn_v` and `ffn_down` as Q6_K in 16 of the 32 layers and Q4_K in the others, and `output.weight` as Q6_K. The Q4_K matrices run as Q4_K; the Q6_K ones become Q8_0, and so does the Q4_K embedding (no Q4_K embedding kernel; with an untied `output.weight` the embedding is only looked up). Resident memory 4.8 GB for the model. On Graviton4:
+
+- `make test-arch-a64` (r8g.4xlarge, 16 threads), against `scripts/arch_ref.py` on the weights the loader makes: prompt and chat ids match; logits have the same top token, KL 2.4e-6 (exact build) and 5.3e-6 (fast build); the greedy answer is "The capital of France is Paris." and stops at the end-of-turn token.
+- Prompt ids match llama.cpp b12855's `llama-tokenize` on the same 29 raw texts and 6 chat renders (the empty text as above).
+- `test-server-arch-a64`: passes on this file.
+- Perplexity against llama.cpp b12855 on the same files (`scripts/quality/`, wikitext-2 test, 8,192 tokens in chunks of 512, c8g.4xlarge): Q4_K_M 7.6229 against 7.6490 (0.9966), top token the same as llama.cpp's at 97.9% of positions, mean KL 0.0015; Q8_0 7.5906 against 7.5912 (0.9999), 99.2%, 0.0003.
+- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, median of 3; llama.cpp the faster of flash attention off and on). Writing is faster than llama.cpp and than the Q8_0 file; reading a prompt is slower than both: this engine has no batched Q4_K path for these layers yet.
+
+| threads | | TIE, tok/s | llama.cpp, tok/s | ratio |
+|---:|---|---:|---:|---:|
+| 8 | prompt, 596 / 512 tokens | 27.6 | 48.6 | 0.57 |
+| 8 | prompt, 2324 / 2048 tokens | 25.1 | 36.3 | 0.69 |
+| 16 | prompt, 596 / 512 tokens | 45.0 | 87.1 | 0.52 |
+| 16 | prompt, 2324 / 2048 tokens | 40.4 | 65.4 | 0.62 |
+| 8 | decode, empty context | 29.0 | 22.5 | 1.29 |
+| 8 | decode, 512 context | 25.6 | 19.5 | 1.31 |
+| 8 | decode, 2048 context | 21.6 | 15.3 | 1.41 |
+| 16 | decode, empty context | 46.0 | 38.3 | 1.20 |
+| 16 | decode, 512 context | 41.2 | 33.6 | 1.23 |
+| 16 | decode, 2048 context | 35.3 | 26.6 | 1.32 |
 
 ## SmolLM2 and Granite 3.x (GGUF)
 
