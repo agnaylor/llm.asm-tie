@@ -113,11 +113,13 @@ global q8b_out_stride
 global dot_f32_avx2
 global saxpy_f32_avx2
 global matmul_isa_init
+global q8_prompt
 %if Q8V
 global q8v_quant
 global g_q8vnni
 global g_q8vnni1
 global g_q8fast
+global g_q8f_on
 global q8f_row1
 global q8v_xc
 %endif
@@ -591,7 +593,7 @@ matmul_q8_0_range:
     jne     matmul_q4_dispatch          ; Q4_0 / Q4_K weights (.asmbin v4)
 %endif
 %if Q8V
-    cmp     dword [rel g_q8fast], 0
+    cmp     dword [rel g_q8f_on], 0
     jne     q8f_range
     cmp     dword [rel g_q8vnni1], 0
     je      .avx2
@@ -1050,7 +1052,7 @@ matmul_q4_dispatch:
 ; ----------------------------------------------------------------------------
 matmul_q8_0_batch_range:
 %if Q8V
-    cmp     dword [rel g_q8fast], 0
+    cmp     dword [rel g_q8f_on], 0
     jne     q8f_batch_range
     cmp     dword [rel g_q8vnni], 0
     je      .avx2
@@ -1808,6 +1810,8 @@ q8v_quant:
     call    q8v_prep
     cmp     dword [rel g_q8amx], 0
     je      .done
+    cmp     dword [rel g_q8f_on], 0
+    je      .done
     mov     rdi, r13
     mov     rsi, rbx
     mov     rdx, r14
@@ -2190,12 +2194,15 @@ saxpy_f32_avx2:
 ; (and mode != 1): then bit 2 is set too, and bit 3 when the batched kernel
 ; uses AMX (mode 0 on a CPU with AMX-INT8 that the kernel lets this process
 ; use). Fast mode that cannot be had returns -1 and changes nothing.
+; rsi = 2 (--fast-prompt): the same, but the fast kernels run only between
+; q8_prompt(1) and q8_prompt(0), while a prompt is read.
 ; ----------------------------------------------------------------------------
 matmul_isa_init:
     push    rbx
     xor     r8d, r8d
 %if Q8V
     mov     r11d, esi                   ; fast
+    mov     [rel g_q8freq], esi         ; (r11 does not survive q8f_amx_init's syscall)
     mov     r9d, edi                    ; mode
     cmp     r9d, 1
     je      .set
@@ -2257,12 +2264,18 @@ matmul_isa_init:
     shr     eax, 1
     and     eax, 1
     mov     [rel g_q8vnni1], eax
-    mov     eax, r8d
-    shr     eax, 2
-    and     eax, 1
+    xor     eax, eax
+    test    r8d, 4
+    cmovnz  eax, [rel g_q8freq]         ; 1 --fast, 2 --fast-prompt
     mov     [rel g_q8fast], eax
-    or      eax, [rel g_q8vnni1]
-    mov     [rel g_q8prep1], eax
+    xor     ecx, ecx
+    cmp     eax, 1
+    sete    cl
+    mov     [rel g_q8f_on], ecx         ; --fast-prompt: q8_prompt turns it on
+    test    eax, eax
+    setnz   cl
+    or      ecx, [rel g_q8vnni1]
+    mov     [rel g_q8prep1], ecx
     mov     eax, r8d
     shr     eax, 3
     and     eax, 1
@@ -2276,6 +2289,23 @@ matmul_isa_init:
     mov     eax, r8d
 .ret:
     pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; uint32 q8_prompt(uint32 on): with --fast-prompt, on = 1 puts the Q8_0
+; matmuls on the fast kernels (a prompt is being read), 0 back on the exact
+; ones. Returns the previous state; does nothing in other modes and builds.
+; Call it from the main thread between pool jobs.
+; ----------------------------------------------------------------------------
+q8_prompt:
+    xor     eax, eax
+%if Q8V
+    cmp     dword [rel g_q8fast], 2
+    jne     .ret
+    mov     eax, [rel g_q8f_on]
+    mov     [rel g_q8f_on], edi
+.ret:
+%endif
     ret
 
 %if FAST_Q8
@@ -2362,7 +2392,9 @@ q8b_out_stride: resq 1                  ; bytes between tokens' output vectors
 %if Q8V
 g_q8vnni:       resd 1                  ; 1: q8v_batch_range (matmul_isa_init)
 g_q8vnni1:      resd 1                  ; 1: q8v_range, the 1-token kernel
-g_q8fast:       resd 1                  ; 1: fast mode (matmul_fast.inc)
+g_q8fast:       resd 1                  ; 1: --fast, 2: --fast-prompt (matmul_fast.inc)
+g_q8f_on:       resd 1                  ; 1: the Q8_0 matmuls on the fast kernels now
+g_q8freq:       resd 1                  ; matmul_isa_init's fast argument
 g_q8prep1:      resd 1                  ; 1: quantize_x_q8_0 also writes q8v_xc1 / q8v_se1
 g_q8amx:        resd 1                  ; 1: fast batched kernel on AMX
 %endif

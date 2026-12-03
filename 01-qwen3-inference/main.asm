@@ -124,6 +124,7 @@ extern sys_openat_wr
 extern sys_close
 extern sys_write_all
 extern sys_clock_ns
+extern q8_prompt
 extern sys_exit_group
 extern str_len
 extern str_eq
@@ -490,13 +491,22 @@ _start:
 
 .chk_fast:
     ; --fast: the ARM fast build's matmul arithmetic (matmul_fast.inc); --exact:
-    ; the x86 recordings' (the default, FAST_DEFAULT)
+    ; the x86 recordings' (the default, FAST_DEFAULT); --fast-prompt: fast
+    ; arithmetic while reading a prompt, exact while generating
     mov     rdi, r14
     lea     rsi, [rel flg_fast]
     call    str_eq
     test    eax, eax
-    jz      .chk_exact
+    jz      .chk_fastp
     mov     dword [rel opt_fast], 1
+    jmp     .arg_next
+.chk_fastp:
+    mov     rdi, r14
+    lea     rsi, [rel flg_fastp]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_exact
+    mov     dword [rel opt_fast], 2
     jmp     .arg_next
 .chk_exact:
     mov     rdi, r14
@@ -1611,6 +1621,8 @@ run_tokens:
     call    sys_openat_wr
     mov     [rel dump_all_fd], rax
 .prefill_init:
+    mov     edi, 1
+    call    q8_prompt                   ; --fast-prompt: fast kernels while reading
     mov     r13, [rel g_chat_pos]       ; pos = g_chat_pos
     xor     ebx, ebx                    ; i = 0
     mov     r14, [rbp + CTX_BUF_PROMPT]
@@ -1750,6 +1762,8 @@ run_tokens:
     call    sys_exit_group
 
 .prefill_done:
+    xor     edi, edi
+    call    q8_prompt                   ; exact kernels for generating
     call    sys_clock_ns
     mov     [rel tm_prefill_end], rax
 
@@ -2062,6 +2076,8 @@ run_tokens:
     ; Worker mode: cancel (or EOF on stdin) during prefill. The KV cache holds
     ; a partial prompt, so it is discarded (g_chat_pos = 0).
 .rt_prefill_cancel:
+    xor     edi, edi
+    call    q8_prompt
     call    sys_clock_ns
     mov     [rel tm_prefill_end], rax
     mov     [rel tm_decode_start], rax
@@ -3649,6 +3665,8 @@ ws_step:
     push    r15
     sub     rsp, 8                      ; 6 pushes + 8 + ret = 64
     lea     rbp, [rel g_ctx]
+    mov     edi, 1
+    call    q8_prompt                   ; --fast-prompt: slots reading prompts
     xor     r12d, r12d
 .pf:
     cmp     r12d, [rel w_nslots]
@@ -3722,6 +3740,8 @@ ws_step:
     jmp     .pf
 
 .dec:
+    xor     edi, edi
+    call    q8_prompt                   ; generating slots: exact kernels
     xor     r12d, r12d
     xor     r13d, r13d                  ; rows
 .dc:
@@ -3862,8 +3882,9 @@ flg_kernel:     db "--kernel", 0
 kn_avx2:        db "avx2", 0
 kn_vnni:        db "vnni", 0
 flg_fast:       db "--fast", 0
+flg_fastp:      db "--fast-prompt", 0
 flg_exact:      db "--exact", 0
-msg_err_fast:   db "error: --fast needs AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
+msg_err_fast:   db "error: --fast and --fast-prompt need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0
 flg_help:       db "--help", 0
@@ -3961,7 +3982,7 @@ opt_has_prompt:   resd 1
 opt_print_toks:   resd 1
 opt_worker:       resd 1
 opt_isa_mode:     resd 1                  ; --kernel: 0 auto, 1 avx2, 2 vnni
-opt_fast:         resd 1                  ; --fast / --exact (FAST_DEFAULT)
+opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
 opt_slots:        resd 1
 w_nslots:         resd 1                ; worker slots (1 without --slots)
 w_active:         resd 1                ; slots with a request
