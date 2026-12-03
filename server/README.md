@@ -957,3 +957,16 @@ and `/v1/decide`; requests beyond the queue get 503 `queue_full` at once;
 the server at 13.6 MB and the engine at 648 MB, as they started. A queue of
 64 instead of 4 gives the same throughput and waits of up to 38 s. Full
 table: [docs/VERIFICATION.md](../docs/VERIFICATION.md#server-under-load).
+
+For prompt-length and throughput work `cmd/loadgen` mixes lengths: each
+request picks a prompt length from `-prompt-words` and an answer length
+from a list in `-max-tokens`; `-ban-tokens 151645,151643` (Qwen3's end
+tokens) makes every answer run to its length; `-requests FILE` writes one
+CSV line per request with the time to the first token (`ttfr_ms`, streams),
+the total time and the token counts. Each step prints the time to the first
+token per prompt length and the aggregate tok/s:
+
+```bash
+go run ./cmd/loadgen -url http://HOST:8080 -mode stream -c 1,4,8,16 -d 60s \
+    -prompt-words 16,256,1024 -max-tokens 16,128 -ban-tokens 151645,151643 -requests run.csv
+```

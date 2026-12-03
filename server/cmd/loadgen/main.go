@@ -3,11 +3,21 @@
 // health endpoint held up meanwhile. Standard library only.
 //
 //	loadgen -url http://host:8080 -c 1,2,4,8,16 -d 60s -mode chat
+//	loadgen -url ... -mode stream -prompt-words 16,256,1024 -max-tokens 16,128 -ban-tokens 151645,151643 -requests r.csv
 //	loadgen -url ... -scenario abort      # client hangs up mid-stream: how soon is the engine free?
 //	loadgen -url ... -scenario slowread -max-tokens 256  # client stops reading: does it hold the engine?
 //
-// Every step prints one summary line; -json writes all steps as JSON and
-// -timeline writes per-second outcome counts as CSV.
+// Every step prints one summary line; -json writes all steps as JSON,
+// -timeline writes per-second outcome counts as CSV and -requests one CSV
+// line per request (time to the first token, total time, token counts).
+//
+// Mixed lengths: with -prompt-words and a list in -max-tokens every request
+// picks a prompt length and an answer length at random (-seed). TTFR, the
+// time to the first token, is measured on streams (-mode stream or mix); a
+// step prints it per prompt length. Aggregate tok/s counts the completion
+// tokens of every answer over the step's time. -ban-tokens puts a bias of
+// -100 on the given token ids (for Qwen3 151645,151643, the end tokens), so
+// that every answer runs to its max_tokens.
 package main
 
 import (
@@ -24,24 +34,42 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type opts struct {
-	url, key, mode, prompt, scenario, jsonOut, timeline string
-	conc                                                []int
-	dur, probe, timeout, hold                           time.Duration
-	maxTokens, abortAfter, repeat                       int
-	insecure, retry                                     bool
+	url, key, mode, prompt, scenario, jsonOut, timeline, requests string
+	conc, promptWords, maxTokensList, banTokens                   []int
+	dur, probe, timeout, hold                                     time.Duration
+	maxTokens, abortAfter, repeat                                 int
+	seed                                                          int64
+	insecure, retry                                               bool
+}
+
+func intList(name, s string) []int {
+	var out []int
+	for _, f := range strings.Split(s, ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		n, err := strconv.Atoi(f)
+		if err != nil || n < 0 {
+			fatal("bad -%s value %q", name, f)
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 func main() {
 	var o opts
-	var conc string
+	var conc, maxTokens, promptWords, ban string
 	flag.StringVar(&o.url, "url", "http://127.0.0.1:8080", "server base URL")
 	flag.StringVar(&o.key, "key", os.Getenv("API_KEY"), "bearer token (default $API_KEY)")
 	flag.StringVar(&o.mode, "mode", "chat", "chat | stream | decide | mix")
@@ -52,7 +80,11 @@ func main() {
 	flag.DurationVar(&o.probe, "probe", 250*time.Millisecond, "interval of the /readyz probe during steps (0: off)")
 	flag.DurationVar(&o.timeout, "timeout", 10*time.Minute, "client timeout per request")
 	flag.DurationVar(&o.hold, "hold", 60*time.Second, "slowread: how long the stalled client holds its connection")
-	flag.IntVar(&o.maxTokens, "max-tokens", 64, "max_tokens of chat and stream requests")
+	flag.StringVar(&maxTokens, "max-tokens", "64", "max_tokens of chat and stream requests; a comma-separated list: each request picks one")
+	flag.StringVar(&promptWords, "prompt-words", "", "prompt lengths in words, comma-separated: each request picks one and gets a generated prompt of that length instead of -prompt")
+	flag.StringVar(&ban, "ban-tokens", "", "token ids to bias by -100 in chat and stream requests (Qwen3 end tokens: 151645,151643), so answers run to max_tokens")
+	flag.Int64Var(&o.seed, "seed", 1, "seed of the length choices")
+	flag.StringVar(&o.requests, "requests", "", "write one CSV line per request to this file")
 	flag.IntVar(&o.abortAfter, "abort-after", 1, "abort: chunks read before hanging up")
 	flag.IntVar(&o.repeat, "n", 10, "abort: rounds")
 	flag.BoolVar(&o.insecure, "insecure", false, "skip TLS certificate checks")
@@ -60,6 +92,13 @@ func main() {
 	flag.StringVar(&o.jsonOut, "json", "", "write every step's results to this file")
 	flag.StringVar(&o.timeline, "timeline", "", "write per-second outcome counts to this CSV file")
 	flag.Parse()
+	o.maxTokensList = intList("max-tokens", maxTokens)
+	if len(o.maxTokensList) == 0 || slices.Contains(o.maxTokensList, 0) {
+		fatal("-max-tokens needs values of at least 1")
+	}
+	o.maxTokens = o.maxTokensList[0]
+	o.promptWords = intList("prompt-words", promptWords)
+	o.banTokens = intList("ban-tokens", ban)
 	for _, s := range strings.Split(conc, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || n < 1 {
@@ -104,13 +143,48 @@ type result struct {
 	outcome    string // ok, queue_full, unavailable, http_4xx, http_5xx, neterr, timeout, aborted, bad_body
 	status     int
 	latency    time.Duration
-	ttft       time.Duration // stream: time to the first content chunk
+	ttfr       time.Duration // stream: time to the first content chunk
 	tokens     int           // completion tokens reported by the server
+	prompt     int           // prompt tokens reported by the server
+	kind       string
+	words      int // prompt length in words (0: -prompt)
+	maxTok     int
 	retries    int
 	retryAfter string
 }
 
-func (c *client) body(kind string) []byte {
+// shape is the length of one request: prompt words (0: -prompt) and max_tokens.
+type shape struct{ words, maxTok int }
+
+func (c *client) pick(rnd *rand.Rand) shape {
+	sh := shape{maxTok: c.o.maxTokensList[rnd.Intn(len(c.o.maxTokensList))]}
+	if len(c.o.promptWords) > 0 {
+		sh.words = c.o.promptWords[rnd.Intn(len(c.o.promptWords))]
+	}
+	return sh
+}
+
+var fillWords = strings.Fields(`the harbor wakes before dawn when fishing boats slip past the breakwater
+and gulls follow them out over grey water while the town above keeps its lamps lit along the
+quay where nets are mended and coffee is poured for the crews coming back with the tide`)
+
+// promptText is a prompt of about n words, different for every request id.
+func promptText(n int, id uint64) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Note %d. ", id)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(fillWords[(uint64(i)+id)%uint64(len(fillWords))])
+	}
+	b.WriteString(". Continue this text.")
+	return b.String()
+}
+
+var reqID atomic.Uint64
+
+func (c *client) body(kind string, sh shape) []byte {
 	var v any
 	switch kind {
 	case "decide":
@@ -122,22 +196,38 @@ func (c *client) body(kind string) []byte {
 			},
 		}
 	default:
-		v = map[string]any{
-			"messages":   []map[string]string{{"role": "user", "content": c.o.prompt}},
-			"max_tokens": c.o.maxTokens, "stream": kind == "stream",
+		prompt := c.o.prompt
+		if sh.words > 0 {
+			prompt = promptText(sh.words, reqID.Add(1))
+		}
+		maxTok := sh.maxTok
+		if maxTok == 0 {
+			maxTok = c.o.maxTokens
+		}
+		m := map[string]any{
+			"messages":   []map[string]string{{"role": "user", "content": prompt}},
+			"max_tokens": maxTok, "stream": kind == "stream",
 			"stream_options": map[string]bool{"include_usage": kind == "stream"},
 		}
+		if len(c.o.banTokens) > 0 {
+			bias := map[string]int{}
+			for _, id := range c.o.banTokens {
+				bias[strconv.Itoa(id)] = -100
+			}
+			m["logit_bias"] = bias
+		}
+		v = m
 	}
 	b, _ := json.Marshal(v)
 	return b
 }
 
-func (c *client) newReq(ctx context.Context, kind string) *http.Request {
+func (c *client) newReq(ctx context.Context, kind string, sh shape) *http.Request {
 	path := "/v1/chat/completions"
 	if kind == "decide" {
 		path = "/v1/decide"
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.o.url+path, bytes.NewReader(c.body(kind)))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.o.url+path, bytes.NewReader(c.body(kind, sh)))
 	req.Header.Set("Content-Type", "application/json")
 	if c.o.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.o.key)
@@ -155,9 +245,14 @@ func classifyErr(err error) string {
 
 // do runs one request to completion (or abortAfter chunks for streams, if > 0).
 func (c *client) do(ctx context.Context, kind string, abortAfter int) result {
+	return c.doShape(ctx, kind, abortAfter, shape{})
+}
+
+func (c *client) doShape(ctx context.Context, kind string, abortAfter int, sh shape) result {
 	r := result{start: time.Now()}
 	for {
-		r1 := c.once(ctx, kind, abortAfter, r.start)
+		r1 := c.once(ctx, kind, abortAfter, r.start, sh)
+		r1.kind, r1.words, r1.maxTok = kind, sh.words, sh.maxTok
 		r1.retries = r.retries
 		if c.o.retry && r1.status == http.StatusServiceUnavailable && ctx.Err() == nil {
 			wait := time.Second
@@ -175,11 +270,11 @@ func (c *client) do(ctx context.Context, kind string, abortAfter int) result {
 	}
 }
 
-func (c *client) once(ctx context.Context, kind string, abortAfter int, start time.Time) result {
+func (c *client) once(ctx context.Context, kind string, abortAfter int, start time.Time, sh shape) result {
 	r := result{start: start}
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resp, err := c.http.Do(c.newReq(rctx, kind))
+	resp, err := c.http.Do(c.newReq(rctx, kind, sh))
 	if err != nil {
 		r.outcome, r.latency = classifyErr(err), time.Since(start)
 		return r
@@ -205,6 +300,7 @@ func (c *client) once(ctx context.Context, kind string, abortAfter int, start ti
 	if kind != "stream" {
 		var v struct {
 			Usage struct {
+				PromptTokens     int `json:"prompt_tokens"`
 				CompletionTokens int `json:"completion_tokens"`
 			} `json:"usage"`
 		}
@@ -217,7 +313,7 @@ func (c *client) once(ctx context.Context, kind string, abortAfter int, start ti
 			}
 			return r
 		}
-		r.outcome, r.tokens = "ok", v.Usage.CompletionTokens
+		r.outcome, r.tokens, r.prompt = "ok", v.Usage.CompletionTokens, v.Usage.PromptTokens
 		return r
 	}
 	sc := bufio.NewScanner(resp.Body)
@@ -240,6 +336,7 @@ func (c *client) once(ctx context.Context, kind string, abortAfter int, start ti
 				} `json:"delta"`
 			} `json:"choices"`
 			Usage *struct {
+				PromptTokens     int `json:"prompt_tokens"`
 				CompletionTokens int `json:"completion_tokens"`
 			} `json:"usage"`
 		}
@@ -247,12 +344,12 @@ func (c *client) once(ctx context.Context, kind string, abortAfter int, start ti
 			continue
 		}
 		if ev.Usage != nil {
-			r.tokens = ev.Usage.CompletionTokens
+			r.tokens, r.prompt = ev.Usage.CompletionTokens, ev.Usage.PromptTokens
 		}
 		if len(ev.Choices) > 0 && ev.Choices[0].Delta.Content != "" {
 			chunks++
 			if chunks == 1 {
-				r.ttft = time.Since(start)
+				r.ttfr = time.Since(start)
 			}
 			if abortAfter > 0 && chunks >= abortAfter {
 				cancel()
@@ -301,8 +398,10 @@ type step struct {
 	Concurrency int
 	Seconds     float64
 	Outcomes    map[string]int
-	Latency     pct // ok requests, whole request
-	TTFT        pct // ok streams
+	Latency     pct         // ok requests, whole request
+	TTFR        pct         // ok streams: time to the first token
+	TTFRWords   map[int]pct `json:",omitempty"` // ok streams by prompt length in words
+	PromptTok   int         // prompt tokens of ok requests
 	Tokens      int
 	TokPerSec   float64
 	ReqPerSec   float64
@@ -315,7 +414,16 @@ type step struct {
 
 func runSteps(c *client, o opts) {
 	var all []step
-	var tl *os.File
+	var tl, rq *os.File
+	if o.requests != "" {
+		f, err := os.Create(o.requests)
+		if err != nil {
+			fatal("%v", err)
+		}
+		rq = f
+		defer f.Close()
+		fmt.Fprintln(rq, "concurrency,kind,prompt_words,max_tokens,outcome,status,start_ms,ttfr_ms,total_ms,prompt_tokens,completion_tokens,retries")
+	}
 	if o.timeline != "" {
 		f, err := os.Create(o.timeline)
 		if err != nil {
@@ -326,7 +434,7 @@ func runSteps(c *client, o opts) {
 		fmt.Fprintln(tl, "unix,concurrency,outcome,count")
 	}
 	for _, n := range o.conc {
-		s := runStep(c, o, n, tl)
+		s := runStep(c, o, n, tl, rq)
 		all = append(all, s)
 		printStep(s)
 	}
@@ -338,7 +446,7 @@ func runSteps(c *client, o opts) {
 	}
 }
 
-func runStep(c *client, o opts, n int, tl *os.File) step {
+func runStep(c *client, o opts, n int, tl, rq *os.File) step {
 	ctx, cancel := context.WithTimeout(context.Background(), o.dur)
 	defer cancel()
 	var mu sync.Mutex
@@ -349,7 +457,7 @@ func runStep(c *client, o opts, n int, tl *os.File) step {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			rnd := rand.New(rand.NewSource(int64(id) + start.UnixNano()))
+			rnd := rand.New(rand.NewSource(o.seed*1000003 + int64(n)*1009 + int64(id)))
 			for ctx.Err() == nil {
 				kind := o.mode
 				if kind == "mix" {
@@ -357,7 +465,7 @@ func runStep(c *client, o opts, n int, tl *os.File) step {
 				}
 				// in-flight requests finish after the step ends, so the step's
 				// numbers include the tail rather than cutting it off
-				r := c.do(context.Background(), kind, 0)
+				r := c.doShape(context.Background(), kind, 0, c.pick(rnd))
 				mu.Lock()
 				res = append(res, r)
 				mu.Unlock()
@@ -406,9 +514,21 @@ func runStep(c *client, o opts, n int, tl *os.File) step {
 	<-pdone
 	el := time.Since(start).Seconds()
 	s := step{Mode: o.mode, Concurrency: n, Seconds: el, Outcomes: map[string]int{}, RetryAfter: map[string]int{}, ProbeFail: probeFail}
-	var lat, ttft []time.Duration
+	var lat, ttfr []time.Duration
+	byWords := map[int][]time.Duration{}
 	buckets := map[int64]map[string]int{}
+	sort.Slice(res, func(i, j int) bool { return res[i].start.Before(res[j].start) })
 	for _, r := range res {
+		if rq != nil {
+			ms := func(d time.Duration) string {
+				if d == 0 {
+					return ""
+				}
+				return strconv.FormatFloat(float64(d)/1e6, 'f', 1, 64)
+			}
+			fmt.Fprintf(rq, "%d,%s,%d,%d,%s,%d,%s,%s,%s,%d,%d,%d\n", n, r.kind, r.words, r.maxTok, r.outcome, r.status,
+				strconv.FormatFloat(float64(r.start.Sub(start))/1e6, 'f', 1, 64), ms(r.ttfr), ms(r.latency), r.prompt, r.tokens, r.retries)
+		}
 		s.Outcomes[r.outcome]++
 		s.Retries += r.retries
 		if r.status == 503 {
@@ -417,8 +537,10 @@ func runStep(c *client, o opts, n int, tl *os.File) step {
 		if r.outcome == "ok" {
 			lat = append(lat, r.latency)
 			s.Tokens += r.tokens
-			if r.ttft > 0 {
-				ttft = append(ttft, r.ttft)
+			s.PromptTok += r.prompt
+			if r.ttfr > 0 {
+				ttfr = append(ttfr, r.ttfr)
+				byWords[r.words] = append(byWords[r.words], r.ttfr)
 			}
 		}
 		sec := r.start.Add(r.latency).Unix()
@@ -427,7 +549,13 @@ func runStep(c *client, o opts, n int, tl *os.File) step {
 		}
 		buckets[sec][r.outcome]++
 	}
-	s.Latency, s.TTFT, s.Probe = percentiles(lat), percentiles(ttft), percentiles(probes)
+	s.Latency, s.TTFR, s.Probe = percentiles(lat), percentiles(ttfr), percentiles(probes)
+	if len(byWords) > 1 || (len(byWords) == 1 && len(o.promptWords) > 0) {
+		s.TTFRWords = map[int]pct{}
+		for w, d := range byWords {
+			s.TTFRWords[w] = percentiles(d)
+		}
+	}
 	s.TokPerSec = float64(s.Tokens) / el
 	s.ReqPerSec = float64(s.Outcomes["ok"]) / el
 	s.MetricsHead = scrapeMetrics(c, o)
@@ -477,9 +605,22 @@ func printStep(s step) {
 		oc = append(oc, fmt.Sprintf("%s=%d", k, v))
 	}
 	sort.Strings(oc)
-	fmt.Printf("c=%-3d %5.0fs  %s  | ok p50 %.0f p90 %.0f p99 %.0f max %.0f ms | ttft p50 %.0f p99 %.0f | %.1f tok/s %.2f req/s | readyz p99 %.1f max %.1f ms fail %d | retry-after %v\n",
+	fmt.Printf("c=%-3d %5.0fs  %s  | ok p50 %.0f p90 %.0f p99 %.0f max %.0f ms | ttfr p50 %.0f p99 %.0f | %.1f tok/s %.2f req/s | readyz p99 %.1f max %.1f ms fail %d | retry-after %v\n",
 		s.Concurrency, s.Seconds, strings.Join(oc, " "), s.Latency.P50, s.Latency.P90, s.Latency.P99, s.Latency.Max,
-		s.TTFT.P50, s.TTFT.P99, s.TokPerSec, s.ReqPerSec, s.Probe.P99, s.Probe.Max, s.ProbeFail, s.RetryAfter)
+		s.TTFR.P50, s.TTFR.P99, s.TokPerSec, s.ReqPerSec, s.Probe.P99, s.Probe.Max, s.ProbeFail, s.RetryAfter)
+	if len(s.TTFRWords) > 0 {
+		var ws []int
+		for w := range s.TTFRWords {
+			ws = append(ws, w)
+		}
+		sort.Ints(ws)
+		var parts []string
+		for _, w := range ws {
+			p := s.TTFRWords[w]
+			parts = append(parts, fmt.Sprintf("%d words: n %d p50 %.0f p90 %.0f p99 %.0f", w, p.N, p.P50, p.P90, p.P99))
+		}
+		fmt.Printf("      ttfr ms by prompt length | %s\n", strings.Join(parts, " | "))
+	}
 }
 
 // ---------------------------------------------------------------- scenarios
@@ -505,7 +646,7 @@ func scenarioAbort(c *client, o opts) {
 		short.o.maxTokens = 1
 		r2 := short.do(context.Background(), "chat", 0)
 		w := time.Since(t0)
-		fmt.Printf("round %d: aborted after %v (ttft %v); next request %s in %v\n", i, r.latency.Round(time.Millisecond), r.ttft.Round(time.Millisecond), r2.outcome, w.Round(time.Millisecond))
+		fmt.Printf("round %d: aborted after %v (ttfr %v); next request %s in %v\n", i, r.latency.Round(time.Millisecond), r.ttfr.Round(time.Millisecond), r2.outcome, w.Round(time.Millisecond))
 		if r2.outcome != "ok" {
 			fails++
 			continue
