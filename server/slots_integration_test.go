@@ -3,8 +3,9 @@ package main
 // Worker slots against the real engine (integration_test.go's environment):
 // chat requests sent at once to the slots of one engine give the answers
 // they give one at a time, and a SCORE sent while they run gives the scores
-// it gives alone.
-// Skipped when the engine runs one slot (x86, or a CPU without i8mm).
+// it gives alone; with an engine that runs SCORE and POINT in a slot, they
+// and /v1/decide run beside generating requests.
+// Skipped when the engine runs one slot (no batched decode for the model or CPU).
 
 import (
 	"context"
@@ -14,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +23,7 @@ import (
 	"time"
 )
 
-func startRealSlots(t *testing.T, e itEnv, slots int) (*Supervisor, *httptest.Server) {
+func startRealSlots(t *testing.T, e itEnv, slots int) (*Supervisor, *Pool, *httptest.Server) {
 	t.Helper()
 	cfg := testConfig()
 	cfg.CtxLen = 512
@@ -40,7 +42,8 @@ func startRealSlots(t *testing.T, e itEnv, slots int) (*Supervisor, *httptest.Se
 	for i := range slots {
 		ws = append(ws, sup.View(i))
 	}
-	srv := NewServer(cfg, NewPool(ws), log)
+	pool := NewPool(ws)
+	srv := NewServer(cfg, pool, log)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() {
 		ts.Close()
@@ -53,7 +56,7 @@ func startRealSlots(t *testing.T, e itEnv, slots int) (*Supervisor, *httptest.Se
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return sup, ts
+	return sup, pool, ts
 }
 
 func chatOnce(ts *httptest.Server, body string) (string, error) {
@@ -82,7 +85,7 @@ func chatOnce(ts *httptest.Server, body string) (string, error) {
 
 func TestIntegrationSlots(t *testing.T) {
 	e := integrationEnv(t)
-	sup, ts := startRealSlots(t, e, 4)
+	sup, _, ts := startRealSlots(t, e, 4)
 	if sup.Slots() < 4 {
 		t.Skipf("engine runs %d slot(s)", sup.Slots())
 	}
@@ -151,5 +154,146 @@ func TestIntegrationSlots(t *testing.T) {
 			t.Fatalf("score during generation %+v, alone %+v", sc[i], alone[i])
 		}
 	}
+	wg.Wait()
+}
+
+// An engine that says in READY that it runs SCORE and POINT in a slot gets
+// them in a free slot while the other slots generate: a SCORE, a POINT and a
+// /v1/decide request sent through the pool while two long requests run end
+// before those do, with the answers they give alone. Skipped for an engine
+// without the feature (it is tested above, waiting for the slots to be free).
+func TestIntegrationDecideInSlot(t *testing.T) {
+	e := integrationEnv(t)
+	sup, pool, ts := startRealSlots(t, e, 4)
+	if sup.Slots() < 4 {
+		t.Skipf("engine runs %d slot(s)", sup.Slots())
+	}
+	if !sup.Info().ScoresInSlot() {
+		t.Skipf("engine runs SCORE and POINT only alone (READY features %#x)", sup.Info().Features)
+	}
+	words := []byte(strings.Repeat("alpha beta gamma delta epsilon zeta eta theta ", 6))
+	sreq := &ScoreRequest{
+		Prefix: []Segment{{Kind: segText, Text: words}},
+		Groups: []ScoreGroup{
+			{Own: []Segment{{Kind: segText, Text: []byte(" iota kappa")}},
+				Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{5}}}, {{Kind: segTokens, Tokens: []uint32{7, 9, 11, 13}}}}},
+			{Own: []Segment{{Kind: segTokens, Tokens: []uint32{42, 43}}},
+				Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{6, 8}}}}},
+		},
+	}
+	preq := &PointRequest{
+		Prefix: []Segment{{Kind: segText, Text: words}},
+		Groups: [][][]Segment{{{{Kind: segText, Text: words}}, {{Kind: segTokens, Tokens: []uint32{3}}}},
+			{{{Kind: segTokens, Tokens: []uint32{4, 5, 6}}}}},
+	}
+	decideBody := `{"input":"The parcel arrived two weeks late and damaged.","questions":[` +
+		`{"id":"sent","prompt":"What is the sentiment?","options":["positive","negative","neutral"]},` +
+		`{"id":"late","prompt":"Was it late?","type":"bool"}]}`
+	decide := func() (string, error) {
+		resp, err := http.Post(ts.URL+"/v1/decide", "application/json", strings.NewReader(decideBody))
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var m struct {
+			Decisions []struct {
+				Choice   string             `json:"choice"`
+				Logprobs map[string]float64 `json:"logprobs"`
+			} `json:"decisions"`
+			Usage map[string]int `json:"usage"`
+		}
+		if resp.StatusCode != 200 || json.Unmarshal(raw, &m) != nil || len(m.Decisions) != 2 {
+			return "", fmt.Errorf("status %d: %s", resp.StatusCode, raw)
+		}
+		return fmt.Sprintf("%+v %v", m.Decisions, m.Usage), nil
+	}
+	strip := func(sc []Scored) []Scored {
+		out := append([]Scored(nil), sc...)
+		for i := range out {
+			out[i].At = 0
+		}
+		return out
+	}
+	sAlone, _, err := pool.Score(context.Background(), sreq)
+	if err != nil || len(sAlone) != 3 {
+		t.Fatalf("score alone: %v %v", sAlone, err)
+	}
+	pAlone, _, err := pool.Point(context.Background(), preq)
+	if err != nil || len(pAlone) != 3 {
+		t.Fatalf("point alone: %v %v", pAlone, err)
+	}
+	dAlone, err := decide()
+	if err != nil {
+		t.Fatalf("decide alone: %v", err)
+	}
+
+	// two long requests (EOS biased away), then the decisions on the free slots
+	long := func() *GenRequest {
+		return &GenRequest{Segments: []Segment{{Kind: segTokens, Tokens: []uint32{1}}}, MaxTokens: 300, TopP: 1,
+			Reset: true, Bias: []TokenBias{{ID: 151645, Bias: -100}, {ID: 151643, Bias: -100}}}
+	}
+	var mu sync.Mutex
+	toks := [2]int{}
+	var longEnd [2]time.Time
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d, err := pool.Generate(context.Background(), long(), func(uint32, []byte) error {
+				mu.Lock()
+				toks[i]++
+				mu.Unlock()
+				return nil
+			})
+			if err != nil || d == nil || d.NGen != 300 {
+				t.Errorf("long request %d: %+v %v", i, d, err)
+			}
+			mu.Lock()
+			longEnd[i] = time.Now()
+			mu.Unlock()
+		}()
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		mu.Lock()
+		started := toks[0] > 0 && toks[1] > 0
+		mu.Unlock()
+		if started {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the long requests did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sc, _, err := pool.Score(context.Background(), sreq)
+	if err != nil || !reflect.DeepEqual(strip(sc), strip(sAlone)) {
+		t.Errorf("score beside two requests %v %v, alone %v", sc, err, sAlone)
+	}
+	pv, _, err := pool.Point(context.Background(), preq)
+	if err != nil || len(pv) != len(pAlone) {
+		t.Errorf("point beside two requests: %d vectors %v", len(pv), err)
+	} else {
+		for i := range pv {
+			if pv[i].Group != pAlone[i].Group || pv[i].Mark != pAlone[i].Mark || pv[i].Pos != pAlone[i].Pos ||
+				!reflect.DeepEqual(pv[i].Vec, pAlone[i].Vec) {
+				t.Errorf("vector %d beside two requests differs from alone", i)
+			}
+		}
+	}
+	dSide, err := decide()
+	if err != nil || dSide != dAlone {
+		t.Errorf("decide beside two requests: %s %v\nalone: %s", dSide, err, dAlone)
+	}
+	mu.Lock()
+	running := longEnd[0].IsZero() && longEnd[1].IsZero()
+	n := toks
+	mu.Unlock()
+	if !running {
+		t.Errorf("the decisions waited for the long requests (tokens %v)", n)
+	}
+	t.Logf("decisions answered while the long requests had sent %v of 300 tokens", n)
 	wg.Wait()
 }
