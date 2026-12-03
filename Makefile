@@ -1503,7 +1503,7 @@ test-worker-a64: $(WORKER_BIN) $(WORKER_DEP)
 # per Q8 and Q4 kernel and in the exact build.
 test-batch-a64: $(A64_FAST_TARGET) $(A64_EXACT_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/batch_test.py --bin $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) --models $(WORKER_MODELS) \
-		--run "$(A64_RUN)"
+		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q2-v3.asmbin),--models35 $(GOLDEN_Q35)/models) --run "$(A64_RUN)"
 
 # Worker slots (--slots): requests side by side against one at a time.
 test-slots-a64: $(A64_FAST_TARGET) $(WORKER_DEP)

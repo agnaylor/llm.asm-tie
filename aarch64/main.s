@@ -2251,6 +2251,10 @@ ws_init:
         ldr     w12, [x10, #CTX_Q4_EMBED]       // there, so tfb_count alone
         orr     w11, w11, w12                   // does not tell)
         cbnz    w11, 9f
+        ldr     x11, [x10, #CTX_N_LIN]          // nor does a Qwen3.5 model's
+        ldr     x12, [x10, #CTX_GATE_DIM]       // (prompt chunks only)
+        orr     x11, x11, x12
+        cbnz    x11, 9f
         mov     x10, #WS_MAX
         cmp     x19, x10
         csel    x19, x10, x19, hi
@@ -3590,6 +3594,15 @@ run_score:
 .Lrs_pfx:
         cmp     x27, x26
         b.hs    .Lrs_pfx_done
+        add     x0, x22, x27, lsl #2            // a prompt chunk of all but the last token
+        sub     x1, x26, x27
+        mov     x2, x27
+        bl      rs_chunk
+        tbnz    x0, #63, .Lrs_cancel
+        cbz     x0, 8f
+        add     x27, x27, x0
+        b       .Lrs_pfx
+8:
         add     x10, x27, #1
         cmp     x10, x26
         cset    x2, eq
@@ -3637,6 +3650,16 @@ run_score:
 3:
         cmp     x27, x28
         b.hs    4f
+        add     x0, x22, x27, lsl #2            // a prompt chunk of all but the last token
+        sub     x1, x28, x27
+        mov     x2, x21
+        bl      rs_chunk
+        tbnz    x0, #63, .Lrs_cancel
+        cbz     x0, 8f
+        add     x27, x27, x0
+        add     x21, x21, x0
+        b       3b
+8:
         add     x10, x27, #1
         cmp     x10, x28
         cset    x2, eq
@@ -3901,6 +3924,15 @@ run_point:
 .Lrp_pfx:
         cmp     x27, x26
         b.hs    .Lrp_pfx_done
+        add     x0, x22, x27, lsl #2            // a prompt chunk of all but the last token
+        sub     x1, x26, x27
+        mov     x2, x27
+        bl      rs_chunk
+        tbnz    x0, #63, .Lrp_cancel
+        cbz     x0, 8f
+        add     x27, x27, x0
+        b       .Lrp_pfx
+8:
         ldr     w0, [x22, x27, lsl #2]
         mov     x1, x27
         mov     x2, #0
@@ -3941,6 +3973,16 @@ run_point:
 .Lrp_mark:
         cmp     x27, x28
         b.hs    2f
+        add     x0, x22, x27, lsl #2            // a prompt chunk of all but the last token
+        sub     x1, x28, x27
+        mov     x2, x21
+        bl      rs_chunk
+        tbnz    x0, #63, .Lrp_cancel
+        cbz     x0, 8f
+        add     x27, x27, x0
+        add     x21, x21, x0
+        b       .Lrp_mark
+8:
         add     x10, x27, #1
         cmp     x10, x28
         cset    x2, eq
@@ -4013,6 +4055,52 @@ run_point:
         ldp     x29, x30, [sp], #96
         ret
         .size run_point, . - run_point
+
+// int64 rs_chunk(x0 const u32 *tokens, x1 n, x2 pos) -> x0 = tokens read
+// (all of tokens[0..n) but the last, up to tfb_pf_max) in one prompt chunk
+// (tfb_prefill: no logits, the bytes of one pass per token), 0 when there is
+// no chunk to read (prompt chunks off, fewer than 3 tokens, --dump-all-logits),
+// -1 when a CANCEL (or the end of stdin) arrived instead. Counts the passes.
+        .type rs_chunk, %function
+rs_chunk:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        ADDR    x10, tfb_pf_max
+        ldr     x10, [x10]
+        cbz     x10, 8f
+        LDQ     x11, opt_dump_all
+        cbnz    x11, 8f
+        sub     x12, x1, #1
+        cmp     x12, #2
+        b.lo    8f
+        cmp     x12, x10
+        csel    x20, x10, x12, hi
+        mov     x19, x0
+        mov     x21, x2
+        bl      w_poll_cancel
+        cbnz    x0, 9f
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x21
+        bl      tfb_prefill
+        LDQ     x10, w_n_prompt
+        add     x10, x10, x20
+        STQ     x10, w_n_prompt
+        mov     x0, x20
+        b       7f
+8:
+        mov     x0, #0
+        b       7f
+9:
+        mov     x0, #-1
+7:
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size rs_chunk, . - rs_chunk
 
 // uint64 rs_forward(token in w0, pos in x1, compute_logits in x2) -> x0 = 1
 // when a CANCEL (or the end of stdin) arrived instead; counts the pass.

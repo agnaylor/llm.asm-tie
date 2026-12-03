@@ -1695,7 +1695,7 @@ slot 0 being the model's own arena and slots 1.. arenas of their own from
 `ctx_alloc_arena`. `tfb_swap(s)` puts slot s into `g_ctx`, so single-sequence
 code runs on that sequence unchanged. Supported: Qwen3 layers (type 0),
 Q8_0 weights, the fused `W_proj`, the `il8mmla` kernel (prompt chunks: any
-Q8 kernel, and Q4_0 / Q4_K weights too); anything else makes
+Q8 kernel, Q4_0 / Q4_K weights, and Qwen3.5 layers, below); anything else makes
 `tfb_init` fail and the caller falls back to one sequence at a time.
 
 ### One step (`transformer_forward_batch`)
@@ -1775,7 +1775,45 @@ address space, not memory. Slots 16 to 31 are only ever lent to
 at `TFB_MAX` (16). If the arenas cannot be mapped, the engine says so on
 stderr and reads prompts one token at a time. `tfb_prefill` saves the slots
 it borrows and `g_ctx`, and puts them back. `--dump-all-logits` reads one
-token at a time.
+token at a time. In worker mode the prompts of SCORE and POINT requests go
+through `tfb_prefill` too (`rs_chunk`): the prefix and each group's tokens,
+all but the last of each run, which gives the logits or the hidden vector;
+a candidate's tokens still take one pass each, since each needs its logits.
+
+### Prompt chunks with Qwen3.5 layers
+
+`tfb_prefill_init` accepts a Qwen3.5 model (DeltaNet layers, the attention
+output gate); batched decode (`--batch`, `--slots`) still does not, and a
+worker keeps one slot (`ws_init`). The tokens of a chunk are one sequence at
+consecutive positions, which the recurrent layers need. Per DeltaNet layer:
+
+1. `[qkv | z] = W_proj xb` for every token, one batched matmul.
+2. The causal conv over the chunk's tokens in order, on the main thread:
+   `conv4_step_avx2` of token 0, 1, .. on the layer's history in `g_ctx`
+   (the sequence's), so each token sees the pre-conv vectors of the three
+   before it and the history ends at the chunk's last three.
+3. `PH_DN_PRE` per token on the pool: `a`, `b` (fp32 dots of its `xb`),
+   `silu` of its conv output, l2norm of q (then the q scale) and k per key
+   head.
+4. The head job (`tp_gqa_attn(0, 0, 0, H)`, `g_dn_job.DN_NTOK` = chunk
+   size): each value head runs tokens 0, 1, .. in order, token s on slot s's
+   q / k / v, `a` / `b` and output and on the sequence's state, with the
+   steps of one token (`deltanet_heads_range`). Heads are independent, so
+   the pool splits them as before; within a head the state update stays
+   sequential.
+5. `PH_DN_POST` per token: `z = silu(z) * o`, quantized for the batched
+   `W_out` matmul; then `PH_POST` as for an attention layer.
+
+Full-attention layers of a Qwen3.5 model take the Qwen3 path with the output
+gate in `PH_AO` (`att_out *= sigmoid(gate)` before it is quantized) and RoPE
+on the rotary dims (`rope_apply_avx2` with `CTX_ROT_DIM`, as `rope_heads`).
+`tfb_prefill` clears the DeltaNet state and conv history when a chunk starts
+at position 0, as `transformer_forward` does. Every step is the same
+operation on the same data as `deltanet_layer` and the attention layer, in
+the same order per token, so the bytes are those of one token at a time
+(exact build: x86's). The serial conv is `B * conv_dim` multiply-adds per
+layer (Qwen3.5-4B: 32 x 8,192). In the trace build the DeltaNet phases and
+head jobs are the kind `dn`.
 
 ### Paired attention
 
@@ -1859,8 +1897,9 @@ byte-identical with or without the trace sources). Output, all on stderr:
   serial_us=S`, then one line per job kind that ran:
   `[trace] chunk=C <kind> jobs=J wall_us=W busy_us=b0,b1,.. wait_us=w0,..
   rows=r0,..`. Kinds: `qkv`, `o`, `gateup`, `down` (the batched matmuls),
-  `attn`, and the phases `ph_in`, `ph_qk`, `ph_ao`, `ph_post`, `ph_silu`,
-  `ph_res_in`, `ph_res_fin`. `wall_us` is the main thread's time from just
+  `attn`, the phases `ph_in`, `ph_qk`, `ph_ao`, `ph_post`, `ph_silu`,
+  `ph_res_in`, `ph_res_fin`, and `dn` (a Qwen3.5 model's DeltaNet phases and
+  head jobs; its conv is in `serial_us`). `wall_us` is the main thread's time from just
   before the dispatch to the join, summed over the chunk's jobs of that kind
   (28 per kind for Qwen3-0.6B, one per layer). Lists are per pool thread,
   tid 0 first (the main thread): `busy_us` the time inside the chunks it
@@ -1916,9 +1955,11 @@ same token lists, on synthetic models and real Qwen3-0.6B Q8_0, B = 2 to 16,
 1 to 4 threads, under qemu (`make test-batch-a64`). Prompt chunks: the same
 test reads long token lists in chunks and one token at a time, with every
 Q8 kernel and every Q4 kernel (Q4_0 and Q4_K files) of the fast build and
-with the exact build, and requires the
+with the exact build, and on the Qwen3.5 fixtures (q2 with fp16 and fp32
+scales, q4, q5 with fewer key than value heads, q6) with `il8mmla`,
+`il16sdot`, `r1none` and the exact build, and requires the
 chunks to be used (`--print-prompt-chunks`) and the same tokens and logits;
-every e2e suite runs with them on. Paired attention: every e2e suite, since
+every e2e suite runs with them on (the Qwen3.5 ones included). Paired attention: every e2e suite, since
 it changes no bytes. Worker slots against one request at a time:
 `make test-slots-a64`.
 
@@ -2175,9 +2216,9 @@ Arena additions (all sizes from the header):
 | `CTX_BUF_ONES` | `C * 4` | 1.0f |
 | `CTX_LAYER_TAB` | `n_layers * 128` | the layer table |
 
-The DeltaNet state and conv history are cleared whenever a forward pass runs
-at position 0 (first token, `/clear`, a context-full reset, a worker request
-with RESET, a discarded prefill). The engines only ever continue from the
+The DeltaNet state and conv history are cleared whenever a forward pass or
+a prompt chunk runs at position 0 (first token, `/clear`, a context-full
+reset, a worker request with RESET, a discarded prefill). The engines only ever continue from the
 current position or restart at 0 (`g_chat_pos` is never set back to an
 earlier non-zero value), which a recurrent state needs.
 

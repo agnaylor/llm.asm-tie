@@ -501,7 +501,7 @@ trc_kinds:
         .balign 8
 trc_knames:                                     // by TRC_K_* (constants.inc)
         .quad   kn_qkv, kn_o, kn_gu, kn_down, kn_lm, kn_attn
-        .quad   kn_ph0, kn_ph1, kn_ph2, kn_ph3, kn_ph4, kn_ph5, kn_ph6
+        .quad   kn_ph0, kn_ph1, kn_ph2, kn_ph3, kn_ph4, kn_ph5, kn_ph6, kn_dn
 trc_lnames:
         .quad   s_busy, s_waitl, s_rows
 kn_qkv:  .asciz "qkv"
@@ -517,6 +517,7 @@ kn_ph3:  .asciz "ph_post"
 kn_ph4:  .asciz "ph_silu"
 kn_ph5:  .asciz "ph_res_in"
 kn_ph6:  .asciz "ph_res_fin"
+kn_dn:   .asciz "dn"
 s_head:  .asciz "[trace] "
 s_midr:  .asciz "midr="
 s_unread: .asciz "unreadable"

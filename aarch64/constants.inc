@@ -256,6 +256,7 @@
 .equ TRC_K_LM,              4
 .equ TRC_K_ATTN,            5
 .equ TRC_K_PH,              6       // .. 12 (PH_IN .. PH_RES_FIN)
+.equ TRC_K_DN,              13      // DeltaNet layers of a prompt chunk: their phases and head jobs
 .equ TRC_K_SERIAL,          14      // main thread only: embeddings, RoPE tables
 .equ TRC_K_NONE,            15      // outside a traced window
 

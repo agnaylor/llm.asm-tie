@@ -20,7 +20,12 @@ some groups next to Q8_0 ones; Q8_0 or Q4_0 embedding), with each Q4 kernel
 of the fast build (--q4-kernel, next to the default and other Q8 kernels)
 and with the exact build.
 
-  batch_test.py --bin FAST_BIN [--exact EXACT_BIN] --models DIR [--run "qemu-aarch64 -cpu max"]
+Q35 (with --models35, the Qwen3.5 fixtures of gen_synth_model.py --arch
+qwen35): the same for Qwen3.5 models (DeltaNet layers, output gate, partial
+RoPE, fewer key than value heads), with KERNELS35 and the exact build.
+
+  batch_test.py --bin FAST_BIN [--exact EXACT_BIN] --models DIR [--models35 DIR]
+                [--run "qemu-aarch64 -cpu max"]
 """
 import argparse, os, shlex, shutil, subprocess, sys, tempfile
 
@@ -43,6 +48,12 @@ Q4KERNELS = [  # name, fast-build arguments (None: the exact build)
     ("q4il/il16sdot", ["--q4-kernel", "q4il", "--kernel", "il16sdot"]),
     ("q4r1/r1none", ["--q4-kernel", "q4r1", "--kernel", "r1none"]),
 ]
+Q35KERNELS = ["exact", "il8mmla", "il16sdot", "r1none"]
+Q35LONG = [  # model, prompt tokens, threads, ids below (the "small" vocabulary: 8192)
+    ("synth-q2-v3.asmbin", 300, 3, 7000), ("synth-q2-v3-fp32.asmbin", 131, 4, 7000),
+    ("synth-q5-v3.asmbin", 200, 4, 7000), ("synth-q6-v3.asmbin", 250, 2, 7000),
+    ("synth-q4-v3.asmbin", 170, 4, 7000),
+]
 Q4LONG = [  # model, prompt tokens, threads (gen_synth_model.py Q4_MODELS; max_seq 512);
     # (n - 1) % 32 != 1, since a lone last chunk token is read on its own
     ("synth-q0-q40e.asmbin", 300, 1), ("synth-q1-q4k.asmbin", 200, 4),
@@ -51,12 +62,12 @@ Q4LONG = [  # model, prompt tokens, threads (gen_synth_model.py Q4_MODELS; max_s
 ]
 
 
-def long_tokens(n, seed):
+def long_tokens(n, seed, span=30000):
     # fixed pseudo-random ids below the special tokens
     x, out = seed, []
     for _ in range(n):
         x = (x * 1103515245 + 12345) & 0x7FFFFFFF
-        out.append(str(300 + x % 30000))
+        out.append(str(300 + x % span))
     return ",".join(out)
 
 
@@ -74,6 +85,7 @@ def main():
     ap.add_argument("--bin", required=True)
     ap.add_argument("--exact", help="exact build: also its KERNELS case")
     ap.add_argument("--models", required=True)
+    ap.add_argument("--models35", help="Qwen3.5 fixtures: also the Q35 cases")
     ap.add_argument("--run", default="")
     ap.add_argument("-n", type=int, default=8)
     a = ap.parse_args()
@@ -127,10 +139,10 @@ def main():
             print(f"ok   {model} {n} prompt tokens T={t}: chunked = one at a time")
     tmp = tempfile.mkdtemp(prefix="batch-test-")
 
-    def chunk_case(tag, kargs, model, n, t, seed):
+    def chunk_case(tag, kargs, model, n, t, seed, mdir=None, span=30000):
         # chunks really used, and the logits and tokens of one token at a time
-        m = os.path.join(a.models, model)
-        base = pre + kargs + ["-m", m, "--tokens", long_tokens(n, seed), "-n", str(a.n),
+        m = os.path.join(mdir or a.models, model)
+        base = pre + kargs + ["-m", m, "--tokens", long_tokens(n, seed, span), "-n", str(a.n),
                               "-t", str(t), "--print-tokens", "--print-prompt-chunks"]
         outs = {}
         for flag in ([], ["--no-batch-prompt"]):
@@ -174,6 +186,16 @@ def main():
         for i, (model, n, t) in enumerate(Q4LONG):
             nk += 1
             fails += chunk_case(kern, [a.exact] if kargs is None else [a.bin] + kargs, model, n, t, 21 + i)
+    if a.models35:
+        for kern in Q35KERNELS:
+            if kern == "exact" and not a.exact:
+                print("SKIP exact build, Qwen3.5 (no --exact)"); continue
+            for i, (model, n, t, span) in enumerate(Q35LONG):
+                nk += 1
+                fails += chunk_case("q35 " + kern, [a.exact] if kern == "exact" else [a.bin, "--kernel", kern],
+                                    model, n, t, 41 + i, a.models35, span)
+    else:
+        print("SKIP Qwen3.5 (no --models35)")
     shutil.rmtree(tmp, ignore_errors=True)
     print(f"batch: {fails} mismatches" if fails else f"batch: all {len(CASES) + len(LONG) + nk} cases match")
     return 1 if fails else 0

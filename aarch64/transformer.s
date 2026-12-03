@@ -67,6 +67,8 @@
         .equ    DN_DT_BIAS, 16                  // f32[H]
         .equ    DN_GNORM_W, 24                  // f32[128]
         .equ    DN_QSCALE,  32                  // f32 1 / sqrt(Dk)
+        .equ    DN_NTOK,    40                  // 0: one token (g_ctx's buffers); B: the
+                                                // tokens of a prompt chunk, slots 0..B-1 in order
 
 // align reg up to 64 bytes
 .macro  ALIGN64 reg
@@ -1422,7 +1424,9 @@ transformer_forward:
 // with every Q8 kernel and in the exact build: kernels other than il8mmla
 // take the batched matmuls through q8b_plain (matmul.s), one vector at a time
 // per tile of rows. So do the Q4 kernels: prompt chunks also take Q4_0 /
-// Q4_K matrices (q8b_pf_q4), batched decode does not.
+// Q4_K matrices (q8b_pf_q4), batched decode does not. Prompt chunks also take
+// Qwen3.5 models: DeltaNet layers (the conv and each head's state update run
+// the chunk's tokens in order) and the attention output gate.
 // ============================================================================
         .equ    TFB_MAX, 16                     // --batch, --slots
         .if     TFB_PF_MAX < TFB_MAX
@@ -1483,8 +1487,9 @@ tfb_init:
 // tfb_setup(x0 B (2..TFB_PF_MAX), x1 n_kv, x2 decode): as tfb_init; slots
 // n_kv .. B-1 get arenas without a KV cache (tfb_prefill points them at the
 // sequence's). decode 1: the kernel must run batched decode (q8b_supported),
-// Q8_0 weights only; 0: prompt chunks only (q8b_pf_supported: any Q8
-// kernel; Q4 matrices too where q8b_pf_q4 allows them)
+// Q8_0 weights only, Qwen3 layers only; 0: prompt chunks only
+// (q8b_pf_supported: any Q8 kernel; Q4 matrices too where q8b_pf_q4 allows
+// them; Qwen3.5 layers too: DeltaNet layers and the attention output gate)
         .type tfb_setup, %function
 tfb_setup:
         stp     x29, x30, [sp, #-80]!
@@ -1514,20 +1519,29 @@ tfb_setup:
         cbz     w9, 13f
         cbnz    x21, 8f                         // batched decode: Q8_0 only
 13:
-        ldr     x9, [x19, #CTX_GATE_DIM]
-        cbnz    x9, 8f
-        ldr     x9, [x19, #CTX_N_LIN]
-        cbnz    x9, 8f
+        ldr     x9, [x19, #CTX_GATE_DIM]        // Qwen3.5 (output gate, DeltaNet
+        ldr     x10, [x19, #CTX_N_LIN]          // layers): prompt chunks only
+        orr     x9, x9, x10
+        cbz     x9, 15f
+        cbnz    x21, 8f
+15:
+        mov     x24, x21                        // decode
         ldr     x21, [x19, #CTX_LAYER_TAB]
         ldr     x22, [x19, #CTX_N_LAYERS]
 1:
-        ldr     x9, [x21, #LT_TYPE]
-        cbnz    x9, 8f
         ldr     x9, [x21, #LT_NPC]
         cbnz    x9, 8f
+        ldr     x9, [x21, #LT_TYPE]
+        cbz     x9, 16f
+        cmp     x9, #LAYER_TYPE_LINEAR_ATTN
+        b.ne    8f
+        cbnz    x24, 8f
+        b       17f
+16:
         ldrb    w9, [x21, #LT_WT_V]
         cmp     w9, #LT_WT_FUSED
         b.ne    8f
+17:
         add     x21, x21, #LT_STRIDE
         subs    x22, x22, #1
         b.ne    1b
@@ -1599,6 +1613,8 @@ tfb_setup:
         .equ    PH_SILU, 4                      // gate = silu(gate) * up; quantize gate
         .equ    PH_RES_IN, 5                    // x += xb, then PH_IN (next layer)
         .equ    PH_RES_FIN, 6                   // x += xb; x = rmsnorm(x, final_norm); quantize x
+        .equ    PH_DN_PRE, 7                    // DeltaNet: a, b; silu(conv out); l2norm q, k
+        .equ    PH_DN_POST, 8                   // DeltaNet: z = silu(z) * o; quantize z
 
 .macro  SLOTP reg, field
         ldr     \reg, [x19, #(\field - TFB_LO)]
@@ -1667,6 +1683,10 @@ tfb_phase_one:
         b.eq    .Lph_res_in
         cmp     x23, #PH_RES_FIN
         b.eq    .Lph_res_fin
+        cmp     x23, #PH_DN_PRE
+        b.eq    .Lph_dn_pre
+        cmp     x23, #PH_DN_POST
+        b.eq    .Lph_dn_post
 .Lph_in:
         SLOTP   x0, CTX_BUF_XB
         SLOTP   x1, CTX_BUF_X
@@ -1720,13 +1740,87 @@ tfb_phase_one:
         ldr     x1, [x20, #CTX_HIDDEN_DIM]
         b       .Lph_quant
 .Lph_ao:
+        ldr     x2, [x20, #CTX_GATE_DIM]        // output gate (Qwen3.5): att_out *=
+        cbz     x2, 7f                          // sigmoid(gate), the rows after v
+        SLOTP   x0, CTX_BUF_ATT_OUT
+        SLOTP   x1, CTX_BUF_V
+        ldr     x9, [x20, #CTX_KV_DIM]
+        add     x1, x1, x9, lsl #2
+        ldr     x2, [x20, #CTX_Q_DIM]
+        bl      sigmoid_mul_avx2
+7:
         SLOTP   x0, CTX_BUF_ATT_OUT
         ldr     x1, [x20, #CTX_Q_DIM]
+        b       .Lph_quant
+.Lph_dn_post:
+        SLOTP   x24, CTX_BUF_Q                  // z = silu(z) * o (o: rmsnorm(o) * w,
+        ldr     x9, [x20, #CTX_CONV_DIM]        // the head job's)
+        add     x24, x24, x9, lsl #2
+        mov     x0, x24
+        SLOTP   x1, CTX_BUF_ATT_OUT
+        ldr     x2, [x20, #CTX_VAL_DIM]
+        bl      silu_mul_avx2
+        mov     x0, x24
+        ldr     x1, [x20, #CTX_VAL_DIM]
 .Lph_quant:
         mov     x2, x22
         ADDR    x9, tfb_n
         ldr     x3, [x9]
         bl      q8b_quant
+        b       .Lph_done
+.Lph_dn_pre:
+        // as deltanet_layer, for this token: a[h] = W_a[h] . xb, b[h] =
+        // W_b[h] . xb; y = silu(y) over the conv output (the conv ran over the
+        // chunk's tokens in order); l2norm q (then the q scale) and k per key head
+        ldr     x24, [x21, #LT_SLOT + 11*8]     // W_a
+        ldr     x25, [x21, #LT_SLOT + 10*8]     // W_b
+        mov     x26, #0
+1:
+        ldr     x9, [x20, #CTX_LIN_HEADS]
+        cmp     x26, x9
+        b.hs    2f
+        mov     x0, x24
+        SLOTP   x1, CTX_BUF_XB
+        ldr     x2, [x20, #CTX_DIM]
+        bl      dot_f32_avx2
+        SLOTP   x9, CTX_BUF_MISC
+        str     s0, [x9, x26, lsl #2]
+        mov     x0, x25
+        SLOTP   x1, CTX_BUF_XB
+        ldr     x2, [x20, #CTX_DIM]
+        bl      dot_f32_avx2
+        SLOTP   x9, CTX_BUF_MISC
+        add     x9, x9, #128
+        str     s0, [x9, x26, lsl #2]
+        ldr     x9, [x20, #CTX_DIM]
+        add     x24, x24, x9, lsl #2
+        add     x25, x25, x9, lsl #2
+        add     x26, x26, #1
+        b       1b
+2:
+        SLOTP   x0, CTX_BUF_Q
+        SLOTP   x1, CTX_BUF_ONES
+        ldr     x2, [x20, #CTX_CONV_DIM]
+        bl      silu_mul_avx2
+        SLOTP   x24, CTX_BUF_Q                  // q_kh
+        ldr     x25, [x20, #CTX_KEY_DIM]
+        add     x25, x24, x25, lsl #2           // k_kh
+        ldr     x26, [x20, #CTX_KEY_DIM]
+        lsr     x26, x26, #7                    // Hk
+3:
+        mov     x0, x24
+        bl      l2norm128
+        mov     x0, x24
+        mov     x1, #LIN_DIM
+        ADDR    x9, g_dn_job
+        ldr     s0, [x9, #DN_QSCALE]
+        bl      scale_f32_avx2
+        mov     x0, x25
+        bl      l2norm128
+        add     x24, x24, #(LIN_DIM * 4)
+        add     x25, x25, #(LIN_DIM * 4)
+        subs    x26, x26, #1
+        b.ne    3b
         b       .Lph_done
 .Lph_qk:
         ldr     x24, [x20, #CTX_HEAD_DIM]
@@ -1937,7 +2031,8 @@ tfb_embed:
         .equ    TB_POS,    104
         .equ    TB_FULL,   112
         .equ    TB_PACK,   120
-        .equ    TB_FRAME,  128
+        .equ    TB_LIN,    128                  // DeltaNet layer ordinal
+        .equ    TB_FRAME,  144
 
 // ----------------------------------------------------------------------------
 // int64 tfb_prefill_init(x0 P, 2..TFB_PF_MAX): set up P sequences' worth of
@@ -2081,6 +2176,21 @@ tfb_prefill:
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
+        // a sequence starting at 0: clear its DeltaNet state and conv history,
+        // as transformer_forward does at position 0
+        cbnz    x21, 6f
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_DN_ZERO_BYTES]   // multiple of 64
+        cbz     x10, 6f
+        ldr     x11, [x9, #CTX_BUF_DN_STATE]
+        movi    v0.2d, #0
+5:
+        stp     q0, q0, [x11]
+        stp     q0, q0, [x11, #32]
+        add     x11, x11, #64
+        subs    x10, x10, #64
+        b.ne    5b
+6:
         ADDR    x0, tfb_bak
         ADDR    x1, tfb_slots
         mov     x2, #TFB_SZ
@@ -2253,6 +2363,7 @@ transformer_forward_batch:
         TRC_E   TRC_K_SERIAL
 
         str     xzr, [sp, #TB_FULL]
+        str     xzr, [sp, #TB_LIN]
         ldr     x27, [x19, #CTX_LAYER_TAB]
         ldr     x28, [x19, #CTX_N_LAYERS]
         ADDR    x9, tfb_lt
@@ -2264,6 +2375,9 @@ transformer_forward_batch:
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_IN)
 .Ltb_layer:
+        ldr     x9, [x27, #LT_TYPE]
+        cmp     x9, #LAYER_TYPE_LINEAR_ATTN
+        b.eq    .Ltb_dn
         SET_WT  LT_WT_PROJ
         ldr     x0, [x27, #LT_SLOT + 2*8]       // Q | K | V
         ldr     x1, [x27, #LT_PROJ_M]
@@ -2331,6 +2445,92 @@ transformer_forward_batch:
         bl      tfb_mm
         PROF_E 0
         TRC_E   TRC_K_O
+        b       .Ltb_post
+
+        // Gated DeltaNet layer (prompt chunks only: the tokens are one
+        // sequence at consecutive positions). The matmuls are batched; the
+        // conv and the state update run the tokens in order on the sequence's
+        // history and state (g_ctx, slot 0), so each token gets the bytes of
+        // deltanet_layer.
+.Ltb_dn:
+        SET_WT  LT_WT_PROJ
+        ldr     x0, [x27, #LT_SLOT + 2*8]       // [qkv | z]
+        ldr     x1, [x27, #LT_PROJ_M]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_Q
+        PROF_B
+        TRC_B   TRC_K_QKV
+        bl      tfb_mm
+        PROF_E 0
+        TRC_E   TRC_K_QKV
+        mov     x0, x27
+        ldr     x1, [sp, #TB_LIN]
+        bl      dn_job_set
+        // causal conv, token after token (serial: one history per layer)
+        PROF_B
+        TRC_B   TRC_K_SERIAL
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        ldr     x10, [sp, #TB_LIN]
+        mul     x10, x10, x9
+        mov     x11, #12                        // 3 history rows * 4 bytes
+        mul     x10, x10, x11
+        ldr     x11, [x19, #CTX_BUF_DN_CONV]
+        add     x24, x10, x11
+        mov     x21, #0
+5:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x21, x10, x9
+        ldr     x0, [x9, #(CTX_BUF_Q - TFB_LO)]
+        mov     x1, x24
+        ldr     x2, [x27, #LT_SLOT + 6*8]       // conv_w
+        ldr     x3, [x19, #CTX_CONV_DIM]
+        bl      conv4_step_avx2
+        add     x21, x21, #1
+        cmp     x21, x20
+        b.lo    5b
+        PROF_E 3
+        TRC_E   TRC_K_SERIAL
+        mov     x0, #PH_DN_PRE
+        PROF_B
+        TRC_B   TRC_K_DN
+        bl      tfb_run
+        PROF_E 1
+        TRC_E   TRC_K_DN
+        // value heads on the pool, each over the chunk's tokens in order
+        ADDR    x9, g_dn_job
+        str     x20, [x9, #DN_NTOK]
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #0
+        ldr     x3, [x19, #CTX_LIN_HEADS]
+        PROF_B
+        TRC_B   TRC_K_DN
+        bl      tp_gqa_attn
+        PROF_E 2
+        TRC_E   TRC_K_DN
+        ADDR    x9, g_dn_job
+        str     xzr, [x9, #DN_NTOK]
+        ldr     x9, [sp, #TB_LIN]
+        add     x9, x9, #1
+        str     x9, [sp, #TB_LIN]
+        mov     x0, #PH_DN_POST
+        PROF_B
+        TRC_B   TRC_K_DN
+        bl      tfb_run
+        PROF_E 1
+        TRC_E   TRC_K_DN
+        SET_WT  LT_WT_OUT
+        ldr     x0, [x27, #LT_SLOT + 3*8]       // out_proj
+        ldr     x1, [x19, #CTX_DIM]
+        ldr     x2, [x19, #CTX_VAL_DIM]
+        mov     x3, #CTX_BUF_XB
+        PROF_B
+        TRC_B   TRC_K_O
+        bl      tfb_mm
+        PROF_E 0
+        TRC_E   TRC_K_O
+.Ltb_post:
         mov     x0, #PH_POST
         PROF_B
         TRC_B   (TRC_K_PH+PH_POST)
@@ -2537,6 +2737,31 @@ proj_pieces:
         .size proj_pieces, . - proj_pieces
 
 // ----------------------------------------------------------------------------
+// void dn_job_set(x0 layer-table entry, x1 lin_ord): the head job's parameters
+// in g_dn_job, as deltanet_layer sets them (prompt chunks). Leaf.
+// ----------------------------------------------------------------------------
+        .type dn_job_set, %function
+dn_job_set:
+        ADDR    x9, g_dn_job
+        str     x1, [x9, #DN_LIN_ORD]
+        ldr     x10, [x0, #LT_SLOT + 7*8]
+        str     x10, [x9, #DN_NEGEXPA]
+        ldr     x10, [x0, #LT_SLOT + 8*8]
+        str     x10, [x9, #DN_DT_BIAS]
+        ldr     x10, [x0, #LT_SLOT + 9*8]
+        str     x10, [x9, #DN_GNORM_W]
+        ADDR    x11, g_ctx
+        ldr     x10, [x11, #CTX_LIN_DIM]        // (float)(1.0 / sqrt((double)Dk))
+        scvtf   d0, x10
+        fsqrt   d0, d0
+        fmov    d1, #1.0
+        fdiv    d1, d1, d0
+        fcvt    s1, d1
+        str     s1, [x9, #DN_QSCALE]
+        ret
+        .size dn_job_set, . - dn_job_set
+
+// ----------------------------------------------------------------------------
 // void deltanet_layer(x0 layer-table entry, x1 lin_ord)
 // Gated DeltaNet mixer, calling thread only. In: buf_xb = normed input. Out:
 // buf_xb = out_proj result (the residual is added by the caller).
@@ -2691,17 +2916,24 @@ deltanet_layer:
 // void deltanet_heads_range(x0 h0, x1 h1)      (thread-safe: heads are independent)
 // Per value head h in [h0, h1): g and beta; state update; gated-norm rmsnorm
 // -> buf_att_out[h * 128]. q and k (key head h / group) were normalised by
-// deltanet_layer.
+// deltanet_layer (a prompt chunk: by PH_DN_PRE).
 // Job parameters in g_dn_job (written by deltanet_layer before the dispatch),
-// the rest in g_ctx. The scalar math is f64 through exp_f64 / log_f64, in the
-// order of the x86 code.
+// the rest in g_ctx. With DN_NTOK = B (a prompt chunk) each head runs tokens
+// 0..B-1 in order, token s on the buffers of slot s (q / k / v, a / b, o) and
+// on the sequence's state in g_ctx: per token the steps of one token.
+// The scalar math is f64 through exp_f64 / log_f64, in the order of the x86
+// code.
 // x19 = g_ctx, x20 = g_dn_job, x21 = h, x22 = h1, x23 = lin_ord, x24 = q_kh,
-// x25 = k_kh, x26 = o_h. Frame: saved registers, dec / beta, 512 bytes of delta.
+// x25 = k_kh, x26 = o_h, x27 = token. Frame: saved registers, the token's
+// buffers, dec / beta, 512 bytes of delta.
 // ----------------------------------------------------------------------------
-        .equ    DH_DEC,    80           // f32
-        .equ    DH_BETA,   84           // f32
-        .equ    DH_DELTA,  96           // 128 f32
-        .equ    DH_FRAME,  96 + 512
+        .equ    DH_QB,     96           // buf_q, buf_misc, buf_att_out of the token
+        .equ    DH_MB,     104
+        .equ    DH_OB,     112
+        .equ    DH_DEC,    120          // f32
+        .equ    DH_BETA,   124          // f32
+        .equ    DH_DELTA,  128          // 128 f32
+        .equ    DH_FRAME,  128 + 512
 
         .type deltanet_heads_range, %function
 deltanet_heads_range:
@@ -2712,6 +2944,7 @@ deltanet_heads_range:
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
         ADDR    x19, g_ctx
         ADDR    x20, g_dn_job
         mov     x21, x0
@@ -2720,15 +2953,33 @@ deltanet_heads_range:
 .Ldn_head:
         cmp     x21, x22
         b.hs    .Ldn_done
+        mov     x27, #0
+.Ldn_tok:
+        ldr     x9, [x20, #DN_NTOK]
+        cbnz    x9, 2f
+        ldr     x10, [x19, #CTX_BUF_Q]          // one token: g_ctx's buffers
+        ldr     x11, [x19, #CTX_BUF_MISC]
+        ldr     x12, [x19, #CTX_BUF_ATT_OUT]
+        b       3f
+2:
+        ADDR    x9, tfb_slots                   // token x27 of a chunk: slot x27
+        mov     x10, #TFB_SZ
+        madd    x9, x27, x10, x9
+        ldr     x10, [x9, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x11, [x9, #(CTX_BUF_MISC - TFB_LO)]
+        ldr     x12, [x9, #(CTX_BUF_ATT_OUT - TFB_LO)]
+3:
+        stp     x10, x11, [sp, #DH_QB]
+        str     x12, [sp, #DH_OB]
         ldr     x9, [x19, #CTX_LIN_GROUP]
         udiv    x9, x21, x9                     // key head of value head h
-        ldr     x24, [x19, #CTX_BUF_Q]
+        ldr     x24, [sp, #DH_QB]
         add     x24, x24, x9, lsl #9            // q_kh = buf_q + kh * 128 * 4 (normalised by deltanet_layer)
         ldr     x9, [x19, #CTX_KEY_DIM]
         add     x25, x24, x9, lsl #2            // k_kh
 
         // sp = a + dt_bias ; softplus = sp > 20 ? sp : log(1 + exp(sp))  (f64)
-        ldr     x9, [x19, #CTX_BUF_MISC]
+        ldr     x9, [sp, #DH_MB]
         ldr     s0, [x9, x21, lsl #2]
         fcvt    d0, s0
         ldr     x9, [x20, #DN_DT_BIAS]
@@ -2750,7 +3001,7 @@ deltanet_heads_range:
         bl      exp_f64
         fcvt    s0, d0
         str     s0, [sp, #DH_DEC]               // dec = exp(g)
-        ldr     x9, [x19, #CTX_BUF_MISC]
+        ldr     x9, [sp, #DH_MB]
         add     x9, x9, #128
         ldr     s0, [x9, x21, lsl #2]
         fcvt    d0, s0
@@ -2769,10 +3020,10 @@ deltanet_heads_range:
         mov     x1, x24                         // q
         mov     x2, x25                         // k
         ldr     x9, [x19, #CTX_KEY_DIM]
-        ldr     x3, [x19, #CTX_BUF_Q]
+        ldr     x3, [sp, #DH_QB]
         add     x3, x3, x9, lsl #3              // past q and k
         add     x3, x3, x21, lsl #9             // v_h
-        ldr     x26, [x19, #CTX_BUF_ATT_OUT]
+        ldr     x26, [sp, #DH_OB]
         add     x26, x26, x21, lsl #9           // o_h
         mov     x4, x26
         add     x5, sp, #DH_DELTA
@@ -2788,9 +3039,14 @@ deltanet_heads_range:
         mov     x3, #LIN_DIM
         ldr     s0, [x19, #CTX_RMS_EPS]
         bl      rmsnorm_avx2
+        add     x27, x27, #1
+        ldr     x9, [x20, #DN_NTOK]
+        cmp     x27, x9
+        b.lo    .Ldn_tok
         add     x21, x21, #1
         b       .Ldn_head
 .Ldn_done:
+        ldp     x27, x28, [sp, #80]
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
         ldp     x21, x22, [sp, #32]
