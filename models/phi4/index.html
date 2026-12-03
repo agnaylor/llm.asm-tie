@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phi-4-mini on TIE · Trusted Inference Engine</title>
+<meta name="description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on ARM64. Reads prompts 1.3 to 1.4 times as fast as llama.cpp on the same file on Graviton4.">
+<meta property="og:title" content="Phi-4-mini on TIE">
+<meta property="og:description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on ARM64. Reads prompts 1.3 to 1.4 times as fast as llama.cpp on the same file on Graviton4.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TIE">
+<meta property="og:url" content="https://trustedinference.ai/models/phi4/">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=3">
+<meta name="theme-color" content="#13131c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=14">
+<link rel="stylesheet" href="/article.css?v=2">
+<link rel="stylesheet" href="/models.css?v=6">
+</head>
+<body class="model-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header wrap">
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><span><b>TIE</b></span></a>
+  <nav aria-label="Main">
+    <a href="/models/">Models</a>
+    <a href="#get">Get it</a>
+    <a href="#run">Stand it up</a>
+    <a href="#call">Call it</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
+<main id="main" class="wrap article v has-toc">
+  <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Phi-4-mini</p>
+  <h1>Phi-4-mini-instruct (GGUF)</h1>
+  <p class="lede">Phi-4-mini-instruct runs on TIE&#39;s ARM64 engine straight from the published 8-bit GGUF file, the standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.3 to 1.4 times as fast as llama.cpp on the same file and writes at about the same speed or a little faster.</p>
+
+  <details class="toc" open>
+    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
+    <nav aria-label="On this page"><ul>
+      <li class="l2"><a href="#what">What it is</a></li>
+      <li class="l2"><a href="#variants">Variants</a></li>
+      <li class="l2"><a href="#get">Get it</a></li>
+      <li class="l3"><a href="#source">Build it yourself</a></li>
+      <li class="l2"><a href="#run">Stand it up</a></li>
+      <li class="l3"><a href="#docker">Docker</a></li>
+      <li class="l2"><a href="#call">Call it</a></li>
+      <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
+      <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
+      <li class="l2"><a href="#sizing">Sizing and speed</a></li>
+      <li class="l3"><a href="#sizing-needs">What it needs</a></li>
+      <li class="l3"><a href="#sizing-measured">What we measured</a></li>
+      <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
+      <li class="l2"><a href="#licence">Licence and notices</a></li>
+      <li class="l2"><a href="#limits">Limits</a></li>
+      <li class="l2"><a href="#docs">More</a></li>
+    </ul></nav>
+  </details>
+
+  <dl class="spec glance">
+    <div><dt>What it is</dt><dd>A 3.8-billion-parameter chat model from Microsoft, with a 200,064-token vocabulary. MIT.</dd></div>
+    <div><dt>Good for</dt><dd>A small model with a large vocabulary, for when Qwen3 1.7B isn&#39;t enough and 7B is too much.</dd></div>
+    <div><dt>Shipped</dt><dd>No image. Download the GGUF file and point the server at it.</dd></div>
+    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 only. The x86 engine doesn&#39;t read this model.</dd></div>
+  </dl>
+
+
+  <h2 id="what">What it is</h2>
+  <p>The chat format is <code>&lt;|user|&gt;text&lt;|end|&gt;&lt;|assistant|&gt;</code>, with no newlines and no default system message. Text is split into tokens with the GPT-4o rules the file names (words break where lower case turns to upper case). The context is limited to 4,096 tokens, the length the model was trained at before its context was stretched, so the stretched mode is never used.</p>
+
+  <h2 id="variants">Variants</h2>
+  <div class="table-scroll wide"><table class="bench variants">
+    <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><a href="https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF">microsoft_Phi-4-mini-instruct-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-phi4-mini">how</a></td><td class="n" data-label="Weights">4.08 GB</td><td class="q">On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer.</td></tr>
+      <tr><td class="k">Phi-3 and Phi-3.5 files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused. They use a different tokenizer (SentencePiece) with this architecture.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="get">Get it</h2>
+  <h3 id="source">Build it yourself</h3>
+  <p>Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want.</p>
+  <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
+make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-phi4-mini">Phi-4-mini-instruct <span class="badge warn">needs verification</span></h4>
+  <p>bartowski&#39;s Q8_0 file, pinned to the one we tested. The engine and the file were checked on Graviton4; this exact command sequence hasn&#39;t been run.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/microsoft_Phi-4-mini-instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
+build/server/server -engine build/a64/asm-llm -model models/microsoft_Phi-4-mini-instruct-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+
+  <h2 id="run">Stand it up</h2>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <section class="recipe">
+    <h3 id="docker">Docker <span class="badge warn">needs verification</span></h3>
+    <p>No image includes this model. Use the Qwen3 server image, mount the file and point <code>MODEL_PATH</code> at it. ARM64 hosts only.</p>
+    <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/microsoft_Phi-4-mini-instruct-Q8_0.gguf https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/microsoft_Phi-4-mini-instruct-Q8_0.gguf -e MODEL_NAME=microsoft_Phi-4-mini-instruct-Q8_0 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3-0.6b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code> shows the digest.</li>
+      <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>Needs a release that includes Phi-4-mini support. Earlier engines refuse the file.</li>
+      <li>ARM64 hosts only. Give it at least 6 GB of memory: the model alone takes about 3.8 GB.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+
+  <h2 id="call">Call it</h2>
+  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <section class="endpoint">
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
+    <p>User, assistant and system messages, each written as <code>&lt;|role|&gt;</code> text <code>&lt;|end|&gt;</code>. The server stops at <code>&lt;|end|&gt;</code>.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is the capital of France?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">The answer begins, from the command line and the server alike:</p>
+    <pre class="snippet out"><code>The capital of France is Paris.</code></pre>
+  </section>
+  <section class="endpoint">
+    <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge warn">needs verification</span></h3>
+    <p>Scored decisions, as on the <a href="/models/qwen3/#call">Qwen3 page</a>.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/decide -H &quot;Authorization: Bearer $TOKEN&quot; -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;input&quot;: &quot;The invoice is three weeks overdue.&quot;, &quot;questions&quot;: [{&quot;id&quot;: &quot;late&quot;, &quot;prompt&quot;: &quot;Is a payment late?&quot;, &quot;type&quot;: &quot;bool&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+
+  <h2 id="sizing">Sizing and speed</h2>
+  <h3 id="sizing-needs" class="table-head">What it needs</h3>
+  <div class="table-scroll wide"><table class="bench sizing">
+    <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="n">6 GB</td><td class="n">8 to 16</td><td class="q">3.8 GB in memory at 4,096 tokens of context, measured. Writing speed follows memory bandwidth, since each token reads the whole 4.1 GB file: 60.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU) at 16 threads, 35.6 at 8.</td></tr>
+    </tbody>
+  </table></div>
+  <h3 id="sizing-measured" class="table-head">What we measured</h3>
+  <div class="table-scroll wide"><table class="bench measure">
+    <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.30 to 1.37x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 551 and 2,151 tokens</td></tr>
+      <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">0.99 to 1.08x; 60.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">Output, vs an independent reference implementation</td><td class="n">same next token, KL divergence under 1e-4</td><td class="q">r8g.4xlarge (AWS Graviton4, 16 vCPU), the real weights</td></tr>
+      <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">111 texts (12 with accented capitals) and 8 chat conversations</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
+
+  <h2 id="how">How it works and what's non-obvious</h2>
+  <dl class="spec how">
+    <div><dt>Terms on this page</dt><dd><ul class="plain"><li>GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. <code>.asmbin</code>: TIE&#39;s own format.</li><li>Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate.</li><li>Token: a piece of a word. tok/s: tokens per second.</li><li>Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time.</li><li>Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it.</li><li>llama.cpp: the widely used open-source engine we compare against, on the same file and machine.</li><li>Threads: CPU cores the engine uses.</li><li>Exact build: the same output bytes on every machine. The fast build used on ARM can differ in the last digits.</li></ul></dd></div>
+    <div><dt>Threads help prompts more than answers</dt><dd>Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU) has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads than CPUs slows it down: TIE runs one thread per CPU (one fewer on x86 with hyperthreads) and respects a container&#39;s CPU limit. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">Thread benchmarks</a></dd></div>
+    <div><dt>A long context slows each token</dt><dd>Each new token looks back at every token before it, so writing slows as the context fills. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s after a 2,000-token one. The default context is 2,048 tokens (<code>CTX_LEN</code>). Raise it only if you need to: memory use grows with it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts">Long-context benchmarks</a></dd></div>
+    <div><dt>Decisions without generating text</dt><dd><code>/v1/decide</code> reads the prompt once and scores each allowed answer. Nothing is generated, so there is no JSON to parse and no answer outside your list, and every option gets a probability you can set a threshold on. <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide">/v1/decide</a></dd></div>
+  </dl>
+
+  <h2 id="licence">Licence and notices</h2>
+  <p>Phi-4-mini-instruct is MIT (Microsoft). The GGUF file is bartowski&#39;s conversion.</p>
+  <p>TIE itself is MIT, and ships none of the weights.</p>
+
+  <h2 id="limits">Limits</h2>
+  <ul class="plain">
+    <li>ARM64 only.</li>
+    <li>Tested on Graviton4 only, not on Graviton2, 3 or 5.</li>
+    <li>The context is limited to 4,096 tokens, though the model supports 131,072.</li>
+  </ul>
+
+  <h2 id="docs">More</h2>
+  <ul class="plain">
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#phi-4-mini-gguf">Phi-4-mini in MODELS.md</a></li>
+  </ul>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span>
+    <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
+  </div>
+</footer>
+<script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=2" defer></script>
+</body>
+</html>
