@@ -1,17 +1,19 @@
 ; ============================================================================
 ; test_q8b.asm — Zero-libc test driver for the batched Q8_0 matmul: the
 ; AVX2 kernel (matmul_q8_0_batch_range with g_q8vnni = 0), the AVX-512 VNNI
-; kernel (q8v_batch_range, where the CPU has it) and the 1-token kernel
-; (matmul_q8_0_range) per token. Driven by scripts/test_q8b.py, which
+; kernel (q8v_batch_range, where the CPU has it) and the 1-token kernels
+; (matmul_q8_0_range: AVX2, and q8v_range where the CPU has VNNI) per token. Driven by scripts/test_q8b.py, which
 ; compares the three byte for byte.
 ;
 ; stdin : u64 M, u64 K, u64 n (tokens, 1..PREFILL_BATCH_MAX), u64 fp16 (1: v2 fp16 scales,
 ;         0: v1 fp32), u64 split (row where a 2nd call starts), u64 reps,
 ;         n * K f32 x, M rows of Q8_0 (row stride K + K/16 or K + K/8)
-; stdout: u64 vnni (1: the VNNI kernel ran), then n * M f32 each of
-;         AVX2 batch, VNNI batch (the AVX2 output again without VNNI),
-;         1-token kernel; then, reps > 0: u64 ns AVX2, u64 ns VNNI (fastest
-;         of reps calls over all M rows, n tokens)
+; stdout: u64 vnni (1: the VNNI kernels ran), then n * M f32 each of
+;         AVX2 batch, VNNI batch, 1-token AVX2 kernel, 1-token VNNI kernel
+;         (the AVX2 outputs again without VNNI); then, reps > 0: u64 ns of
+;         the AVX2 and VNNI batched kernels (fastest of reps calls over all
+;         M rows, n tokens) and of the AVX2 and VNNI 1-token kernels (all M
+;         rows, token 0)
 ; Limits: K <= 16384, n * M <= 2^18, M * row stride <= 2^25.
 ; ============================================================================
 
@@ -144,6 +146,74 @@ bench:
     pop     rbx
     ret
 
+; one_all(out=rdi): quantize_x_q8_0 + matmul_q8_0_range (all rows) per token
+one_all:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rdi
+    xor     ebx, ebx
+.lp:
+    cmp     rbx, [rel hdr + 16]
+    jae     .done
+    mov     rdi, rbx
+    imul    rdi, [rel hdr + 8]
+    lea     rax, [rel xbuf]
+    lea     rdi, [rax + rdi*4]
+    mov     rsi, [rel hdr + 8]
+    call    quantize_x_q8_0
+    lea     rdi, [rel wbuf]
+    xor     esi, esi
+    mov     rdx, rbx
+    imul    rdx, [rel hdr]
+    lea     rdx, [r12 + rdx*4]
+    mov     rcx, [rel hdr + 8]
+    xor     r8d, r8d
+    mov     r9, [rel hdr]
+    call    matmul_q8_0_range
+    inc     rbx
+    jmp     .lp
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; bench1 -> rax = fastest ns of reps 1-token calls over all rows (token 0)
+bench1:
+    push    rbx
+    push    r12
+    push    r13
+    lea     rdi, [rel xbuf]
+    mov     rsi, [rel hdr + 8]
+    call    quantize_x_q8_0
+    mov     r12, -1
+    mov     rbx, [rel hdr + 40]
+.lp:
+    test    rbx, rbx
+    jz      .done
+    call    sys_clock_ns
+    mov     r13, rax
+    lea     rdi, [rel wbuf]
+    xor     esi, esi
+    lea     rdx, [rel outt]
+    mov     rcx, [rel hdr + 8]
+    xor     r8d, r8d
+    mov     r9, [rel hdr]
+    call    matmul_q8_0_range
+    call    sys_clock_ns
+    sub     rax, r13
+    cmp     rax, r12
+    cmovb   r12, rax
+    dec     rbx
+    jmp     .lp
+.done:
+    mov     rax, r12
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 _start:
     and     rsp, -16
     lea     rdi, [rel hdr]
@@ -171,7 +241,7 @@ _start:
 
     mov     rdi, [rel hdr + 24]
     call    matmul_set_fp16
-    xor     edi, edi
+    mov     edi, 2                      ; both VNNI kernels, any vendor
     call    matmul_isa_init
     mov     [rel vnni], rax
 
@@ -183,39 +253,27 @@ _start:
     call    both
 
     ; VNNI batch (the AVX2 kernel again where there is no VNNI)
-    xor     edi, edi
+    mov     edi, 2                      ; both VNNI kernels, any vendor
     call    matmul_isa_init
     call    quant_all
     lea     rdi, [rel outb]
     call    both
 
-    ; 1-token kernel per token
-    xor     ebx, ebx
-.tok:
-    cmp     rbx, [rel hdr + 16]
-    jae     .tok_done
-    mov     rdi, rbx
-    imul    rdi, r13
-    lea     rax, [rel xbuf]
-    lea     rdi, [rax + rdi*4]
-    mov     rsi, r13
-    call    quantize_x_q8_0
-    lea     rdi, [rel wbuf]
-    xor     esi, esi
-    mov     rdx, rbx
-    imul    rdx, r12
-    lea     rax, [rel outc]
-    lea     rdx, [rax + rdx*4]
-    mov     rcx, r13
-    xor     r8d, r8d
-    mov     r9, r12
-    call    matmul_q8_0_range
-    inc     rbx
-    jmp     .tok
-.tok_done:
+    ; 1-token kernel per token: AVX2, then VNNI (AVX2 again without it)
+    mov     edi, 1
+    call    matmul_isa_init
+    lea     rdi, [rel outc]
+    call    one_all
+    mov     edi, 2                      ; both VNNI kernels, any vendor
+    call    matmul_isa_init
+    lea     rdi, [rel outd]
+    call    one_all
 
-    mov     qword [rel tm], 0
-    mov     qword [rel tm + 8], 0
+    xor     eax, eax
+    mov     [rel tm], rax
+    mov     [rel tm + 8], rax
+    mov     [rel tm + 16], rax
+    mov     [rel tm + 24], rax
     cmp     qword [rel hdr + 40], 0
     je      .write
     mov     edi, 1
@@ -223,11 +281,15 @@ _start:
     call    quant_all
     call    bench
     mov     [rel tm], rax
-    xor     edi, edi
+    call    bench1
+    mov     [rel tm + 16], rax
+    mov     edi, 2                      ; both VNNI kernels, any vendor
     call    matmul_isa_init
     call    quant_all
     call    bench
     mov     [rel tm + 8], rax
+    call    bench1
+    mov     [rel tm + 24], rax
 
 .write:
     mov     edi, 1
@@ -249,11 +311,15 @@ _start:
     lea     rsi, [rel outc]
     mov     rdx, rbx
     call    sys_write_all
+    mov     edi, 1
+    lea     rsi, [rel outd]
+    mov     rdx, rbx
+    call    sys_write_all
     cmp     qword [rel hdr + 40], 0
     je      .exit
     mov     edi, 1
     lea     rsi, [rel tm]
-    mov     edx, 16
+    mov     edx, 32
     call    sys_write_all
 .exit:
     xor     edi, edi
@@ -264,13 +330,14 @@ alignb 64
 hdr:     resq 6
 vnni:    resq 1
 rstride: resq 1
-tm:      resq 2
+tm:      resq 4
 alignb 64
 xbuf:    resd PREFILL_BATCH_MAX * 16384
 alignb 64
 outa:    resd MAX_OUT
 outb:    resd MAX_OUT
 outc:    resd MAX_OUT
+outd:    resd MAX_OUT
 outt:    resd MAX_OUT
 alignb 64
 wbuf:    resb MAX_W

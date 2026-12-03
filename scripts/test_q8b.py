@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Batched Q8_0 matmul kernels of the x86 engine (build/test_q8b), byte for byte.
+"""Q8_0 matmul kernels of the x86 engine (build/test_q8b), byte for byte.
 
 For random shapes, token counts, row splits and both scale formats (v2 fp16,
 v1 fp32), the driver runs the AVX2 batched kernel, the AVX-512 VNNI batched
 kernel (q8v_batch_range, where the CPU has AVX512F/DQ/BW/VL + AVX512_VNNI)
-and the 1-token kernel for each token. All three must give the same bytes:
-the 1-token kernel is the arithmetic of the x86 recordings and of the ARM
-exact build. Weight bytes of -128 (outside what the exporter writes, which
+and the 1-token kernels for each token (AVX2, and q8v_range with VNNI). All
+must give the same bytes: the AVX2 1-token kernel is the arithmetic of the
+x86 recordings and of the ARM exact build. Weight bytes of -128 (outside what the exporter writes, which
 the AVX2 kernel maps through vpsignb) are planted in some cases, as are
 all-zero tokens, K not a multiple of 128 (the VNNI kernel then leaves the
 row to the AVX2 kernel) and extreme scales.
@@ -66,8 +66,9 @@ def run(binp, M, K, n, fp16, split, reps, x, w):
     a = o[8:8 + sz]
     b = o[8 + sz:8 + 2 * sz]
     c = o[8 + 2 * sz:8 + 3 * sz]
-    tm = struct.unpack_from("<2Q", o, 8 + 3 * sz) if reps else None
-    return vnni, a, b, c, tm
+    d = o[8 + 3 * sz:8 + 4 * sz]
+    tm = struct.unpack_from("<4Q", o, 8 + 4 * sz) if reps else None
+    return vnni, a, b, c, d, tm
 
 
 def first_diff(p, q):
@@ -89,17 +90,19 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     if args.bench:
-        print("shape (rows x K), tokens: AVX2 ms / VNNI ms (fastest of --reps calls, one thread)")
+        print("shape (rows x K), tokens: batched AVX2 ms / VNNI ms; 1-token AVX2 / VNNI us (fastest of --reps calls, one thread)")
         for M, K in ((2048, 1024), (1024, 1024), (6144, 1024), (1024, 3072)):
             for n in (128, 32, 8):
                 if n * M > (1 << 18):       # the driver's output buffers
                     continue
                 x = make_x(rng, n, K)
                 w = make_rows(rng, M, K, 1)
-                vnni, a, b, c, tm = run(args.bin, M, K, n, 1, M // 2, args.reps, x, w)
-                ok = a == b == c
+                vnni, a, b, c, d, tm = run(args.bin, M, K, n, 1, M // 2, args.reps, x, w)
+                ok = a == b == c == d
                 sp = tm[0] / tm[1] if tm[1] else 0
-                print(f"{M:5d} x {K:5d}, {n:2d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}"
+                s1 = tm[2] / tm[3] if tm[3] else 0
+                print(f"{M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}"
+                      f"   1 token: {tm[2]/1e3:8.1f} / {tm[3]/1e3:8.1f} us  x{s1:.2f}"
                       f"  vnni={vnni} same={ok}")
         return 0
 
@@ -119,7 +122,7 @@ def main():
         x = make_x(rng, n, K, zero_tok=(i % 5 == 0), big=(i % 17 == 16))
         w = make_rows(rng, M, K, fp16, minus128=m128,
                       scale=(1e20 if i % 19 == 18 else 0.02))
-        vnni, a, b, c, _ = run(args.bin, M, K, n, fp16, split, 0, x, w)
+        vnni, a, b, c, d, _ = run(args.bin, M, K, n, fp16, split, 0, x, w)
         vnni_seen = vnni
         runs += 1
         tag = f"M={M} K={K} n={n} fp16={fp16} split={split} m128={m128}"
@@ -129,6 +132,9 @@ def main():
         if b != a:
             fails += 1
             print(f"FAIL VNNI batch != AVX2 batch: {tag} {first_diff(b, a)}")
+        if d != c:
+            fails += 1
+            print(f"FAIL VNNI 1-token != AVX2 1-token: {tag} {first_diff(d, c)}")
     print(f"test_q8b: {runs} cases, {fails} failures, VNNI kernel {'ran' if vnni_seen else 'NOT available (AVX2 only)'}")
     if args.need_vnni and not vnni_seen:
         print("FAIL: --need-vnni and this CPU has no AVX-512 VNNI")
