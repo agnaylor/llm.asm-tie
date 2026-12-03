@@ -2546,10 +2546,17 @@ cache and the sampler.
 - `transformer_decode_batch(tokens, pos[], B, kv_tables[], logits)` is
   `transformer_forward_batch` with row b at its own position `pos[b]` in
   the sequence whose block table is `kv_tables[b]`: RoPE tables per row,
-  the KV store into that table, attention (`ga_attend`, paired heads with
-  an even GQA ratio, as `transformer_forward`) with `CTX_KV_TABLE`,
-  `CTX_BUF_Q` and `CTX_BUF_ATT_OUT` pointed at row b, and every row's final
-  RMSNorm and LM head (one batched matmul into `logits + b * vocab * 4`).
+  the KV store into that table, attention, and every row's final RMSNorm
+  and LM head (one batched matmul into `logits + b * vocab * 4`).
+  For attention each row has a context of its own (`bb_rows_init`: a copy
+  of `g_ctx` in `bb_rctx` with the row's block table, q, output, scratch
+  and chunk count), and one pool job (`ga_rows`) runs the `gqa_attn_ctx`
+  items of every row: row, head (pairs of heads with an even GQA ratio, as
+  `transformer_forward`) and chunk of 512 positions. The per-row work of
+  `transformer_forward_batch` runs on the pool too, in prompt chunks as
+  well (`tp_run` jobs `bb_j_*`): embedding and RoPE tables, norms with the
+  residual add folded in, quantization of the matmul inputs and SwiGLU over
+  rows; QK-norm, RoPE and the KV store over rows and KV heads.
   The four layer matmuls and the LM head read each weight matrix once for
   all rows (`bb_matmul`, `matmul_q8_0_batch_range`, which runs the
   single-vector kernel's `ROWDOT` macros per row and token), so each row
