@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -22,8 +23,7 @@ var cpuCount = func() int {
 }
 
 // usableCPUs is the engines' usable-CPU count U (aarch64/threads.s
-// tp_usable_cpus; shared/threads.asm tp_init, whose automatic -t is then
-// max(1, U - 1)): min(CPUs in the affinity mask, cgroup CPU quota), at least
+// tp_usable_cpus; shared/threads.asm tp_init): min(CPUs in the affinity mask, cgroup CPU quota), at least
 // 1. affinity is runtime.NumCPU(), which on Linux counts the affinity mask;
 // 0 = unknown (the engines then use 1, this returns the quota or 32). proc is
 // the text of /proc/self/cgroup ("" = unknown).
@@ -38,10 +38,56 @@ func usableCPUs(root fs.FS, proc string, affinity int) int {
 	return n
 }
 
-// defaultThreads is the engines' automatic -t for u usable CPUs:
-// min(32, max(1, u - 1)) (upstream's rule, shared/threads.asm tp_init).
-func defaultThreads(u int) int {
-	return min(32, max(1, u-1))
+// lessOne reports whether the automatic count leaves one CPU free: when the
+// cgroup CPU quota is below the affinity mask's CPU count (it sets U), or
+// when the mask's CPUs include SMT siblings (x86 only; aarch64/threads.s
+// tp_default_threads, shared/threads.asm tp_auto_threads). A variable so
+// tests can replace it.
+var lessOne = func() bool {
+	if lim := cgroupCPULimit(os.DirFS(cgroupRoot), readProcCgroup(procCgroup)); lim > 0 && lim < runtime.NumCPU() {
+		return true
+	}
+	if runtime.GOARCH != "amd64" {
+		return false
+	}
+	cpus := affinityCPUs()
+	c := physicalCores(os.DirFS(sysfsCPU), cpus)
+	return c > 0 && c < len(cpus)
+}
+
+// sysfsCPU holds cpuN/topology/{physical_package_id,core_id}.
+const sysfsCPU = "/sys/devices/system/cpu"
+
+// physicalCores counts the distinct physical_package_id / core_id pairs of
+// cpus under sys (shared/threads.asm tp_cores), 0 if cpus is empty or a file
+// cannot be read.
+func physicalCores(sys fs.FS, cpus []int) int {
+	seen := map[[2]int]bool{}
+	for _, c := range cpus {
+		var key [2]int
+		for i, f := range []string{"physical_package_id", "core_id"} {
+			b, err := fs.ReadFile(sys, "cpu"+strconv.Itoa(c)+"/topology/"+f)
+			if err != nil {
+				return 0
+			}
+			n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil {
+				return 0
+			}
+			key[i] = n
+		}
+		seen[key] = true
+	}
+	return len(seen)
+}
+
+// defaultThreads is the engines' automatic -t for u usable CPUs: one thread
+// per CPU, at most 32, one less (at least 1) when less (lessOne).
+func defaultThreads(u int, less bool) int {
+	if less {
+		u--
+	}
+	return min(32, max(1, u))
 }
 
 // readProcCgroup returns at most the first 4095 bytes of the file (what the

@@ -706,17 +706,19 @@ curl --cacert ca.pem https://HOST:8443/v1/models
 
 ### Thread count
 
-With `THREADS=0` the server passes `-t min(32, max(1, U - 1))`, U =
-min(CPUs in its affinity mask (`runtime.NumCPU`), cgroup CPU quota): the
-rule both engines apply themselves without `-t` (upstream's automatic
-count, leaving one CPU free, with this fork's quota cap on U). The quota is read
+With `THREADS=0` the server passes `-t min(32, U)`, U = min(CPUs in its
+affinity mask (`runtime.NumCPU`), cgroup CPU quota), one less (at least 1)
+when the quota is below the mask's CPU count or, on amd64, when the mask's
+CPUs include SMT siblings (`/sys/devices/system/cpu/cpuN/topology`): the
+rule both engines apply themselves without `-t`. The quota is read
 from the process's own cgroup as listed in `/proc/self/cgroup`, and from its
 parent cgroups: cgroup v2 `cpu.max` (`max <period>` = no limit, `<quota>
 <period>` -> ceil(quota / period)), cgroup v1 `cpu.cfs_quota_us` and
 `cpu.cfs_period_us` (-1 = no limit); the smallest limit wins, unreadable
 means no limit. So `docker run --cpus=4` (or an ECS task with a hard CPU
-limit of 4096 units) runs 3 threads, not one per host CPU; on Graviton2-5
-under a 400% quota the server passes `-t 3`.
+limit of 4096 units) on a larger host runs 3 threads, not one per host CPU:
+a pool spinning on the whole quota would be throttled whenever the server
+itself runs.
 
 Why it matters: both engines' thread pools spin before sleeping, and threads
 beyond the usable CPUs compete with each other. Measured on Graviton with

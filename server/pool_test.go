@@ -193,6 +193,9 @@ func TestServerWithPoolRunsInParallel(t *testing.T) {
 }
 
 func TestPlanWorkers(t *testing.T) {
+	old := lessOne
+	defer func() { lessOne = old }()
+	lessOne = func() bool { return false }
 	seq := func(a, b int) []int {
 		var s []int
 		for i := a; i < b; i++ {
@@ -205,7 +208,7 @@ func TestPlanWorkers(t *testing.T) {
 		cpus               []int
 		want               string
 	}{
-		{1, 8, 0, seq(0, 8), "[{[] 7}]"},
+		{1, 8, 0, seq(0, 8), "[{[] 8}]"},
 		{1, 8, 3, seq(0, 8), "[{[] 3}]"},
 		{2, 4, 0, seq(0, 4), "[{[0 1] 2} {[2 3] 2}]"},
 		{2, 8, 0, seq(0, 8), "[{[0 1 2 3] 4} {[4 5 6 7] 4}]"},

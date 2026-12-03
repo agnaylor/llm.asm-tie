@@ -607,7 +607,7 @@ func TestConfigEnvAndFlags(t *testing.T) {
 		t.Fatalf("argv %q", a)
 	}
 	c.EngineRun, c.Threads, c.Slots = "qemu-aarch64 -cpu max", 0, 1
-	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 2048 -t %d --worker", defaultThreads(cpuCount()))
+	want := fmt.Sprintf("qemu-aarch64 -cpu max /asm-llm -m /m.asmbin -c 2048 -t %d --worker", defaultThreads(cpuCount(), lessOne()))
 	if a := strings.Join(engineArgv(c), " "); a != want {
 		t.Fatalf("argv %q", a)
 	}

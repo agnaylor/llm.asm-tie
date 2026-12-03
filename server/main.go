@@ -224,10 +224,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 func engineArgv(c Config) []string {
 	n := c.Threads
 	if n == 0 {
-		// The engines' automatic rule (upstream's): one thread less than
-		// the usable CPUs (affinity mask and cgroup CPU quota), at least 1,
-		// at most 32. Passed explicitly so the count is logged and fixed.
-		n = defaultThreads(cpuCount())
+		// The engines' automatic rule: one thread per physical core of the
+		// usable CPUs (affinity mask and cgroup CPU quota), at least 1, at
+		// most 32. Passed explicitly so the count is logged and fixed.
+		n = defaultThreads(cpuCount(), lessOne())
 	}
 	return engineArgvThreads(c, n)
 }
@@ -262,7 +262,7 @@ func planWorkers(n int, cpus []int, usable, threads int) []workerPlan {
 	if n <= 1 {
 		t := threads
 		if t == 0 {
-			t = defaultThreads(usable)
+			t = defaultThreads(usable, lessOne())
 		}
 		return []workerPlan{{Threads: t}}
 	}

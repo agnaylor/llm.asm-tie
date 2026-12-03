@@ -154,13 +154,19 @@ func TestCgroupWalkDir(t *testing.T) {
 }
 
 func TestEngineArgvThreads(t *testing.T) {
-	old := cpuCount
-	defer func() { cpuCount = old }()
+	old, oldLess := cpuCount, lessOne
+	defer func() { cpuCount, lessOne = old, oldLess }()
 	c := Config{EnginePath: "/asm-llm", ModelPath: "/m", CtxLen: 2048}
-	for _, n := range []struct{ cpus, want int }{{3, 2}, {2, 1}, {33, 32}, {64, 32}, {96, 32}, {1, 1}} {
+	for _, n := range []struct {
+		cpus int
+		less bool
+		want int
+	}{{3, false, 3}, {2, false, 2}, {33, false, 32}, {64, false, 32}, {96, false, 32}, {1, false, 1},
+		{16, true, 15}, {4, true, 3}, {2, true, 1}, {1, true, 1}, {34, true, 32}} {
 		cpuCount = func() int { return n.cpus }
+		lessOne = func() bool { return n.less }
 		if a := strings.Join(engineArgv(c), " "); !strings.Contains(a, " -t "+strconv.Itoa(n.want)+" --worker") {
-			t.Errorf("cpus %d: argv %q", n.cpus, a)
+			t.Errorf("cpus %d less %v: argv %q", n.cpus, n.less, a)
 		}
 	}
 	cpuCount = func() int { return 3 }
@@ -171,5 +177,25 @@ func TestEngineArgvThreads(t *testing.T) {
 	// the default path really consults the quota files of this host
 	if got := old(); got < 1 || got > max(runtime.NumCPU(), 1) {
 		t.Errorf("cpuCount() = %d, NumCPU %d", got, runtime.NumCPU())
+	}
+}
+
+func TestPhysicalCores(t *testing.T) {
+	sys := fstest.MapFS{}
+	for c := range 16 { // 8 cores, two hardware threads each (cpuN and cpuN+8)
+		sys["cpu"+strconv.Itoa(c)+"/topology/physical_package_id"] = &fstest.MapFile{Data: []byte("0\n")}
+		sys["cpu"+strconv.Itoa(c)+"/topology/core_id"] = &fstest.MapFile{Data: []byte(strconv.Itoa(c%8) + "\n")}
+	}
+	all := make([]int, 16)
+	for i := range all {
+		all[i] = i
+	}
+	for _, c := range []struct {
+		cpus []int
+		want int
+	}{{all, 8}, {all[:8], 8}, {[]int{0, 8}, 1}, {[]int{0, 1}, 2}, {nil, 0}, {[]int{16}, 0}} {
+		if got := physicalCores(sys, c.cpus); got != c.want {
+			t.Errorf("physicalCores(%v) = %d, want %d", c.cpus, got, c.want)
+		}
 	}
 }
