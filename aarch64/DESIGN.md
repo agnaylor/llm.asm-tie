@@ -2847,6 +2847,72 @@ with the stock Qwen3-0.6B file, a Qwen3-1.7B Q4_K_M file and the stock
 Qwen3.5-2B Q8_0 file:
 docs/MODELS.md, "GGUF".
 
+## Llama 3.x and Qwen2 (`aarch64/arch.s`)
+
+A GGUF file with `general.architecture` = `llama` (Llama 3.x) or `qwen2`
+(Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen) is a Qwen3 model with a
+few things changed. It goes through the same loader steps as a Qwen3 GGUF
+file and runs the same forward pass, with flags read from the file. A small
+step toward the per-model layer table of the README, not the table itself.
+Every `.asmbin` and every Qwen3 / Qwen3.5 GGUF file has all of them 0 and
+runs the code it ran before (Qwen3 output byte-identical, docs/MODELS.md).
+
+- `gg_parse`: dimension keys under `llama.` / `qwen2.` (keys 32..49, aliases
+  of keys 1..9 like the `qwen35.` ones); `attention.key_length` may be absent
+  (head_dim = dim / heads). `tokenizer.ggml.pre` is required: `llama-bpe`,
+  `qwen2` or `deepseek-r1-qwen` (Qwen2's expression; llama.cpp maps it to the
+  same pre-tokenizer type), anything else is refused. A
+  `rope.scaling.type` other than `none` is refused. The header copy gets
+  `HDR_FLAG_GG_ARCH` (bit 6, never set in an `.asmbin`: the loader clears
+  it), which lets `model_check` skip the "vocabulary holds the Qwen3 ids"
+  test; the end-of-turn ids are set later from the template.
+- `gg_plan`: no `attn_q_norm` / `attn_k_norm`. If layer 0 has `attn_q.bias`,
+  every layer's q, k, v biases are F32 items in layer slots 6, 7, 9
+  (`LT_BQ_SLOT`..). `rope_freqs.weight` (Llama 3.1+) is an item at
+  `CTX_ROPE_FF`; `output.weight`, when the file has one, a matrix at
+  `CTX_LM_PTR` (an untied head; a Qwen3 file with one is still refused).
+  Then `CTX_ARCH` and `CTX_AFLAGS`: `AF_NO_QKNORM`, `AF_QKV_BIAS`,
+  `AF_ROPE_PAIRS` (llama only).
+- Forward pass: where Qwen3 does QK-Norm and RoPE (transformer_forward and
+  the PH_QK phase of the batched step), a nonzero `CTX_AFLAGS` calls
+  `arch_qk`: biases added to q, k, v, then RoPE on every q and k head.
+  Qwen2 uses Qwen3's NeoX RoPE (`rope_apply_avx2`). llama.cpp's converter
+  permutes llama's q / k rows so that its own RoPE turns adjacent pairs; the
+  engine reads the file as it is and turns pairs (`rope_pairs`), the same
+  cos / sin table. `arch_rope_freqs` divides the inverse frequencies by
+  `rope_freqs` once per arena. The LM head reads `CTX_LM_PTR` when it is set.
+- Tokenizer: `g_tok_num3` makes `\p{N}` take up to three numbers
+  (Llama 3's `\p{N}{1,3}`). `llama-bpe` also has the reference's
+  `ignore_merges`: a pre-tokenizer piece that is a NORMAL token is that token
+  (588 of Llama 3's tokens cannot be reached by its merges). `gg_whole`
+  builds a hash of token bytes for it (`CTX_TOK_WHOLE`, 2^19 slots), and
+  `tok_encode_bpe` looks each piece up there first. The merge table may now
+  be three quarters full (Llama 3 has 280,147 merges).
+- Chat template: not interpreted. `gg_tpl_sniff` tells the file's template
+  by the tokens it writes (`gg_tpl_rules`, first match): Llama 3.1+ (header
+  tokens and "Cutting Knowledge Date"), Llama 3.0, DeepSeek-R1 with and
+  without `<think>\n` after `<｜Assistant｜>`, Qwen2.5's ChatML with its
+  default system message, ChatML without one. A file whose template matches
+  none is refused. Fine-tunes reword their templates, so this does not use
+  hashes as the Qwen3 path does. `arch_tpls` holds per template the four
+  token sequences (conversation start, user prefix, generation prompt, end
+  of an assistant turn) as special-token texts and plain texts, and the
+  texts of the two end-of-turn tokens; `gg_tpl_compile` finds the special
+  tokens by text in the vocabulary (`gg_lookup`) and writes `g_tpl_seq` and
+  `CTX_EOS_1` / `CTX_EOS_2`. `tok_build_chat_prompt` hands such a file to
+  `tok_tpl_chat`: the start only at position 0 (in worker mode: on the first
+  segment of a new conversation), the user prefix, the text, the generation
+  prompt. `--chat` closes an assistant turn with the template's end
+  sequence. Llama 3.1+: the system header the template writes when there is
+  no system message, with the template's default date (26 Jul 2024: what it
+  writes when the renderer gives it neither `date_string` nor
+  `strftime_now`; renderers that have `strftime_now` write today's date).
+
+Not done: the Go server builds the Qwen3 template itself from Qwen3 token
+ids, so it does not serve these files correctly yet; `--think` changes
+nothing for them; a DeepSeek-R1 distill's earlier reasoning stays in the
+KV cache across `--chat` turns (its template drops it from the history).
+
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
 
 The reference tokenizer splits text with

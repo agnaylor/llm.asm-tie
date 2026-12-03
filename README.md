@@ -26,7 +26,7 @@ Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-
 
 What's in the repo:
 
-- The engine: Qwen3 and Qwen3.5 inference in pure A64 assembly, ported from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), plus the original x86-64 engine. Reads `.asmbin` and stock GGUF files.
+- The engine: Qwen3 and Qwen3.5 inference in pure A64 assembly, ported from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), plus the original x86-64 engine. Reads `.asmbin` and stock GGUF files; the ARM64 engine also runs Llama 3.x and Qwen2.5 GGUF files.
 - The bare-metal image: UEFI boot, drivers for the AWS, Azure and Google network cards, its own TCP and HTTP ([docs/BAREMETAL.md](docs/BAREMETAL.md)).
 - For when you do want Linux: an OpenAI-compatible Go server ([server/](server/README.md)) and multi-arch container images.
 
@@ -95,8 +95,10 @@ Instance size matters on Graviton5: on a 16-vCPU c9g.4xlarge one request's decod
 | Qwen3.5-2B | `.asmbin` v3 | real weights run on Graviton2-5, an Apple M5 and an EPYC; test suites on synthetic models only |
 | Qwen3-8B and larger | - | not supported: untied LM head |
 | Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); not run as a chat model |
+| Llama 3.2-1B Instruct | GGUF (ARM64 engine) | stock Q8_0 file under emulation: prompt ids and logits match a numpy reference, coherent answers; not yet on hardware, not yet in the server |
+| Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (ARM64 engine) | stock Qwen2.5-0.5B-Instruct Q8_0 file under emulation, as above; the Coder and R1-distill files not run yet; not yet in the server |
 
-Both engines also load a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Qwen3.5 files with Q8_0 weights, Qwen3 and Qwen3.5 Q4_K_M files (Q4_K tensors run as they are), and files of other K types or float weights (Q6_K, Q5_K, Q3_K, Q2_K, F32, F16, BF16: turned into Q8_0 at load; Q5_K, Q6_K and BF16 were run on real files). The x86 engine runs a tensor group whose type changes from layer to layer (Q4_K_M, Q4_K_S) and the Q4_K matrices of a Qwen3.5 file as Q8_0. Shapes, file sizes, format versions, export commands, GGUF support, load-time limits and memory use: [docs/MODELS.md](docs/MODELS.md).
+Both engines also load a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Qwen3.5 files with Q8_0 weights, Qwen3 and Qwen3.5 Q4_K_M files (Q4_K tensors run as they are), and files of other K types or float weights (Q6_K, Q5_K, Q3_K, Q2_K, F32, F16, BF16: turned into Q8_0 at load; Q5_K, Q6_K and BF16 were run on real files). The x86 engine runs a tensor group whose type changes from layer to layer (Q4_K_M, Q4_K_S) and the Q4_K matrices of a Qwen3.5 file as Q8_0. The ARM64 engine also runs Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([docs/MODELS.md](docs/MODELS.md#llama-3x-and-qwen25-gguf)). Shapes, file sizes, format versions, export commands, GGUF support, load-time limits and memory use: [docs/MODELS.md](docs/MODELS.md).
 
 ## What is in the repository
 
@@ -130,7 +132,7 @@ Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as th
 In rough order:
 
 - **The x86-64 bare-metal image.** The UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code; the x86 engine already loads GGUF files.
-- **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills, Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs; its image is next.
+- **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills (Llama 3.2-1B and Qwen2.5-0.5B GGUF files run under emulation, and the architecture flags are a first step toward the table; next: these on hardware and in the server), Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs; its image is next.
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.
 - **Prebuilt images** of the common models, for the container and the bare-metal image.
 

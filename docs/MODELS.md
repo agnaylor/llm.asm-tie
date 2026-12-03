@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)); the ARM64 engine also reads Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf)).
 
 ## Qwen3
 
@@ -130,7 +130,7 @@ The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is 
 | | |
 |---|---|
 | Container | GGUF version 3: header, key / value table, tensor table. Another version is refused as any file that is no model (`error: failed to load .asmbin model`) |
-| Architecture | `general.architecture` = `qwen3` or `qwen35`; dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
+| Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`: [below](#llama-3x-and-qwen25-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
 | Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_0, Q5_0, the IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
 | Tokenizer | built at load from `tokenizer.ggml.tokens`, `token_type` and `merges` (`tokenizer.ggml.model` must be `gpt2`): the same tables an export has. Qwen3: the nine tokens of the chat template must be at the ids the engine has built in. Qwen3.5: their ids are taken from the vocabulary (the first token with each text) |
 | Chat template | not interpreted. The engine's built-in Qwen template is used, and a file whose `tokenizer.chat_template` is not a known Qwen template (by its hash) is refused. Known: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes); for `qwen35`, the template in Unsloth's Qwen3.5-2B file. A template known for one architecture is refused in a file of the other |
@@ -305,6 +305,34 @@ Checked (`make test-gguf-x86`, `make test-gguf-real-x86`, x86-64 host, 2 vCPUs):
 - Real files, the image byte for byte and the output (two prompts, 2 threads, logits of every position): `Qwen3-0.6B-Q8_0`, `Q4_K_M`, `Q4_K_S`, `Q5_K_M`, `Q6_K`, `BF16` (the files of [Real files](#real-files)) on the default build, `Qwen3.5-2B-Q8_0` and `Q4_K_M` on the Qwen3.5 build. With `Qwen3-0.6B-Q8_0.gguf` the header and tokenizer section built from the file equal those of the project's export (`GGUF_ASMBIN`), and both prompts give the export's prompt ids, generated ids and text (other logits: the weights were quantized separately).
 
 Not done: the x86 bare-metal kernel (`02-baremetal-os`) does not read GGUF; per-layer weight types in the x86 forward pass (which would give Q4_K_M files the ARM64 engine's weights); the native ARM64 engine against the x86 engine on a Q4_K_M file.
+
+## Llama 3.x and Qwen2.5 (GGUF)
+
+GGUF files only (there is no `.asmbin` form), ARM64 engine only (the x86 engine's GGUF reader takes `qwen3` and `qwen35` files). Same tensor types as a Qwen3 GGUF file; how the engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs).
+
+| | Llama 3.x (`general.architecture` = `llama`) | Qwen2 / Qwen2.5 (`qwen2`) |
+|---|---|---|
+| Attention | no QK-norm; GQA; RoPE on adjacent pairs (llama.cpp's row order), inverse frequencies divided by `rope_freqs.weight` when the file has it (Llama 3.1+ frequency scaling) | no QK-norm; q, k, v biases; RoPE as Qwen3 |
+| LM head | tied, or `output.weight` | tied, or `output.weight` (Qwen2.5-0.5B's GGUF stores one, a copy of the embedding) |
+| Pre-tokenizer (`tokenizer.ggml.pre`) | `llama-bpe`: Qwen3's expression with numbers in runs of up to three, and `ignore_merges` | `qwen2` (Qwen2.5, Qwen2.5-Coder) or `deepseek-r1-qwen` (DeepSeek-R1-Distill-Qwen): Qwen3's expression |
+| Chat template | Llama 3.1+ (system header with "Cutting Knowledge Date" and the template's default date), Llama 3.0 | Qwen2.5's ChatML with its default system message; ChatML without one; DeepSeek-R1, with or without `<think>\n` after the assistant tag |
+| End of turn | `<\|eot_id\|>`, `<\|end_of_text\|>` | `<\|im_end\|>`, `<\|endoftext\|>`; DeepSeek-R1: `<｜end▁of▁sentence｜>` |
+
+The template is recognized by the tokens the file's `tokenizer.chat_template` writes, not by its hash, and the special tokens are found by their text in the vocabulary; a file whose template is none of these, or whose pre-tokenizer is another, is refused with one line. Refused too: `rope.scaling.type` other than `none`. The Go server does not serve these files yet (it builds the Qwen3 template from Qwen3 token ids); the CLI (`-p`, `--chat`) and worker mode with chat segments do.
+
+Checked under emulation (`qemu-aarch64 -cpu max`, x86-64 host) against `scripts/arch_ref.py`, a numpy reference written apart from the engine (its own tokenizer from the file's vocabulary and merges, the file's own template rendered with jinja2, a float64 forward pass from the dequantized tensors in the Hugging Face layout with the llama3 RoPE rule computed from its parameters; for the Llama file that rule and `rope_freqs.weight` agree to 9e-11), matmul inputs rounded to Q8_0 as the engine's kernels do (`--act-quant`):
+
+| File | Prompt | Prompt ids | Logits at the last position (exact build) | Greedy answer |
+|---|---|---|---|---|
+| `Llama-3.2-1B-Instruct-Q8_0.gguf` (1,321,082,528 B) | chat, "What is the capital of France?" (42 tokens) | same as the reference's | largest difference 1.0% of the spread, top 5 the same, KL 2.1e-5 | "The capital of France is Paris." (stops at `<\|eot_id\|>`) |
+| same | raw ids `<\|begin_of_text\|>The capital of France is` | given | 1.0% of the spread, top 5 the same, KL 4.5e-4 | " Paris" |
+| `qwen2.5-0.5b-instruct-q8_0.gguf` (675,710,816 B) | chat, same question (36 tokens) | same as the reference's | 1.5% of the spread, top 5 the same, KL 2.7e-4 | "The capital of France is Paris." (stops at `<\|im_end\|>`) |
+
+`aarch64/tests/arch_test.py` (what `make test-arch-a64` runs; here with `-t 2 --gen-n 24`): the Llama file with the exact build and all six raw texts of the test (numbers, punctuation, whitespace runs, contractions, Latin with diacritics, Cyrillic, Chinese, code): every prompt id the reference's, chat ids, logits and answer as in the table. The Qwen2.5 file with `--quick` (two raw texts) on the exact and the fast build: all pass; fast build KL 1.1e-3, largest difference 1.3% of the spread, same top token.
+
+The tokenizer on its own, without the engine: with Llama 3's merges alone, 588 of its 126,648 NORMAL tokens that are one pre-tokenizer piece cannot be reached (Vietnamese, Turkish, Cyrillic word pieces), which is why `ignore_merges` matters; on the 345 distinct pieces of `scripts/eval_texts` it changes nothing.
+
+Not run: DeepSeek-R1-Distill-Qwen and Qwen2.5-Coder files (the tokenizer and template rules for them are from llama.cpp's source and the published templates, not from the files), Llama 3.0 / 3.1 8B / 3.3 files, files with K-type tensors, and anything on ARM hardware.
 
 ## Format versions
 
