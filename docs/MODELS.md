@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. The ARM64 engine also reads stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)).
 
 ## Qwen3
 
@@ -125,7 +125,7 @@ License and attribution: Kev's code, adapters and heads are Apache-2.0, "Copyrig
 
 ## GGUF
 
-The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is published, with `-m model.gguf`; no export step, no intermediate file. The x86 engine does not read GGUF.
+The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is published, with `-m model.gguf`; no export step, no intermediate file. The x86-64 engine (Linux) reads the same files with the same checks and error lines; where a file's types change from layer to layer it runs the changing groups as Q8_0 ([On the x86-64 engine](#on-the-x86-64-engine)).
 
 | | |
 |---|---|
@@ -212,7 +212,7 @@ The engine computes a layer's q, k, v and gate rows (full attention), or its qkv
 
 Rows that follow each other with one type in the engine are one matrix; the layer multiplies each matrix into its part of the projection buffer. A row's result does not depend on which matrix it is in, so a file whose rows all have one type gives the bytes it gave as one matrix.
 
-There is no `.asmbin` for such a file: the version 3 layout of Qwen3.5 holds Q8_0 matrices only ([scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md), "No Q4 form"), the exporter does not quantize a Qwen3.5 checkpoint to 4 bits, and `scripts/gguf_to_asmbin.py` refuses the file. So Qwen3.5 with Q4_K weights is GGUF only, on the ARM64 engine only; the x86 engine runs neither GGUF nor Qwen3.5 with Q4. The check is `scripts/gguf_ref.py`, which runs the Qwen3.5 forward pass in numpy on the weights the loader makes. GGUF's Q4_0 type is not read, in a Qwen3.5 file as in a Qwen3 one: the engine's Q4_0 rows have another block layout and no loader conversion exists.
+There is no `.asmbin` for such a file: the version 3 layout of Qwen3.5 holds Q8_0 matrices only ([scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md), "No Q4 form"), the exporter does not quantize a Qwen3.5 checkpoint to 4 bits, and `scripts/gguf_to_asmbin.py` refuses the file. So Qwen3.5 with Q4_K weights runs as Q4_K from the GGUF file, on the ARM64 engine only; the x86 engine loads such a file with every matrix as Q8_0 ([On the x86-64 engine](#on-the-x86-64-engine)). The check is `scripts/gguf_ref.py`, which runs the Qwen3.5 forward pass in numpy on the weights the loader makes. GGUF's Q4_0 type is not read, in a Qwen3.5 file as in a Qwen3 one: the engine's Q4_0 rows have another block layout and no loader conversion exists.
 
 Recorded from `Qwen3.5-2B-Q4_K_M.gguf` (Unsloth's quantization, 1,280,835,840 bytes): 46 metadata keys, 320 tensors, the chat template of the Q8_0 file. `token_embd` Q6_K; `attn_qkv` and `ssm_out` Q5_K and `attn_gate` Q4_K in the 18 Gated DeltaNet layers; `attn_q`, `attn_k` and `attn_output` Q4_K in the six full-attention layers, `attn_v` Q6_K in layers 3, 7, 11 and 23 and Q4_K in 15 and 19; `ffn_gate` and `ffn_up` Q4_K in all layers; `ffn_down` Q6_K in layers 0, 1, 2, 5, 8, 11, 14, 17, 20 to 23 and Q4_K in the others; `ssm_alpha` and `ssm_beta` Q8_0.
 
@@ -231,7 +231,7 @@ On Graviton3, against llama.cpp on the same file: perplexity within 0.1% ([VERIF
 
 Types per layer: the engine runs q, k and v as one matrix and gate and up as one. In a file where attn_v has another type than attn_q and attn_k in some layer, that layer's v projection is a matrix of its own with its own kernel. This is decided by the type in the engine, not in the file: tensors that all become Q8_0 (Q5_K with Q6_K, as in a Q5_K_M file) are one matrix. attn_q and attn_k of a layer must have one type in the engine (both Q4_K, or neither), and so must ffn_gate and ffn_up; a Q4_K embedding is refused. Each with one line.
 
-Such a file has no `.asmbin` form (an `.asmbin` has one type per projection for all layers), so `scripts/gguf_to_asmbin.py` refuses it, and the check is `scripts/gguf_ref.py`: a numpy forward pass on the weights the loader makes, compared with the engine's logits.
+Such a file has no `.asmbin` form (an `.asmbin` has one type per projection for all layers), so `scripts/gguf_to_asmbin.py` refuses it, and the check is `scripts/gguf_ref.py`: a numpy forward pass on the weights the loader makes, compared with the engine's logits. The x86 engine runs such a file with the groups whose type changes widened to Q8_0 ([On the x86-64 engine](#on-the-x86-64-engine)).
 
 Memory: Q6_K tensors grow from 210 to 272 bytes per 256 weights when they become Q8_0.
 
@@ -268,6 +268,43 @@ Stock files of the types the loader converts or mixes, each loaded as published 
 - On Graviton3, against llama.cpp on the same files: perplexity within 0.5% for each ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)).
 - The differences from the reference are at the level this model shows without any conversion: the stock `Qwen3-0.6B-Q8_0.gguf`, whose values are moved as they are, differs by 2.0% at the worst of the same 12 positions (same most likely token at 11, and at all 10 with a clear lead; KL 0.0016). So the bound is nearly reached on a 0.6B model whatever the file's types; it measures the engine's arithmetic against numpy's (rounding of matmul inputs that falls the other way, summation order), not the loader.
 - What the conversion to Q8_0 moves, on the same 12 positions (`--also-file`: the reference on the Q8_0 rows against the reference on the file's own values, matmul inputs rounded alike): Q5_K_M 9.1% of the spread, same most likely token at 12, KL 0.019; Q6_K 7.0%, 11 of 12, KL 0.004; BF16 8.8%, 11 of 12, KL 0.006. A small sample of one model: it says that the conversion is not free on Qwen3-0.6B (for the Qwen3-1.7B Q4_K_M file's Q6_K tensors the same measure gave 1.9% and KL 0.0004, with matmul inputs not rounded), not how the types rank.
+
+### On the x86-64 engine
+
+`-m model.gguf` works on the x86 engine as on the ARM64 engine: the default build takes Qwen3 files, the Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) Qwen3.5 files, and each refuses a file for the other build with the line it gives for the `.asmbin` of it. `shared/gguf.asm` builds, in memory, the `.asmbin` of the model that `scripts/gguf_to_asmbin.py --widen` writes for the file, byte for byte, and the engine runs that image as it runs a mapped `.asmbin`: the same checks, the same kernels, the same output as for the `.asmbin`.
+
+The keys, the tensor names, the known chat templates, the tokenizer tables, the conversions of each type and every error line are those of the ARM64 loader. One thing differs. An `.asmbin` has one weight type per projection group (q|k|v, o, gate|up, down) for all layers, and so does the x86 forward pass, so:
+
+| File | ARM64 engine | x86-64 engine |
+|---|---|---|
+| Q8_0, or one type in all matrices, or Q4_K in all matrices of a group | | the same weights as the ARM64 engine |
+| a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K where the file has Q4_K, per layer | that group Q8_0 in every layer: its Q4_K tensors go through float32 as Q5_K does ([tensor types](#tensor-types)) |
+| Qwen3.5 with Q4_K matrices | Q4_K where the file has Q4_K | every matrix Q8_0 (the x86 Qwen3.5 build has no Q4 kernels) |
+
+The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding of a Qwen3 file is refused. For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
+
+Load: the file is mapped, the image built in anonymous memory, the mapping dropped. The pages of each tensor are given back (`madvise`) once it is in the image, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
+
+| File | CPU s | Peak RSS, kB |
+|---|---:|---:|
+| `qwen3-0.6b-q8_0.asmbin` (export, mapped) | 0.3 | 632,600 |
+| `Qwen3-0.6B-Q8_0.gguf` | 1.5 | 648,764 |
+| `Qwen3-0.6B-Q4_K_M.gguf` | 3.8 | 533,368 |
+| `Qwen3-0.6B-Q4_K_S.gguf` | 3.5 | 532,612 |
+| `Qwen3-0.6B-Q5_K_M.gguf` | 4.7 | 648,056 |
+| `Qwen3-0.6B-Q6_K.gguf` | 6.2 | 648,060 |
+| `Qwen3-0.6B-BF16.gguf` | 2.2 | 645,120 |
+| `Qwen3.5-2B-Q8_0.gguf` (Qwen3.5 build) | 4.3 | 1,994,148 |
+| `Qwen3.5-2B-Q4_K_M.gguf` (Qwen3.5 build) | 16.2 | 2,003,672 |
+
+The Q4_K_M and Q4_K_S files take 526,028,992 bytes in memory on x86 (attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v and ffn_down Q8_0 in every layer), Qwen3.5-2B-Q4_K_M 2,015,746,176 bytes, as its Q8_0 file.
+
+Checked (`make test-gguf-x86`, `make test-gguf-real-x86`, x86-64 host, 2 vCPUs):
+
+- The generated files of `make test-gguf-a64`: the five plain ones at 1 and 3 threads with three prompts, the eight converted at load, the two Qwen3 files whose types change by layer and the four Qwen3.5 files with Q4_K matrices with one prompt, the three other known templates: the same stdout, stderr and logits of every prompt position (`--dump-all-logits`) as for the `.asmbin` that `gguf_to_asmbin.py --widen` makes. The 24 bad files are refused with the ARM64 engine's line and exit status 2, and a file for the other build as its `.asmbin` is. With `GGUF_IMAGE=1` (gdb) the image in memory is also compared with that `.asmbin`, byte for byte.
+- Real files, the image byte for byte and the output (two prompts, 2 threads, logits of every position): `Qwen3-0.6B-Q8_0`, `Q4_K_M`, `Q4_K_S`, `Q5_K_M`, `Q6_K`, `BF16` (the files of [Real files](#real-files)) on the default build, `Qwen3.5-2B-Q8_0` and `Q4_K_M` on the Qwen3.5 build. With `Qwen3-0.6B-Q8_0.gguf` the header and tokenizer section built from the file equal those of the project's export (`GGUF_ASMBIN`), and both prompts give the export's prompt ids, generated ids and text (other logits: the weights were quantized separately).
+
+Not done: the x86 bare-metal kernel (`02-baremetal-os`) does not read GGUF; per-layer weight types in the x86 forward pass (which would give Q4_K_M files the ARM64 engine's weights); the native ARM64 engine against the x86 engine on a Q4_K_M file.
 
 ## Format versions
 
@@ -338,6 +375,8 @@ The prebuilt images carry exported weights: `qwen3-0.6b`, `qwen3-1.7b` (1.8 GB o
 ## Limits checked at load
 
 Both engines check a model when it loads. A file the engine cannot run, one shorter than its header says or one whose tokenizer tables do not fit the file gives one `error:` line and exit status 2. The checks, their order and their text are upstream's (`model_check` in `shared/transformer.asm`, `scripts/test_model_check.py`), with the Q4 and Qwen3.5 checks of this repository added, and are the same on both engines.
+
+A GGUF file goes through the GGUF loader's own checks ([GGUF](#gguf)), and on the x86 engine the image built from it then through these, as an `.asmbin` does. The x86 loader also refuses a vocabulary of 2^20 tokens or more (`error: GGUF tokenizer: more tokens than the tokenizer tables hold`; its token hash has 2^21 slots).
 
 Qwen3 files (v1, v2):
 

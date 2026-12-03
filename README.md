@@ -92,7 +92,7 @@ Prompts are read 32 tokens at a time (16 when these numbers were measured): on a
 | Qwen3-8B and larger | - | not supported: untied LM head |
 | Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); not run as a chat model |
 
-The ARM64 engine also loads a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Qwen3.5 files with Q8_0 weights, Qwen3 and Qwen3.5 Q4_K_M files (Q4_K tensors run as they are), and files of other K types or float weights (Q6_K, Q5_K, Q3_K, Q2_K, F32, F16, BF16: turned into Q8_0 at load; Q5_K, Q6_K and BF16 were run on real files). Shapes, file sizes, format versions, export commands, GGUF support, load-time limits and memory use: [docs/MODELS.md](docs/MODELS.md).
+Both engines also load a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Qwen3.5 files with Q8_0 weights, Qwen3 and Qwen3.5 Q4_K_M files (Q4_K tensors run as they are), and files of other K types or float weights (Q6_K, Q5_K, Q3_K, Q2_K, F32, F16, BF16: turned into Q8_0 at load; Q5_K, Q6_K and BF16 were run on real files). The x86 engine runs a tensor group whose type changes from layer to layer (Q4_K_M, Q4_K_S) and the Q4_K matrices of a Qwen3.5 file as Q8_0. Shapes, file sizes, format versions, export commands, GGUF support, load-time limits and memory use: [docs/MODELS.md](docs/MODELS.md).
 
 ## What is in the repository
 
@@ -125,7 +125,7 @@ Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as th
 
 In rough order:
 
-- **The x86-64 bare-metal image.** GGUF loading in the x86 engine, then the UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code.
+- **The x86-64 bare-metal image.** The UEFI platform for x86 VMs on AWS, Azure and Google Cloud, reusing upstream's SMP, clock and serial code; the x86 engine already loads GGUF files.
 - **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills, Phi-4-mini, SmolLM, Mistral and Ministral, Granite, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then embedding and reranking models, Gemma, and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs; its image is next.
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.
 - **Prebuilt images** of the common models, for the container and the bare-metal image.
