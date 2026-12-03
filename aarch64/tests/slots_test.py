@@ -44,7 +44,7 @@ class SlotWorker:
         argv = cfg.run + [binary or cfg.bin, "-m", model, "-t", str(threads)]
         if cfg.kernel:
             argv += ["--kernel", cfg.kernel]
-        argv += list(extra) + ["--worker"]
+        argv += shlex.split(cfg.engine_args) + list(extra) + ["--worker"]
         if slots is not None:
             argv += ["--slots", str(slots)]
         self.cfg = cfg
@@ -795,6 +795,7 @@ def main():
     ap.add_argument("--q35-models", default="", help="the Qwen3.5 fixtures (one slot)")
     ap.add_argument("--q35-bin", default="", help="binary for the Qwen3.5 fixtures (x86: the qwen35 build)")
     ap.add_argument("--kernel", default="il8mmla", help='--kernel for the engine; "" for none (x86)')
+    ap.add_argument("--engine-args", default="", help='more engine arguments for every worker (x86: "--fast-prompt")')
     ap.add_argument("--real-model", default="", help="a real Qwen3 Q8_0 .asmbin for group real")
     ap.add_argument("--fuzz-iters", type=int, default=300)
     ap.add_argument("--seed", type=int, default=1)

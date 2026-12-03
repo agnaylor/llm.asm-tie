@@ -1205,6 +1205,13 @@ golden-fast-a64: $(GOLDEN_FAST)/MANIFEST.json
 test-fast-e2e-x86: $(TARGET) $(GOLDEN_FAST)/MANIFEST.json
 	$(PYTHON) scripts/x86_fast_e2e.py --bin $(TARGET) --golden $(GOLDEN_FAST) $(if $(E2E_JOBS),-j $(E2E_JOBS))
 
+# x86 --fast-prompt (fast kernels while reading a prompt, exact ones while
+# generating) on the synthetic models: prompt logits are --fast's, the bytes do
+# not depend on threads, --no-batch, AMX or --chat turns (AVX-512 VNNI host).
+.PHONY: test-fast-prompt-x86
+test-fast-prompt-x86: $(TARGET) $(GOLDEN_E2E)/MANIFEST.json
+	$(PYTHON) scripts/x86_fast_prompt_test.py --bin $(TARGET) --models $(GOLDEN_E2E)/models
+
 # Tunable kernel: name/knob,knob,... ; each config is checked by fast_kernels.py
 # (parts A and B) for byte-identity with V2 (A2) or V19 (A5). The tunables
 # that name a variant must also assemble to that variant's exact .text.
