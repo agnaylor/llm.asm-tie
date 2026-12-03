@@ -129,6 +129,8 @@ TEST_Q4_OBJS := \
 
 TEST_Q8B := $(BUILD)/test_q8b
 TEST_Q8B_OBJS := $(BUILD)/syscalls.o $(BUILD)/math.o $(BUILD)/matmul.o $(BUILD)/test_q8b.o
+TEST_Q8F := $(BUILD)/test_q8f
+TEST_Q8F_OBJS := $(BUILD)/syscalls.o $(BUILD)/math.o $(BUILD)/matmul.o $(BUILD)/test_q8f.o
 
 # --- Phase 2: Bare-Metal Bootable LLM OS (Multiboot 1 kernel) ---
 P2_DIR     := 02-baremetal-os
@@ -249,6 +251,19 @@ test-q8b: $(TEST_Q8B)
 
 bench-q8b: $(TEST_Q8B)
 	$(PYTHON) scripts/test_q8b.py --bin $(TEST_Q8B) --bench
+
+# Fast-mode kernels (--fast, shared/matmul_fast.inc) byte for byte: the batched
+# kernel (AMX where the CPU has AMX-INT8, and VNNI) and the 1-token kernel
+# against the reference row kernel, and against the ARM fast build's kernel
+# (kt_a64-v19, the A5 family, under $(A64_RUN)) on the same inputs.
+# Q8F_FLAGS=--need-amx fails on a CPU without AMX; make bench-q8f times them.
+Q8F_FLAGS ?=
+$(BUILD)/test_q8f.o: $(P1_DIR)/test_q8f.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
+	$(NASM) $(AFLAGS) $< -o $@
+
+$(TEST_Q8F): $(TEST_Q8F_OBJS) | q4-avx-guard
+	$(LD) $(LDFLAGS) $(TEST_Q8F_OBJS) -o $@
+
 
 check: $(TARGET)
 	ls -la $(TARGET)
@@ -1163,6 +1178,32 @@ test-fast-e2e-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GOLDEN_E2E_DEP)
 		--golden $(GOLDEN_E2E) --filter "$(E2E)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS)) $(E2E_FLAGS)
 
 test-fast-a64: test-fast-kernels-a64 test-fast-e2e-a64
+
+# x86 fast-mode kernels against the ARM fast build's kernel (see test_q8f.o above)
+.PHONY: test-q8f bench-q8f
+test-q8f: $(TEST_Q8F) $(A64_VDIR)/kt_a64-v19
+	$(PYTHON) scripts/test_q8f.py --bin $(TEST_Q8F) --a64-kt $(A64_VDIR)/kt_a64-v19 --a64-run "$(A64_RUN)" $(Q8F_FLAGS)
+
+bench-q8f: $(TEST_Q8F)
+	$(PYTHON) scripts/test_q8f.py --bin $(TEST_Q8F) --bench
+
+# x86 --fast against the ARM fast build end to end: the e2e matrix recorded with
+# the ARM fast build (under $(A64_RUN) on x86) into $(GOLDEN_FAST), less usage
+# and argument errors and Q4 models (x86 fast mode is Q8_0 only); every case
+# then runs on the x86 engine with --fast and must give the same bytes.
+GOLDEN_FAST ?= $(BUILD)/golden-fast
+GOLDEN_FAST_FILTER := ^(?!usage-|err-)(?!.*q4)
+.PHONY: golden-fast-a64 test-fast-e2e-x86
+$(GOLDEN_FAST)/MANIFEST.json: $(A64_FAST_TARGET) $(SYNTH_PY) $(E2E_PY)
+	rm -rf $(GOLDEN_FAST)
+	$(PYTHON) $(SYNTH_PY) --out $(GOLDEN_FAST)/models
+	$(PYTHON) $(E2E_PY) record --bin $(A64_FAST_TARGET) --run "$(A64_RUN)" --golden $(GOLDEN_FAST) \
+		--filter '$(GOLDEN_FAST_FILTER)' --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
+
+golden-fast-a64: $(GOLDEN_FAST)/MANIFEST.json
+
+test-fast-e2e-x86: $(TARGET) $(GOLDEN_FAST)/MANIFEST.json
+	$(PYTHON) scripts/x86_fast_e2e.py --bin $(TARGET) --golden $(GOLDEN_FAST) $(if $(E2E_JOBS),-j $(E2E_JOBS))
 
 # Tunable kernel: name/knob,knob,... ; each config is checked by fast_kernels.py
 # (parts A and B) for byte-identity with V2 (A2) or V19 (A5). The tunables
