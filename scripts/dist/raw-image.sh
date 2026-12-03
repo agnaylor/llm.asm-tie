@@ -18,10 +18,13 @@
 #          per asset); `cat IMG.part-* > IMG` puts it together again.
 #
 # LLM.CFG of a released image: mode=server, model=MODEL.BIN, port, name. No
-# trace, and NO token: a released image must not carry a secret, so its
-# /v1 API is open to whoever reaches the port, and the power-off routes are
-# off. A deployer sets a token in a private copy with set-config.sh
-# (docs/DISTRIBUTION.md, "The bearer token"). For a private build only:
+# trace, and NO token: a released image must not carry a secret. On a cloud
+# it takes the token from TIE_TOKEN in the instance's user data at boot, and
+# without one it refuses every /v1/ request; under QEMU (no metadata
+# service) it is open (docs/BAREMETAL.md, "Token from the instance
+# metadata"). A deployer can also set a token in a private copy with
+# set-config.sh (docs/DISTRIBUTION.md, "The bearer token"). For a private
+# build only:
 #   BAKE_TOKEN=yes TOKEN_FILE=file   put token=<first line of file> into LLM.CFG
 #   EXTRA_CFG="key=value ..."        more LLM.CFG lines (no token= here)
 . "$(dirname "$0")/config.sh"

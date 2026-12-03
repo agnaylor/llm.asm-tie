@@ -9,18 +9,37 @@
 #   VISIBILITY        public (default) or private (your own account only)
 #   IMG               the image file (default: what raw-image.sh built)
 #   SNAPSHOT_ID       an existing snapshot of the image: skips upload and import
+#   AMI_ID            an existing AMI of the image in the home region (made by
+#                     this script, e.g. with VISIBILITY=private and tried):
+#                     skips upload, import and registration; copies it and
+#                     makes it public
+#   UNBLOCK_PUBLIC_AMIS=yes   turn the account's "block public access for
+#                     AMIs" off in every region where it is on (see below)
+#   IMDS_SUPPORT      v2.0 (default): instances of the AMI get IMDSv2 only
+#                     (the image asks for its token with an IMDSv2 session);
+#                     none: leave it to the launch
 #
 # How the image gets in: the file is uploaded to S3 and imported as an EBS
 # snapshot (aws ec2 import-snapshot, format RAW; the account needs the
-# "vmimport" service role). The released file is used byte for byte; the
-# test rig (scripts/baremetal/2-make-ami.sh) instead builds on a helper
-# instance and bakes a random token, so it is not what gets published. The
-# AMI is registered with the rig's parameters: arm64, UEFI, ENA, gp3 root.
+# "vmimport" service role, docs/DISTRIBUTION.md). The released file is used
+# byte for byte; the test rig (scripts/baremetal/2-make-ami.sh) instead
+# builds on a helper instance and bakes a random token, so it is not what
+# gets published. The AMI is registered with the rig's parameters: arm64,
+# UEFI, ENA, gp3 root. Its description carries the sha256 of the raw image,
+# which anyone can read with describe-images and compare with the release's
+# .sha256. The AMI ids are written to IMG.aws.txt for the release.
 #
-# Public AMIs: "block public access for AMIs" is on by default for new
-# accounts, per region. The script checks every region first and stops if
-# sharing is blocked: turning that account setting off is the owner's
-# decision and is not done here.
+# Public AMIs: an AMI with an encrypted snapshot cannot be public, and with
+# EBS encryption by default on in a region, import and copy make encrypted
+# snapshots; the script checks that setting in every region first and stops.
+# "Block public access for AMIs" is on by default for new accounts, per
+# region. Without UNBLOCK_PUBLIC_AMIS=yes the script stops where it is on.
+# With it, it runs `aws ec2 disable-image-block-public-access` in those
+# regions and waits until they say "unblocked" (AWS: up to 10 minutes). That
+# lets this account make any of its AMIs in those regions public; turning it
+# on again afterwards (enable-image-block-public-access
+# --image-block-public-access-state block-new-sharing) does not make the
+# AMIs that are public private again.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-aws.sh [--dry-run] ROW"
 row "$1"
@@ -31,44 +50,107 @@ dist_names; dist_version
 : "${PUBLISH_REGIONS:=$AWS_REGION}"
 : "${PREFIX:=dist}"
 : "${SNAPSHOT_ID:=}"
+: "${AMI_ID:=}"
+: "${UNBLOCK_PUBLIC_AMIS:=}"
+: "${IMDS_SUPPORT:=v2.0}"
+case $IMDS_SUPPORT in v2.0|none) ;; *) die "IMDS_SUPPORT is v2.0 or none" ;; esac
 export AWS_PROFILE AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
-[ -n "$SNAPSHOT_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
+[ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
 raw_image
 need_tool aws "the AWS CLI"
 AMI_NAME="$PROJECT-$ROW-v$VERSION-arm64"
 KEY="$PREFIX/$RAWNAME"
 STATE="$WORK/publish"
+if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
+DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system, raw image sha256 $ISHA"
 case " $PUBLISH_REGIONS " in *" $AWS_REGION "*) ;; *) PUBLISH_REGIONS="$AWS_REGION $PUBLISH_REGIONS" ;; esac
+# shellcheck disable=SC2086
 NREG=$(printf '%s\n' $PUBLISH_REGIONS | wc -l | tr -d ' ')
 
 say "publish-aws: $AMI_NAME ($VISIBILITY), profile $AWS_PROFILE"
+say "  description: $DESC"
 say ""
 say "Would create:"
-[ -n "$SNAPSHOT_ID" ] || say "  - S3 object s3://$BUCKET/$KEY ($GIB GiB), deleted again at the end   [one-time: S3 storage and requests]"
-[ -n "$SNAPSHOT_ID" ] || say "  - 1 EBS snapshot in $AWS_REGION by import-snapshot                    [recurring: EBS snapshot storage, per GB-month]"
-say "  - 1 AMI '$AMI_NAME' in each of: $PUBLISH_REGIONS"
+if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
+	say "  - S3 object s3://$BUCKET/$KEY ($GIB GiB), deleted again at the end   [one-time: S3 storage and requests]"
+	say "  - 1 EBS snapshot in $AWS_REGION by import-snapshot                    [recurring: EBS snapshot storage, per GB-month]"
+fi
+if [ -n "$AMI_ID" ]; then
+	say "  - nothing in $AWS_REGION: AMI $AMI_ID is used"
+else
+	say "  - 1 AMI '$AMI_NAME' in $AWS_REGION (arm64, UEFI, ENA, IMDS $IMDS_SUPPORT)"
+fi
+say "  - a copy of it in each other region of: $PUBLISH_REGIONS"
 say "    with one more EBS snapshot per further region ($NREG region(s), up to $GIB GiB each)"
 say "                                                                     [recurring: EBS snapshot storage per region; an AMI itself is free]"
 say "  - copy-image between regions                                        [one-time: inter-region data transfer]"
 if [ "$VISIBILITY" = public ]; then
-	say "  - launch permission 'all' on each AMI: any AWS account can launch it; their instances are billed to them"
+	say "  - launch permission 'all' on each AMI: any AWS account can launch it; their instances are billed to them."
+	say "    The AMI shows this account's id as its owner. AWS sets its deprecation to 2 years after creation."
+	if [ "$UNBLOCK_PUBLIC_AMIS" = yes ]; then
+		say "  - account setting: block public access for AMIs turned OFF in each of those regions where it is on"
+		say "    (aws ec2 disable-image-block-public-access; it stays off until turned on again)"
+	fi
 fi
 say "To remove: aws ec2 deregister-image and aws ec2 delete-snapshot in each region (ids are kept in $STATE/aws.tsv)."
 say ""
 publish_gate
 
-# 0. is public sharing allowed in every region? (read-only)
-if [ "$VISIBILITY" = public ]; then
-	for R in $PUBLISH_REGIONS; do
-		cap BPA aws ec2 get-image-block-public-access-state --region "$R" --query ImageBlockPublicAccessState --output text
-		if [ "$BPA" = block-new-sharing ]; then
-			die "region $R: block public access for AMIs is on. Nothing was created. If the owner wants public AMIs: aws ec2 disable-image-block-public-access --region $R (and enable it again afterwards)"
-		fi
+# wait_ami REGION AMI: until the AMI is available (copies can take longer
+# than the CLI waiter's 10 minutes)
+wait_ami() {
+	if [ -n "$DRY_RUN" ]; then say "+ poll: aws ec2 describe-images --region $1 --image-ids $2   # until State is available"; return 0; fi
+	_i=0
+	while :; do
+		_st=$(aws ec2 describe-images --region "$1" --image-ids "$2" --query 'Images[0].State' --output text) || _st=unknown
+		case $_st in
+		available) return 0 ;;
+		failed|error|invalid|deregistered|disabled) die "$1: AMI $2 is $_st" ;;
+		esac
+		_i=$((_i + 1)); [ "$_i" -le 240 ] || die "$1: AMI $2 not available after 60 minutes (state $_st)"
+		sleep 15
 	done
+}
+
+# 0. read-only checks in every region, then the account setting if allowed
+if [ "$VISIBILITY" = public ]; then
+	BLOCKED=""
+	for R in $PUBLISH_REGIONS; do
+		cap EBD aws ec2 get-ebs-encryption-by-default --region "$R" --query EbsEncryptionByDefault --output text
+		case $EBD in
+		True|true) die "region $R: EBS encryption by default is on, so the snapshot there would be encrypted and the AMI could not be public. Nothing was created." ;;
+		esac
+		cap BPA aws ec2 get-image-block-public-access-state --region "$R" --query ImageBlockPublicAccessState --output text
+		if [ "$BPA" = block-new-sharing ]; then BLOCKED="$BLOCKED $R"; fi
+	done
+	if [ -n "$DRY_RUN" ]; then
+		if [ "$UNBLOCK_PUBLIC_AMIS" = yes ]; then
+			say "# in each region that says block-new-sharing:"
+			say "+ aws ec2 disable-image-block-public-access --region <R>"
+			say "+ poll: aws ec2 get-image-block-public-access-state --region <R>   # until unblocked (AWS: up to 10 minutes)"
+		else
+			say "# stop here if any region says block-new-sharing (UNBLOCK_PUBLIC_AMIS=yes lifts it)"
+		fi
+	elif [ -n "$BLOCKED" ] && [ "$UNBLOCK_PUBLIC_AMIS" != yes ]; then
+		die "block public access for AMIs is on in:$BLOCKED. Nothing was created. To lift it (the owner's decision): UNBLOCK_PUBLIC_AMIS=yes, or aws ec2 disable-image-block-public-access --region R"
+	else
+		for R in $BLOCKED; do
+			aws ec2 disable-image-block-public-access --region "$R" >/dev/null
+			_i=0
+			until [ "$(aws ec2 get-image-block-public-access-state --region "$R" --query ImageBlockPublicAccessState --output text)" = unblocked ]; do
+				_i=$((_i + 1)); [ "$_i" -le 60 ] || die "region $R: still not unblocked after 15 minutes"
+				sleep 15
+			done
+			say "$R: block public access for AMIs is now off"
+		done
+	fi
 fi
 
 # 1. upload and import as a snapshot
-if [ -z "$SNAPSHOT_ID" ]; then
+if [ -z "$SNAPSHOT_ID$AMI_ID" ]; then
+	if [ -z "$DRY_RUN" ] && ! aws iam get-role --role-name vmimport >/dev/null 2>&1; then
+		say "# note: no IAM role 'vmimport' could be read; import-snapshot needs it (docs/DISTRIBUTION.md)"
+	fi
 	run aws s3 cp "$IMG" "s3://$BUCKET/$KEY"
 	cap TASK aws ec2 import-snapshot --description "$AMI_NAME" \
 		--disk-container "Description=$AMI_NAME,Format=RAW,UserBucket={S3Bucket=$BUCKET,S3Key=$KEY}" \
@@ -93,25 +175,54 @@ if [ -z "$SNAPSHOT_ID" ]; then
 fi
 
 # 2. the AMI in the home region (parameters of scripts/baremetal/2-make-ami.sh)
-cap AMI aws ec2 register-image --name "$AMI_NAME" --description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system" \
-	--architecture arm64 --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
-	--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \
-	--query ImageId --output text
-[ -n "$DRY_RUN" ] || { mkdir -p "$STATE"; printf '%s\t%s\t%s\n' "$AWS_REGION" "$AMI" "$SNAPSHOT_ID" >> "$STATE/aws.tsv"; }
+if [ -n "$AMI_ID" ]; then
+	AMI=$AMI_ID
+else
+	if [ "$VISIBILITY" = public ]; then
+		cap ENC aws ec2 describe-snapshots --snapshot-ids "$SNAPSHOT_ID" --query 'Snapshots[0].Encrypted' --output text
+		case $ENC in True|true) die "snapshot $SNAPSHOT_ID is encrypted: its AMI cannot be public" ;; esac
+	fi
+	set --
+	[ "$IMDS_SUPPORT" = none ] || set -- --imds-support "$IMDS_SUPPORT"
+	cap AMI aws ec2 register-image --name "$AMI_NAME" --description "$DESC" \
+		--architecture arm64 --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
+		--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \
+		"$@" --query ImageId --output text
+	[ -n "$DRY_RUN" ] || { mkdir -p "$STATE"; printf '%s\t%s\t%s\n' "$AWS_REGION" "$AMI" "$SNAPSHOT_ID" >> "$STATE/aws.tsv"; }
+fi
+wait_ami "$AWS_REGION" "$AMI"
 
 # 3. a copy per region, 4. public
+LIST=""
+[ -n "$DRY_RUN" ] || mkdir -p "$STATE"
 for R in $PUBLISH_REGIONS; do
 	if [ "$R" = "$AWS_REGION" ]; then
 		RAMI=$AMI
 	else
 		cap RAMI aws ec2 copy-image --region "$R" --source-region "$AWS_REGION" --source-image-id "$AMI" \
-			--name "$AMI_NAME" --description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system" \
+			--name "$AMI_NAME" --description "$DESC" \
 			--query ImageId --output text
 		[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$R" "$RAMI" "(snapshot of the copy)" >> "$STATE/aws.tsv"
+		wait_ami "$R" "$RAMI"
 	fi
-	run aws ec2 wait image-available --region "$R" --image-ids "$RAMI"
 	if [ "$VISIBILITY" = public ]; then
 		run aws ec2 modify-image-attribute --region "$R" --image-id "$RAMI" --launch-permission "Add=[{Group=all}]"
 	fi
 	say "$R: $RAMI ($VISIBILITY)"
+	LIST="$LIST$R $RAMI
+"
 done
+
+# 5. the list for the release (public AMIs only)
+if [ "$VISIBILITY" = public ]; then
+	cap OWNER_ID aws ec2 describe-images --region "$AWS_REGION" --image-ids "$AMI" --query 'Images[0].OwnerId' --output text
+	if [ -n "$DRY_RUN" ]; then
+		say "+ write $IMG.aws.txt: one line per region with its AMI id, the owner account and the image's sha256"
+	else
+		{
+			say "# $AMI_NAME: public AMIs of $RAWNAME (sha256 $ISHA), owner account $OWNER_ID"
+			printf '%s' "$LIST"
+		} > "$IMG.aws.txt"
+		say "$IMG.aws.txt written (gh release upload v$VERSION $IMG.aws.txt)"
+	fi
+fi
