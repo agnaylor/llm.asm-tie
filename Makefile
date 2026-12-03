@@ -1961,6 +1961,26 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
 		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
 
+# The x86 engines' GGUF loader (shared/gguf.asm, x86-64 hosts): the same generated files, each
+# against the .asmbin `scripts/gguf_to_asmbin.py --widen` makes of it (the default build on the
+# Qwen3 files, the Qwen3.5 build on the Qwen3.5 ones), and the refusals with the ARM64 engine's
+# lines. GGUF_IMAGE=1 (needs gdb) also compares the image the loader builds with that .asmbin.
+#   make test-gguf-x86 [GGUF_IMAGE=1]
+#   make test-gguf-real-x86 GGUF=x.gguf [GGUF_ASMBIN=export.asmbin] [GGUF_IMAGE=1]
+.PHONY: test-gguf-x86 test-gguf-real-x86
+$(TARGET)-dbg: $(P1_OBJS)
+	$(LD) $(filter-out -s,$(LDFLAGS)) $(P1_OBJS) -o $@
+$(Q35_TARGET)-dbg: $(Q35_OBJS)
+	$(LD) $(filter-out -s,$(LDFLAGS)) $(Q35_OBJS) -o $@
+GGUF_X86_DEP = $(TARGET) $(Q35_TARGET) $(if $(GGUF_IMAGE),$(TARGET)-dbg $(Q35_TARGET)-dbg)
+test-gguf-x86: $(GGUF_X86_DEP) $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/test_gguf.py --dir $(GGUF_DIR) --bin $(TARGET) --bin35 $(Q35_TARGET) \
+		$(if $(GGUF_IMAGE),--image)
+
+test-gguf-real-x86: $(GGUF_X86_DEP)
+	$(PYTHON) scripts/test_gguf.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
+		--bin $(TARGET) --bin35 $(Q35_TARGET) $(if $(GGUF_IMAGE),--image)
+
 # --pretok against the reference tokenizer (Hugging Face `tokenizers`, a Python
 # package the test needs; without it the test prints SKIP): the generated GGUF
 # files' vocabulary, hand-written cases and scripts/eval_texts, once on a
