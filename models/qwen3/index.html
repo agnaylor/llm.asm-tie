@@ -55,6 +55,8 @@
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
       <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
+      <li class="l3"><a href="#post-v1-embeddings">POST /v1/embeddings</a></li>
+      <li class="l3"><a href="#post-v1-rerank">POST /v1/rerank</a></li>
       <li class="l3"><a href="#get-v1-models-readyz-metrics">GET /v1/models, /readyz, /metrics</a></li>
       <li class="l2"><a href="#sizing">Sizing and speed</a></li>
       <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
@@ -68,7 +70,7 @@
     <div><dt>What it is</dt><dd>Alibaba&#39;s small Qwen3 text models. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>Classification, routing, extraction and short chat, where a small model is accurate enough.</dd></div>
     <div><dt>Shipped</dt><dd>0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.</dd></div>
-    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>.</dd></div>
+    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>; <code>/v1/embeddings</code> and <code>/v1/rerank</code> with Qwen3-Embedding and Qwen3-Reranker.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2.</dd></div>
   </dl>
 
@@ -90,6 +92,8 @@
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a></td><td><span class="badge ok">shipped</span></td><td class="n">1.84 GB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-4B">Qwen3-4B</a></td><td><span class="badge">from source</span></td><td class="n">4.28 GB</td><td class="q">Verified on hardware; not in this release&#39;s images. Build it from source.</td></tr>
       <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td><span class="badge">from source</span></td><td class="n">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Tested on Graviton2 to 5 and an Apple M5; not on x86.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td><span class="badge">from source</span></td><td class="n">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. On main, in the next release; build it from source today.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td><span class="badge">from source</span></td><td class="n">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. On main, in the next release; build it from source today.</td></tr>
       <tr><td class="k">Qwen3-8B and larger</td><td><span class="badge off">not shipped</span></td><td class="n">-</td><td class="q">They have a separate output table, which TIE doesn&#39;t support yet. In progress.</td></tr>
     </tbody>
   </table></div>
@@ -268,6 +272,20 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
  ], ...}</code></pre>
   </section>
   <section class="endpoint">
+    <h3 id="post-v1-embeddings"><code>POST /v1/embeddings</code> <span class="badge warn">untested as written</span></h3>
+    <p>OpenAI embeddings, with Qwen3-Embedding-0.6B loaded: 1,024 numbers per input, unit length; <code>dimensions</code> keeps the first N (32 to 1,024). Qwen recommends <code>Instruct: {task}\nQuery: {text}</code> for queries and plain text for documents. On main, not in a release yet.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/embeddings -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;input&quot;: [&quot;Paris is the capital of France.&quot;, &quot;Berlin is in Germany.&quot;], &quot;dimensions&quot;: 1024}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="endpoint">
+    <h3 id="post-v1-rerank"><code>POST /v1/rerank</code> <span class="badge warn">untested as written</span></h3>
+    <p>With Qwen3-Reranker-0.6B loaded: how relevant each document is to a query, best first (<code>relevance_score</code>, from 0 to 1). <code>top_n</code> keeps the best N; <code>instruction</code> replaces the default task. On main, not in a release yet.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="endpoint">
     <h3 id="get-v1-models-readyz-metrics"><code>GET /v1/models, /readyz, /metrics</code> <span class="badge ok">run by us</span></h3>
     <p>The model id (<code>qwen3-0.6b</code> or <code>qwen3-1.7b</code>), readiness (200 once loaded, no token needed) and Prometheus metrics.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/models -H &quot;Authorization: Bearer $TOKEN&quot;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -289,6 +307,8 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
       <tr><td class="k">Reading a 512 / 2,000-token prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">0.44 s / 3.4 s</td><td class="q">Qwen3-0.6B</td></tr>
       <tr><td class="k">16 requests at once</td><td class="n">1,221 tok/s (llama.cpp 999)</td><td class="q">Graviton3, Qwen3-0.6B</td></tr>
       <tr><td class="k">Bare-metal AWS image, launch to first answer</td><td class="n">15.5 to 22.5 s (Linux with the same engine: 50 s); once running, a first answer takes 0.3 s (0.6B), 0.7 s (1.7B)</td><td class="q">c7g.xlarge (AWS Graviton3, 4 vCPU)</td></tr>
+      <tr><td class="k">Qwen3-Embedding-0.6B against Hugging Face float32, 60 texts</td><td class="n">cosine similarity 0.9985 at least, mean 0.9993</td><td class="q">AWS Graviton3 and 4, c7i (Intel), c7a (AMD)</td></tr>
+      <tr><td class="k">Embeddings per second, 128 / 512-token texts, 16 threads</td><td class="n">14.6 / 3.0 (llama.cpp 6.1 / 1.1)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU). On c7i (Intel) llama.cpp is faster; on c7a (AMD) they&#39;re level</td></tr>
     </tbody>
   </table></div>
   <p class="note">Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
@@ -314,6 +334,7 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     <li>The default context is 2,048 tokens; raise it with <code>CTX_LEN</code>, up to the model&#39;s maximum. A prompt can be at most 8,192 tokens.</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
     <li>Qwen3-8B and larger are not supported yet.</li>
+    <li>Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 <code>context_length_exceeded</code>; send fewer or shorter inputs per request.</li>
   </ul>
 
   <h2 id="docs">More</h2>
