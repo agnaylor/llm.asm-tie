@@ -182,7 +182,7 @@
   <h2 id="how">How it works and what's non-obvious</h2>
   <dl class="spec how">
 <% how.each do |n| -%>
-    <div><dt><%= h n['title'] %></dt><dd><%= md n['text'] %></dd></div>
+    <div><dt><%= h n['title'] %></dt><dd><% if n['items'] %><ul class="plain"><% n['items'].each do |t| %><li><%= md t %></li><% end %></ul><% else %><%= md n['text'] %><% end %></dd></div>
 <% end -%>
   </dl>
 <% end -%>

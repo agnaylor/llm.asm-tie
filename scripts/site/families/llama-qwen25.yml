@@ -2,44 +2,43 @@ slug: llama-qwen25
 order: 4
 name: Llama 3.x and Qwen2.5
 title: Llama 3.x, Qwen2.5 and R1 distills (GGUF)
-summary: Stock GGUF files of Llama 3.2, Qwen2.5, Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen, each with its own chat template, on both engines.
-card: Stock GGUF files on both engines. Bring your own file.
+summary: Standard GGUF files of Llama 3.2, Qwen2.5, Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen, each with its own chat format, on both engines.
+card: Standard GGUF files on both engines. Bring your own file.
 lede: >-
-  TIE loads stock GGUF files of Llama 3.x and Qwen2 / Qwen2.5 as they are, on ARM64 and x86-64, and serves
-  each with the chat template inside the file. There is no TIE export and no image for these: you download
-  the file and point the server at it.
+  TIE loads the standard GGUF files of Llama 3.x and Qwen2 / Qwen2.5 as they are, on ARM64 and x86-64, and
+  uses the chat format stored in each file. There is no image for these: download the file and point the
+  server at it.
 glance:
-  What it is: Llama 3.x (`llama`) and Qwen2 / Qwen2.5 (`qwen2`) GGUF files, including Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen.
+  What it is: Llama 3.x and Qwen2 / Qwen2.5 GGUF files, including Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen.
   Good for: Using a model you already know, or a coder or reasoning model, with TIE's server.
   Shipped: No images. GGUF files from Hugging Face, loaded as they are.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 and x86-64 (the default build); the same bytes from both on the files below.
+  Engines: ARM64 and x86-64; both give identical output on the files below.
 what:
   - >-
-    The engines recognize the chat template by the tokens the file's template writes, find the special
-    tokens by their text, and refuse a file whose template or pre-tokenizer they don't know, with one line.
-    The model id in the API is the file name without `.gguf`.
+    TIE recognizes each file's chat format, and refuses with a one-line error any file whose chat format or
+    text-splitting rules it doesn't know. The model id in the API is the file name without `.gguf`.
 variants:
   - name: Llama-3.2-1B-Instruct, Q8_0
     status: source
     size: 1.32 GB
-    notes: "Prompt ids and logits match a numpy reference (KL 2.1e-5); on Graviton4, EPYC Genoa and Sapphire Rapids, also through the server."
+    notes: "Output matches an independent reference, on Graviton4, AMD EPYC Genoa and Intel Sapphire Rapids, also through the server."
   - name: Qwen2.5-0.5B-Instruct, Q8_0
     status: source
     size: 676 MB
-    notes: "Matches the reference (KL 2.7e-4), on the same machines."
+    notes: "Matches the reference, on the same machines."
   - name: Qwen2.5-Coder-1.5B-Instruct
     status: source
     size: "-"
-    notes: "Passes on c7a and c7i (KL 7.4e-6)."
+    notes: "Matches the reference on c7a (AMD) and c7i (Intel)."
   - name: DeepSeek-R1-Distill-Qwen-1.5B
     status: source
     size: "-"
-    notes: "Passes on c7a and c7i (KL 9.0e-4); it thinks before it answers."
+    notes: "Matches the reference on c7a (AMD) and c7i (Intel). It reasons out loud before it answers."
   - name: Llama 3.2 3B, Llama 3.1 8B, Qwen2.5 7B
     status: unshipped
     size: "-"
-    notes: Being checked on hardware. Llama 3.0 / 3.1 8B / 3.3 files and files with K-type tensors have not been run.
+    notes: Being tested. Llama 3.0, 3.1 8B and 3.3 files, and files in K formats (such as Q4_K_M), haven't been run.
 source:
   text: "Build the engine and the server, then serve the file. On x86-64, `make inference` instead of `make inference-a64`, and `-engine build/asm-llm`."
   code: |-
@@ -60,9 +59,9 @@ container:
     url: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf
     model_name: qwen2.5-0.5b-instruct-q8_0
   docker_gotchas:
-    - "For Llama-3.2-1B-Instruct: `https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf`. Note that this upload is 1,321,083,008 bytes; the file we checked was 1,321,082,528."
+    - "For Llama-3.2-1B-Instruct: `https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf`. This upload differs slightly from the file we tested (1,321,083,008 bytes against 1,321,082,528)."
     - "The Qwen2.5 URL above serves exactly the file we checked (675,710,816 bytes)."
-    - "We ran this on an ARM64 host (the 0.5.3 image under Docker on an Apple silicon Mac). The amd64 path reads the same files but was not run this way."
+    - "We ran this on an ARM64 host (the 0.5.3 image under Docker on an Apple silicon Mac). x86-64 reads the same files but wasn't run this way."
   vm:
     size: Standard_D4ps_v6
     vcpu: 4
@@ -70,7 +69,7 @@ container:
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
-    text: "Chat with the file's own template: Llama 3.1+ with its system header, Qwen2.5's ChatML, DeepSeek-R1's. The server stops at the template's end-of-turn token."
+    text: "Chat in each file's own format (Llama 3.1+, Qwen2.5, DeepSeek-R1). The server stops when the model ends its turn."
     code: |-
       curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
@@ -80,10 +79,9 @@ endpoints:
   - path: POST /v1/decide
     status: tested
     text: >-
-      Scored decisions, as on the [Qwen3 page](/models/qwen3/#call). Check `option_mass`: it is the share
-      of the model's next-token probability that fell on your options. In this example Qwen2.5-0.5B put
-      only 6% of it on "yes" and "no", so its 0.65 for "yes" is weak evidence.
-      Reword the prompt, or use a bigger model, until the mass is high.
+      Scored decisions, as on the [Qwen3 page](/models/qwen3/#call). Check `option_mass`: the share of the
+      model's probability that landed on your options. Here Qwen2.5-0.5B put only 6% on "yes" and "no", so its
+      0.65 for "yes" is weak evidence. Reword the prompt, or use a bigger model, until the mass is high.
     code: |-
       curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
         -d '{"input": "The invoice is three weeks overdue.", "questions": [{"id": "late", "prompt": "Is a payment late?", "type": "bool"}]}'
@@ -91,23 +89,23 @@ sizing:
   - model: Qwen2.5-0.5B, Llama-3.2-1B
     memory: 1 to 2 GB
     cpus: 4 to 16
-    notes: About the file size resident, plus the KV cache.
+    notes: About the file size in memory, plus room for the context.
 numbers:
-  - what: Decode, DeepSeek-R1-Distill-Qwen-1.5B
+  - what: Writing speed, DeepSeek-R1-Distill-Qwen-1.5B
     value: about 41.8 tok/s
-    where: c7a.4xlarge, 16 threads
-  - what: Against llama.cpp
+    where: c7a.4xlarge (AMD EPYC, 16 vCPU), 16 threads
+  - what: Vs llama.cpp
     value: not measured yet for these families
     where: "-"
-how: [q8, threads, chunks, context, decide]
+how: [terms, q8, threads, chunks, context, decide]
 licence:
   - >-
     Each file is under its publisher's licence: Llama 3.2 under Meta's Llama 3.2 Community License, the
     Qwen2.5 and DeepSeek files under the terms on their model cards. Read the card of the file you use.
   - TIE itself is MIT, and ships none of these files.
 limits:
-  - GGUF only; there is no `.asmbin` export for these families.
-  - "`rope.scaling.type` other than `none` is refused, and so is a template the engines don't recognize."
+  - GGUF files only; TIE's own `.asmbin` format isn't available for these.
+  - "Files that use rope scaling (`rope.scaling.type` other than `none`, a way to stretch the context) are refused, and so are chat formats TIE doesn't recognize."
   - Larger files are being checked; see the variants table.
 docs:
   - label: Llama 3.x and Qwen2.5 in MODELS.md

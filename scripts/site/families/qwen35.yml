@@ -2,36 +2,37 @@ slug: qwen35
 order: 3
 name: Qwen3.5
 title: Qwen3.5-2B
-summary: The newer Qwen generation, mostly linear-attention layers. Runs on both engines and in the bare-metal image; no released images yet, so it comes from source.
+summary: The newer Qwen generation, mostly built from layers whose cost doesn't grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it from source.
 card: 2B runs on both engines. No released images yet.
 lede: >-
-  Qwen3.5 is the newer Qwen generation: most layers are Gated DeltaNet, a linear attention with a recurrent
-  state, and every fourth is full attention. TIE runs Qwen3.5-2B on ARM64 and x86-64. It is also the base
-  under Kev.
+  Qwen3.5 is the newer Qwen generation. Three layers in four (Gated DeltaNet) keep a fixed-size memory
+  instead of looking back at every earlier token, so long inputs cost less. TIE runs Qwen3.5-2B on ARM64 and
+  x86-64. It is also the base model under Kev.
 glance:
-  What it is: "Qwen3.5-2B: 24 layers, 6 x (3 Gated DeltaNet + 1 gated attention), 248,320-token vocabulary. Apache-2.0."
+  What it is: "Qwen3.5-2B, Alibaba's newer small model. Apache-2.0."
   Good for: The same jobs as Qwen3, with the newer model.
-  Shipped: Not yet. The release rows exist and are held; build from source today.
+  Shipped: Not yet. Build it from source.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: "ARM64 (one binary for every format), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
+  Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
 what:
   - >-
-    Gated DeltaNet layers keep a fixed-size state per head instead of a growing KV cache, so their work per
-    token does not grow with the context. The full-attention layers still have a cache.
+    Three layers in four keep a fixed-size state instead of a growing KV cache, so their work per token
+    doesn't grow with the context. Only the full-attention layers, one in four, read a cache that grows.
+    [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen35)
   - >-
-    TIE reads its own `.asmbin` v3 export and stock Qwen3.5 GGUF files, including Q4_K_M files on ARM64.
-    The exact ARM64 build and the x86 build give the same bytes.
+    TIE loads its own `.asmbin` files and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones on
+    ARM64. The exact ARM64 build and the x86 build give identical output.
 variants:
   - name: "[Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B)"
     status: source
     size: 2.02 GB (Q8_0)
-    notes: Real weights run on Graviton2 to 5, an Apple M5 and an EPYC; golden token ids of the Hugging Face reference reproduced.
+    notes: Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.
   - name: "[Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B)"
     status: source
     size: "-"
     notes: Runs as the base of [Kev-4B](/models/kev/). The chat model itself has not been run.
 source:
-  text: "On an ARM64 Linux host. Download the Hugging Face checkpoint into `models/qwen3.5-2b` first."
+  text: "On an ARM64 Linux machine. Download the model from Hugging Face into `models/qwen3.5-2b` first."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
@@ -42,7 +43,7 @@ container:
   image_size: the Qwen3 0.6B server image (its own model plus a few MB)
   docker_text: >-
     No Qwen3.5 image is released yet. The Qwen3 server image runs any model file you mount and point
-    `MODEL_PATH` at, on an ARM64 host: its amd64 engine is the default x86 build, which has no Qwen3.5 code.
+    `MODEL_PATH` at, on an ARM64 host. Its x86 engine doesn't include Qwen3.5.
   mount:
     file: qwen3.5-2b-q8_0.asmbin
     model_name: qwen3.5-2b
@@ -51,7 +52,7 @@ container:
 endpoints:
   - path: POST /v1/chat/completions
     status: untested
-    text: OpenAI chat completions, as for every model. The server writes Qwen3.5's own chat template from the engine's model description.
+    text: OpenAI chat completions, as for every model, in Qwen3.5's own chat format.
     code: |-
       curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
@@ -68,27 +69,21 @@ sizing:
     cpus: 8 to 16
     notes: The Q8_0 file is 2.02 GB.
 numbers:
-  - what: Decode lead over llama.cpp, 8-bit, best thread count
-    value: 9% (Graviton2), 20% (Graviton3), 21% (Graviton4)
-    where: .16xlarge instances
-  - what: Prompt reading in chunks against one token at a time
+  - what: Writing speed vs llama.cpp, 8-bit, best thread count
+    value: 9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)
+    where: .16xlarge (64 vCPU)
+  - what: Reading prompts in chunks vs one token at a time
     value: 3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output
-    where: 512 and 2,000 tokens, 16 threads; Q4_K_M GGUF files read in chunks too, on main, in the next release
-how: [q8, threads, chunks, decide, exact]
-how_extra:
-  - title: Why the context costs less here
-    text: >-
-      Three layers in four carry a fixed-size recurrent state instead of a KV cache: their work per token
-      does not grow with the context. Only the full-attention layers, one in four, read a cache that
-      grows. [MODELS.md](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen35)
+    where: 512 and 2,000 tokens, 16 threads; 4-bit GGUF files get this in the next release
+how: [terms, q8, threads, chunks, decide, exact]
 licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
   - No released container or bare-metal image yet.
-  - The Q4 `.asmbin` formats are for Qwen3 only; 4-bit Qwen3.5 runs from a GGUF file, on ARM64.
-  - A GGUF file with fewer key heads than value heads (Qwen3.5-4B and 9B) is refused for now.
-  - The test suites run on synthetic Qwen3.5 models; the real 2B weights were checked against golden ids.
+  - TIE's own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file, on ARM64.
+  - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
+  - The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.
 docs:
   - label: Qwen3.5 in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen35

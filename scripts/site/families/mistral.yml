@@ -2,34 +2,34 @@ slug: mistral
 order: 5
 name: Mistral v0.3
 title: Mistral-7B-Instruct v0.3 (GGUF)
-summary: Mistral's 7B instruct model from its stock GGUF file, on the ARM64 engine. Faster than llama.cpp on the same file on Graviton4.
-card: 7B from the stock GGUF file, ARM64 only.
+summary: Mistral's 7B chat model, loaded from the standard GGUF file on ARM64. Faster than llama.cpp on the same file on Graviton4.
+card: 7B from the standard GGUF file. ARM64 only.
 lede: >-
-  Mistral-7B-Instruct v0.3 runs on TIE's ARM64 engine from the stock Q8_0 GGUF file, with its own
-  SentencePiece tokenizer and chat template. On a Graviton4 it reads prompts 1.3 to 1.5 times as fast as
+  Mistral-7B-Instruct v0.3 runs on TIE's ARM64 engine straight from the published 8-bit GGUF file, the
+  standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.3 to 1.5 times as fast as
   llama.cpp on the same file.
 glance:
-  What it is: A 7B Llama-architecture model (32 layers, 8 KV heads) with a SentencePiece tokenizer. Apache-2.0.
-  Good for: When the small models are not enough and you want a well-known 7B on CPU.
-  Shipped: No image. The stock GGUF file, loaded as it is.
+  What it is: A 7-billion-parameter chat model from Mistral AI, built like Llama. Apache-2.0.
+  Good for: When the small models aren't good enough and you want a well-known 7B on CPU.
+  Shipped: No image. Download the GGUF file and point the server at it.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 only. The x86 engine does not read SentencePiece files.
+  Engines: ARM64 only. The x86 engine doesn't support this model's tokenizer (SentencePiece).
 what:
   - >-
-    The tokenizer follows llama.cpp's SentencePiece rules, and its prompt ids match llama.cpp's own
-    tokenizer on every text we tried. The chat template is `<s>[INST] text [/INST]`; the server rejects
-    system messages and turns out of order, as the template allows neither.
+    TIE splits text into tokens the same way llama.cpp does for this model: the ids matched on every text we
+    tried. The chat format is `<s>[INST] text [/INST]`. It has no system message and turns must alternate,
+    so the server rejects requests that break either rule.
 variants:
   - name: "[Mistral-7B-Instruct-v0.3](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF), Q8_0"
     status: source
     size: 7.70 GB
-    notes: "On Graviton4: logits match a numpy reference (KL 6.5e-6), the CLI and the server give the same answer."
+    notes: "On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
-    notes: Refused, because `[INST]` is plain text in them, not a token.
+    notes: Refused. In those files `[INST]` is ordinary text, not a special token, so turns can't be marked safely.
 source:
-  text: "On an ARM64 Linux host. The URL is pinned to the revision we checked."
+  text: "On an ARM64 Linux machine. The download link is pinned to the exact file we tested."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
@@ -40,33 +40,33 @@ container:
   image: server-qwen3-0.6b-q8_0
   image_size: the Qwen3 0.6B server image (its own model plus a few MB); the 7.7 GB file downloads separately
   docker_text: >-
-    No image carries this file. The Qwen3 server image runs any file you mount and point `MODEL_PATH` at,
-    on an ARM64 host.
+    No image includes this model. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
+    ARM64 hosts only.
   mount:
     file: Mistral-7B-Instruct-v0.3-Q8_0.gguf
     url: https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
     model_name: mistral-7b-instruct-v0.3
   docker_gotchas:
-    - "Needs an image from release 0.5.4 or later: the 0.5.3 engine predates Mistral support."
-    - "ARM64 hosts only. Give it at least 10 GB of memory: 7.5 GB of the model stays resident."
-    - "Azure Container Instances is x86-64 only, so it cannot run this model. Use the ARM VM below."
+    - "Needs release 0.5.4 or later. The 0.5.3 engine can't run Mistral."
+    - "ARM64 hosts only. Give it at least 10 GB of memory: the model alone takes 7.5 GB."
+    - "Azure Container Instances runs x86-64 only, so it can't run this model. Use the Arm VM below."
   vm:
     size: Standard_D16ps_v6
     vcpu: 16
-    speed: "Not measured on Azure. A 16-vCPU Graviton4 (c8g.4xlarge) decodes about 33.7 tok/s at 16 threads."
+    speed: "Not measured on Azure. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 33.7 tok/s at 16 threads."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
-    text: User and assistant turns, alternating, starting with the user. A system message gets a 400.
+    text: User and assistant turns, alternating, starting with the user. A system message is rejected (400).
     code: |-
       curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
-    answer_label: "The answer, from the CLI and the server alike:"
+    answer_label: "The answer, from the command line and the server alike:"
     answer: The capital of France is Paris.
   - path: POST /v1/decide
     status: untested
-    text: Scored decisions; options get a space in front, as the tokenizer expects.
+    text: Scored decisions, as on the [Qwen3 page](/models/qwen3/#call).
     code: |-
       curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
         -d '{"input": "The invoice is three weeks overdue.", "questions": [{"id": "late", "prompt": "Is a payment late?", "type": "bool"}]}'
@@ -74,26 +74,26 @@ sizing:
   - model: Mistral-7B-Instruct-v0.3, Q8_0
     memory: 10 GB
     cpus: 16
-    notes: 7.5 GB resident for the model, plus the KV cache (1 GiB at 4,096 tokens).
+    notes: 7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens).
 numbers:
-  - what: Prompt, against llama.cpp on the same file
-    value: 1.30 to 1.52x
-    where: c8g.4xlarge, 8 and 16 threads, 512 to 2,324 tokens
-  - what: Decode, against llama.cpp
+  - what: Reading the prompt, vs llama.cpp on the same file
+    value: 1.30 to 1.52x as fast
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens
+  - what: Writing the answer, vs llama.cpp
     value: 1.00 to 1.22x; 33.7 tok/s at 16 threads, empty context
-    where: c8g.4xlarge
-  - what: Prompt ids against llama.cpp's tokenizer
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
+  - what: Text split into tokens, vs llama.cpp
     value: identical
-    where: 29 raw texts and 6 chat renders
-how: [threads, chunks, context, decide]
+    where: 29 texts and 6 chat conversations
+how: [terms, threads, chunks, context, decide]
 licence:
-  - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF conversion is bartowski's.
+  - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - ARM64 only.
-  - Context capped at 4,096 tokens for GGUF files (the file says 32,768); the default is 2,048.
-  - "Measured on Graviton4 only; Graviton2, 3 and 5 have not been run."
-  - "A user typing `[INST]` gets it as plain text, not the control token."
+  - The context is limited to 4,096 tokens, though the model supports 32,768. The default is 2,048.
+  - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
+  - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."
 docs:
   - label: Mistral v0.3 in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#mistral-v03-gguf

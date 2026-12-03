@@ -2,25 +2,25 @@ slug: qwen3
 order: 2
 name: Qwen3
 title: Qwen3 0.6B and 1.7B
-summary: Small Qwen3 chat models with container images for x86-64 and ARM64, bare-metal images and public AMIs. The fastest path from nothing to an answer.
-card: 0.6B and 1.7B shipped as containers, raw images and AMIs. 4B from source.
+summary: Small Qwen3 chat models, as container images for x86-64 and ARM64, bare-metal images and ready-to-launch AWS images (AMIs). The fastest path from nothing to an answer.
+card: 0.6B and 1.7B ship as containers, bare-metal images and AWS images. 4B from source.
 lede: >-
-  Qwen3 is Alibaba's dense model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has:
-  container images, bare-metal images and public AMIs. Both answer chat and decisions.
+  Qwen3 is Alibaba's model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has:
+  container images, bare-metal images (no operating system) and public AWS images (AMIs). Both answer chat
+  and decisions.
 glance:
-  What it is: Qwen3 dense text models, tied embeddings, 151,936-token vocabulary. Apache-2.0.
+  What it is: Alibaba's small Qwen3 text models. Apache-2.0.
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
-  Shipped: 0.6B and 1.7B, Q8_0, as server and eval images, bare-metal images and AMIs in three AWS regions.
+  Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`."
   Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2.
 what:
   - >-
-    Qwen3-0.6B and 1.7B are the smallest Qwen3 models: 28 layers, grouped-query attention, a 151,936-token
-    vocabulary. TIE exports them to its own `.asmbin` format with Q8_0 weights, and reads stock Qwen3 GGUF
-    files too.
+    Qwen3-0.6B and 1.7B are the smallest Qwen3 models. TIE converts them to its own `.asmbin` format at
+    8 bits (Q8_0), and loads the standard Qwen3 GGUF files too.
   - >-
-    0.6B is the speed pick: about 129 tok/s on a 4-vCPU Graviton3. 1.7B reads about three times the
-    bytes per token and is the better choice when 0.6B's answers aren't good enough.
+    0.6B is the speed pick: about 129 tok/s on a c7g.xlarge (AWS Graviton3, 4 vCPU). 1.7B is about three
+    times the size, so it's slower; pick it when 0.6B's answers aren't good enough.
 good_for:
   - "Yes/no and pick-one decisions through `/v1/decide`, with a probability per option."
   - Pulling fields out of short documents, routing tickets, tagging messages.
@@ -41,11 +41,11 @@ variants:
   - name: Qwen3, 4-bit weights (Q4_K, Q4_0)
     status: source
     size: 423 MB (0.6B), 1.13 GB (1.7B)
-    notes: Run on Graviton2 to 5 and an Apple M5; not on x86 hardware.
+    notes: Tested on Graviton2 to 5 and an Apple M5; not on x86.
   - name: Qwen3-8B and larger
     status: unshipped
     size: "-"
-    notes: Untied output head, which the exporter and engines refuse today. In progress.
+    notes: They have a separate output table, which TIE doesn't support yet. In progress.
 images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0]
 baremetal:
   rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
@@ -54,7 +54,7 @@ baremetal:
     qwen3-1.7b-q8_0: Qwen3-1.7B
   instance: c7g.xlarge
 source:
-  text: "On an ARM64 Linux host (GNU `as` and `ld` only); on x86-64, `make inference` builds the x86 engine with `nasm`. Download the Hugging Face checkpoint into `models/` first."
+  text: "On an ARM64 Linux machine (needs only the GNU assembler and linker); on x86-64, `make inference` builds the x86 engine with `nasm`. Download the model from Hugging Face into `models/` first."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
@@ -65,7 +65,7 @@ container:
   image_size: the model plus a few MB
   docker_status: tested
   docker_gotchas:
-    - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine only: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` for a chat REPL."
+    - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine and no server: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` gives you a chat in the terminal."
   aci:
     cpu: 4
     memory: 2
@@ -73,7 +73,7 @@ container:
   vm:
     size: Standard_D4ps_v6
     vcpu: 4
-    speed: Not measured on Azure. A 4-vCPU Graviton3 (c7g.xlarge) decodes Qwen3-0.6B at about 129 tok/s.
+    speed: Not measured on Azure. A c7g.xlarge (AWS Graviton3, 4 vCPU) writes about 129 tok/s with Qwen3-0.6B.
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
@@ -93,7 +93,7 @@ endpoints:
           {"id": "refund", "prompt": "Is the customer asking for a refund?", "type": "bool"},
           {"id": "team",   "prompt": "Which team should handle this ticket?", "options": ["billing", "shipping", "technical"]}
         ]}'
-    answer_label: "Qwen3-0.6B's answer on the x86 engine, trimmed (on ARM the fast build differs in the last digits, for example yes 0.9608):"
+    answer_label: "Qwen3-0.6B's answer on the x86 engine, trimmed (on ARM the last digits differ, for example yes 0.9608):"
     answer: |-
       {"object": "decision", "model": "qwen3-0.6b",
        "decisions": [
@@ -108,33 +108,33 @@ sizing:
   - model: Qwen3-0.6B
     memory: 1 GB
     cpus: 4 to 16
-    notes: About 0.65 GB resident. 4 vCPU is enough for one stream; more vCPU shortens prompts.
+    notes: About 0.65 GB in memory. 4 vCPU is enough for one request at a time; more vCPU reads prompts faster.
   - model: Qwen3-1.7B
     memory: 2.5 GB
     cpus: 8 to 16
-    notes: About 1.8 GB resident.
+    notes: About 1.8 GB in memory.
 numbers:
-  - what: Decode lead over llama.cpp, 8-bit, best thread count
-    value: 0.6B 11 to 22%, 1.7B 6 to 11%
-    where: Graviton2 to Graviton4, .16xlarge instances
-  - what: Decode, 4-vCPU Graviton3 (c7g.xlarge)
+  - what: Writing speed vs llama.cpp, 8-bit, best thread count
+    value: 0.6B 11 to 22% faster, 1.7B 6 to 11% faster
+    where: Graviton2 to Graviton4, .16xlarge (64 vCPU)
+  - what: Writing speed, c7g.xlarge (AWS Graviton3, 4 vCPU)
     value: about 129 tok/s (llama.cpp 115)
     where: Qwen3-0.6B
-  - what: Prompt, 512 / 2,000 tokens, c8g.4xlarge, 16 threads
+  - what: Reading a 512 / 2,000-token prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     value: 0.44 s / 3.4 s
     where: Qwen3-0.6B
-  - what: 16 sequences at once
+  - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)
     where: Graviton3, Qwen3-0.6B
-  - what: Bare-metal AMI, launch to first answer
-    value: "15.5 to 22.5 s (Linux with the same engine: 50 s); first answer 0.3 s (0.6B), 0.7 s (1.7B) once serving"
-    where: c7g.xlarge
-how: [q8, threads, chunks, context, slots, decide, exact]
+  - what: Bare-metal AWS image, launch to first answer
+    value: "15.5 to 22.5 s (Linux with the same engine: 50 s); once running, a first answer takes 0.3 s (0.6B), 0.7 s (1.7B)"
+    where: c7g.xlarge (AWS Graviton3, 4 vCPU)
+how: [terms, q8, threads, chunks, context, slots, decide, exact]
 licence:
   - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
   - TIE itself is MIT.
 limits:
-  - The default context is 2,048 tokens (`CTX_LEN`, up to the model's maximum); a prompt holds at most 8,192 tokens.
+  - The default context is 2,048 tokens; raise it with `CTX_LEN`, up to the model's maximum. A prompt can be at most 8,192 tokens.
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
   - Qwen3-8B and larger are not supported yet.
 docs:

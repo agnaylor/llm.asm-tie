@@ -1,62 +1,73 @@
 # Shared notes for the "How it works and what's non-obvious" section.
 # A family page lists the keys it wants under `how:`, and adds its own under `how_extra:`.
 
+terms:
+  title: Terms on this page
+  items:
+    - "GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. `.asmbin`: TIE's own format."
+    - "Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate."
+    - "Token: a piece of a word. tok/s: tokens per second."
+    - "Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time."
+    - "Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it."
+    - "llama.cpp: the widely used open-source engine we compare against, on the same file and machine."
+    - "Threads: CPU cores the engine uses."
+    - "Exact build: the same output bytes on every machine. The fast build used on ARM can differ in the last digits."
+
 q8:
   title: 8-bit or 4-bit weights
   text: >-
-    Q8_0 stores each weight in 8 bits with a scale per 32 weights. Against llama.cpp on the same
-    GGUF file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the time; 4- to 6-bit
-    weights 94 to 97%, with perplexity within ±0.5% on every file measured. Against the original
-    float model, Qwen3-1.7B in Q8_0 agrees on the top token 96.7% of the time and in Q4_K 85.8%.
-    4-bit reads half the bytes per token, so it decodes faster where memory bandwidth is the limit.
-    The released images are Q8_0. [MODELS.md](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality)
+    Against llama.cpp on the same file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the
+    time, and 4- to 6-bit weights 94 to 97%, scoring text within ±0.5% of llama.cpp (perplexity). Against the
+    original model, Qwen3-1.7B picks the same top token 96.7% of the time at 8 bits and 85.8% at 4 bits.
+    4-bit reads half the bytes per token, so it writes faster where memory speed is the limit. The released
+    images use 8 bits. [Quality details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality)
 
 threads:
-  title: Threads help prompts longer than they help decode
+  title: Threads help prompts more than answers
   text: >-
-    Reading a prompt is matrix arithmetic and keeps scaling with threads (to 32 and beyond on the 64-vCPU
-    Gravitons). Decoding one token at a time reads every weight once per token, so it is bound by the
-    memory bandwidth the instance gets. Graviton5 on a 16-vCPU c9g.4xlarge stops gaining decode speed at
-    about 8 threads; a c9g.16xlarge has two NUMA nodes, and the engine spreads the weights across both and
-    scales to 16. More threads than usable CPUs makes it slower: the server leaves one CPU free and
-    honours a container's CPU quota. [BENCHMARKS.md](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size)
+    Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU
+    Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a
+    c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU)
+    has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads
+    than CPUs slows it down: the server leaves one CPU free and respects a container's CPU limit.
+    [Thread benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size)
 
 context:
   title: A long context slows each token
   text: >-
-    Every new token attends to every token before it, so decode reads the whole KV cache on each step.
-    On a c8g.4xlarge at 16 threads, Qwen3-0.6B decodes 216 tok/s after a 512-token prompt and 157 tok/s
-    after a 2,000-token one. The default context is 2,048 tokens (`CTX_LEN`); raise it only if you need it,
-    since the cache grows with it. [BENCHMARKS.md](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)
+    Each new token looks back at every token before it, so writing slows as the context fills. On a
+    c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B writes 216 tok/s after a 512-token prompt and 157 tok/s
+    after a 2,000-token one. The default context is 2,048 tokens (`CTX_LEN`). Raise it only if you need to:
+    memory use grows with it. [Long-context benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)
 
 slots:
-  title: Slots, and what they do under mixed load
+  title: Several requests at once
   text: >-
-    One engine runs up to `SLOTS` requests side by side (default 4) and decodes them together, which reads
-    the weights once for all of them: 16 sequences decode at 1,221 tok/s against llama.cpp's 999 on a
-    Graviton3. That pays off with short prompts. With mostly long prompts, reading them dominates, and a
-    Graviton4 engine serves about 86 to 120 tok/s however many slots it has. Past the slots, `QUEUE_SIZE`
-    requests wait; past that the server answers 503. [server/README.md](https://github.com/jpr5/llm.asm/blob/main/server/README.md#slots)
+    One engine handles up to `SLOTS` requests together (default 4) and reads the weights once for all of
+    them: 16 at once write 1,221 tok/s against llama.cpp's 999 on Graviton3. That helps most with short
+    prompts. With mostly long prompts, reading them dominates, and a Graviton4 engine serves about 86 to 120
+    tok/s however many slots it has. Extra requests wait in a queue of `QUEUE_SIZE`; past that the server
+    answers 503 (busy). [Slots](https://github.com/jpr5/llm.asm/blob/main/server/README.md#slots)
 
 chunks:
-  title: Prompt chunks and time to first response
+  title: Prompts are read in chunks
   text: >-
-    The engine reads a prompt 32 tokens at a time, so each weight is loaded once per chunk instead of once
-    per token. On a c8g.4xlarge (Qwen3-0.6B, 16 threads) a 512-token prompt takes 0.44 s and a 2,000-token
-    prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Time to first response is mostly this, so
-    trim prompts before you add hardware. [BENCHMARKS.md](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr)
+    The engine reads a prompt 32 tokens at a time, loading each weight once per chunk instead of once per
+    token. On a c8g.4xlarge (AWS Graviton4, 16 vCPU), Qwen3-0.6B at 16 threads reads a 512-token prompt in
+    0.44 s and a 2,000-token one in 3.4 s, against 1.7 s and 8.9 s one token at a time. This is most of the
+    wait before the first word, so shorten prompts before you add hardware.
+    [Time to first response](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#time-to-first-response-ttfr)
 
 decide:
-  title: Decisions without generating
+  title: Decisions without generating text
   text: >-
-    `/v1/decide` runs the prompt once and reads the model's score for each allowed answer at the position
-    where the answer would start. Nothing is sampled, so there is no JSON to parse and no answer outside
-    the set, and each option comes with a probability you can threshold.
-    [server/README.md](https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide)
+    `/v1/decide` reads the prompt once and scores each allowed answer. Nothing is generated, so there is no
+    JSON to parse and no answer outside your list, and every option gets a probability you can set a
+    threshold on. [/v1/decide](https://github.com/jpr5/llm.asm/blob/main/server/README.md#decisions-v1decide)
 
 exact:
   title: Same input, same output
   text: >-
-    The exact build gives byte-identical output on ARM64 and x86-64, at any thread count and with any
-    number of slots, so an answer changes only when the model file or the request changes. With
-    `temperature` 0 (the default) the server is greedy and deterministic too.
+    The exact build gives byte-identical output on ARM64 and x86-64, at any thread count and any number of
+    slots, so an answer changes only when the model file or the request does. At `temperature` 0 (the
+    default) the server always picks the most likely token, so repeated requests match too.

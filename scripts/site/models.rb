@@ -104,7 +104,7 @@ class Page
                 "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
       'gotchas' => [
         "Pin a release with the versioned tag `#{img['tag']}-v#{r['version']}` or the digest `#{img['digest']}`.",
-        "`--cpus N` caps the engine's threads too: the server reads the cgroup quota and runs N-1 threads.",
+        "`--cpus N` limits the engine too: it runs N-1 threads.",
         "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
       ] + (c['docker_gotchas'] || []),
       'teardown' => 'docker rm -f tie'
@@ -151,7 +151,7 @@ class Page
           'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)'
         ].compact.join("\n"),
         'gotchas' => [
-          "#{c['vm']['size']} is a Cobalt 100 size (#{c['vm']['vcpu']} vCPU). #{c['vm']['speed']}",
+          "#{c['vm']['size']} is an Azure Cobalt 100 (Arm) size, #{c['vm']['vcpu']} vCPU. #{c['vm']['speed']}",
           "Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.",
           "`az vm open-port` opens 8080 to the whole internet. Narrow it to your address with an NSG rule (`az network nsg rule update --source-address-prefixes`).",
           "Docker installs and pulls the image after the VM reports running; give it a few minutes."
