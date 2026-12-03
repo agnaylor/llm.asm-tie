@@ -19,7 +19,7 @@ Per file and engine binary:
           (activations rounded to Q8_0 as the engine's kernels do): the same
           most likely token, KL divergence at most --max-kl
   gen     greedy answer to "What is the capital of France?" contains "Paris"
-          (-n 96: a DeepSeek-R1 distill thinks first)
+          (--gen-n, default 96: a DeepSeek-R1 distill thinks first)
 
 --quick runs two tok texts and skips nothing else. Exit status 1 on any
 failure.
@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--max-kl", type=float, default=5e-3)
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--quick", action="store_true")
+    ap.add_argument("--gen-n", type=int, default=96, help="tokens of the greedy answer")
     a = ap.parse_args()
     runner = shlex.split(a.run)
     thr = ["-t", str(a.threads)] if a.threads else []
@@ -124,7 +125,7 @@ def main():
             same = int(np.argmax(e)) == int(np.argmax(ref_logits))
             report(same and kl <= a.max_kl, "%s %s logits: top token %s (%d), KL %.2e, max diff %.2e of the spread"
                    % (name, bname, "same" if same else "DIFFERENT", int(np.argmax(e)), kl, d))
-            rc, out, err = run(eng + ["-p", CHAT, "-n", "96"], a.timeout)
+            rc, out, err = run(eng + ["-p", CHAT, "-n", str(a.gen_n)], a.timeout)
             text = out.decode("utf-8", "replace")
             report(rc == 0 and "Paris" in text, "%s %s gen: %r" % (name, bname, text.strip()[:160]))
     print("%s: %d failure(s)" % ("FAIL" if fails else "PASS", fails))
