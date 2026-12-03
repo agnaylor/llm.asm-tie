@@ -437,7 +437,8 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
 - `futex` wait is `plat_event_wait` on the platform's event sequence, read
   before the compare (no lost wake-up); `sched_setaffinity` answers 0;
   `/sys` and cgroup paths answer `-ENOENT`, after which the engine uses
-  every core it is given (`threads=`, or the cores less one).
+  the cores it is given (`threads=`, or every core, one less when CPUID
+  leaf 0xB reports more than one hardware thread per core).
 - The model file is read whole (`LOAD_WHOLE`, the payload in
   `/v1/internal/boot`, nothing in `loaded`), registered under its `model=`
   name (compared without case: FAT names come in capitals), and the

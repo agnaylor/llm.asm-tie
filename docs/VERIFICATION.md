@@ -30,7 +30,7 @@ Machines:
 
 ## Threads, CPU quotas, NUMA
 
-The thread rule is upstream's: one less than the usable CPUs, at most 32.
+The thread rule: one thread per usable CPU, at most 32; one less when a CPU quota sets the count, or on x86 when the CPUs include SMT siblings ([USAGE.md](USAGE.md)). Upstream's rule was one less than the usable CPUs everywhere.
 
 | Check | Where | Result |
 |---|---|---|

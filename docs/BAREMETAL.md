@@ -77,7 +77,7 @@ exists even if the platform's own console does not come up.
 |---|---|---|
 | `mode` | `server` | `server` or `console` |
 | `model` | `MODEL.BIN` | payload file in the volume root |
-| `threads` | engine's choice | the engine picks usable cores minus one, at most 32 |
+| `threads` | engine's choice | the engine uses every core, at most 32 (x86 with SMT: one less) |
 | `ctx` | engine's choice | context length |
 | `port` | 8080 | HTTP listen port |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
@@ -552,7 +552,7 @@ Measurements ([Cold start, against Linux](#cold-start-against-linux)):
   (`linux-userdata.sh`); an AMI is made from it, so the measured boots
   install nothing. Same launch / restart / request timings on the same
   instance type. The thread count is the engine's own rule on both sides
-  (usable cores minus one, at most 32) and is recorded for both. Memory:
+  (every usable core, at most 32) and is recorded for both. Memory:
   `MemTotal - MemAvailable` of the whole system and the resident size of the
   two processes, read from a small service on port 8081, next to what the
   bare-metal image reports. The first boot of a launch from the baked AMI

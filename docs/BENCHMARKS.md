@@ -213,6 +213,24 @@ Which size to pick:
 - Graviton5: for one request's decode speed, a c9g.16xlarge at 16 threads; a c9g.4xlarge gives no more decode past 8 threads, though more threads there still shorten the time to first response.
 - Long prompts: the larger size on either chip, since prompt reading scales to 32 threads and beyond.
 
+### Automatic thread count
+
+What the automatic `-t` picks, against one thread fewer (upstream's rule) and, with SMT, the physical core count. Qwen3-0.6B Q8_0, `scripts/load/ctxbench.sh` at fork main e98990b, median of 3, tok/s; decode with an empty context and after 2,048 tokens, prompt of 512 tokens:
+
+| instance | threads | decode, empty | decode, 2,048 | prompt, 512 |
+|---|---:|---:|---:|---:|
+| c7g.xlarge (Graviton3, 4 vCPU) | 3 | 101.8 | 41.3 | 272.4 |
+| | **4** | 128.2 | 53.5 | 362.2 |
+| c8g.4xlarge (Graviton4, 16 vCPU) | 15 | 269.5 | 143.2 | 1293.3 |
+| | **16** | 291.5 | 154.9 | 1418.7 |
+| c7a.4xlarge (Zen 4, 16 vCPU, no SMT) | 15 | 104.0 | 61.1 | 1293.7 |
+| | **16** | 101.5 | 61.0 | 1341.1 |
+| c7i.4xlarge (Sapphire Rapids, 8 cores, 16 vCPU) | 8 | 125.2 | 64.1 | 831.8 |
+| | **15** | 133.3 | 73.1 | 814.2 |
+| | 16 | 106.0 | 64.2 | 692.6 |
+
+Bold: the automatic count. Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads lose to both 15 and 8, so with SMT the engine keeps one CPU free. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
+
 ## Graviton and Apple M5, Qwen3.5-2B
 
 Real weights on c6g / c7g / c8g / c9g `.16xlarge`. Fast mode with the existing kernel table (not retuned for this model) against llama.cpp (unsloth `Qwen3.5-2B-Q8_0.gguf`, `llama-bench`, median of 3). Ours / llama.cpp at 1 thread, 8 threads, and each side's best thread count:

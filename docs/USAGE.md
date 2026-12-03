@@ -169,10 +169,10 @@ With the interleaved placement on, the weights of the interleaved kernels (`il16
 
 ## Thread count and CPU quotas
 
-- Without `-t` (or with `-t 0`), both engines use upstream's automatic rule: one less than the usable CPU count, at least 1, at most 32.
+- Without `-t` (or with `-t 0`), both engines run one thread per usable CPU, at most 32. They leave one CPU free (at least 1 thread) when a CPU quota sets the count, and the x86 engine does when the CPUs include SMT siblings (hyperthreads): there 15 threads on 16 hardware threads were faster than 16 or 8. Upstream left one CPU free everywhere, which cost up to 30% on a 4-vCPU instance.
 - Usable CPUs are the CPUs in the process's affinity mask, capped by the CPU quota of its cgroup. The quota is found through `/proc/self/cgroup`, including quotas set on parent cgroups. The quota cap is this repository's addition.
 - The server with `THREADS=0` passes the same count.
-- So `docker run --cpus=4` gives 3 threads.
+- So `docker run --cpus=4` on a larger host gives 3 threads.
 - Speed by thread count and instance size, and which size to pick on Graviton4 and Graviton5: [BENCHMARKS.md](BENCHMARKS.md#thread-count-and-instance-size).
 - `-t N` is clamped to [1, 64] on both engines, and the decode statistics line reports the pool size.
 - Attention past 512 positions runs in chunks of 512 per head on both engines, merged in a fixed order, so long contexts use more threads and the output does not depend on the thread count ([aarch64/DESIGN.md](../aarch64/DESIGN.md)).

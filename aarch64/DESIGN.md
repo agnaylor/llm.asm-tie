@@ -335,7 +335,7 @@ never x18). Callers (`transformer_forward`, `main.s`) rely on nothing else.
      (`x86_default_threads`; recordings without it, or made by an x86 binary
      older than upstream's automatic `-t`, are refused). The golden decode
      lines' `threads=<that value>` is rewritten to `threads=<D>` with D =
-     max(1, U - 1), at most 32, U = the usable CPUs of the harness process
+     the A64 default for U, the usable CPUs of the harness process
      (same rule as the engine, its own copy in e2e.py; the binary inherits
      mask and cgroup), and the number of rewritten lines must equal the
      number of decode lines. See "Default thread count".
@@ -645,8 +645,8 @@ below.
 Rule: `U` = usable CPUs = min(CPUs in the affinity mask, cgroup CPU quota).
 `tp_init(n)` (after clamping n to [1, 64]) uses 500 us spin budgets when
 `n <= U` and 50 us when `n > U`, for both the worker wait and the main-thread
-join. Without `-t` the thread count is max(1, U - 1), at most 32, so the
-default always gets 500 us.
+join. Without `-t` the thread count is at most U (and 32), so the default
+always gets 500 us.
 
 Measured (Qwen3-0.6B decode tok/s; fixed 50 us / fixed 500 us / automatic):
 
@@ -737,12 +737,26 @@ same `U`.
 
 ### Default thread count
 
-Without `-t`, or with `-t 0`, both engines use upstream's automatic rule
-(66c4ed5): min(32, max(1, A - 1)), leaving one CPU free, where upstream's A is the
-CPU count of the affinity mask. This fork replaces A by the usable CPU count
-`U` ("Spin budget and usable CPUs"), i.e. caps it by the cgroup CPU quota.
-Both engines cap the result at 32 (upstream's cap), so exact mode prints the same `threads=` as x86 on
-any host. `docker run --cpus=4` gives 3 threads. `-t N` (N > 0) is clamped
+Without `-t`, or with `-t 0`, both engines run one thread per usable CPU
+`U` ("Spin budget and usable CPUs": the affinity mask capped by the cgroup
+CPU quota), at most 32 (upstream's cap), and one less (at least 1) when:
+
+- the cgroup quota is below the mask's CPU count, i.e. the quota sets U: a
+  pool that spins on all of it is throttled as soon as anything else in the
+  cgroup (the server) runs;
+- x86 only: the mask's CPUs include SMT siblings (fewer distinct
+  `physical_package_id`/`core_id` pairs under
+  `/sys/devices/system/cpu/cpuN/topology` than CPUs; without those files,
+  CPUID leaf 0xB's threads per core above 1).
+
+Upstream's rule (66c4ed5) was min(32, max(1, A - 1)) everywhere, A = the
+affinity CPU count. Measured with `scripts/load/ctxbench.sh` (BENCHMARKS.md,
+"Default thread count"): every CPU is faster on a 4- and a 16-vCPU Graviton
+(decode and prompt) and on a 16-vCPU Zen 4 without SMT (prompt +4 to 10%);
+on a Sapphire Rapids c7i.4xlarge (8 cores, 16 hardware threads) 15 threads
+beat both 16 and 8. `--cpus` (test hook) counts as given. The two engines
+print the same `threads=` on hosts without SMT. `docker run --cpus=4` on a
+larger host gives 3 threads; on a 4-CPU host, 4. `-t N` (N > 0) is clamped
 to [1, 64] with signed compares on both, and `threads=` prints the pool
 size. Usage line (both): `-t <threads>  Thread count (default: auto)`. The
 server passes the same count explicitly when `THREADS` is 0. Measured
@@ -750,7 +764,8 @@ before the merge, with the earlier rule (all usable CPUs):
 `docker run --cpus=4` of the amd64 eval image ran 32 threads at 0.28 tok/s
 before any automatic count existed on x86; the arm64 image picked 4 threads
 by itself. `make test-threads-x86` (`tests/x86_threads_test.py`) checks the
-x86 default under fake cgroup trees, `--cpus` and `taskset`.
+x86 default under fake cgroup trees, `--cpus`, `taskset` and fake SMT
+topologies (`--placement-test` with `-t 0` prints `auto: <n>`).
 
 ### Pool tests
 

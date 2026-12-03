@@ -31,8 +31,8 @@ aws s3 cp "s3://@BUCKET@/@MODEL_KEY@" /opt/llm-asm/model.asmbin
 
 cat > /opt/llm-asm/start.sh <<'SH'
 #!/bin/sh
-# the engine's own rule for -t: usable CPUs minus one, at most 32
-N=$(nproc); T=$((N - 1)); [ "$T" -lt 1 ] && T=1; [ "$T" -gt 32 ] && T=32
+# the engine's own rule for -t: every usable CPU, at most 32
+T=$(nproc); [ "$T" -lt 1 ] && T=1; [ "$T" -gt 32 ] && T=32
 mkdir -p /run/llm-asm && echo "$T" > /run/llm-asm/threads
 exec /opt/llm-asm/server --listen :8080 --engine /opt/llm-asm/asm-llm --model /opt/llm-asm/model.asmbin \
      --model-name @MODEL_NAME@ --threads "$T"
