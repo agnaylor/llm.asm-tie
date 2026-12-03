@@ -12,7 +12,9 @@ it with the Linux build of the same engine (python3 stdlib only).
            then checks of the HTTP server itself (token, large bodies,
            parallel clients, a client that goes away).
   echo     the model-free engine: platform, HTTP path and parallel-for pool
-           without any model.
+           without any model. With --arch x86 also the checks of the HTTP
+           server alone (token, static address, large and slow requests,
+           parallel clients, boot JSON, the poweroff route).
   power    the stop request: system_powerdown on the QEMU monitor (QMP) and
            POST /v1/internal/poweroff, with the machine idle, in the middle
            of an answer and at the console prompt; the machine has to power
@@ -39,6 +41,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MKIMAGE = os.path.join(HERE, "..", "mkimage.sh")
 FIRMWARE = ["/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/AAVMF/AAVMF_CODE.fd",
             "/usr/share/edk2/aarch64/QEMU_EFI.fd"]
+FIRMWARE_X86 = ["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd",
+                "/usr/share/edk2/ovmf/OVMF_CODE.fd"]
 
 
 def firmware():
@@ -46,6 +50,27 @@ def firmware():
         if os.path.exists(f):
             return f
     sys.exit("no AArch64 UEFI firmware found (apt: qemu-efi-aarch64)")
+
+
+def firmware_x86():
+    for f in FIRMWARE_X86:
+        if os.path.exists(f):
+            return f
+    sys.exit("no x86-64 UEFI firmware found (apt: ovmf)")
+
+
+def add_arch_args(ap):
+    """--arch, --fw and an arch-dependent --qemu default, for every script that boots Machine."""
+    ap.add_argument("--arch", choices=["a64", "x86"], default="a64",
+                    help="x86: BOOTX64.EFI on q35 with OVMF in pflash")
+    ap.add_argument("--fw", help="x86: OVMF code image (the VARS file beside it is copied)")
+
+
+def fix_arch_args(args):
+    if args.qemu is None:
+        args.qemu = "qemu-system-x86_64" if args.arch == "x86" else "qemu-system-aarch64"
+    if args.arch == "x86" and not args.fw:
+        args.fw = firmware_x86()
 
 
 def free_port():
@@ -69,14 +94,25 @@ class Machine:
         cmd = ["sh", MKIMAGE, self.img, args.efi, cfgf]
         if model:
             cmd += [model, "model.bin"]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+        x86 = getattr(args, "arch", "a64") == "x86"
+        env = dict(os.environ, BOOT_NAME="BOOTX64.EFI") if x86 else None
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
         self.size = os.path.getsize(self.img)
         self.log = os.path.join(self.dir, "serial.log")
-        q = [args.qemu, "-M", machine, "-cpu", "max", "-smp", str(smp), "-m", args.mem,
-             "-bios", firmware(), "-display", "none", "-monitor", "none",
-             "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
-             "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
-             "-serial", "file:" + self.log]
+        if x86:             # q35, OVMF code and a copy of its variable store in pflash
+            fw = args.fw
+            vars_fd = os.path.join(self.dir, "vars.fd")
+            shutil.copy(os.path.join(os.path.dirname(fw), os.path.basename(fw).replace("CODE", "VARS")), vars_fd)
+            boot = ["-M", "q35", "-no-reboot",
+                    "-drive", "if=pflash,format=raw,readonly=on,file=" + fw,
+                    "-drive", "if=pflash,format=raw,file=" + vars_fd]
+        else:
+            boot = ["-M", machine, "-bios", firmware()]
+        q = [args.qemu] + boot + ["-cpu", "max", "-smp", str(smp), "-m", args.mem,
+                                  "-display", "none", "-monitor", "none",
+                                  "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
+                                  "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+                                  "-serial", "file:" + self.log]
         if netdev:          # the card on a backend of the caller's (tcp_test.py)
             q += ["-netdev", netdev, "-device", "virtio-net-pci,netdev=n0"]
         elif net_port:
@@ -658,6 +694,175 @@ def cmd_echo(args):
             fails += 1
     finally:
         m.close()
+    if args.arch == "x86":
+        fails += echo_server(args)
+    return fails
+
+
+def raw_exchange(port, data, pause=0.0, piece=0):
+    """Send raw bytes (in pieces of `piece` with `pause` between), read to EOF -> (head, body)."""
+    s = socket.create_connection(("127.0.0.1", port), timeout=120)
+    if piece:
+        for i in range(0, len(data), piece):
+            s.sendall(data[i:i + piece])
+            time.sleep(pause)
+    else:
+        s.sendall(data)
+    buf = b""
+    while True:
+        d = s.recv(65536)
+        if not d:
+            break
+        buf += d
+    s.close()
+    head, _, body = buf.partition(b"\r\n\r\n")
+    return head, body
+
+
+def echo_server(args):
+    """The HTTP server alone, with the echo engine (the x86 image before its model engine):
+    token, static address, large / slow / parallel requests, boot JSON, the poweroff route."""
+    fails = 0
+
+    def check(name, ok, info=""):
+        nonlocal fails
+        print("%s %s %s" % ("ok  " if ok else "FAIL", name, info))
+        fails += not ok
+
+    port = free_port()
+    tok = "s3cret-token"
+    cfg = ("mode=server\nport=8080\nmodel=LLM.CFG\ntoken=%s\nname=my-model\nmax_tokens=7\n"
+           "ip=10.0.2.15/24\ngw=10.0.2.2\n" % tok)
+    m = Machine(args, cfg, args.smp[-1], None, args.machine[0], net_port=port, qmp=True)
+    auth = {"Authorization": "Bearer " + tok}
+    hello = {"messages": [U("hello world")], "max_tokens": 12}
+    try:
+        s = m.wait_for(b"http: listening")
+        check("static address, no DHCP", b"net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" in s
+              and b"dhcp:" not in s and b"(bearer token required)" in s)
+        for name, h, want in [("no token", {}, 401), ("wrong token", {"Authorization": "Bearer s3cret-tokem"}, 401),
+                              ("prefix of the token", {"Authorization": "Bearer s3cret"}, 401),
+                              ("longer than the token", {"Authorization": "Bearer s3cret-token2"}, 401),
+                              ("not Bearer", {"Authorization": "Basic " + tok}, 401),
+                              ("right token", auth, 200)]:
+            st, hd, data = post(port, "/v1/chat/completions", {"messages": [U("hello world")]}, headers=h)
+            ok = st == want
+            if st == 200:
+                j = json.loads(data)
+                ok = ok and j["model"] == "my-model" and j["choices"][0]["message"]["content"] == "HELLO WORLD"
+            elif st == 401:
+                ok = ok and hd.get("www-authenticate") == "Bearer"
+            check("token: %s -> %d" % (name, st), ok)
+        check("token: /healthz stays open", post(port, "/healthz", None, method="GET")[0] == 200)
+        check("token: /v1/models needs it", post(port, "/v1/models", None, method="GET")[0] == 401)
+        st, _, data = post(port, "/v1/models", None, headers=auth, method="GET")
+        check("/v1/models with the token", st == 200 and json.loads(data)["data"][0]["id"] == "my-model")
+        ref = digest(*post(port, "/v1/chat/completions", hello, headers=auth)[:3], False)
+        check("max_tokens= of LLM.CFG is the default", json.loads(post(port, "/v1/chat/completions",
+              {"messages": [U("x" * 400)]}, headers=auth)[2])["usage"]["completion_tokens"] == 7)
+        # 200 kB body: many TCP segments, more than one receive window of data
+        filler = [{"role": "system", "content": "x" * 1000} for _ in range(190)]
+        st, _, data = post(port, "/v1/chat/completions", {"messages": filler + [U("hi")], "max_tokens": 4}, headers=auth)
+        check("200 kB request body is read", st == 200 and json.loads(data)["choices"][0]["message"]["content"] == "HI",
+              "-> %d" % st)
+        st, _, _ = post(port, "/v1/chat/completions", b"x" * 300000, headers=auth)
+        check("body over the limit", st == 413, "-> %d" % st)
+        st, _, _ = post(port, "/v1/chat/completions", b"", headers=dict(auth, **{"Transfer-Encoding": "chunked"}))
+        check("chunked request body refused", st == 400, "-> %d" % st)
+        head, _ = raw_exchange(port, b"GET /healthz HTTP/1.1\r\nX: " + b"y" * 17000 + b"\r\n\r\n")
+        check("header block over 16 kB", head.startswith(b"HTTP/1.1 431"), head[:40])
+        head, _ = raw_exchange(port, b"get /healthz HTTP/1.1\r\n\r\n")
+        check("lower-case method refused", head.startswith(b"HTTP/1.1 400"), head[:40])
+        body = json.dumps(hello).encode()
+        raw = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"
+               b"Content-Length: %d\r\n\r\n" % (tok.encode(), len(body))) + body
+        head, payload = raw_exchange(port, raw, 0.002, 7)
+        check("request in 7-byte pieces", head.startswith(b"HTTP/1.1 200") and digest(200, {}, payload, False) == ref)
+        c = socket.create_connection(("127.0.0.1", port), timeout=60)
+        c.sendall(raw[:raw.index(b"\r\n\r\n") + 4].replace(b"Host: x", b"Expect: 100-continue"))
+        cont = c.recv(100)
+        c.sendall(body)
+        buf = b""
+        while True:
+            d = c.recv(65536)
+            if not d:
+                break
+            buf += d
+        c.close()
+        check("Expect: 100-continue", cont.startswith(b"HTTP/1.1 100 Continue\r\n\r\n") and
+              digest(200, {}, buf.partition(b"\r\n\r\n")[2], False) == ref)
+        res = [None] * 6
+
+        def one(i):
+            try:
+                res[i] = digest(*post(port, "/v1/chat/completions", hello, headers=auth)[:3], False)
+            except Exception as e:
+                res[i] = e
+        ts = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        check("6 clients at once", all(r == ref for r in res), "" if all(r == ref for r in res) else str(res))
+        text = "".join("line %d of the big message. " % i for i in range(4000))
+        c = socket.create_connection(("127.0.0.1", port))
+        body = json.dumps({"messages": [U(text)], "max_tokens": 32768, "stream": True}).encode()
+        c.sendall((b"POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n"
+                   % (tok.encode(), len(body))) + body)
+        c.recv(200)
+        c.close()
+        again = digest(*post(port, "/v1/chat/completions", hello, headers=auth)[:3], False)
+        check("client gone mid-stream, next request answered", again == ref)
+        idle = socket.create_connection(("127.0.0.1", port))
+        again = digest(*post(port, "/v1/chat/completions", hello, headers=auth)[:3], False)
+        idle.close()
+        check("idle connection does not block", again == ref)
+        st, _, data = post(port, "/v1/internal/boot", None, headers=auth, method="GET")
+        try:
+            j = json.loads(data)
+            ms = j["boot_ms"]
+            order = ["exit_boot_services", "platform_up", "engine_ready", "nic_up", "address_bound",
+                     "listening", "first_request", "first_token", "first_done"]
+            vals = [ms[k] for k in order]
+            mem, nic = j["memory_bytes"], j["nic"]
+            ok = (st == 200 and all(v > 0 for v in vals) and vals == sorted(vals) and j["uptime_ms"] >= vals[-1]
+                  and mem["page_tables"] > 0 and mem["engine"] > 0 and mem["free"] > 0
+                  and mem["in_use_besides_payload"] >= mem["engine"] + mem["page_tables"]
+                  and j["cpus"] == args.smp[-1] and j["threads"] >= 1
+                  and j["power"] == {"source": "none", "stop_ms": 2000, "request": "none", "action": "none"}
+                  and nic["driver"] == "virtio-net" and nic["frames_received"] > 0 and nic["tcp_accepted"] > 20
+                  and nic["ip_bad_checksum"] == 0 and nic["tcp_bad_checksum"] == 0)
+        except Exception as e:
+            ok, j = False, repr(e)
+        check("/v1/internal/boot", ok, "" if ok else str(j))
+        # the poweroff route: a waiter on the power event is told, the machine powers off
+        waiter = []
+        w = threading.Thread(target=lambda: waiter.append(post(port, "/v1/internal/power/event", None,
+                                                                headers=auth, method="GET", timeout=60)))
+        w.start()
+        time.sleep(1.0)
+        st, _, data = post(port, "/v1/internal/poweroff", None, headers=auth)
+        check("POST /v1/internal/poweroff", st == 200 and b"powering off" in data, "-> %d" % st)
+        m.asked = time.time()
+        w.join(60)
+        ok = bool(waiter) and waiter[0][0] == 200 and json.loads(waiter[0][2])["action"] == "poweroff"
+        check("the power event waiter is answered", ok, str(waiter)[:200])
+        dt = m.off_within(30)
+        check("powered off by itself", dt is not None and b"power: off" in m.serial(),
+              "after %.1f s" % dt if dt else m.serial().decode("latin1")[-500:])
+        if b"*** " in m.serial():
+            check("no fault", False)
+    finally:
+        m.close()
+    # no token: the power routes are closed
+    port = free_port()
+    m = Machine(args, "mode=server\nport=8080\nmodel=LLM.CFG\n", 1, None, args.machine[0], net_port=port)
+    try:
+        m.wait_for(b"http: listening")
+        st = post(port, "/v1/internal/poweroff", None)[0]
+        check("no token: poweroff refused", st == 403, "-> %d" % st)
+        st = post(port, "/v1/internal/reboot", None, method="GET")[0]
+        check("no token: GET reboot", st == 405, "-> %d" % st)
+    finally:
+        m.close()
     return fails
 
 
@@ -953,9 +1158,11 @@ def main():
     ap.add_argument("--mem", default="1G")
     ap.add_argument("--timeout", type=int, default=180, help="seconds per boot")
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
-    ap.add_argument("--qemu", default="qemu-system-aarch64")
+    ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
+    add_arch_args(ap)
     args = ap.parse_args()
+    fix_arch_args(args)
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
     fails = {"console": cmd_console, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,

@@ -2243,13 +2243,17 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
 # and flattened to PE32+. Builds on either host (on aarch64: X86_LD=x86_64-linux-gnu-ld).
-# Phases 1 and 2: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock),
-# PCI, virtio-net, ARP / IPv4 / ICMP / DHCP, with the model-free engine; no TCP / HTTP yet.
+# Phases 1 to 3: platform (UEFI entry and exit, page tables, console, ACPI, cores, clock),
+# PCI, virtio-net, ARP / IPv4 / ICMP / DHCP, TCP, HTTP and the chat API, with the
+# model-free engine; no model engine yet.
 #
 #   make baremetal-x86                       -> build/x86/bm/echo/BOOTX64.EFI
 #   make baremetal-image-x86 [BM_CFG=file]   -> build/x86/bm/echo/disk.img (GPT + ESP)
 #   make baremetal-run-x86 [BM_SMP=4 BM_RAM=2G]   boot it under QEMU (q35, OVMF), serial on stdio
 #   make test-baremetal-boot-x86             QEMU boots checked against the serial console
+#   make test-baremetal-echo-x86             HTTP server and chat API with the echo engine
+#   make test-baremetal-tcp-x86              TCP against a peer that loses and repeats segments
+#   make test-baremetal-sec-x86              malformed frames and requests, slow clients, a fuzz pass
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
@@ -2266,7 +2270,8 @@ BMX_FW       ?= $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE_4M.fd /usr/shar
                     /usr/share/ovmf/OVMF.fd /usr/share/edk2/x64/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd))
 BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 
-.PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86
+.PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
+        test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
@@ -2311,3 +2316,16 @@ baremetal-run-x86: baremetal-image-x86
 test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/echo/BOOTX64.EFI --fw $(BMX_FW) \
 		--mkimage $(BM_DIR)/mkimage.sh --qemu $(BMX_QEMU)
+
+# The ARM image's HTTP, TCP and hostile-peer rigs (aarch64/baremetal/tests) with
+# --arch x86: q35, OVMF in pflash, the echo engine
+BMX_TEST_ARGS = --arch x86 --fw $(BMX_FW) --qemu $(BMX_QEMU) --efi $(BMX_BUILD)/echo/BOOTX64.EFI
+test-baremetal-echo-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
+	$(PYTHON) $(BM_TEST_PY) echo $(BMX_TEST_ARGS) --smp $(BM_TEST_SMP)
+
+test-baremetal-tcp-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
+	$(PYTHON) $(BM_DIR)/tests/tcp_test.py $(BMX_TEST_ARGS)
+
+test-baremetal-sec-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
+	$(PYTHON) $(BM_DIR)/tests/sec_test.py $(BMX_TEST_ARGS) \
+		--seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)

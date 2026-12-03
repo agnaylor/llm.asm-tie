@@ -21,6 +21,7 @@ script is the whole network). Cases:
                --seconds; the image must report no fault and answer afterwards
 
     sec_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
+    sec_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
 """
 import argparse, json, os, random, socket, struct, sys, time
 
@@ -544,7 +545,8 @@ CASES = [("path_log", case_path_log), ("malformed", case_malformed), ("http", ca
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--efi", required=True)
-    ap.add_argument("--qemu", default="qemu-system-aarch64")
+    ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
+    bm_test.add_arch_args(ap)
     ap.add_argument("--mem", default="1G")
     ap.add_argument("--timeout", type=int, default=180)
     ap.add_argument("--seed", type=int, default=1)
@@ -553,6 +555,7 @@ def main():
     ap.add_argument("--keep-going", action="store_true")
     ap.add_argument("cases", nargs="*", help="default: all (token_empty %s)" % " ".join(n for n, _ in CASES))
     args = ap.parse_args()
+    bm_test.fix_arch_args(args)
     fails = 0
     if not args.cases or "token_empty" in args.cases:
         print("-- token_empty", flush=True)

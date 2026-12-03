@@ -12,6 +12,7 @@ every case an ordinary request has to be answered at once and the image's
 counters (/v1/internal/boot, "nic") have to add up.
 
     tcp_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
+    tcp_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
 """
 import argparse, json, os, socket, struct, sys, time
 
@@ -533,7 +534,8 @@ CASES = [("arp", case_arp), ("plain", case_plain), ("synack-lost", case_synack_l
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--efi", required=True)
-    ap.add_argument("--qemu", default="qemu-system-aarch64")
+    ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
+    bm_test.add_arch_args(ap)
     ap.add_argument("--mem", default="1G")
     ap.add_argument("--smp", type=int, default=1)
     ap.add_argument("--timeout", type=int, default=180)
@@ -541,6 +543,7 @@ def main():
     ap.add_argument("--keep-going", action="store_true", help="run the remaining cases after a failure")
     ap.add_argument("cases", nargs="*", help="default: all (%s)" % " ".join(n for n, _ in CASES))
     args = ap.parse_args()
+    bm_test.fix_arch_args(args)
     net = Net()
     cfg = CFG.replace("model=LLM.CFG", "model=model.bin\nthreads=1") if args.model else CFG
     m = bm_test.Machine(args, cfg, args.smp, args.model, "virt",
