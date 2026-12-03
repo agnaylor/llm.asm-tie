@@ -10,7 +10,8 @@ the engine must print the same stdout (text, prompt and generated token
 ids), the same stderr (timing masked) and write the same logits file for the
 GGUF as for that .asmbin, over several prompts, thread counts and, for a
 build with kernel selection, every kernel (files of the "conv" list, whose
-tensors are converted to Q8_0 at load: one prompt, two kernels). Files
+tensors are converted to Q8_0 at load: one prompt, two kernels). The
+SmolLM2- and Granite-shaped files ("arch") go to arch_test.py --synth. Files
 without an .asmbin form (types that change by layer; Qwen3.5 with Q4_K
 matrices) are compared with the numpy forward pass of scripts/gguf_ref.py.
 Every bad file must end the engine with exit status 2 and its one line.
@@ -134,7 +135,19 @@ def main():
                     r = run(runner, binary, os.path.join(a.dir, "synth-g1.gguf"), PROMPTS[0], a.n, 2, [], tmp, "s")
                     check("%s %s: accepted, the output of synth-g1.gguf" % (f, name),
                           g[0] == 0 and g == r and len(g[3]) > 0, g[2].decode(errors="replace"))
-            for f, line in sorted(files["bad"].items()):
+            # SmolLM2- and Granite-shaped files: arch_test.py --synth (tokenizer, template, READY, logits
+            # against scripts/arch_ref.py, two slots against single runs)
+            for f in files.get("arch", []):
+                p = subprocess.run([sys.executable, os.path.join(HERE, "arch_test.py"), "--synth", "--gguf",
+                                    os.path.join(a.dir, f), "--run", a.run] + [x for b in a.bin for x in ("--bin", b)],
+                                   capture_output=True, timeout=3600)
+                out = p.stdout.decode(errors="replace")
+                for line in out.splitlines():
+                    if line.startswith("SKIP"):
+                        print(line)
+                check("%s: arch_test.py --synth (%d checks)" % (f, out.count("PASS  ")),
+                      p.returncode == 0, out + p.stderr.decode(errors="replace"))
+            for f, line in sorted(dict(files["bad"], **files.get("bad_arch", {})).items()):
                 for name, binary in bins:
                     p = subprocess.run(runner + [binary, "-m", os.path.join(a.dir, f), "-p", "hello", "-n", "2"],
                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=600)

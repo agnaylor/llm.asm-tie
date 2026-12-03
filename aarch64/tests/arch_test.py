@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""arch_test.py -- the engine on real llama / qwen2 GGUF files (Llama 3.x,
-Mistral v0.3, Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen) against
-scripts/arch_ref.py. Either engine: the ARM64 builds (make test-arch-a64) or
-the x86 default build (make test-arch-x86; no SentencePiece files); the
-command line and output they share.
+"""arch_test.py -- the engine on llama / qwen2 / granite GGUF files (Llama 3.x,
+Mistral v0.3, SmolLM2, Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen,
+Granite 3.x) against scripts/arch_ref.py. Either engine: the ARM64 builds
+(make test-arch-a64) or the x86 default build (make test-arch-x86; Llama and
+Qwen2 files only); the command line and output they share.
 
   arch_test.py --gguf FILE [--gguf FILE ...] --bin NAME=PATH [--bin ...]
-               [--run "qemu-aarch64 -cpu max"] [-t N] [--quick]
+               [--run "qemu-aarch64 -cpu max"] [-t N] [--quick] [--synth]
 
 Per file and engine binary:
 
@@ -18,6 +18,11 @@ Per file and engine binary:
           pre-tokenizer of tokenizer.ggml.pre; a SentencePiece vocabulary:
           BOS and the text as one piece), on texts with numbers,
           punctuation, whitespace runs, contractions and non-ASCII letters
+  hf      smollm / refact files: the reference tokenizer gives the ids of
+          Hugging Face `tokenizers` (Digits(individual_digits), ByteLevel,
+          BPE on the file's vocabulary and merges) on the tok texts and the
+          hand-written cases of pretok_test.py (skipped, and said so,
+          without the package)
   chat    the chat prompt: the engine's ids are those of the file's own
           tokenizer.chat_template rendered by jinja2 (one user message,
           add_generation_prompt) and tokenized with special tokens
@@ -29,8 +34,19 @@ Per file and engine binary:
           (--gen-n, default 96: a DeepSeek-R1 distill thinks first); says
           whether it stopped at an end-of-turn token before --gen-n
 
---quick runs two tok texts and skips nothing else. Exit status 1 on any
-failure.
+--quick runs two tok texts and skips nothing else. --synth is for the small
+random models of gen_gguf.py (make test-gguf-a64, test-arch-tok-a64): no gen;
+the tok check also takes pretok_test.py's hand-written cases (the first
+binary only: the tokenizer is the same code in every build); the logits
+must also be within --max-diff (2e-2) of the reference's spread, and those
+of a raw prompt with three threads too; and
+
+  slots   a binary that takes --slots: two sampled GENERATE requests with
+          LOGPROBS side by side in two slots (their decode steps one batched
+          forward pass) give the bytes each gives alone, and the first
+          token's log-probability is the reference's
+
+Exit status 1 on any failure.
 """
 import argparse
 import os
@@ -46,6 +62,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
+from pretok_test import CASES  # noqa: E402
 
 TOK_TEXTS = [
     "Hello world",
@@ -56,6 +73,14 @@ TOK_TEXTS = [
     "def f(x):\n    return x**2 + 1  # comment\n",
 ]
 CHAT = "What is the capital of France?"
+# digits next to spaces, letters and punctuation; space runs before digits and letters (GPT-2's
+# expression after llama.cpp's digit split for smollm / refact)
+GPT2_TEXTS = [
+    "a 1 b  2 c   3d4e 56 789", "x  y   z\t\tw \n\n v", "  12  ab  ", "1 2  3   ", "it's 1's 'll 'S 'Re ok",
+    "a1.5b -3 +4 x=10;y=20", "  \u00e9t\u00e9 2024 \u0661\u0662 \u00bd", "!!  ??  1!", "\u4f60\u597d 42 \u4e16\u754c",
+    # bytes some vocabularies have no token for (SmolLM2: 0x04, 0x13, 0xF1; Granite: 0xF1): dropped
+    "a\x04b \x13c \U00040000d \U00048000",
+]
 
 
 def run(cmd, timeout):
@@ -85,8 +110,12 @@ READY_KINDS = [
      ["<｜begin▁of▁sentence｜>", "<｜User｜>", "<｜Assistant｜>", "<｜end▁of▁sentence｜>"], ["<｜end▁of▁sentence｜>"] * 2),
     (5, ("<|im_start|>", "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."),
      ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
+    (8, ("<|im_start|>", "You are a helpful AI assistant named SmolLM, trained by Hugging Face"),
+     ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
     (6, ("<|im_start|>",), ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
     (7, ("[INST]", "[/INST]"), ["<s>", "[INST]", "[/INST]", "</s>"], ["</s>", "</s>"]),
+    (9, ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM.", "<|end_of_text|> '"),
+     ["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"], ["<|end_of_text|>"] * 2),
 ]
 
 
@@ -112,6 +141,80 @@ def check_ready(eng, g, tok, timeout):
                                             "" if ok else ", want kind %d ids %s eos %s" % (kind, want_ids, want_eos))
 
 
+def hf_tokenizer(g):
+    """Hugging Face `tokenizers` for a smollm / refact file (its tokenizer.json's pre-tokenizer:
+    Digits(individual_digits), then ByteLevel with GPT-2's expression), or None."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    toks = [t.decode() for t in g.kv["tokenizer.ggml.tokens"]]
+    vocab = {}
+    for i, t in enumerate(toks):
+        vocab.setdefault(t, i)
+    merges = [tuple(m.decode().split(" ")) for m in g.kv["tokenizer.ggml.merges"]]
+    t = Tokenizer(models.BPE(vocab, merges, fuse_unk=False))
+    t.pre_tokenizer = pre_tokenizers.Sequence([pre_tokenizers.Digits(individual_digits=True),
+                                               pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=True)])
+    return t
+
+
+class Worker:
+    """asm-llm --worker: frames in, frames out (aarch64/DESIGN.md, "Worker mode")."""
+
+    def __init__(self, cmd):
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def read(self):
+        h = self.p.stdout.read(8)
+        if len(h) < 8:
+            return None, None, None
+        n, _, t, slot = struct.unpack("<IBBH", h)
+        return t, slot, self.p.stdout.read(n)
+
+    def send(self, t, payload, slot=0):
+        self.p.stdin.write(struct.pack("<IBBH", len(payload), 1, t, slot) + payload)
+        self.p.stdin.flush()
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(600)
+
+
+def generate(text, seed):
+    """GENERATE: RESET | SEED | LOGPROBS, 6 tokens at temperature 0.9, top_p 0.95, top 3, one CHAT segment."""
+    return struct.pack("<IIffQII", 1 | 4 | 8, 6, 0.9, 0.95, seed, 1, 3) + struct.pack("<II", 3, len(text)) + text
+
+
+def slot_runs(eng, reqs, slots):
+    """-> per request [its LOGPROBS and TOKEN frames (type, payload), its DONE stop reason]; side by
+    side in `slots` slots, or one after another without --slots. None: no READY (no --slots here)."""
+    w = Worker(eng + ["-c", "256", "--worker"] + (["--slots", str(slots)] if slots else []))
+    try:
+        t, _, pl = w.read()
+        if t != 0x81 or (slots and (len(pl) < 68 or struct.unpack_from("<I", pl, 64)[0] != slots)):
+            return None
+        out = [[[], None] for _ in reqs]
+        for i in range(0, len(reqs), slots or 1):
+            group = range(i, min(i + (slots or 1), len(reqs)))
+            for j in group:
+                w.send(0x01, reqs[j], j - i if slots else 0)
+            left = len(group)
+            while left:
+                t, slot, pl = w.read()
+                if t is None:
+                    return None
+                j = i + (slot if slots else 0)
+                if t in (0x82, 0x86):
+                    out[j][0].append((t, pl))
+                elif t == 0x83:
+                    out[j][1] = struct.unpack_from("<I", pl)[0]
+                    left -= 1
+                elif t == 0x84:
+                    out[j][1] = -1
+                    left -= 1
+        return out
+    finally:
+        w.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gguf", action="append", required=True)
@@ -122,6 +225,9 @@ def main():
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--gen-n", type=int, default=96, help="tokens of the greedy answer")
+    ap.add_argument("--synth", action="store_true", help="a small random model (gen_gguf.py)")
+    ap.add_argument("--max-diff", type=float, default=2e-2,
+                    help="--synth: largest logit difference, as a fraction of the reference's spread")
     a = ap.parse_args()
     runner = shlex.split(a.run)
     thr = ["-t", str(a.threads)] if a.threads else []
@@ -146,11 +252,24 @@ def main():
         chat_ids = None
         if have_jinja:
             chat_ids = tok.encode(arch_ref.chat_prompt(g, CHAT))
-        for bname, bpath in (b.split("=", 1) for b in a.bin):
+        gpt2 = getattr(tok, "gpt2", False)   # smollm / refact (not a SentencePiece vocabulary)
+        all_texts = texts + (GPT2_TEXTS + CASES if a.synth and not a.quick else
+                             GPT2_TEXTS if gpt2 and not a.quick else [])
+        if gpt2:
+            try:
+                hf = hf_tokenizer(g)
+            except ImportError:
+                hf = None
+                print("SKIP  %s hf: no tokenizers package" % name)
+            if hf is not None:
+                bad = [t for t in all_texts if hf.encode(t).ids != tok.raw(t)]
+                report(not bad, "%s hf: reference tokenizer gives Hugging Face's ids on %d texts%s"
+                       % (name, len(all_texts), "" if not bad else ", not on %r" % bad[:3]))
+        for k, (bname, bpath) in enumerate(b.split("=", 1) for b in a.bin):
             eng = runner + [bpath, "-m", path] + thr
             ok, msg = check_ready(eng, g, tok, a.timeout)
             report(ok, "%s %s ready: %s" % (name, bname, msg))
-            for i, text in enumerate(texts):
+            for i, text in enumerate(all_texts if k == 0 or not a.synth else texts[:2]):
                 rc, out, err = run(eng + ["--raw", "-p", text, "-n", "1", "--print-tokens"], a.timeout)
                 got, want = ptoks(err), tok.raw(text)
                 report(rc == 0 and got == want, "%s %s tok[%d]%s" % (name, bname, i,
@@ -175,8 +294,41 @@ def main():
             kl = float((np.exp(lp) * (lp - le)).sum())
             d = np.abs(e - ref_logits).max() / (ref_logits.max() - ref_logits.min())
             same = int(np.argmax(e)) == int(np.argmax(ref_logits))
-            report(same and kl <= a.max_kl, "%s %s logits: top token %s (%d), KL %.2e, max diff %.2e of the spread"
+            report(same and kl <= a.max_kl and (not a.synth or d <= a.max_diff),
+                   "%s %s logits: top token %s (%d), KL %.2e, max diff %.2e of the spread"
                    % (name, bname, "same" if same else "DIFFERENT", int(np.argmax(e)), kl, d))
+            if a.synth:
+                with tempfile.TemporaryDirectory() as td:
+                    lf = os.path.join(td, "logits.f32")
+                    text = TOK_TEXTS[1]
+                    rc, out, err = run(runner + [bpath, "-m", path, "-t", "3", "--raw", "-p", text, "-n", "1",
+                                                 "--dump-logits", lf], a.timeout)
+                    r = arch_ref.forward(g, tok.raw(text), aq=True, verbose=False)
+                    e2 = np.fromfile(lf, np.float32).astype(np.float64)[:len(r)] if rc == 0 else np.zeros(len(r))
+                lr, l2 = arch_ref.logsm(r), arch_ref.logsm(e2)
+                kl2 = float((np.exp(lr) * (lr - l2)).sum())
+                d2 = np.abs(e2 - r).max() / (r.max() - r.min())
+                same = int(np.argmax(e2)) == int(np.argmax(r))
+                report(rc == 0 and same and kl2 <= a.max_kl and d2 <= a.max_diff,
+                       "%s %s logits -t 3 --raw: top token %s, KL %.2e, max diff %.2e of the spread"
+                       % (name, bname, "same" if same else "DIFFERENT", kl2, d2))
+                reqs = [generate(CHAT.encode(), 5), generate(b"Hello there", 9)]
+                both = slot_runs(eng, reqs, 2)
+                if both is None:
+                    print("SKIP  %s %s slots: no --slots in this binary" % (name, bname))
+                else:
+                    alone = slot_runs(eng, reqs, 0)
+                    fr = both[0][0]
+                    ok = len(fr) >= 2 and fr[0][0] == 0x86 and fr[1][0] == 0x82
+                    got_lp = struct.unpack_from("<d", fr[0][1])[0] if ok else float("nan")
+                    tid = struct.unpack_from("<I", fr[1][1])[0] if ok else -1
+                    want = float(lp[tid]) if 0 <= tid < len(lp) else float("nan")
+                    report(both == alone and all(x[1] in (1, 2) for x in both) and
+                           abs(got_lp - want) <= 0.02 * max(1.0, abs(want)),
+                           "%s %s slots: two slots give the bytes of single runs (%s); first token %d ln p %.5f, "
+                           "reference %.5f" % (name, bname, "same" if both == alone else "DIFFERENT", tid, got_lp,
+                                               want))
+                continue
             rc, out, err = run(eng + ["-p", CHAT, "-n", str(a.gen_n), "--print-tokens"], a.timeout)
             text = out.decode("utf-8", "replace")
             gen = [ln for ln in err.split(b"\n") if ln.startswith(b"GEN_TOKENS:")]

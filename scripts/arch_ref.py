@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""arch_ref.py -- numpy reference for the llama and qwen2 GGUF families
-(Llama 3.x, Mistral v0.3, Qwen2 / Qwen2.5).
+"""arch_ref.py -- numpy reference for the llama, qwen2 and granite GGUF families
+(Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x).
 
   arch_ref.py --gguf MODEL.gguf -p TEXT [--raw] [--tokens 1,2,3] [--act-quant]
               [--engine-logits FILE --engine-tokens 1,2,3] [--out logits.f32]
 
-Written apart from the engine, from the Hugging Face definitions of the two
-architectures, so that it checks the engine's reading of the GGUF file too:
+Written apart from the engine, from the Hugging Face definitions of the
+architectures (LlamaForCausalLM, Qwen2ForCausalLM, GraniteForCausalLM), so
+that it checks the engine's reading of the GGUF file too:
 
 - Tokenizer: the file's vocabulary and merges, special tokens split off
   first (CONTROL and USER_DEFINED token texts), then the pre-tokenizer
   expression of tokenizer.ggml.pre (llama-bpe: Llama 3's, with numbers in
-  runs of up to three; qwen2 and deepseek-r1-qwen: Qwen2's), matched by hand
+  runs of up to three; qwen2 and deepseek-r1-qwen: Qwen2's; smollm and
+  refact, SmolLM2's and Granite's StarCoder tokenizer: every digit alone,
+  then GPT-2's expression on the text between digits), matched by hand
   with Python's Unicode classes, then BPE by merge rank. llama-bpe has
   ignore_merges (a piece that is a token is that token), as the reference
   tokenizer and llama.cpp have it. A SentencePiece vocabulary
@@ -25,7 +28,11 @@ architectures, so that it checks the engine's reading of the GGUF file too:
   Face order and applies rotate_half RoPE with the llama3 frequency rule
   computed from its parameters (factor 32, 1, 4, 8192 for Llama 3.1 / 3.2),
   not from rope_freqs.weight, and checks that the two agree. Qwen2: q / k /
-  v biases, NeoX RoPE. Untied output.weight when the file has one.
+  v biases, NeoX RoPE. Granite: llama with the input embedding times
+  embedding_scale, each attention and MLP output times residual_scale before
+  it is added, attention scores times attention.scale (not 1 / sqrt(head
+  dim)), logits divided by logit_scale. Untied output.weight when the file
+  has one, else the embedding.
   --act-quant rounds every matmul input to Q8_0 blocks of 32 (what the
   engine's int8 kernels do) before the product.
 
@@ -136,6 +143,53 @@ def pretok(text, num3):
     return out
 
 
+GPT2_CONTRACTIONS = ("s", "t", "re", "ve", "m", "ll", "d")
+
+
+def pretok_gpt2(text):
+    """\\p{N} | the rest, then on each rest
+    's|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+
+    (Digits(individual_digits=True), then ByteLevel's expression: the end of a
+    rest is the end of the text for its lookahead)"""
+    out, rest = [], []
+
+    def gpt2(seg):
+        i, n = 0, len(seg)
+        while i < n:
+            c = seg[i]
+            if c == "'":
+                suf = next((x for x in GPT2_CONTRACTIONS if seg.startswith(x, i + 1)), None)
+                if suf:
+                    out.append(seg[i:i + 1 + len(suf)])
+                    i += 1 + len(suf)
+                    continue
+            j = i + 1 if c == " " and i + 1 < n else i
+            if seg[j].isalpha() or (not seg[j].isspace() and cls(seg[j]) == "O"):
+                kind = cls(seg[j])
+                k = j
+                while k < n and cls(seg[k]) == kind and not seg[k].isspace():
+                    k += 1
+                out.append(seg[i:k])
+                i = k
+                continue
+            k = i
+            while k < n and seg[k].isspace():
+                k += 1
+            if k - i > 1 and k < n:
+                k -= 1
+            out.append(seg[i:k])
+            i = k
+    for c in text:
+        if cls(c) == "N":
+            gpt2("".join(rest))
+            rest = []
+            out.append(c)
+        else:
+            rest.append(c)
+    gpt2("".join(rest))
+    return out
+
+
 class Tokenizer:
     def __init__(self, g):
         kv = g.kv
@@ -149,8 +203,9 @@ class Tokenizer:
             a, b = m.decode().split(" ")
             self.rank.setdefault((a, b), r)
         pre = kv.get("tokenizer.ggml.pre", b"").decode()
-        if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen"):
+        if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact"):
             raise SystemExit("arch_ref.py: pre-tokenizer %r not implemented" % pre)
+        self.gpt2 = pre in ("smollm", "refact")
         self.num3 = pre == "llama-bpe"
         self.ignore_merges = pre == "llama-bpe"
         self.special = sorted((t for t, ty in zip(self.tokens, self.types) if ty in (3, 4) and t),
@@ -173,11 +228,11 @@ class Tokenizer:
                 break
             k = best[1]
             parts[k:k + 2] = [parts[k] + parts[k + 1]]
-        return [self.id[p] for p in parts]
+        return [self.id[p] for p in parts if p in self.id]  # a byte with no token is dropped
 
     def encode_text(self, text):
         ids = []
-        for p in pretok(text, self.num3):
+        for p in (pretok_gpt2(text) if self.gpt2 else pretok(text, self.num3)):
             ids += self.bpe(p)
         return ids
 
@@ -429,6 +484,11 @@ def forward(g, ids, aq=False, verbose=True):
     L = kv[p + "block_count"]
     eps = kv[p + "attention.layer_norm_rms_epsilon"]
     base = kv[p + "rope.freq_base"]
+    if arch == "granite":
+        es, rs = kv[p + "embedding_scale"], kv[p + "residual_scale"]
+        a_scale, ls = kv[p + "attention.scale"], kv[p + "logit_scale"]
+    else:
+        es, rs, a_scale, ls = 1.0, 1.0, 1.0 / math.sqrt(hd), 1.0
     W = Weights(g)
     T = len(ids)
     if arch == "llama":
@@ -459,13 +519,13 @@ def forward(g, ids, aq=False, verbose=True):
     def norm(x, w):
         return x / np.sqrt((x * x).mean(axis=-1, keepdims=True) + eps) * w
 
-    x = W.rows("token_embd.weight", ids)
+    x = W.rows("token_embd.weight", ids) * es
     mask = np.triu(np.full((T, T), -np.inf), 1)
     for l in range(L):
         b = "blk.%d." % l
         h = norm(x, W.get(b + "attn_norm.weight"))
         wq, wk = W.get(b + "attn_q.weight"), W.get(b + "attn_k.weight")
-        if arch == "llama":
+        if arch in ("llama", "granite"):
             wq, wk = unpermute(wq, nh), unpermute(wk, nkv)
         q, k, v = mm(wq, h), mm(wk, h), mm(W.get(b + "attn_v.weight"), h)
         if b + "attn_q.bias" in g.tensors:
@@ -476,14 +536,14 @@ def forward(g, ids, aq=False, verbose=True):
         v = v.reshape(T, nkv, hd)
         rep = nh // nkv
         k, v = np.repeat(k, rep, axis=1), np.repeat(v, rep, axis=1)
-        att = np.einsum("thd,shd->hts", q, k) / math.sqrt(hd) + mask
+        att = np.einsum("thd,shd->hts", q, k) * a_scale + mask
         att = np.exp(att - att.max(axis=-1, keepdims=True))
         att /= att.sum(axis=-1, keepdims=True)
         o = np.einsum("hts,shd->thd", att, v).reshape(T, nh * hd)
-        x = x + mm(W.get(b + "attn_output.weight"), o)
+        x = x + mm(W.get(b + "attn_output.weight"), o) * rs
         h = norm(x, W.get(b + "ffn_norm.weight"))
         gt, up = mm(W.get(b + "ffn_gate.weight"), h), mm(W.get(b + "ffn_up.weight"), h)
-        x = x + mm(W.get(b + "ffn_down.weight"), gt / (1 + np.exp(-gt)) * up)
+        x = x + mm(W.get(b + "ffn_down.weight"), gt / (1 + np.exp(-gt)) * up) * rs
     x = norm(x[-1:], W.get("output_norm.weight"))
     head = "output.weight" if "output.weight" in g.tensors else "token_embd.weight"
     dims = g.tensors[head][0]
@@ -492,7 +552,7 @@ def forward(g, ids, aq=False, verbose=True):
     step = 16384
     for r in range(0, dims[1], step):
         logits[r:r + step] = (W.rows(head, range(r, min(r + step, dims[1]))) @ xa[0])
-    return logits
+    return logits / ls
 
 
 def logsm(z):

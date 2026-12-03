@@ -1938,7 +1938,8 @@ test-baremetal-models-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGE
 GGUF_DIR ?= $(BUILD)/gguf
 .PHONY: test-gguf-a64 test-gguf-real-a64 test-gguf-quant
 $(GGUF_DIR)/gguf.json: $(A64_DIR)/tests/gen_gguf.py $(A64_DIR)/tests/qwen3_chat_template.jinja \
-                       $(A64_DIR)/tests/qwen35_chat_template.jinja $(wildcard $(A64_DIR)/tests/qwen3_chat_template_*.jinja)
+                       $(A64_DIR)/tests/qwen35_chat_template.jinja $(wildcard $(A64_DIR)/tests/qwen3_chat_template_*.jinja) \
+                       $(A64_DIR)/tests/smollm2_chat_template.jinja $(A64_DIR)/tests/granite31_chat_template.jinja
 	$(PYTHON) $(A64_DIR)/tests/gen_gguf.py --out $(GGUF_DIR)
 
 test-gguf-quant:
@@ -2044,12 +2045,12 @@ test-quality: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json
 		--fast $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) \
 		$(if $(LLAMA_PERPLEXITY),--llama-perplexity "$(LLAMA_PERPLEXITY)")
 
-# Llama 3.x, Mistral v0.3 and Qwen2 / Qwen2.5 GGUF files (Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen):
-# tokenizer, chat template, logits against scripts/arch_ref.py (numpy; jinja2 for
-# the template check), a greedy answer. Real files only, given by path.
+# Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5 (Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen)
+# and Granite 3.x GGUF files: tokenizer, chat template, logits against scripts/arch_ref.py
+# (numpy; jinja2 for the template check), a greedy answer. Real files only, given by path.
 #   make test-arch-a64 ARCH_GGUF="Llama-3.2-1B-Instruct-Q8_0.gguf qwen2.5-0.5b-instruct-q8_0.gguf"
 ARCH_GGUF ?=
-.PHONY: test-arch-a64
+.PHONY: test-arch-a64 test-arch-tok-a64
 test-arch-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	@test -n "$(strip $(ARCH_GGUF))" || { echo "test-arch-a64: give ARCH_GGUF=\"file.gguf ...\""; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/arch_test.py $(foreach f,$(ARCH_GGUF),--gguf $(f)) --run "$(A64_RUN)" \
@@ -2064,6 +2065,22 @@ SPM_VOCAB ?=
 test-spm-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/spm_test.py --run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) \
 		--bin fast=$(A64_FAST_TARGET) $(if $(SPM_VOCAB),--vocab-from $(SPM_VOCAB)) $(SPM_TEST_FLAGS)
+
+# SmolLM2 and Granite (tokenizer.ggml.pre smollm / refact) without their weights: a small
+# random model with a real file's vocabulary, merges, chat template and scales (only the
+# file's key / value table is read, so its first megabytes will do), through arch_test.py
+# --synth: READY, 100+ tokenizer texts against arch_ref.py and Hugging Face `tokenizers`,
+# the chat prompt, logits, two slots.
+#   make test-arch-tok-a64 ARCH_TOK="SmolLM2-1.7B-Instruct-Q8_0.gguf granite-3.1-2b-instruct-Q8_0.gguf"
+ARCH_TOK     ?=
+ARCH_TOK_DIR ?= $(BUILD)/arch-tok
+test-arch-tok-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+	@test -n "$(strip $(ARCH_TOK))" || { echo "test-arch-tok-a64: give ARCH_TOK=\"file.gguf ...\""; exit 1; }
+	@mkdir -p $(ARCH_TOK_DIR)
+	$(foreach f,$(ARCH_TOK),$(PYTHON) $(A64_DIR)/tests/gen_gguf.py --out $(ARCH_TOK_DIR) --tokenizer-from $(f) \
+		--name $(notdir $(f)).tok.gguf &&) true
+	$(PYTHON) $(A64_DIR)/tests/arch_test.py --synth $(foreach f,$(ARCH_TOK),--gguf $(ARCH_TOK_DIR)/$(notdir $(f)).tok.gguf) \
+		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \

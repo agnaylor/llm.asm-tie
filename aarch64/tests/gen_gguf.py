@@ -2,8 +2,11 @@
 """gen_gguf.py -- small Qwen3-shaped GGUF files for the loader tests.
 
   gen_gguf.py --out DIR [--seed N]
-  gen_gguf.py --out DIR --tokenizer-from REAL.gguf    the small model with a real file's vocabulary
-                                                      (Qwen3.5-shaped if that file is a Qwen3.5 one)
+  gen_gguf.py --out DIR --tokenizer-from REAL.gguf [--name FILE]
+                                                      the small model with a real file's vocabulary
+                                                      (Qwen3.5-shaped if that file is a Qwen3.5 one;
+                                                      SmolLM2- or Granite-shaped, with its template and
+                                                      scales, for a smollm / refact file)
 
 Writes DIR/synth-g1.gguf (random Q8_0 matrices and F32 norm vectors, dim 64,
 2 layers; a made-up byte-level BPE vocabulary of 151936 entries with the Qwen
@@ -43,6 +46,14 @@ synth-tb.gguf are synth-g1 with the chat templates of Unsloth's Qwen3 GGUF
 files (qwen3_chat_template_unsloth_a.jinja: Qwen3-1.7B; _b: Qwen3-0.6B),
 synth-tc.gguf with the one of ggml-org's Qwen3-0.6B-GGUF files
 (qwen3_chat_template_hf.jinja).
+
+synth-sm1.gguf (llama, SmolLM2's pre-tokenizer and template) and
+synth-gr1.gguf (granite, its scales, a vocabulary of 4099) are the small
+models of the other families ("arch": arch_test.py --synth), with the
+bad-sm-* and bad-gr-* files the ARM64 engine must refuse ("bad_arch":
+pre-tokenizer, architecture, missing or mistyped scale, a zero scale, a llama
+key in a granite file, RoPE scaling, Granite's template with a newline after
+<|end_of_text|>; the x86 engine reads neither family).
 
 DIR/gguf.json lists them. The container is written by this script (python3 +
 numpy), in the layout of GGUF version 3: header, key / value table, tensor
@@ -375,12 +386,134 @@ def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_g
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
+# SmolLM2 (llama) and Granite (granite) shapes: the special tokens where the real files have them
+ARCH_SPECIALS = {"llama": {0: b"<|endoftext|>", 1: b"<|im_start|>", 2: b"<|im_end|>"},
+                 "granite": {0: b"<|end_of_text|>", -3: b"<|start_of_role|>", -2: b"<|end_of_role|>",
+                             -1: b"<|tool_call|>"}}
+ARCH_TEMPLATES = {"llama": "smollm2_chat_template.jinja", "granite": "granite31_chat_template.jinja"}
+# Not Granite 3.1's scales (12, 0.22, 0.015625, 8): with these the small random model's attention and
+# MLP outputs weigh as much as the embedding and its scores are not flat, so that the logits show the
+# attention scale and the RMSNorm epsilon the engine used (gen_gguf.py's own check: arch_test.py --synth)
+GRANITE_SCALES = {"embedding_scale": 2.0, "residual_scale": 0.5, "attention.scale": 3.0, "logit_scale": 6.0}
+
+
+# Short texts that GPT-2's expression after the digit split (smollm, refact) cuts otherwise than
+# Qwen's: in the vocabulary of synth-sm1 / synth-gr1 every substring of each is a token (as PIECE_TEXTS)
+GPT2_PIECES = ["it'S ok", "they'LL", "a  1", "x  y", " !!x", "'Re 12", "b\t\tc", "q 7z"]
+
+
+def arch_vocabulary(rng, arch, n, pieces=GPT2_PIECES):
+    """n tokens, every one NORMAL but the family's special tokens: the 256 byte tokens, every substring
+    of the pieces with every merge that makes it, then merges of a few frequent characters (up to 12
+    bytes) until the vocabulary is full."""
+    enc = b2u()
+    special = {(i % n): t for i, t in ARCH_SPECIALS[arch].items()}
+    tokens, types, merges, raw = [None] * n, [1] * n, [], {}
+    for i, t in special.items():
+        tokens[i], types[i] = t, 3
+    free = (i for i in range(n) if i not in special)
+
+    def put(text):
+        i = next(free)
+        tokens[i] = b"".join(enc[b] for b in text)
+        raw[i] = text
+        return i
+    pool = [put(bytes([b])) for b in range(256)]
+    ids = {raw[i]: i for i in pool}
+    mseen = set()
+    for text in (t.encode() for t in pieces):
+        for size in range(2, len(text) + 1):
+            for at in range(len(text) - size + 1):
+                sub = text[at:at + size]
+                if sub not in ids:
+                    ids[sub] = put(sub)
+                for cut in range(1, size):
+                    m = tokens[ids[sub[:cut]]] + b" " + tokens[ids[sub[cut:]]]
+                    if m not in mseen:
+                        mseen.add(m)
+                        merges.append(m)
+    pool = [pool[b] for b in b" etaoinshrdlucmfwypvbgk,.\n\t0123'!?-LSRE"]
+    seen = {tokens[i] for i in raw}
+    while len(raw) < n - len(special):
+        a, b = (pool[int(i)] for i in rng.integers(0, len(pool), 2))
+        text = raw[a] + raw[b]
+        if b"".join(enc[c] for c in text) in seen or len(text) > 12:
+            continue
+        merges.append(tokens[a] + b" " + tokens[b])
+        i = put(text)
+        seen.add(tokens[i])
+        pool.append(i)
+    return tokens, types, merges
+
+
+def build_arch(rng, arch=b"llama", vocab=None, n_vocab=None, template=None, pre=None, drop_key=None,
+               extra_key=None, key_type=None, scales=None, shape=(64, 96, 2, 2, 2, 32), name=b"synthetic", eps=1e-5):
+    """A SmolLM2-shaped (arch llama, pre smollm, ChatML) or Granite-shaped (granite, refact, its
+    template, the four scales) file: no QK-Norm, tied embedding, random Q8_0 matrices. eps: the RMSNorm
+    epsilon (gr1 has 0.2, of the order of the mean square of its residual stream, so that the logits
+    show which epsilon the engine's norms used).
+    key_type: (key, type, value) in place of that key."""
+    dim, hidden, layers, heads, kv_heads, head_dim = shape
+    fam = "granite" if arch.startswith(b"granite") else "llama"
+    tokens, types, merges = vocab or arch_vocabulary(rng, fam, n_vocab or (4099 if fam == "granite" else 4096))
+    if template is None:
+        template = open(os.path.join(HERE, ARCH_TEMPLATES[fam]), "rb").read()
+    a = arch.decode()
+    keys = [("general.architecture", STR, arch), ("general.type", STR, b"model"), ("general.name", STR, name),
+            (a + ".block_count", U32, layers), (a + ".context_length", U32, 512),
+            (a + ".embedding_length", U32, dim), (a + ".feed_forward_length", U32, hidden),
+            (a + ".attention.head_count", U32, heads), (a + ".attention.head_count_kv", U32, kv_heads),
+            (a + ".rope.freq_base", F32, 130000.0 if fam == "llama" else 5000000.0),
+            (a + ".attention.layer_norm_rms_epsilon", F32, eps), (a + ".vocab_size", U32, len(tokens)),
+            (a + ".rope.dimension_count", U32, head_dim)]
+    if fam == "granite":
+        keys += [(a + "." + k, F32, v) for k, v in dict(GRANITE_SCALES, **(scales or {})).items()]
+    specials = {t: i for i, t in enumerate(tokens) if types[i] == 3}
+    eos = specials.get(b"<|im_end|>", specials.get(b"<|end_of_text|>", 0))
+    keys += [("tokenizer.ggml.model", STR, b"gpt2"),
+             ("tokenizer.ggml.pre", STR, pre or (b"smollm" if fam == "llama" else b"refact")),
+             ("tokenizer.ggml.tokens", ARR, (STR, tokens)), ("tokenizer.ggml.token_type", ARR, (I32, types)),
+             ("tokenizer.ggml.merges", ARR, (STR, merges)),
+             ("tokenizer.ggml.bos_token_id", U32, specials.get(b"<|im_start|>", 0)),
+             ("tokenizer.ggml.eos_token_id", U32, eos), ("tokenizer.ggml.padding_token_id", U32, eos),
+             ("tokenizer.ggml.add_bos_token", BOOL, False), ("tokenizer.chat_template", STR, template),
+             ("general.quantization_version", U32, 2), ("general.file_type", U32, 7)]
+    keys = [k for k in keys if k[0] != drop_key]
+    if key_type:
+        keys = [key_type if k[0] == key_type[0] else k for k in keys]
+    if extra_key:
+        keys.append(extra_key)
+    q, kvd = heads * head_dim, kv_heads * head_dim
+    tens = [("output_norm.weight", T_F32, [dim]), ("token_embd.weight", T_Q8_0, [dim, len(tokens)])]
+    for l in range(layers):
+        b = "blk.%d." % l
+        tens += [(b + "attn_k.weight", T_Q8_0, [dim, kvd]), (b + "attn_norm.weight", T_F32, [dim]),
+                 (b + "attn_output.weight", T_Q8_0, [q, dim]), (b + "attn_q.weight", T_Q8_0, [dim, q]),
+                 (b + "attn_v.weight", T_Q8_0, [dim, kvd]), (b + "ffn_down.weight", T_Q8_0, [hidden, dim]),
+                 (b + "ffn_gate.weight", T_Q8_0, [dim, hidden]), (b + "ffn_norm.weight", T_F32, [dim]),
+                 (b + "ffn_up.weight", T_Q8_0, [dim, hidden])]
+    data = bytearray()
+    infos = b""
+    for tname, t, dims in tens:
+        data += b"\0" * (-len(data) % 32)
+        off = len(data)
+        if len(dims) == 1:
+            data += rng.uniform(0.5, 1.5, dims[0]).astype(np.float32).tobytes()
+        else:
+            data += q8_tensor(rng, dims[1], dims[0])
+        infos += s(tname.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
+        infos += struct.pack("<IQ", t, off)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(kv(*k) for k in keys) + infos
+    return head + b"\0" * (-len(head) % 32) + bytes(data)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--tokenizer-from", metavar="GGUF",
                     help="write only DIR/synth-realtok.gguf: the small model with this file's tokens and merges")
+    ap.add_argument("--name", default="synth-realtok.gguf", help="the file --tokenizer-from writes")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     template = open(os.path.join(HERE, "qwen3_chat_template.jinja"), "rb").read()
@@ -390,13 +523,21 @@ def main():
         import gguf_to_asmbin
         k = gguf_to_asmbin.GGUF(a.tokenizer_from).kv
         vocab = (k["tokenizer.ggml.tokens"], k["tokenizer.ggml.token_type"], k["tokenizer.ggml.merges"])
-        if k["general.architecture"] == b"qwen35":
+        arch = k["general.architecture"]
+        if arch in (b"llama", b"granite") and k.get("tokenizer.ggml.pre") in (b"smollm", b"refact"):
+            # SmolLM2 / Granite: the real file's tokenizer, template, pre-tokenizer and scales
+            gs = {n: k["granite." + n] for n in GRANITE_SCALES if "granite." + n in k}
+            blob = build_arch(np.random.default_rng(a.seed), arch, vocab=vocab,
+                              template=k["tokenizer.chat_template"], pre=k["tokenizer.ggml.pre"], scales=gs,
+                              shape=(64, 96, 2, 2, 2 if arch == b"llama" else 1, 32),
+                              name=b"small model with the tokenizer of " + k.get("general.name", b"?"))
+        elif arch == b"qwen35":
             blob = build35(np.random.default_rng(a.seed),
                            open(os.path.join(HERE, "qwen35_chat_template.jinja"), "rb").read(), vocab=vocab)
         else:
             blob, _ = build(np.random.default_rng(a.seed), template, vocab=vocab)
-        open(os.path.join(a.out, "synth-realtok.gguf"), "wb").write(blob)
-        print("wrote %s/synth-realtok.gguf (%d bytes)" % (a.out, len(blob)))
+        open(os.path.join(a.out, a.name), "wb").write(blob)
+        print("wrote %s/%s (%d bytes)" % (a.out, a.name, len(blob)))
         return
     good, meta = build(np.random.default_rng(a.seed), template)
     T = "error: GGUF tensor "
@@ -556,12 +697,46 @@ def main():
         np.random.default_rng(a.seed + 2), template35,
         vocab=vocabulary(np.random.default_rng(a.seed + 2), q35=True, pieces=PIECE_TEXTS)))
     bad.update(bad35)
+    # SmolLM2- and Granite-shaped files (arch_test.py --synth: the numpy reference of scripts/arch_ref.py):
+    #   sm1  llama, pre smollm, SmolLM2's template, as many KV heads as heads, tied embedding
+    #   gr1  granite, pre refact, Granite 3.1's template, the four scales, 2 heads on 1 KV head, tied
+    #        embedding, a vocabulary of 4099 (no multiple of 4), RMSNorm epsilon 0.2
+    files["arch"] = ["synth-sm1.gguf", "synth-gr1.gguf"]
+    open(os.path.join(a.out, "synth-sm1.gguf"), "wb").write(build_arch(np.random.default_rng(a.seed + 5)))
+    open(os.path.join(a.out, "synth-gr1.gguf"), "wb").write(
+        build_arch(np.random.default_rng(a.seed + 6), b"granite", shape=(64, 96, 4, 2, 1, 32), eps=0.2))
+    gtpl = open(os.path.join(HERE, ARCH_TEMPLATES["granite"]), "rb").read()
+    bad_arch = {
+        "bad-sm-pre": (dict(pre=b"starcoder"), "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine "
+                       "does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact)"),
+        "bad-gr-arch": (dict(arch=b"granitemoe"), "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture "
+                        "is not qwen3 or qwen35)"),
+        "bad-gr-noscale": (dict(drop_key="granite.logit_scale"),
+                           K + "granite.logit_scale is missing or has an unexpected type"),
+        "bad-gr-scaletype": (dict(key_type=("granite.residual_scale", U32, 1)),
+                             K + "granite.residual_scale is missing or has an unexpected type"),
+        "bad-gr-scale0": (dict(scales={"residual_scale": 0.0}), "error: GGUF granite scales must be positive numbers"),
+        "bad-gr-nokey": (dict(drop_key="granite.block_count"), K + "granite.block_count is missing or has an "
+                         "unexpected type"),
+        "bad-gr-prefix": (dict(extra_key=("llama.block_count", U32, 3)),
+                          "error: GGUF metadata is malformed, or the file ends inside it"),
+        "bad-gr-rope": (dict(extra_key=("granite.rope.scaling.type", STR, b"linear")),
+                        "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported"),
+        "bad-gr-template": (dict(template=gtpl.replace(b"<|end_of_text|> '", b"<|end_of_text|>\\n'")),
+                            "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, "
+                            "DeepSeek-R1, Mistral, Granite)"),
+    }
+    for name, (kw, line) in bad_arch.items():
+        kw.setdefault("arch", b"llama" if name.startswith("bad-sm") else b"granite")
+        open(os.path.join(a.out, name + ".gguf"), "wb").write(build_arch(np.random.default_rng(a.seed + 6), **kw))
+        files.setdefault("bad_arch", {})[name + ".gguf"] = line
+    bad.update(bad_arch)
     open(os.path.join(a.out, "bad-cut-meta.gguf"), "wb").write(good[:meta // 2])
     files["bad"]["bad-cut-meta.gguf"] = "error: GGUF metadata is malformed, or the file ends inside it"
     open(os.path.join(a.out, "bad-cut-data.gguf"), "wb").write(good[:len(good) - 4096])
     files["bad"]["bad-cut-data.gguf"] = "error: a tensor in the model header lies outside the file"
     json.dump(files, open(os.path.join(a.out, "gguf.json"), "w"), indent=1)
-    print("wrote %d files to %s (synth-g1.gguf: %d bytes)" % (2 + len(bad) + 23, a.out, len(good)))
+    print("wrote %d files to %s (synth-g1.gguf: %d bytes)" % (2 + len(bad) + 25, a.out, len(good)))
 
 
 if __name__ == "__main__":
