@@ -168,7 +168,7 @@ func (m *Metrics) Write(w io.Writer) {
 		}
 		return 0
 	}
-	gauge("asmllm_requests_in_flight", "Requests currently running in the engines (at most one per worker).", float64(m.InFlight()))
+	gauge("asmllm_requests_in_flight", "Requests admitted to the engines (at most the slots the running engines report).", float64(m.InFlight()))
 	gauge("asmllm_queue_depth", "Requests waiting for the engine.", float64(m.QueueDepth()))
 	gauge("asmllm_engine_up", "1 if at least one engine worker is running and has loaded the model.", b2f(m.EngineUp()))
 	if m.WorkersUp != nil {
