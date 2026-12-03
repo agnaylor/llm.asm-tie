@@ -66,10 +66,11 @@
       <p>Hugging Face&#39;s SmolLM2 and IBM&#39;s Granite 3.x chat models, loaded from the standard GGUF files on ARM64. Faster than llama.cpp on the same files on Graviton4.</p>
       <p class="family-meta">SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 only.</p>
     </a>
-    <div class="family off">
-      <h2>Embeddings</h2>
-      <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>. In progress, not shipped.</p>
-    </div>
+    <a class="family" href="/models/qwen3/#post-v1-embeddings">
+      <h2>Embeddings and reranking</h2>
+      <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>, and Qwen3-Reranker behind <code>/v1/rerank</code>. Covered on the Qwen3 page.</p>
+      <p class="family-meta">On main, in the next release. No release images yet: build from source.</p>
+    </a>
   </div>
   <p class="note">Every container image: <code>curl -L trustedinference.ai/images</code>. Bare-metal images and checksums: <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>.</p>
 </main>
