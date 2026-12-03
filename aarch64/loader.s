@@ -349,6 +349,8 @@ model_load:
         str     xzr, [x13]
         ADDR    x13, g_tok_gpt2                 // Qwen's expression, not GPT-2's (pretok.s)
         str     xzr, [x13]
+        ADDR    x13, g_tok_gpt4o                // nor gpt-4o's (pretok.s)
+        str     xzr, [x13]
         ADDR    x13, g_tok_tpl                  // the built-in Qwen template (tokenizer.s)
         str     xzr, [x13]
         ldr     x9, [x19, #CTX_N_LAYERS]
