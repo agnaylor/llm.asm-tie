@@ -104,7 +104,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.EnginePath, "engine", "ENGINE_PATH", "/asm-llm", "asm-llm binary")
 	str(&c.EngineRun, "engine-run", "ENGINE_RUN", "", "runner prefix for the engine, e.g. 'qemu-aarch64 -cpu max'")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
-	str(&c.ModelName, "model-name", "MODEL_NAME", "qwen3-0.6b", "model id served by the API")
+	str(&c.ModelName, "model-name", "MODEL_NAME", "", "model id served by the API (default qwen3-0.6b; a Llama 3.x or Qwen2 GGUF file: its file name without .gguf)")
 	str(&c.LogFormat, "log-format", "LOG_FORMAT", "text", "log format: text or json")
 	str(&c.TLSCert, "tls-cert", "TLS_CERT", "", "certificate file (PEM, leaf first); with -tls-key the server serves HTTPS")
 	str(&c.TLSKey, "tls-key", "TLS_KEY", "", "private key file (PEM) of -tls-cert")
@@ -171,6 +171,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	c.MaxBodyBytes = int64(maxBody)
+	if c.ModelName == "" {
+		c.ModelName = modelNameFor(c.ModelPath)
+	}
 	switch {
 	case c.Threads < 0 || c.Threads > 64:
 		return c, false, errors.New("threads must be 0..64")
