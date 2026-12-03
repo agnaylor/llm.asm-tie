@@ -1,0 +1,153 @@
+slug: kev
+order: 1
+name: Kev
+title: Kev decision models
+summary: Kev-4B answers typed questions about a piece of text with a probability for every allowed answer. Trained for decisions, not chat. Container image for x86-64 and ARM64.
+card: Kev-4B shipped as a server image. Kev-0.8B not shipped.
+lede: >-
+  [Kev](https://github.com/jaredpalmer/kev) is a family of models trained only to make decisions: route this,
+  flag that, how bad is it. You send a state and typed questions; it returns a probability for every allowed
+  answer. Nothing is generated.
+glance:
+  What it is: A LoRA adapter and a trained pointer head over a frozen Qwen3.5 base, by Jared Palmer. Apache-2.0.
+  Good for: Routing, triage, classification, escalation, scoring on a fixed scale.
+  Shipped: Kev-4B, Q8_0, in `ghcr.io/jpr5/tie:server-kev-4b-q8_0` (linux/amd64 and linux/arm64).
+  Endpoint: "`POST /v1/systemone`, in the request and response shape of Kev's own server."
+  Accuracy: 0.840 on Graviton, 0.838 on EPYC, 0.837 on Sapphire Rapids, on Kev's test suite. Kev publishes 0.838.
+  Bare metal: Not yet. See [Limits](#limits).
+what:
+  - >-
+    A request is a state (a ticket, a message, a log line) and named questions of three types: `noul`
+    (yes/no, as a probability), `choice` (one of named options) and `score` (a level on a scale you label).
+    The model reads the state once and each question once, and the head turns its hidden states into a
+    probability per option.
+  - >-
+    TIE builds the model by merging the adapter into the base weights and quantizing to Q8_0, and reads
+    Kev's head file itself. The engine runs on ARM64 and x86-64; the server does the head arithmetic.
+good_for:
+  - Ticket and message routing, where the answer is one of a known set of teams.
+  - Escalation flags, where you want a probability to threshold, not a word to parse.
+  - Severity or frustration on a scale, with the probability of each level.
+variants:
+  - name: "[Kev-4B](https://huggingface.co/jaredpalmer/kev-4b) on Qwen3.5-4B-Base"
+    status: shipped
+    size: 4.49 GB + 5 MB head
+    notes: Pinned to Kev's and the base model's revisions; the release build checks its export against the bytes we scored.
+  - name: "[Kev-0.8B](https://huggingface.co/jaredpalmer/kev-0.8b) on Qwen3.5-0.8B-Base"
+    status: unshipped
+    size: 814 MB + 2 MB head
+    notes: Pinned, held. Its author reports 0.648 / 0.697 accuracy (development / test), the weakest Kev.
+  - name: Kev-9B, Kev-27B
+    status: unshipped
+    size: "-"
+    notes: 9B not examined. 27B has full weights and an untied output head, which the engines refuse today.
+images: [server-kev-4b-q8_0]
+no_baremetal: >-
+  There is no bare-metal image of Kev yet: the model file (4,494,217,152 bytes) is over the 4 GiB limit of
+  the image's FAT32 disk, and the bare-metal server has no `/v1/systemone`.
+container:
+  image: server-kev-4b-q8_0
+  image_size: about 4.5 GB
+  docker_status: tested
+  docker_gotchas:
+    - "Give it at least 8 GB of memory: the model alone is 4.5 GB."
+  aci:
+    cpu: 4
+    memory: 8
+    speed: Kev-4B on 4 x86 vCPU has not been measured; on a 16-vCPU c7a it took 4.7 s per request (median), so expect slower here.
+  vm:
+    size: Standard_D16ps_v6
+    vcpu: 16
+    speed: "Not measured on Azure. The nearest measurement is a 16-vCPU Graviton4 (c8g.4xlarge): 1.6 s per request (median) with this release."
+call_intro: Set `HOST` to the address (`localhost` for Docker) and `TOKEN` to the token you gave the server.
+endpoints:
+  - path: POST /v1/systemone
+    status: tested
+    text: >-
+      Kev's own request, unchanged. `noul` is a yes/no probability, `choice` picks one of the named criteria,
+      `score` is a level on the scale you give. The model id can be anything Kev's clients send.
+    code: |-
+      curl -s http://$HOST:8080/v1/systemone -H "Authorization: Bearer $TOKEN" \
+        -H 'content-type: application/json' -d '{
+        "state": "Shoes arrived two weeks late and in the wrong size. Also I see two charges on my card.",
+        "model": "kev-latest",
+        "questions": {
+          "department":  {"type": "choice", "instructions": "Which team should handle this?",
+                          "criteria": {"returns": "Exchanges, refunds, wrong or damaged items",
+                                       "shipping": "Delivery status, delays, lost packages",
+                                       "billing": "Charges, invoices, payment problems"}},
+          "escalate":    {"type": "noul",  "instructions": "Does this need urgent human attention?"},
+          "frustration": {"type": "score", "instructions": "How frustrated is the customer?",
+                          "criteria": ["Calm", "Frustrated", "Very angry"]}
+        }}'
+    answer_label: "Kev-4B's answer (the v0.5.3 image under Docker on an Apple silicon Mac), laid out for reading:"
+    answer: |-
+      {"model": "kev-latest",
+       "answers": {
+        "department":  {"type": "choice", "choice": "returns", "confidence": 0.2647,
+                        "probabilities": {"returns": 0.5098, "shipping": 0.3595, "billing": 0.1307}},
+        "escalate":    {"type": "noul", "noul": 0.7325},
+        "frustration": {"type": "score", "score": 1.2954,
+                        "legend": {"0": "Calm", "1": "Frustrated", "2": "Very angry"},
+                        "probabilities": {"0": 0.0416, "1": 0.6215, "2": 0.3369}, "confidence": 0.4322}},
+       "usage": {"input_tokens": 101, "output_tokens": 0}, "latency_ms": ...}
+  - path: GET /v1/models
+    status: tested
+    text: The model, plus a `models` list in Kev's shape (`kev-latest`).
+    code: 'curl -s http://$HOST:8080/v1/models -H "Authorization: Bearer $TOKEN"'
+  - path: GET /readyz
+    status: tested
+    text: 200 once the model is loaded, 503 before. No token needed; use it for health checks.
+    code: curl -s -o /dev/null -w '%{http_code}\n' http://$HOST:8080/readyz
+sizing:
+  - model: Kev-4B
+    memory: 8 GB
+    cpus: 16
+    notes: "Model 4.5 GB; 4.3 GB in use under Docker. Measured on 16-vCPU instances (c8g, c7g, c7a, c7i .4xlarge). One request at a time per engine (side-by-side slots are for Qwen3); `WORKERS=2` runs two engine processes, each pinned to half the CPUs."
+numbers:
+  - what: Accuracy, Kev's `transfer-v4` test suite, 656 clean items
+    value: 0.840 (Graviton4, Graviton3), 0.838 (EPYC), 0.837 (Sapphire Rapids)
+    where: Kev publishes 0.838. Same answers on every machine.
+  - what: Time per request, median, this release
+    value: 1.6 s (c8g.4xlarge), 2.6 s (c7g.4xlarge, 12 threads), 4.7 s (c7a.4xlarge), 5.2 s (c7i.4xlarge)
+    where: all 764 questions of the suite, 16-vCPU instances
+  - what: Time per request, median, next release
+    value: 452 ms (c8g.4xlarge), 533 ms (c7g.4xlarge)
+    where: prompts read in chunks on ARM, same answers; on main, not in 0.5.3
+how: [threads, chunks]
+how_extra:
+  - title: Why a trained pointer head, not a chat model asked for JSON
+    text: >-
+      Asking a chat model for JSON means generating tokens, hoping they parse, and mapping free text back
+      onto your options. Kev never generates. It reads the state and each question once, and its head,
+      trained for exactly this, scores every option you listed. The answer is always one of them, it comes
+      with a calibrated probability (the head has a fitted temperature), and the cost is one pass, not a
+      reply. [server/README.md](https://github.com/jpr5/llm.asm/blob/main/server/README.md#kev-decision-models-v1systemone)
+  - title: Requests are short by design
+    text: >-
+      One request holds about 8,000 bytes of state and questions. Long documents need splitting or
+      summarizing first.
+licence:
+  - >-
+    Kev's adapters and heads are Apache-2.0, "Copyright 2026 Jared Palmer". The base, Qwen3.5-4B-Base, is
+    Apache-2.0, "Copyright 2026 Alibaba Cloud". The image carries both notices, the Apache-2.0 text and a
+    statement of what was changed (adapter merged in float32, quantized to Q8_0, head repackaged), under
+    `/licenses`. Neither author has endorsed TIE.
+  - >-
+    The image also carries a notice of Kev's training data, each dataset with its own licence. The terms of
+    a few of them (Yelp, Amazon MARC, AG News) limit commercial use of the data; whether such terms reach
+    the trained weights is not settled. No training data is in the image.
+  - TIE itself is MIT.
+limits:
+  - No bare-metal image yet (FAT32's 4 GiB file limit; no `/v1/systemone` in the bare-metal server).
+  - About 8,000 bytes of state and questions per request.
+  - "Numbers are for Q8_0 weights with quantized activations, not Kev's float32 numbers; the server README measures the difference."
+  - "`/v1/systemone/permute` and `/v1/systemone/separate` from Kev's server are not implemented."
+  - Kev-0.8B, Kev-9B and Kev-27B are not shipped.
+docs:
+  - label: Kev decision models in the server README
+    url: https://github.com/jpr5/llm.asm/blob/main/server/README.md#kev-decision-models-v1systemone
+  - label: Kev in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#kev-decision-models
+  - label: Kev on GitHub
+    url: https://github.com/jaredpalmer/kev

@@ -1,0 +1,44 @@
+# What changes with every release. scripts/site/models.rb reads it; the
+# release workflow is meant to rewrite it (see the TODO in that script).
+version: 0.5.3
+registry: ghcr.io/jpr5/tie
+mirror: public.ecr.aws/l8v8o8l0/tie
+release_url: https://github.com/jpr5/llm.asm/releases
+ami_owner: "035136508051"
+
+images:
+  server-qwen3-0.6b-q8_0:
+    kind: server
+    digest: sha256:7a737802fd94120208f0305aea48ec7de10bd97fc4cd086e86f71af8a91c5d81
+  server-qwen3-1.7b-q8_0:
+    kind: server
+    digest: sha256:09df278ff9a5909146e9b4357aea22f1ff07062be68549adb80a55dc89b35dad
+  eval-qwen3-0.6b-q8_0:
+    kind: eval (engine only, chat REPL)
+    digest: sha256:6795e53d4ba8f0dfa425f9abca4e4743b02a9ebee88899e23e5a3aaed732d87f
+  eval-qwen3-1.7b-q8_0:
+    kind: eval (engine only, chat REPL)
+    digest: sha256:59a261584c98991e88dbc284923788423039228de9c0c9aac73db310db024d11
+  server-kev-4b-q8_0:
+    kind: server, /v1/systemone
+    digest: sha256:e394d3996af97ada5f59da02977f705f42ca1e0813bdce7092bb06bbaf386411
+
+raw:
+  qwen3-0.6b-q8_0:
+    file: tie-qwen3-0.6b-q8_0-v0.5.3-arm64.img.gz
+    sha256_gz: 422598cd054bbb245b976a1b1a0125caa9b7958338d8f6ee13ce969941072556
+    sha256_img: bf70904274257060682fca38ade0658f63f14aa7ebbbf540f4256a38b0b8636d
+  qwen3-1.7b-q8_0:
+    file: tie-qwen3-1.7b-q8_0-v0.5.3-arm64.img.gz
+    sha256_gz: b12834f5348c726975c5ae8830722eb8df16aab675bffc47088ac3124e1e49ee
+    sha256_img: 6e2d4c5f6cf60d2aa078348178be20b8d0e2c7f8408f010df31f7cd01a9dce8e
+
+amis:
+  qwen3-0.6b-q8_0:
+    us-west-2: ami-05fedfc9897ea2be9
+    us-east-1: ami-021692ebbb76bf0f7
+    eu-west-1: ami-064c0d0bbc3c86351
+  qwen3-1.7b-q8_0:
+    us-west-2: ami-0f0176bfe8006cb43
+    us-east-1: ami-048611c8892a8591d
+    eu-west-1: ami-068a0f22d01880a54

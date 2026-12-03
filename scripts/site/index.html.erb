@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Models · TIE · Trusted Inference Engine</title>
+<meta name="description" content="The model families TIE runs, how to get each one, how to stand it up and how to call it.">
+<meta property="og:title" content="Models on TIE">
+<meta property="og:description" content="The model families TIE runs, how to get each one, how to stand it up and how to call it.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TIE">
+<meta property="og:url" content="https://trustedinference.ai/models/">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=2">
+<meta name="theme-color" content="#13131c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=14">
+<link rel="stylesheet" href="/article.css?v=2">
+<link rel="stylesheet" href="/models.css?v=1">
+</head>
+<body class="model-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header wrap">
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><span><b>TIE</b></span></a>
+  <nav aria-label="Main">
+    <a href="/#why">Why TIE</a>
+    <a href="/#numbers">Benchmarks</a>
+    <a href="/#start">Run it</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
+<main id="main" class="wrap article v">
+  <h1>Models</h1>
+  <p class="lede">The model families TIE runs. Each page says what the model is, where to get it, how to stand it up on Docker, AWS, Azure or Google Cloud, how to call it, and what we measured.</p>
+  <div class="family-list wide">
+<% families.each do |fam| -%>
+    <a class="family" href="/models/<%= fam['slug'] %>/">
+      <h2><%= h fam['name'] %></h2>
+      <p><%= h fam['summary'] %></p>
+      <p class="family-meta"><%= h fam['card'] %></p>
+    </a>
+<% end -%>
+    <div class="family off">
+      <h2>Embeddings</h2>
+      <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>. In progress, not shipped.</p>
+    </div>
+  </div>
+  <p class="note">Release <%= h r['version'] %>. Every container image: <code>curl -L trustedinference.ai/images</code>. Bare-metal images and checksums: <a href="<%= h r['release_url'] %>/tag/v<%= h r['version'] %>">the GitHub release</a>.</p>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <span>MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span>
+    <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
+  </div>
+</footer>
+</body>
+</html>

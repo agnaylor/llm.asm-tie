@@ -1,0 +1,146 @@
+slug: qwen3
+order: 2
+name: Qwen3
+title: Qwen3 0.6B and 1.7B
+summary: Small Qwen3 chat models with container images for x86-64 and ARM64, bare-metal images and public AMIs. The fastest path from nothing to an answer.
+card: 0.6B and 1.7B shipped as containers, raw images and AMIs. 4B from source.
+lede: >-
+  Qwen3 is Alibaba's dense model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has:
+  container images, bare-metal images and public AMIs. Both answer chat and decisions.
+glance:
+  What it is: Qwen3 dense text models, tied embeddings, 151,936-token vocabulary. Apache-2.0.
+  Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
+  Shipped: 0.6B and 1.7B, Q8_0, as server and eval images, bare-metal images and AMIs in three AWS regions.
+  Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`."
+  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2.
+what:
+  - >-
+    Qwen3-0.6B and 1.7B are the smallest Qwen3 models: 28 layers, grouped-query attention, a 151,936-token
+    vocabulary. TIE exports them to its own `.asmbin` format with Q8_0 weights, and reads stock Qwen3 GGUF
+    files too.
+  - >-
+    0.6B is the speed pick: about 129 tok/s on a 4-vCPU Graviton3. 1.7B reads about three times the
+    bytes per token and is the better choice when 0.6B's answers aren't good enough.
+good_for:
+  - "Yes/no and pick-one decisions through `/v1/decide`, with a probability per option."
+  - Pulling fields out of short documents, routing tickets, tagging messages.
+  - Short chat behind an OpenAI client, inside your own network.
+variants:
+  - name: "[Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B)"
+    status: shipped
+    size: 643 MB
+    notes: Server and eval images, bare-metal image, AMIs.
+  - name: "[Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B)"
+    status: shipped
+    size: 1.84 GB
+    notes: Server and eval images, bare-metal image, AMIs.
+  - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B)"
+    status: source
+    size: 4.28 GB
+    notes: Verified on hardware; not in this release's images. Build it from source.
+  - name: Qwen3, 4-bit weights (Q4_K, Q4_0)
+    status: source
+    size: 423 MB (0.6B), 1.13 GB (1.7B)
+    notes: Run on Graviton2 to 5 and an Apple M5; not on x86 hardware.
+  - name: Qwen3-8B and larger
+    status: unshipped
+    size: "-"
+    notes: Untied output head, which the exporter and engines refuse today. In progress.
+images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0]
+baremetal:
+  rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
+  labels:
+    qwen3-0.6b-q8_0: Qwen3-0.6B
+    qwen3-1.7b-q8_0: Qwen3-1.7B
+  instance: c7g.xlarge
+source:
+  text: "On an ARM64 Linux host (GNU `as` and `ld` only); on x86-64, `make inference` builds the x86 engine with `nasm`. Download the Hugging Face checkpoint into `models/` first."
+  code: |-
+    git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
+    make inference-a64 server
+    python3 scripts/export_weights.py --model-dir models/qwen3-4b --out models/qwen3-4b-q8_0.asmbin
+    build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin -model-name qwen3-4b
+container:
+  image: server-qwen3-0.6b-q8_0
+  image_size: the model plus a few MB
+  docker_status: tested
+  docker_gotchas:
+    - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine only: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` for a chat REPL."
+  aci:
+    cpu: 4
+    memory: 2
+    speed: Not measured on ACI or on a 4-vCPU x86 machine.
+  vm:
+    size: Standard_D4ps_v6
+    vcpu: 4
+    speed: Not measured on Azure. A 4-vCPU Graviton3 (c7g.xlarge) decodes Qwen3-0.6B at about 129 tok/s.
+endpoints:
+  - path: POST /v1/chat/completions
+    status: tested
+    text: "OpenAI chat completions. `stream: true` gives server-sent events. Existing OpenAI clients work with the base URL `http://$HOST:8080/v1`."
+    code: |-
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
+  - path: POST /v1/decide
+    status: tested
+    text: "Questions with a fixed set of answers, scored in one pass. `bool` questions answer yes or no; `options` lists the allowed answers."
+    code: |-
+      curl -s http://$HOST:8080/v1/decide -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' -d '{
+        "input": "My card was charged twice for the same order and nobody answers my emails. I want my money back.",
+        "questions": [
+          {"id": "refund", "prompt": "Is the customer asking for a refund?", "type": "bool"},
+          {"id": "team",   "prompt": "Which team should handle this ticket?", "options": ["billing", "shipping", "technical"]}
+        ]}'
+    answer_label: "Qwen3-0.6B's answer on the x86 engine, trimmed (on ARM the fast build differs in the last digits, for example yes 0.9608):"
+    answer: |-
+      {"object": "decision", "model": "qwen3-0.6b",
+       "decisions": [
+        {"id": "refund", "choice": "yes", "probabilities": {"no": 0.0317, "yes": 0.9683}, ...},
+        {"id": "team", "choice": "billing", "probabilities": {"billing": 0.5112, "shipping": 0.0287, "technical": 0.4601}, ...}
+       ], ...}
+  - path: GET /v1/models, /readyz, /metrics
+    status: tested
+    text: "The model id (`qwen3-0.6b` or `qwen3-1.7b`), readiness (200 once loaded, no token needed) and Prometheus metrics."
+    code: 'curl -s http://$HOST:8080/v1/models -H "Authorization: Bearer $TOKEN"'
+sizing:
+  - model: Qwen3-0.6B
+    memory: 1 GB
+    cpus: 4 to 16
+    notes: About 0.65 GB resident. 4 vCPU is enough for one stream; more vCPU shortens prompts.
+  - model: Qwen3-1.7B
+    memory: 2.5 GB
+    cpus: 8 to 16
+    notes: About 1.8 GB resident.
+numbers:
+  - what: Decode lead over llama.cpp, 8-bit, best thread count
+    value: 0.6B 11 to 22%, 1.7B 6 to 11%
+    where: Graviton2 to Graviton4, .16xlarge instances
+  - what: Decode, 4-vCPU Graviton3 (c7g.xlarge)
+    value: about 129 tok/s (llama.cpp 115)
+    where: Qwen3-0.6B
+  - what: Prompt, 512 / 2,000 tokens, c8g.4xlarge, 16 threads
+    value: 0.44 s / 3.4 s
+    where: Qwen3-0.6B
+  - what: 16 sequences at once
+    value: 1,221 tok/s (llama.cpp 999)
+    where: Graviton3, Qwen3-0.6B
+  - what: Bare-metal AMI, launch to first answer
+    value: "15.5 to 22.5 s (Linux with the same engine: 50 s); first answer 0.3 s (0.6B), 0.7 s (1.7B) once serving"
+    where: c7g.xlarge
+how: [q8, threads, chunks, context, slots, decide, exact]
+licence:
+  - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
+  - TIE itself is MIT.
+limits:
+  - The default context is 2,048 tokens (`CTX_LEN`, up to the model's maximum); a prompt holds at most 8,192 tokens.
+  - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
+  - Qwen3-8B and larger are not supported yet.
+docs:
+  - label: Qwen3 in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen3
+  - label: The server and its settings
+    url: https://github.com/jpr5/llm.asm/blob/main/server/README.md
+  - label: How the bare-metal image works
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md
