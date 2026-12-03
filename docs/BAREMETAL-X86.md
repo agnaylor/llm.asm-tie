@@ -1,0 +1,453 @@
+# Bare-metal UEFI image (x86-64)
+
+`x86/baremetal/` builds `BOOTX64.EFI`: the x86-64 counterpart of the ARM64
+image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that is to boot an
+x86 VM on AWS, Azure and Google Cloud straight into the inference server,
+with no operating system under it. nasm only, the style of `shared/`.
+
+Where it stands: **phase 1 of the plan below is built and boots under QEMU**
+(q35, OVMF, TCG): UEFI entry and exit, its own page tables, the serial
+console, ACPI, every core started into a parallel-for pool, a calibrated
+clock, and the model-free `echo` engine answering on the serial console.
+There is no network card driver, no TCP / HTTP, no model engine and no cloud
+run yet. What was checked: [Verified under QEMU](#verified-under-qemu).
+
+    platform/   model-agnostic: UEFI entry and file reading, page tables,
+                memory, serial console, ACPI, cores (INIT-SIPI) and a
+                parallel-for pool, clock, power-off, console prompt loop
+    engine/     what answers a request; one engine is linked in
+                  echo.asm     no model; platform test
+    tests/      boot_test.py: QEMU boots checked on the serial console
+
+The split, the engine interface (`engine_load` / `engine_init` /
+`engine_info` / `engine_generate`, the `ENV_*`, `EI_*`, `GR_*`, `MSG_*`
+offsets) and the platform services (`plat_alloc`, `plat_clock_ns`,
+`plat_parallel_for`, `plat_cpu_start`, `kputs`, ...) are those of the ARM
+image, in the System V calling convention, so an engine written for one
+platform is the same program on the other.
+
+## Build and boot under QEMU
+
+Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
+`X86_LD=x86_64-linux-gnu-ld X86_OBJCOPY=x86_64-linux-gnu-objcopy`),
+`qemu-system-x86`, `ovmf`, `mtools`, `dosfstools`, `gdisk`.
+
+    make baremetal-x86                       # build/x86/bm/echo/BOOTX64.EFI (about 24 KB)
+    make baremetal-image-x86 [BMX_CFG=file]  # .../disk.img: GPT, one FAT32 ESP
+    make baremetal-run-x86 [BM_SMP=4 BM_RAM=2G]   # q35 + OVMF, serial on stdio
+    make test-baremetal-boot-x86             # x86/baremetal/tests/boot_test.py
+
+The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
+`BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file.
+`LLM.CFG` is read by the same parser with the same keys
+([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act in phase 1 are
+`mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,
+`onexit`, `trace`, `uart`, plus two of this platform:
+
+| key | default | |
+|---|---|---|
+| `clock` | `auto` | where the TSC frequency comes from: `cpuid`, `hv`, `hpet`, `pmtimer`, `pit` or `stall` ([Clock](#clock-clockasm)) |
+| `x2apic` | | `1`: switch the local APIC to x2APIC mode before the other cores start (to test that path on a machine whose firmware leaves xAPIC on) |
+| `uart` | SPCR, else COM1 | `io:HEX` (I/O port), `8250:HEX` (MMIO byte registers), `8250w:HEX` (MMIO 32-bit registers) |
+
+`mode=server` (the default) has nothing to serve with yet: it prints the
+boot summary and falls back to the console prompt, as the ARM image does
+without a network card.
+
+What a boot prints (QEMU 8.2 TCG, OVMF 2024.02, `-smp 4 -m 2G`, `trace=1`,
+one line typed at the prompt, then Ctrl-D; emulated time means nothing):
+
+    llm.asm bare metal (UEFI, x86-64)
+    loading MODEL.BIN: not found
+    firmware network protocols present: SNP no, TCP4 no
+    acpi: RSDP 0x7fb7e014, MADT cpus 4, HPET 0xfed00000, PM timer port 0x608, MCFG ecam 0xe0000000
+    leaving boot services
+    mmu: identity map of 4096 MiB in 2 MiB pages, 24576 bytes of page tables
+    clock: TSC 2101046 kHz from hpet (CPUID does not say invariant); sources kHz: hpet 2101046 pmtimer 4382906 pit 2100076 stall 3050470
+    cpu: local APIC xAPIC at 00000000fee00000, boot core id 0
+    cpu: 4 of 4 cores started in 108082 us
+    platform: x86-64, 4 cpus, 2004 MiB free, payload 0 bytes, loaded 0 bytes
+    echo: pool check passed, 4 of 4 cores took part
+    engine: echo, context 262144, threads 4
+    no network: serial console (no network card driver in this image yet)
+    boot ms since entry: exit_boot_services 84 platform_up 1375 engine_ready 1691
+    model read: 0 of 0 bytes in 0 ms
+    memory bytes: payload 0, loaded 0, page tables 24576, engine 262144, in use besides payload and loaded 745472, free 2100764672
+    one prompt per line, Ctrl-D to stop
+    > hello, bare metal x86
+    HELLO, BARE METAL X86
+    [done status=0 stop=1 prompt=21 completion=2]
+    >
+    [exit 0]
+
+The first five lines go through the firmware's console (OVMF copies it to
+the serial port), the rest through the image's own UART driver. The
+`pmtimer` figure of this run is the emulator, not the image: see
+[Clock](#clock-clockasm).
+
+## Phase 1: what is built
+
+### UEFI entry and exit (`efi.asm`)
+
+The sequence of the ARM `efi.s`, in the UEFI (Microsoft) calling convention:
+
+1. Apply the image's own `R_X86_64_RELATIVE` relocations. The image is
+   linked as a PIE at address 0 and flattened with `objcopy -O binary`, so
+   file offsets are RVAs; the code is RIP-relative, and the relocations are
+   the pointer tables in data.
+2. Open the boot volume (Loaded Image, Simple File System), read `\LLM.CFG`.
+3. The ACPI RSDP from the configuration tables (ACPI 2.0 GUID, else 1.0);
+   the cores counted from the MADT (for `plat_ncpus` in the load step).
+4. The payload file: `engine_load` with `ENV_READ` / `ENV_ALLOC` /
+   `ENV_FREE` as on ARM; `LOAD_WHOLE` reads the file into one allocation.
+5. One page below 1 MiB from the firmware (`AllocatePages`, max address
+   0x9F000) for the other cores' start sequence; the TSC counted over the
+   firmware's `Stall(20 ms)`; the wall clock from `GetTime`; a line of what
+   the ACPI tables hold (MADT, HPET, PM timer, SPCR, MCFG).
+6. `GetMemoryMap` and `ExitBootServices` (once more on a stale key), then
+   `kernel_main`.
+
+The PE32+ header is written in the linker script (`platform/link.ld`), not
+in an assembly file as on ARM: x86-64 `ld` refuses, in a PIE, the 32-bit
+absolute relocations the header's fields would need, while the script's
+data statements take the layout's values directly. The header carries one
+empty base relocation block, as upstream's `uefi_loader.asm` does, so the
+firmware treats the image as relocatable.
+
+### Descriptor tables, register state, power (`kernel.asm`)
+
+- A GDT of its own (0x08 64-bit code, 0x10 data, the same selectors as the
+  start sequence) and an IDT whose 32 exception vectors print the vector,
+  error code, CR2, RIP (and RIP as an image offset), RSP, RFLAGS and the core,
+  then stop the machine (`[exit 70]`). Interrupts stay off for good (IF = 0);
+  everything is polled, as on ARM. No TSS: a double fault on a blown stack
+  is a reset, not a message.
+- Per core (`cpu_regs_init`): CR0.EM off, MP and NE on; CR4 OSFXSR,
+  OSXMMEXCPT, OSXSAVE; XCR0 = x87 | SSE | AVX, plus the three AVX-512 state
+  components when CPUID has AVX-512F, masked by what CPUID leaf 0xD
+  supports; MXCSR 0x1F80; the PAT at its power-on value (WB, WT, UC-, UC).
+- Power-off: the firmware's `ResetSystem(EfiResetShutdown)` (runtime
+  services stay reachable through the identity map), then ACPI S5 (the
+  FADT's PM1a control port and `SLP_TYPa` from the DSDT's `\_S5` package,
+  found by a byte scan like `power.s`'s). Reboot: `ResetSystem(EfiResetCold)`,
+  port 0xCF9, then a triple fault. `onexit=` as on ARM.
+
+### Memory and page tables (`kernel.asm`, `mmu.asm`)
+
+- The allocator is the ARM one: bump allocation from
+  `EfiConventionalMemory` regions of at least 1 MiB, zeroed, 4 KiB aligned
+  (2 MiB from 2 MiB up), address 0 never handed out; `plat_free` gives back
+  only the latest block. `plat_alloc_low` takes from below 4 GiB.
+- The identity map: 4-level paging, 2 MiB pages, from 0 to the end of the
+  highest RAM or MMIO range in the memory map (at least 4 GiB, rounded up to
+  1 GiB). Reserved ranges do not count: under QEMU q35 the map has a
+  reserved range that ends at 1 TiB, which cost 4 MiB of tables for nothing
+  before that rule. A 2 MiB page that
+  overlaps RAM in the map is write-back, every other one uncacheable (PCD,
+  PWT); the firmware's MTRRs are left alone, so their UC ranges hold as well.
+  The tables come from below 4 GiB because the start sequence loads CR3 in
+  32-bit mode; without memory for them the firmware's tables are kept.
+- Not done: device memory above that end (64-bit PCI BARs the map does not
+  list) is not mapped; the drivers of phase 2 need a `plat_map_mmio` that
+  adds uncacheable (or, for ENA's LLQ, write-combining) pages. No W^X, no
+  guard pages (as on ARM).
+
+### Serial console (`console.asm`)
+
+A 16550: `uart=` if given, else the ACPI SPCR (interface types 0 and 1, in
+I/O or memory space), else COM1 at I/O port 0x3F8: what QEMU gives a guest,
+and, from memory (not run here), what EC2 x86, Azure and Google Cloud give
+as ttyS0. Set to 115200 8N1, FIFOs
+on, no interrupts. A port that never drains is given up after a bounded
+wait. Same `kputs` / `kwrite` / `kputu` / `kputx` / `con_readline` as ARM.
+
+### ACPI, MADT and the other cores (`smp.asm`)
+
+- Cores: MADT local APIC (type 0) and local x2APIC (type 9) entries with
+  the enabled flag, de-duplicated, at most 64 (`MAX_CPUS`). The boot core's
+  id comes from CPUID (leaf 0xB, else leaf 1), so the count is known before
+  `ExitBootServices`.
+- The local APIC in whichever mode the firmware left it: xAPIC through MMIO
+  (base from `IA32_APIC_BASE`) or x2APIC through MSRs (ICR 0x830, 32-bit
+  destination). `x2apic=1` switches to x2APIC if CPUID has it.
+- Start: all cores at once, at boot. The start sequence is copied to the
+  page the firmware gave; INIT to every core, 10 ms, a start-up IPI with
+  that page's vector, 200 us, a second start-up IPI to the cores not yet
+  seen, then up to 200 ms for every core to check in. A core that never
+  does is marked dead (compare-and-swap on its state, so a late core and the
+  boot core cannot both have it) and the rest run without it.
+- The start sequence (16 -> 32 -> 64-bit) has the shape of upstream's
+  `02-baremetal-os/smp.asm` trampoline with three changes: it runs from any
+  page below 1 MiB (linear addresses computed from CS; upstream used a fixed
+  0x8000, which UEFI may own), it clears CR0.CD / NW (INIT leaves caches
+  off; upstream's sequence kept them), and the 64-bit entry finds the core's
+  record by its APIC id with no stack, then takes the kernel stack and GS
+  base of that record.
+- A started core parks spinning on its sequence word with PAUSE, the
+  counterpart of WFE on ARM (no MONITOR / MWAIT: hypervisors seldom offer
+  it). `plat_cpu_start`, `plat_cpu_park`, the events and
+  `plat_parallel_for` (generation-tagged job word, claims by
+  compare-and-swap) are the ARM logic instruction for instruction.
+
+What upstream's x86 OS gives, and what was taken: the INIT-SIPI-SIPI order
+and delays, the trampoline's shape and GDT, the AVX enable sequence, COM1
+at 0x3F8 and PIT channel 2 as a timer. Not taken: its Multiboot 1 entry and
+fixed 16 GiB map (UEFI gives a memory map and its own long mode), its
+matmul-specific spin barrier (this pool is generic), its 8-bit APIC ids and
+xAPIC-only IPIs, its VGA / PS/2 / framebuffer console.
+
+### Clock (`clock.asm`)
+
+The TSC, taken to be invariant and the same on every core (what the clouds'
+hypervisors give; the boot line says when CPUID does not promise
+invariance). Its frequency, first source that answers (`clock=` picks one):
+
+| source | how |
+|---|---|
+| `cpuid` | CPUID leaf 0x15: crystal Hz times the TSC / crystal ratio, when the crystal frequency is filled in (Intel since Skylake, bare metal; VMs mostly leave it 0) |
+| `hv` | CPUID leaf 0x40000010 (TSC kHz; VMware's interface, which KVM and QEMU can offer), or the Hyper-V TSC frequency MSR 0x40000022 when Hyper-V's leaf 0x40000003 allows it |
+| `hpet` | measured against the HPET main counter (ACPI HPET table) |
+| `pmtimer` | measured against the ACPI PM timer (FADT; 3.579545 MHz, 24 or 32 bits; skipped on hardware-reduced ACPI) |
+| `pit` | measured against PIT channel 2 (1.193182 MHz, 16 bits) |
+| `stall` | measured by `efi.asm` against the firmware's `Stall(20 ms)` |
+
+A measurement counts the TSC from an edge of the reference over 10 ms of
+it, three times, and keeps the median. A run in which two reads of the
+reference were more than a quarter of the run apart is not counted and
+taken again (up to eight tries): under QEMU TCG on this two-core host the
+emulator's core thread is sometimes not scheduled for over 50 ms, longer
+than the PIT's 55 ms wrap, which gave PIT figures of 2.5 to 4.3 times the
+true one before that rule. One reference is measured even when `cpuid` or `hv`
+answers, as a cross-check (the first of HPET, PM timer, PIT); `trace=1`
+measures all three. `plat_clock_ns` is `(TSC - TSC at entry) * mult >> 32`
+with a 128-bit product.
+
+Under TCG the guest's TSC is the host's counter while the HPET and PM timer
+follow the host's clock, and in this sandbox (itself a VM) the two
+sometimes disagree for a whole 10 ms window: in two of the five boots with
+`trace=1` after that rule, one of the three references read 2.1 and 2.4
+times too high (the log above is one of them). On real hardware and under KVM that does not happen to
+the same degree; it has not been checked there. Which source the clouds
+give is not known yet: [What needs real hardware](#what-needs-real-hardware).
+
+### The echo engine (`engine/echo.asm`)
+
+`aarch64/baremetal/engine/echo.s` in nasm: the last message in upper case,
+16 bytes per "token", the conversion through `plat_parallel_for`.
+`engine_init` checks the pool (1000 indices summed) and prints how many
+cores took part.
+
+## Hosting the x86 engine (phase 4)
+
+What the x86 engine (`01-qwen3-inference/main.asm` and `shared/*.asm`)
+needs from an operating system: argv, the `syscall` instruction for 17
+Linux system calls (`read`, `write`, `close`, `fstat`, `openat`, `mmap`,
+`munmap`, `madvise`, `clone`, `futex`, `sched_yield`, `sched_getaffinity`,
+`sched_setaffinity`, `clock_gettime`, `ppoll`, `exit`, `exit_group`), a
+thread pool built on `clone` + `futex` (`shared/threads.asm`, which also
+reads `/sys/devices/system/cpu` and the cgroup files to place threads), and
+in `--worker` mode the framed protocol on fd 0 / 1 that the Go server
+speaks.
+
+How upstream's OS hosts it: not as a program. `02-baremetal-os` assembles
+`math`, `matmul`, `tokenizer`, `transformer` and `ctxshift` with
+`-DBARE_METAL` and links them against its own `runtime.asm` (bump
+`sys_mmap_anon` / `sys_munmap`, `sys_clock_ns`, the string helpers) and
+`smp.asm` (its own `tp_matmul_q8_0`, `tp_gqa_attn`, `tp_deltanet`), under
+its own console chat loop. That build leaves out `main.asm`, `threads.asm`,
+`gguf.asm` and `pretok.asm`, so it has no worker mode, no GGUF loading, no
+pre-tokenizer, no Llama / Qwen2 support, and its output is checked against
+the Linux binary only on its own `verify_os.py` prompts.
+
+The plan is the ARM image's approach instead: the Linux objects unchanged,
+run as a guest, with a system call layer.
+
+- `engine/linux_abi.asm`: `EFER.SCE` on, `LSTAR` pointing at a handler,
+  `STAR` with the image's selectors, `FMASK` clearing IF / DF / TF. The
+  engine stays at ring 0: `syscall` works from CPL 0 (RIP in RCX, RFLAGS in
+  R11, no stack switch), so the handler steps below the 128-byte red zone,
+  serves the call from `plat_*`, and returns with `push r11; popfq; jmp rcx`
+  (`sysret` would drop to ring 3). Files are in memory (the payload after
+  `LOAD_WHOLE`, and the engine's `mmap` of it returns the payload itself:
+  zero copy); anonymous `mmap` is `plat_alloc`; `clone` starts the child on
+  a parked core with the child's stack (`plat_cpu_start`); `futex` wait
+  spins with PAUSE on the word, `futex` wake is a store the spinner sees;
+  `sched_getaffinity` answers the started cores; `openat` of `/sys` and
+  cgroup paths answers `-ENOENT` (`threads.asm` has failure paths for both
+  lookups; that they end in "every core, no placement" is to be checked); `ppoll` and `read` / `write` on fd 0 / 1 are the
+  worker frames, queued in memory. An unknown call returns `-ENOSYS`.
+- `engine/asmllm.asm`: the glue of `aarch64/baremetal/engine/asmllm.s`:
+  GENERATE frames from the chat request (template from the engine's READY),
+  TOKEN / DONE frames back to `GR_EMIT`, cancel through `GR_POLL`.
+- The load step: the ARM engine has a loader that reads the file in pieces
+  through `ENV_READ` into its kernel layouts; the x86 engine maps the file
+  and converts at load. Phase 4 starts with `LOAD_WHOLE` (the file once in
+  memory, in its 2 MiB-aligned allocation; the engine's own conversions,
+  e.g. GGUF Q4_K to its layout, as on Linux); a load step like ARM's is
+  later work if memory or boot time call for it.
+- Running at ring 3 (user pages, a TSS, `sysret`) would isolate the engine
+  from the platform; it costs page-table work and buys nothing the ARM image
+  has. Ring 0 first.
+
+## Network cards per cloud
+
+A driver is the ARM `nic.s` record: `probe`, `tx`, `rx`, the MAC, optional
+`retry` and `json`; all polled. PCI configuration through ECAM (the MCFG
+table: q35 has it at 0xE0000000), with ports 0xCF8 / 0xCFC as the fallback
+on machines without an MCFG.
+
+| cloud | card | x86 notes | from |
+|---|---|---|---|
+| QEMU, KVM hosts; Google Cloud N1, N2, E2, C2 (older shapes) | virtio-net, modern PCI (1af4:1041) | the same device as on ARM; no IOMMU to bypass | `virtio_net.s` (374 lines) |
+| AWS Nitro x86 (c7i, m7i, c7a, ...) | ENA (1d0f:ec20 / ec21) | the same device and admin queue as on Graviton. Differences: no SMMU code (x86 instances expose no IOMMU to the guest by default; not checked); the LLQ BAR wants a write-combining mapping (Linux maps it write-combining; from memory), so the PAT gets a WC entry and `plat_map_mmio` a WC kind; UC works, slower | `ena.s` (1147) |
+| Azure x86 (generation 2 VMs) | netvsc on VMBus | the same VMBus / NVSP / RNDIS protocol. Hypercalls through the hypercall page (guest OS id MSR 0x40000000, hypercall MSR 0x40000001, `vmcall` / `vmmcall` inside the page) instead of HVC; SynIC through MSRs (SCONTROL 0x40000080, SIEFP 0x40000082, SIMP 0x40000083, EOM 0x40000084, SINT2 0x40000092) instead of `HvSetVpRegisters`; the polled SINT2 trick unchanged. (MSR numbers from the TLFS, from memory; not run). Shutdown through the same integration channel (`hv_ic.s`). Accelerated networking (Mellanox / MANA VF) unused, as on ARM | `vmbus.s` (1045), `netvsc.s` (950), `hv_ic.s` (203) |
+| Google Cloud x86, third generation on (C3, C3D, C4, N4, ...) | gVNIC (1ae0:0042) | the same queue formats. DQO's "MSI-X vectors that lead nowhere" become what iPXE does on x86: an MSI address in the 0xFEE00000 window, interrupts left off at the core, instead of the ARM ITS address | `gvnic.s` (1979) |
+
+## What is shared with the ARM platform, and what is rewritten
+
+No object code can be shared across the two instruction sets, and the
+rules keep the image to assembly, so every A64 file is rewritten in nasm.
+What carries over unchanged:
+
+- the structure: file per concern, the same function names, record
+  layouts and offsets (`bm.inc` of both platforms define the same `CFG_*`,
+  `ENV_*`, `GR_*`, `BOOT_*`, `NICD_*`, `T_*`), the same console messages, so
+  the logs and the test harnesses read both;
+- `LLM.CFG` (the same parser and keys, done) and the disk image script
+  (shared, done);
+- the A64 sources as the specification: the protocol logic (ARP, IPv4,
+  ICMP, DHCP, TCP and its eight-record table, HTTP, the chat API's JSON,
+  the metadata token client, the power routes) has been through the TCP,
+  security and metadata test rigs and the cloud runs; a line-by-line port
+  keeps those behaviours instead of rediscovering them;
+- the Python test rigs (`bm_test.py`, `tcp_test.py`, `sec_test.py`,
+  `md_test.py`): they drive a machine over its serial console and network;
+  they need a `--arch x86` switch for the QEMU command line (q35, OVMF in
+  pflash, `-cpu max`) and nothing else;
+- the device-model tests (`ena_mock.s`, `gvnic_mock.s`, `hv_mock.s`): their
+  Python halves decode descriptors and are reusable; the mock halves are A64
+  programs run under `qemu-aarch64` and need x86 counterparts (or the x86
+  drivers built as Linux programs against an x86 mock).
+
+Expected sizes of the ports, from the A64 line counts (phase 1 is 4000 lines of nasm, 4270 with `bm.inc` and the linker
+script, against 3100 for the corresponding ARM files; most of the
+difference is the clock sources and the 16 / 32-bit start sequence, which
+ARM does not need, so the ports below are counted at about the A64 length):
+
+| A64 file(s) | lines | x86 |
+|---|---:|---|
+| `pci.s`, `nic.s`, `virtio_net.s` | 904 | phase 2, about 900 |
+| `net.s` (Ethernet, ARP, IPv4, ICMP, UDP, DHCP) | 806 | phase 2, about 800 |
+| `tcp.s`, `http.s`, `api.s`, `boot.s` JSON | 3542 | phase 3, about 3500 |
+| `engine/linux_abi.s`, `engine/asmllm.s` | 1326 | phase 4, about 1300 |
+| `metadata.s`, `power.s` (x86: the ACPI fixed power button in PM1 status instead of GED / PL061) | 2060 | phase 5, about 1500 |
+| `ena.s`, `ena_mmio.s` | 1184 | phase 6, about 1200 |
+| `gvnic.s`, `gvnic_mmio.s` | 2005 | phase 7, about 2000 |
+| `hv_call.s`, `vmbus.s`, `netvsc.s`, `hv_ic.s` | 2232 | phase 8, about 2300 |
+
+## Test plan
+
+Each row of the ARM verification tables
+([BAREMETAL.md](BAREMETAL.md#verified-under-qemu)) and its x86 counterpart:
+
+| ARM row | x86 | phase | state |
+|---|---|---|---|
+| boots, cores, pool | `test-baremetal-boot-x86`: 1, 2, 4 cores, the pool with every core | 1 | passes |
+| console output against the Linux binary, exact / fast builds, models x prompts x cores | `test-baremetal-console-x86`: `bm_test.py console --arch x86` against `build/asm-llm` | 4 | |
+| models: Q4_K, Q4_0, Qwen3.5, GGUF | the same with the x86 fixtures (`WORKER_MODELS`, `GGUF_DIR`) | 4 | |
+| HTTP against `server/` driving the Linux binary | `bm_test.py server --arch x86` | 4 | |
+| HTTP server alone (large bodies, slow clients, 6 clients, token, static address, boot JSON) | `bm_test.py echo --arch x86` | 3 | |
+| TCP against a peer that loses and repeats segments | `tcp_test.py --arch x86` | 3 | |
+| malformed frames and requests, fuzz | `sec_test.py --arch x86` | 3 | |
+| token from stand-in AWS / Azure / Google metadata services | `md_test.py --arch x86` | 5 | |
+| stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | |
+| ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | |
+| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs | 6, 7, 8 | |
+| big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
+| cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | |
+
+## Phases
+
+Sizes are lines of nasm and the test work with them, by comparison with
+what the ARM pieces took; the order puts something that serves HTTP under
+QEMU first, then the engine, then one cloud at a time.
+
+| phase | what | size | state |
+|---|---|---|---|
+| 1 | platform: UEFI entry and exit, page tables, console, ACPI, cores, pool, clock, power-off, echo engine, build / image / run targets, boot test | 4000 + 250 test | done |
+| 2 | PCI (ECAM, CF8 fallback), `plat_map_mmio`, virtio-net, Ethernet / ARP / IPv4 / ICMP / UDP / DHCP; DHCP under user networking and ping over a socket network in the boot test | about 1700 + 200 test | next |
+| 3 | TCP, HTTP, chat API, `/v1/internal/boot`; `bm_test.py`, `tcp_test.py`, `sec_test.py` with `--arch x86` and the echo engine | about 3500 | |
+| 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, models, GGUF, the big model | about 1300 | |
+| 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | about 1500 | |
+| 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; EC2 scripts with an x86 instance type (c7i), AMI boot mode `uefi` | about 1200 + scripts | |
+| 7 | gVNIC (Google Cloud x86), and virtio-net on the older shapes; image import with `UEFI_COMPATIBLE,GVNIC` | about 2000 + scripts | |
+| 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); host-model test; Azure generation 2 x86 VHD | about 2300 + scripts | |
+| 9 | cold start and Linux baseline on x86 instance types; docs, verification tables | scripts and runs | |
+
+## Verified under QEMU
+
+`qemu-system-x86_64` 8.2.2 (TCG), OVMF 2024.02 (`OVMF_CODE_4M.fd`), q35,
+NVMe boot disk, `-cpu max`, on a two-core x86-64 host
+(`make test-baremetal-boot-x86`; every case also checks that no exception
+was printed and that QEMU exited by itself after the power-off):
+
+| | result |
+|---|---|
+| 1, 2 and 4 cores: firmware lines, page tables, clock, local APIC, cores started, platform line, pool check, engine line, the echo answer, `[exit 0]` | pass; every core took part in the pool |
+| `x2apic=1` | the image says this CPU has no x2APIC: QEMU 8.2's TCG does not offer it (even with `+x2apic`). The x2APIC path has not run anywhere |
+| a 3 MB payload file read whole (`LOAD_WHOLE`) | pass (`payload 3145851 bytes`) |
+| 5 GiB of RAM (3 GiB of it above 4 GiB) | identity map of 7168 MiB, 36864 bytes of tables; pass |
+| `clock=pmtimer`, `clock=pit` | picked as named; pass |
+| `max_tokens=2` | two 16-byte pieces, stop reason length |
+| `mode=server` without a network card | boot summary, console prompt; a typed line answered; Ctrl-D powers off |
+| `trace=1`: HPET, PM timer and PIT within 2% of each other | pass, with up to five boots allowed (see [Clock](#clock-clockasm)); after the rebase onto 804fc26, on a host with a load average of 16, the first three boots each had one reference 2.2 to 2.7 times off |
+| ARM images after the shared change to `mkimage.sh` | `make baremetal-a64` (fast build and echo) builds; the image's ESP still holds `\EFI\BOOT\BOOTAA64.EFI` |
+
+## Not tested and limits
+
+- No hardware and no KVM: every run above is TCG. Real timing, real
+  firmware (AWS, Azure, Google), cores beyond 4, x2APIC, the SPCR path, the
+  `hv` and `cpuid` clock sources, the ACPI S5 fallback and the reboot path
+  have not run.
+- No network, no HTTP, no model: phases 2 to 9.
+- 64 cores at most (`MAX_CPUS`), as on ARM.
+- Cores that never answer the start-up IPIs are left out after 200 ms; a
+  machine where the firmware's MADT lists absent cores waits that long.
+- Idle cores spin (PAUSE). On a dedicated instance that costs nothing; on
+  a burstable one (T-family credits) it would burn them. HLT with a wake-up
+  IPI, or MONITOR / MWAIT where offered, are the alternatives.
+- The 10 ms INIT wait is the conservative figure of the MP specification;
+  Linux skips it on modern CPUs (from memory), which would save 10 ms of
+  boot.
+
+## What needs real hardware
+
+| | where |
+|---|---|
+| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 (UEFI boot mode), Azure generation 2, Google Cloud UEFI |
+| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | the three clouds; `trace=1` prints all of them |
+| x2APIC: large EC2 and Google types start in x2APIC mode (more than 255 ids) | EC2 / Google types with many vCPUs, or KVM with `-cpu host,+x2apic` |
+| COM1 as the serial console on each cloud, or the SPCR's address | the three clouds |
+| ACPI power-off and the stop signal on each cloud | phase 5 |
+| ENA LLQ with WC mapping on Nitro x86; netvsc on Hyper-V x86; gVNIC on C3 / C4 | phases 6 to 8 |
+| real timing of the start-up IPIs and the boot | any of the above, or KVM |
+
+## Open decisions
+
+1. **Where the x86 image lives.** `x86/baremetal/` beside `aarch64/baremetal/`
+   (done this way), or under `02-baremetal-os/` with upstream's OS.
+2. **How the engine runs:** the Linux objects through a system call layer
+   (planned, as on ARM: one engine, worker mode, GGUF, the same output as
+   the Linux binary), or upstream's `-DBARE_METAL` link (smaller, no worker
+   mode, no GGUF, a second code path in `transformer.asm` to keep).
+3. **Ring 0 or ring 3** for the engine (ring 0 planned).
+4. **Idle cores:** spin (done), HLT plus an IPI, or MWAIT where offered.
+5. **The INIT wait:** keep 10 ms, or skip it on modern CPUs and under hypervisors.
+6. **Clock policy:** trust `hv` / `cpuid` when present (planned) or always
+   measure; how much boot time a measurement may take (now 30 ms when no
+   CPUID figure exists).
+7. **The PE header in the linker script** (done) versus a two-step link
+   that assembles it from `nm` output.
+8. **Engines and the console:** `echo.asm` prints its pool check with
+   `kputs`; the ARM `echo.s` prints nothing. Keep, or move the check's
+   message into the platform.

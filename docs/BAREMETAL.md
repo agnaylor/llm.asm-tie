@@ -11,6 +11,8 @@ Standard_D2pls_v5: [Azure](#azure)), on a Google Cloud C4A instance ([Google Clo
 QEMU. What was checked where: [Verified on hardware](#verified-on-hardware),
 [Verified under QEMU](#verified-under-qemu),
 [Not tested and limits](#not-tested-and-limits).
+The x86-64 counterpart, `x86/baremetal/` (`BOOTX64.EFI`), is in progress:
+[BAREMETAL-X86.md](BAREMETAL-X86.md).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (PSCI) and a parallel-for

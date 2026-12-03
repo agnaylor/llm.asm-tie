@@ -69,6 +69,12 @@ Needs `qemu-system-aarch64`, AArch64 UEFI firmware (`qemu-efi-aarch64`), `mtools
 | `test-gvnic-a64` | the gVNIC driver linked against a device model (`aarch64/baremetal/tests/gvnic_mock.s`): PCI probe and MSI-X, admin commands, descriptors and rings in all four queue formats checked against the reference layouts; a format that does not start, a reset by the host, bad completions and frames; runs under `qemu-aarch64` or natively |
 | `test-baremetal-a64` | all of the above except the two models of Qwen3-0.6B's size |
 
+The x86-64 image ([BAREMETAL-X86.md](BAREMETAL-X86.md)) needs `nasm`, `qemu-system-x86` and `ovmf` instead of the AArch64 tools:
+
+| Target | Covers |
+|---|---|
+| `test-baremetal-boot-x86` | `BOOTX64.EFI` with the model-free engine under QEMU (q35, OVMF): 1, 2 and 4 cores started into the pool, `x2apic=1` (skipped where the CPU has no x2APIC), a payload read whole, 5 GiB of RAM, `clock=` overrides and the clock references compared with `trace=1`, `max_tokens`, server mode falling back to the console prompt with a typed line and Ctrl-D; serial console checked line by line, no exception, the machine powers itself off |
+
 ## GGUF targets
 
 | Target | Covers |
