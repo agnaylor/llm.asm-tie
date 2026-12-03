@@ -12,7 +12,8 @@
 ;   - Hybrid spin-then-futex wakeup with Dekker fence: zero kernel syscalls
 ;     during active generation, zero idle CPU burn when paused.
 ;   - FAST_Q8=1: rows / items claimed in chunks from a shared counter
-;     (TP_SET_CHUNK), except 1-token matmuls (static ceiling-balanced slices);
+;     (TP_SET_CHUNK), except 1-token matmuls and attention (static
+;     ceiling-balanced slices);
 ;     FAST_Q8=0: deterministic 4-row-aligned static slices.
 ;     Rows are independent, so outputs are BIT-FOR-BIT identical across
 ;     1T..64T either way.
@@ -85,9 +86,10 @@ global tp_run
 ; a thread slowed down by an SMT sibling, another process or an interrupt
 ; takes fewer chunks instead of holding up the job. Rows and items are
 ; independent, so the output does not depend on who runs what.
-;   1-token matmul (q8b_n = 0): no claims (tp_static = 1): every thread
-;     takes its static slice [ceil(tid*M/N), ceil((tid+1)*M/N)), the same
-;     rows every token; claiming them cost Zen 4 4-thread decode speed
+;   1-token matmul (q8b_n = 0) and 1-token attention (tp_gqa_attn): no
+;     claims (tp_static = 1): every thread takes its static slice
+;     [ceil(tid*M/N), ceil((tid+1)*M/N)), the same rows (and the same heads'
+;     chunks, merged where they were computed) every token
 ;   batched matmul: ceil(M / 4N), at most TP_CHUNK_BYTES / K rows (L2)
 ;   attention, tp_run items: ceil(M / 4N)
 ; Clobbers rax, rcx, rdx.
@@ -128,12 +130,15 @@ global tp_run
 %%set:
     mov     [rel tp_chunk], rax
     mov     qword [rel tp_next], 0
-    xor     eax, eax                    ; tp_static: a 1-token matmul
+    mov     eax, 1                      ; tp_static: a 1-token attention job,
     mov     rcx, [rel tp_K]
+    test    rcx, rcx
+    jz      %%stat
+    xor     eax, eax
     cmp     rcx, TP_JOB_FN
     jbe     %%stat
     cmp     qword [rel q8b_n], 0
-    sete    al
+    sete    al                          ; or a 1-token matmul
 %%stat:
     mov     [rel tp_static], eax
 %endmacro
@@ -316,9 +321,14 @@ tp_init:
     mov     [rcx + rdx + 4], eax
 
 %if FAST_Q8
+    xor     ebx, ebx                    ; static slice not taken yet
+.claim:
     cmp     dword [rel tp_static], 0
-    je      .claim
-    ; 1-token matmul: this thread's static slice, ceiling-balanced:
+    je      .dyn
+    test    ebx, ebx
+    jnz     .job_done
+    mov     ebx, 1
+    ; this thread's static slice, ceiling-balanced:
     ; r0 = ceil(tid * M / N), r1 = ceil((tid + 1) * M / N)
     mov     rcx, [rel tp_M]
     mov     r8, [rel tp_n_threads]
@@ -337,15 +347,8 @@ tp_init:
     mov     r15, rax                    ; r1
     cmp     r15, r14
     jbe     .job_done
-    mov     rdi, [rel tp_W]
-    mov     rsi, [rel tp_x]
-    mov     rdx, [rel tp_out]
-    mov     rcx, [rel tp_K]
-    mov     r8,  r14
-    mov     r9,  r15
-    call    matmul_q8_0_range_any
-    jmp     .job_done
-.claim:
+    jmp     .run_slice
+.dyn:
     mov     rax, [rel tp_chunk]
     mov     r14, rax
     lock xadd [rel tp_next], r14        ; r0
@@ -509,31 +512,30 @@ tp_matmul_q8_0:
 
 .run_main_slice:
 %if FAST_Q8
-    cmp     dword [rel tp_static], 0
-    je      .main_dyn
-    ; 1-token matmul: slice 0, [0, ceil(M / N))
-    mov     rax, [rel tp_M]
-    lea     rax, [rax + rbx - 1]
-    xor     edx, edx
-    div     rbx
-    test    rax, rax
-    jz      .wait_workers
-    mov     rdi, [rel tp_W]
-    mov     rsi, [rel tp_x]
-    mov     rdx, [rel tp_out]
-    mov     rcx, [rel tp_K]
-    xor     r8d, r8d
-    mov     r9,  rax
-    call    matmul_q8_0_range_any
-    jmp     .wait_workers
-.main_dyn:
-    ; claim chunks as the workers do (r12, rbx hold the job; r13..r15 free
-    ; after saving them)
+    ; claim chunks as the workers do, or take slice 0 [0, ceil(M / N)) when
+    ; tp_static (r12, rbx hold the job; r13..r15 free after saving them;
+    ; r13d = slice taken)
     push    r13
     push    r14
     push    r15
     sub     rsp, 8
+    xor     r13d, r13d
 .main_claim:
+    cmp     dword [rel tp_static], 0
+    je      .main_dyn
+    test    r13d, r13d
+    jnz     .main_done
+    mov     r13d, 1
+    xor     r14d, r14d
+    mov     rax, [rel tp_M]
+    lea     rax, [rax + rbx - 1]
+    xor     edx, edx
+    div     rbx
+    mov     r15, rax
+    test    r15, r15
+    jz      .main_done
+    jmp     .main_run
+.main_dyn:
     mov     rax, [rel tp_chunk]
     mov     r14, rax
     lock xadd [rel tp_next], r14        ; r0
@@ -543,6 +545,7 @@ tp_matmul_q8_0:
     lea     r15, [r14 + rax]            ; r1
     cmp     r15, rcx
     cmova   r15, rcx
+.main_run:
     mov     rdi, [rel tp_W]
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
@@ -1748,7 +1751,7 @@ alignb 64
 tp_next:      resq 1                    ; next row / item to claim (TP_SET_CHUNK)
 alignb 64
 tp_chunk:     resq 1                    ; rows / items per claim
-tp_static:    resd 1                    ; 1: static slices (1-token matmul)
+tp_static:    resd 1                    ; 1: static slices (1-token matmul, attention)
 %endif
 alignb 64
 tp_waiters:   resd 1
