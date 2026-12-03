@@ -64,7 +64,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>A 7-billion-parameter chat model from Mistral AI, built like Llama. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>When the small models aren&#39;t good enough and you want a well-known 7B on CPU.</dd></div>
-    <div><dt>Shipped</dt><dd>No image. Download the GGUF file and point the server at it.</dd></div>
+    <div><dt>Shipped</dt><dd>No image. Download a GGUF file (8-bit, or 4-bit for faster writing) and point the server at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 only. The x86 engine doesn&#39;t support this model&#39;s tokenizer (SentencePiece).</dd></div>
   </dl>
@@ -78,6 +78,7 @@
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k"><a href="https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF">Mistral-7B-Instruct-v0.3</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-mistral-7b">how</a></td><td class="n" data-label="Weights">7.70 GB</td><td class="q">On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF">Mistral-7B-Instruct-v0.3</a>, Q4_K_M (4-bit)</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-mistral-7b-q4">how</a></td><td class="n" data-label="Weights">4.37 GB</td><td class="q">Writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp&#39;s speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp&#39;s on the same file.</td></tr>
       <tr><td class="k">Mistral v0.1 and v0.2 files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused. In those files <code>[INST]</code> is ordinary text, not a special token, so turns can&#39;t be marked safely.</td></tr>
     </tbody>
   </table></div>
@@ -92,6 +93,11 @@ make inference-a64 server</code></pre><button type="button" class="copy" data-co
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
   https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
 build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-mistral-7b-q4">Mistral-7B-Instruct-v0.3, 4-bit <span class="badge warn">needs verification</span></h4>
+  <p>bartowski&#39;s Q4_K_M file from the same revision. Needs the engine from main (release 0.5.4 refuses this file).</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf \
+  https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf
+build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
@@ -109,6 +115,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <li>Needs release 0.5.4 or later. The 0.5.3 engine can&#39;t run Mistral.</li>
       <li>ARM64 hosts only. Give it at least 10 GB of memory: the model alone takes 7.5 GB.</li>
       <li>Azure Container Instances runs x86-64 only, so it can&#39;t run this model. Use the Arm VM below.</li>
+      <li>The 4-bit file needs the next release: the 0.5.4 engine refuses it, because its embedding is 4-bit.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -165,6 +172,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k">Mistral-7B-Instruct-v0.3, Q8_0</td><td class="n">10 GB</td><td class="n">16 or more</td><td class="q">7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens). Writing speed follows memory bandwidth, since each token reads the whole file: 6.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU).</td></tr>
+      <tr><td class="k">Mistral-7B-Instruct-v0.3, Q4_K_M</td><td class="n">6 GB</td><td class="n">16 or more</td><td class="q">4.8 GB for the model (its 6-bit parts become 8-bit at load), plus the context. Writes 46 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU), against 33.7 for the 8-bit file.</td></tr>
     </tbody>
   </table></div>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
@@ -174,6 +182,8 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.30 to 1.52x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens</td></tr>
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">1.00 to 1.22x; 33.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Writing and reading vs llama.cpp on the smallest Azure Arm VM</td><td class="n">writing 1.05x (6.3 vs 6.0 tok/s), reading a prompt 0.69x (16.5 vs 24.0 tok/s)</td><td class="q">Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads, llama.cpp b12855</td></tr>
+      <tr><td class="k">4-bit file (Q4_K_M), vs llama.cpp on the same file</td><td class="n">writing 1.20 to 1.41x (46.0 tok/s at 16 threads, empty context); reading a prompt 0.52 to 0.69x</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens</td></tr>
+      <tr><td class="k">Quality (perplexity on wikitext-2, lower is better), vs llama.cpp on the same file</td><td class="n">4-bit 7.62 (llama.cpp 7.65); 8-bit 7.59 (llama.cpp 7.59)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8,192 tokens</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">29 texts and 6 chat conversations</td></tr>
     </tbody>
   </table></div>
@@ -197,6 +207,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <li>ARM64 only.</li>
     <li>The context is limited to 4,096 tokens, though the model supports 32,768. The default is 2,048.</li>
     <li>Tested on Graviton4 only, not on Graviton2, 3 or 5.</li>
+    <li>With the 4-bit file, reading a prompt is slower than llama.cpp and than the 8-bit file; a faster 4-bit prompt path for this model is next.</li>
     <li>If a user types <code>[INST]</code> in a message, it stays plain text, not a turn marker, so a user can&#39;t fake a new turn.</li>
   </ul>
 
