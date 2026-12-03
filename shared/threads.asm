@@ -11,8 +11,11 @@
 ;     latch, .yield_tid).
 ;   - Hybrid spin-then-futex wakeup with Dekker fence: zero kernel syscalls
 ;     during active generation, zero idle CPU burn when paused.
-;   - Deterministic 4-row-aligned static partitioning: outputs are BIT-FOR-BIT
-;     identical across 1T..64T.
+;   - FAST_Q8=1: rows / items claimed in chunks from a shared counter
+;     (TP_SET_CHUNK), except 1-token matmuls (static ceiling-balanced slices);
+;     FAST_Q8=0: deterministic 4-row-aligned static slices.
+;     Rows are independent, so outputs are BIT-FOR-BIT identical across
+;     1T..64T either way.
 ; ============================================================================
 
 bits 64
@@ -74,6 +77,67 @@ global tp_run
 %endif
 
 %define TP_JOB_FN           1           ; tp_K of a tp_run job (a matmul has K >= 32)
+
+%if FAST_Q8
+; TP_SET_CHUNK (rbx = threads; tp_M, tp_K set): before a job is published,
+; tp_next = 0 and tp_chunk = the rows / items each claim takes. Every thread
+; (the caller too) claims [r0, r0 + chunk) from tp_next until it passes M, so
+; a thread slowed down by an SMT sibling, another process or an interrupt
+; takes fewer chunks instead of holding up the job. Rows and items are
+; independent, so the output does not depend on who runs what.
+;   1-token matmul (q8b_n = 0): no claims (tp_static = 1): every thread
+;     takes its static slice [ceil(tid*M/N), ceil((tid+1)*M/N)), the same
+;     rows every token; claiming them cost Zen 4 4-thread decode speed
+;   batched matmul: ceil(M / 4N), at most TP_CHUNK_BYTES / K rows (L2)
+;   attention, tp_run items: ceil(M / 4N)
+; Clobbers rax, rcx, rdx.
+%define TP_CHUNK_BYTES      262144
+%macro TP_SET_CHUNK 0
+    mov     rcx, rbx
+    mov     rax, [rel tp_K]
+    cmp     rax, TP_JOB_FN
+    jbe     %%quarter                   ; attention (0) or tp_run (1)
+    cmp     qword [rel q8b_n], 0
+    je      %%div
+%%quarter:
+    shl     rcx, 2
+%%div:
+    mov     rax, [rel tp_M]
+    lea     rax, [rax + rcx - 1]
+    xor     edx, edx
+    div     rcx
+    test    rax, rax
+    jnz     %%cap
+    mov     eax, 1
+%%cap:
+    mov     rcx, [rel tp_K]
+    cmp     rcx, TP_JOB_FN
+    jbe     %%set
+    cmp     qword [rel q8b_n], 0
+    je      %%set
+    push    rax
+    mov     eax, TP_CHUNK_BYTES
+    xor     edx, edx
+    div     rcx                         ; rows of about TP_CHUNK_BYTES
+    mov     rcx, rax
+    pop     rax
+    test    rcx, rcx
+    jz      %%set
+    cmp     rax, rcx
+    cmova   rax, rcx
+%%set:
+    mov     [rel tp_chunk], rax
+    mov     qword [rel tp_next], 0
+    xor     eax, eax                    ; tp_static: a 1-token matmul
+    mov     rcx, [rel tp_K]
+    cmp     rcx, TP_JOB_FN
+    jbe     %%stat
+    cmp     qword [rel q8b_n], 0
+    sete    al
+%%stat:
+    mov     [rel tp_static], eax
+%endmacro
+%endif
 
 ; ----------------------------------------------------------------------------
 ; uint64 tp_init(uint64 n_threads)
@@ -254,30 +318,51 @@ tp_init:
     shl     rdx, 6
     mov     [rcx + rdx + 4], eax
 
-    ; Deterministic balanced row/head slice [r0, r1) for tid = r12
+%if FAST_Q8
+    cmp     dword [rel tp_static], 0
+    je      .claim
+    ; 1-token matmul: this thread's static slice, ceiling-balanced:
+    ; r0 = ceil(tid * M / N), r1 = ceil((tid + 1) * M / N)
     mov     rcx, [rel tp_M]
     mov     r8, [rel tp_n_threads]
-%if FAST_Q8
-    ; Ceiling-balanced partitioning: r0 = (tid*M + N - 1) / N, r1 = ((tid+1)*M + N - 1) / N
-    ; Guarantees tid=0 always gets work first and 1-row/1-head balance across 1..64T.
-    lea     r9, [r8 - 1]                ; N - 1
+    lea     r9, [r8 - 1]
     mov     rax, rcx
     imul    rax, r12
     add     rax, r9
     xor     edx, edx
     div     r8
     mov     r14, rax                    ; r0
-
     lea     rax, [r12 + 1]
-    cmp     rax, r8
-    je      .last_slice
     imul    rax, rcx
     add     rax, r9
     xor     edx, edx
     div     r8
     mov     r15, rax                    ; r1
+    cmp     r15, r14
+    jbe     .job_done
+    mov     rdi, [rel tp_W]
+    mov     rsi, [rel tp_x]
+    mov     rdx, [rel tp_out]
+    mov     rcx, [rel tp_K]
+    mov     r8,  r14
+    mov     r9,  r15
+    call    matmul_q8_0_range_any
+    jmp     .job_done
+.claim:
+    mov     rax, [rel tp_chunk]
+    mov     r14, rax
+    lock xadd [rel tp_next], r14        ; r0
+    mov     rcx, [rel tp_M]
+    cmp     r14, rcx
+    jae     .job_done
+    lea     r15, [r14 + rax]            ; r1
+    cmp     r15, rcx
+    cmova   r15, rcx
     jmp     .run_slice
 %else
+    ; Deterministic balanced row slice [r0, r1) for tid = r12 (4-row blocks)
+    mov     rcx, [rel tp_M]
+    mov     r8, [rel tp_n_threads]
     mov     r9, rcx
     shr     r9, 2                       ; blocks4 = M / 4
 
@@ -318,17 +403,20 @@ tp_init:
     mov     r8,  r14                    ; r0
     mov     r9,  r15                    ; r1
     call    matmul_q8_0_range_any
-    jmp     .job_done
 %if FAST_Q8
+    jmp     .claim
 .run_attn:
     mov     rcx, r14                    ; h0
     mov     r8,  r15                    ; h1
     call    gqa_attn_range
-    jmp     .job_done
+    jmp     .claim
 .run_fn:
     mov     rdi, r14                    ; i0
     mov     rsi, r15                    ; i1
     call    [rel tp_W]
+    jmp     .claim
+%else
+    jmp     .job_done
 %endif
 
 .job_done:
@@ -404,6 +492,9 @@ tp_matmul_q8_0:
     mov     [rel tp_K], r8
 
     ; Release barrier: atomically increment generation and capture new gen in r12d
+%if FAST_Q8
+    TP_SET_CHUNK
+%endif
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
     inc     r12d                        ; r12d = new_gen
@@ -420,17 +511,74 @@ tp_matmul_q8_0:
     syscall
 
 .run_main_slice:
-    mov     rax, [rel tp_M]
 %if FAST_Q8
+    cmp     dword [rel tp_static], 0
+    je      .main_dyn
+    ; 1-token matmul: slice 0, [0, ceil(M / N))
+    mov     rax, [rel tp_M]
     lea     rax, [rax + rbx - 1]
     xor     edx, edx
-    div     rbx                         ; r1 for tid = 0: ceil(M / N)
+    div     rbx
+    test    rax, rax
+    jz      .wait_workers
+    mov     rdi, [rel tp_W]
+    mov     rsi, [rel tp_x]
+    mov     rdx, [rel tp_out]
+    mov     rcx, [rel tp_K]
+    xor     r8d, r8d
+    mov     r9,  rax
+    call    matmul_q8_0_range_any
+    jmp     .wait_workers
+.main_dyn:
+    ; claim chunks as the workers do (r12, rbx hold the job; r13..r15 free
+    ; after saving them)
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+.main_claim:
+    mov     rax, [rel tp_chunk]
+    mov     r14, rax
+    lock xadd [rel tp_next], r14        ; r0
+    mov     rcx, [rel tp_M]
+    cmp     r14, rcx
+    jae     .main_done
+    lea     r15, [r14 + rax]            ; r1
+    cmp     r15, rcx
+    cmova   r15, rcx
+    mov     rdi, [rel tp_W]
+    mov     rsi, [rel tp_x]
+    mov     rdx, [rel tp_out]
+    mov     rcx, [rel tp_K]
+    test    rcx, rcx
+    jz      .main_attn
+    cmp     rcx, TP_JOB_FN
+    je      .main_fn
+    mov     r8,  r14
+    mov     r9,  r15
+    call    matmul_q8_0_range_any
+    jmp     .main_claim
+.main_attn:
+    mov     rcx, r14                    ; h0
+    mov     r8,  r15                    ; h1
+    call    gqa_attn_range
+    jmp     .main_claim
+.main_fn:
+    mov     rdi, r14                    ; i0
+    mov     rsi, r15                    ; i1
+    call    [rel tp_W]
+    jmp     .main_claim
+.main_done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
 %else
+    mov     rax, [rel tp_M]
     shr     rax, 2                      ; blocks4
     xor     edx, edx
     div     rbx
     shl     rax, 2                      ; r1 for tid = 0
-%endif
     test    rax, rax
     jz      .wait_workers
 
@@ -438,26 +586,9 @@ tp_matmul_q8_0:
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
     mov     rcx, [rel tp_K]
-%if FAST_Q8
-    test    rcx, rcx
-    jz      .main_attn
-    cmp     rcx, TP_JOB_FN
-    je      .main_fn
-%endif
     xor     r8d, r8d                    ; r0 = 0
     mov     r9,  rax                    ; r1
     call    matmul_q8_0_range_any
-    jmp     .wait_workers
-%if FAST_Q8
-.main_attn:
-    xor     ecx, ecx                    ; h0 = 0
-    mov     r8,  rax                    ; h1
-    call    gqa_attn_range
-    jmp     .wait_workers
-.main_fn:
-    xor     edi, edi                    ; i0 = 0
-    mov     rsi, rax                    ; i1
-    call    [rel tp_W]
 %endif
 
 .wait_workers:
@@ -542,6 +673,9 @@ tp_gqa_attn:
     mov     [rel tp_M], rcx
     mov     qword [rel tp_K], 0         ; K == 0 -> gqa_attn_range job
 
+%if FAST_Q8
+    TP_SET_CHUNK
+%endif
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
     inc     r12d
@@ -582,6 +716,9 @@ tp_run:
     mov     [rel tp_M], rsi
     mov     qword [rel tp_K], TP_JOB_FN
 
+%if FAST_Q8
+    TP_SET_CHUNK
+%endif
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
     inc     r12d
@@ -1442,6 +1579,13 @@ tp_out:       resq 1
 tp_M:         resq 1
 tp_K:         resq 1
 
+%if FAST_Q8
+alignb 64
+tp_next:      resq 1                    ; next row / item to claim (TP_SET_CHUNK)
+alignb 64
+tp_chunk:     resq 1                    ; rows / items per claim
+tp_static:    resd 1                    ; 1: static slices (1-token matmul)
+%endif
 alignb 64
 tp_waiters:   resd 1
 resb 60
