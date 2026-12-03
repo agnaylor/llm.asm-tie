@@ -40,6 +40,12 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now()}
+	if c, ok := eng.(interface{ Capacity() int }); ok {
+		s.queue.capacity = c.Capacity
+	}
+	if n, ok := eng.(interface{ OnChange(func()) }); ok {
+		n.OnChange(s.queue.Kick)
+	}
 	s.metrics.InFlight = s.queue.InFlight
 	s.metrics.QueueDepth = s.queue.Depth
 	s.metrics.EngineUp = eng.Ready

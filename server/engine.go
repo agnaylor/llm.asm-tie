@@ -204,6 +204,7 @@ type Supervisor struct {
 	stop     chan struct{}
 	stopped  chan struct{}
 	stopOnce sync.Once
+	onChange atomic.Pointer[func()] // called when readiness changes
 }
 
 func NewSupervisor(cfg SupervisorConfig, reaper *Reaper, log *slog.Logger) *Supervisor {
@@ -213,7 +214,19 @@ func NewSupervisor(cfg SupervisorConfig, reaper *Reaper, log *slog.Logger) *Supe
 	return &Supervisor{cfg: cfg, reaper: reaper, log: log, stop: make(chan struct{}), stopped: make(chan struct{})}
 }
 
-func (s *Supervisor) Ready() bool      { return s.ready.Load() }
+func (s *Supervisor) Ready() bool { return s.ready.Load() }
+
+// OnChange registers f to be called whenever the engine becomes ready or
+// stops being ready (for the queue, whose capacity follows the slots the
+// running engine reports).
+func (s *Supervisor) OnChange(f func()) { s.onChange.Store(&f) }
+
+func (s *Supervisor) setReady(v bool) {
+	s.ready.Store(v)
+	if f := s.onChange.Load(); f != nil {
+		(*f)()
+	}
+}
 func (s *Supervisor) Restarts() uint64 { return s.restarts.Load() }
 
 // Slots is the number of requests the running engine takes at once (its
@@ -245,8 +258,9 @@ func (v *SlotView) Score(ctx context.Context, req *ScoreRequest) ([]Scored, *Don
 func (v *SlotView) Point(ctx context.Context, req *PointRequest) ([]Hidden, *Done, error) {
 	return v.s.point(ctx, v.i, req)
 }
-func (v *SlotView) Ready() bool     { return v.s.Ready() && v.i < v.s.Slots() }
-func (v *SlotView) Info() ReadyInfo { return v.s.Info() }
+func (v *SlotView) Ready() bool       { return v.s.Ready() && v.i < v.s.Slots() }
+func (v *SlotView) OnChange(f func()) { v.s.OnChange(f) }
+func (v *SlotView) Info() ReadyInfo   { return v.s.Info() }
 func (v *SlotView) Restarts() uint64 {
 	if v.i == 0 {
 		return v.s.Restarts()
@@ -289,15 +303,15 @@ func (s *Supervisor) Run() {
 		s.mu.Lock()
 		s.cur = p
 		s.mu.Unlock()
-		s.ready.Store(true)
+		s.setReady(true)
 		s.log.Info("engine ready", "pid", p.pid, "ctx", p.info.MaxSeq, "threads", p.info.Pool,
 			"startup", time.Since(t0).Round(time.Millisecond).String())
 		select {
 		case <-p.exited:
-			s.ready.Store(false)
+			s.setReady(false)
 			s.logExit(p)
 		case <-s.stop:
-			s.ready.Store(false)
+			s.setReady(false)
 			s.shutdownWorker(p)
 			return
 		}
@@ -445,7 +459,7 @@ func (s *Supervisor) Stop() {
 
 // fail takes a misbehaving worker out of service; Run restarts it.
 func (s *Supervisor) fail(p *workerProc) {
-	s.ready.Store(false)
+	s.setReady(false)
 	p.kill()
 }
 

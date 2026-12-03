@@ -28,8 +28,29 @@ func NewPool(ws []poolWorker) *Pool {
 	return &Pool{ws: ws, busy: make([]bool, len(ws)), wake: make(chan struct{})}
 }
 
-// Slots is the number of requests the pool runs at once.
+// Slots is the number of requests the pool runs at once when every worker
+// is up with all its slots.
 func (p *Pool) Slots() int { return len(p.ws) }
+
+// Capacity is the number of requests the pool can run now: the workers (or
+// slots) that are ready. An engine that reports fewer slots than configured
+// counts only those. With none ready it is Slots, so that requests are
+// admitted and fail at once instead of waiting for an engine to come back.
+func (p *Pool) Capacity() int {
+	if n := p.Up(); n > 0 {
+		return n
+	}
+	return len(p.ws)
+}
+
+// OnChange registers f to be called whenever a worker's readiness changes.
+func (p *Pool) OnChange(f func()) {
+	for _, w := range p.ws {
+		if n, ok := w.(interface{ OnChange(func()) }); ok {
+			n.OnChange(f)
+		}
+	}
+}
 
 // take marks an idle, ready worker busy and returns its index. While every
 // ready worker is busy it waits (until ctx ends); with none ready it fails.

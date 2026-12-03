@@ -1,0 +1,269 @@
+package main
+
+// A fake worker with slots (FAKE_WORKER=slots:N, or slots:N:score for an
+// engine that runs SCORE and POINT in a slot beside the others), so the
+// supervisor, pool and queue can be tested with several slots without the
+// engine. It follows the worker protocol's slot rules: frames carry their
+// slot, a GENERATE runs in its slot while others run, and a SCORE or POINT
+// gets error 13 while any slot is busy unless the engine runs them in a
+// slot. Each generated token takes 5 ms.
+
+import (
+	"bufio"
+	"encoding/binary"
+	"io"
+	"log/slog"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func fakeSlotWorker(mode string) {
+	le := binary.LittleEndian
+	parts := strings.Split(mode, ":")
+	nslots, _ := strconv.Atoi(parts[1])
+	inSlot := len(parts) > 2 && parts[2] == "score"
+	var wmu sync.Mutex
+	out := bufio.NewWriter(os.Stdout)
+	send := func(slot int, typ byte, p []byte) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		out.Write(setSlot(frameBytes(typ, p), slot))
+		out.Flush()
+	}
+	ready := make([]byte, 36)
+	le.PutUint32(ready[0:], 1)
+	le.PutUint32(ready[4:], 151936)
+	le.PutUint32(ready[8:], 512)
+	le.PutUint32(ready[12:], 8192)
+	le.PutUint32(ready[16:], 8192)
+	le.PutUint32(ready[32:], 1)
+	ready = le.AppendUint32(ready, uint32(nslots))
+	send(0, frameReady, ready)
+
+	var mu sync.Mutex
+	busy := make([]chan struct{}, nslots) // per slot: closed to cancel; nil when free
+	var wg sync.WaitGroup
+	free := func(slot int) {
+		mu.Lock()
+		busy[slot] = nil
+		mu.Unlock()
+	}
+	anyBusy := func() bool {
+		for _, c := range busy {
+			if c != nil {
+				return true
+			}
+		}
+		return false
+	}
+	sendErr := func(slot int, code uint32, msg string) {
+		send(slot, frameError, append(le.AppendUint32(le.AppendUint32(nil, code), uint32(len(msg))), msg...))
+	}
+	// score sends one SCORED per CAND (value -(cand + 1) - group), or one
+	// HIDDEN per MARK, after 20 ms per group, then DONE; cancel ends it.
+	score := func(slot int, typ byte, payload []byte, cancel chan struct{}) []byte {
+		var g, c, n, toks uint32
+		started := false
+		stop := uint32(stopScored)
+		if typ == framePoint {
+			stop = stopPointed
+		}
+	segs:
+		for o := 16; o+8 <= len(payload); {
+			kind, ln := le.Uint32(payload[o:]), le.Uint32(payload[o+4:])
+			o += 8
+			switch kind {
+			case segTokens:
+				o += 4 * int(ln)
+				toks += ln
+			case segText, segChat:
+				o += int(ln)
+				toks += ln
+			case segGroup:
+				select {
+				case <-cancel:
+					stop = stopCancelled
+					break segs
+				case <-time.After(20 * time.Millisecond):
+				}
+				if started {
+					g++
+				}
+				started, c = true, 0
+			case segCand:
+				sc := le.AppendUint32(le.AppendUint32(le.AppendUint32(le.AppendUint32(nil, g), c), 1), 42)
+				sc = le.AppendUint64(sc, math.Float64bits(-float64(c+1)-float64(g)))
+				send(slot, frameScored, sc)
+				c++
+				n++
+			case segMark:
+				h := le.AppendUint32(le.AppendUint32(le.AppendUint32(le.AppendUint32(nil, g), c), 3), toks-1)
+				for _, v := range []float32{float32(g), float32(c), float32(toks)} {
+					h = le.AppendUint32(h, math.Float32bits(v))
+				}
+				send(slot, frameHidden, h)
+				c++
+				n++
+			}
+		}
+		done := make([]byte, 40)
+		le.PutUint32(done[0:], stop)
+		le.PutUint32(done[8:], toks)
+		le.PutUint32(done[12:], n)
+		return done
+	}
+	generate := func(slot int, payload []byte, cancel chan struct{}) []byte {
+		maxTok := le.Uint32(payload[4:])
+		stop := uint32(stopMaxTokens)
+		var n uint32
+	gen:
+		for n < maxTok {
+			select {
+			case <-cancel:
+				stop = stopCancelled
+				break gen
+			case <-time.After(5 * time.Millisecond):
+			}
+			tok := le.AppendUint32(le.AppendUint32(nil, n), 2)
+			send(slot, frameToken, append(tok, 't', byte('0'+n%10)))
+			n++
+		}
+		done := make([]byte, 40)
+		le.PutUint32(done[0:], stop)
+		le.PutUint32(done[8:], 3)
+		le.PutUint32(done[12:], n)
+		return done
+	}
+
+	r := bufio.NewReader(os.Stdin)
+	for {
+		var h [8]byte
+		if _, err := io.ReadFull(r, h[:]); err != nil {
+			break
+		}
+		p := make([]byte, le.Uint32(h[:]))
+		if _, err := io.ReadFull(r, p); err != nil {
+			break
+		}
+		slot := int(le.Uint16(h[6:]))
+		if slot >= nslots {
+			sendErr(slot, errFrame, "bad slot")
+			continue
+		}
+		typ := h[5]
+		mu.Lock()
+		switch {
+		case typ == frameCancel:
+			if c := busy[slot]; c != nil {
+				select {
+				case <-c:
+				default:
+					close(c)
+				}
+			}
+			mu.Unlock()
+		case busy[slot] != nil, (typ == frameScore || typ == framePoint) && !inSlot && anyBusy():
+			mu.Unlock()
+			sendErr(slot, 13, "slot busy")
+		case (typ == frameScore || typ == framePoint) && !inSlot:
+			mu.Unlock()
+			send(slot, frameDone, score(slot, typ, p, make(chan struct{}))) // alone, holding the frame loop, as the engine does
+		default:
+			c := make(chan struct{})
+			busy[slot] = c
+			mu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var done []byte
+				if typ == frameGenerate {
+					done = generate(slot, p, c)
+				} else {
+					done = score(slot, typ, p, c)
+				}
+				free(slot) // before DONE, as the engine frees a slot when it sends it
+				send(slot, frameDone, done)
+			}()
+		}
+	}
+	mu.Lock()
+	for _, c := range busy {
+		if c != nil {
+			close(c)
+		}
+	}
+	mu.Unlock()
+	wg.Wait()
+}
+
+// newSlotSupervisor starts a fake slot worker (mode slots:N[:score]) behind a
+// supervisor configured for slots views.
+func newSlotSupervisor(t *testing.T, mode string, slots int) (*Supervisor, *Pool) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_WORKER", mode)
+	s := NewSupervisor(SupervisorConfig{
+		Argv: []string{exe, "-test.run=^$"}, StartupTimeout: 5 * time.Second, CancelTimeout: 2 * time.Second,
+		StopTimeout: time.Second, BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond,
+		StableAfter: time.Minute, Slots: slots,
+	}, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var ws []poolWorker
+	for i := range slots {
+		ws = append(ws, s.View(i))
+	}
+	go s.Run()
+	t.Cleanup(s.Stop)
+	waitReady(t, s, true)
+	return s, NewPool(ws)
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// An engine that reports one slot when four are configured (the x86 engine
+// with the default SLOTS) runs one request; the others wait in the queue,
+// where QUEUE_SIZE and the queue depth count them, not in the pool.
+func TestQueueFollowsReportedSlots(t *testing.T) {
+	sup, pool := newSlotSupervisor(t, "slots:1", 4)
+	if sup.Slots() != 1 || pool.Capacity() != 1 {
+		t.Fatalf("slots %d capacity %d", sup.Slots(), pool.Capacity())
+	}
+	s, ts := newTestServer(t, pool, func(c *Config) { c.QueueSize = 2 })
+	long := `{"messages":[{"role":"user","content":"hi"}],"max_tokens":60}`
+	codes := make(chan int, 3)
+	for i := range 3 {
+		go func() {
+			resp, _ := post(t, ts, long)
+			codes <- resp.StatusCode
+		}()
+		waitFor(t, "request admitted or queued", func() bool { return s.queue.InFlight()+s.queue.Depth() == i+1 })
+	}
+	if s.queue.InFlight() != 1 || s.queue.Depth() != 2 {
+		t.Fatalf("in flight %d, waiting %d; want 1 and 2", s.queue.InFlight(), s.queue.Depth())
+	}
+	resp, m := post(t, ts, long)
+	if resp.StatusCode != 503 || errCode(m) != "queue_full" {
+		t.Fatalf("fourth request: %d %v", resp.StatusCode, m)
+	}
+	for range 3 {
+		if c := <-codes; c != 200 {
+			t.Fatalf("status %d", c)
+		}
+	}
+}

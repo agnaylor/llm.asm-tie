@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,6 +26,10 @@ func TestMain(m *testing.M) {
 }
 
 func fakeWorker(mode string) {
+	if strings.HasPrefix(mode, "slots:") {
+		fakeSlotWorker(mode)
+		return
+	}
 	le := binary.LittleEndian
 	out := bufio.NewWriter(os.Stdout)
 	send := func(typ byte, p []byte) {
