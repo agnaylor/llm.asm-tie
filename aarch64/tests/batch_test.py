@@ -15,6 +15,11 @@ the chunks (`--print-prompt-chunks`: all prompt tokens but the last) and
 give the bytes of one token at a time: the same tokens and the same
 `--dump-logits` file as `--no-batch-prompt`.
 
+Q4KERNELS: the same for models with Q4_0 / Q4_K matrices (all of them, or
+some groups next to Q8_0 ones; Q8_0 or Q4_0 embedding), with each Q4 kernel
+of the fast build (--q4-kernel, next to the default and other Q8 kernels)
+and with the exact build.
+
   batch_test.py --bin FAST_BIN [--exact EXACT_BIN] --models DIR [--run "qemu-aarch64 -cpu max"]
 """
 import argparse, os, shlex, shutil, subprocess, sys, tempfile
@@ -32,6 +37,17 @@ LONG = [  # model, prompt tokens, threads: several full chunks and a partial one
 KERNELS = ["exact", "il16sdot", "r2pf512", "r1legacy", "r1none", "il8mmla"]
 KLONG = [  # model, prompt tokens, threads: fp16 (v2) and fp32 (v1) scales
     ("synth-s3-v2.asmbin", 700, 4), ("synth-s2-v1.asmbin", 100, 3),
+]
+Q4KERNELS = [  # name, fast-build arguments (None: the exact build)
+    ("exact", None), ("q4r1", ["--q4-kernel", "q4r1"]), ("q4il", ["--q4-kernel", "q4il"]),
+    ("q4il/il16sdot", ["--q4-kernel", "q4il", "--kernel", "il16sdot"]),
+    ("q4r1/r1none", ["--q4-kernel", "q4r1", "--kernel", "r1none"]),
+]
+Q4LONG = [  # model, prompt tokens, threads (gen_synth_model.py Q4_MODELS; max_seq 512);
+    # (n - 1) % 32 != 1, since a lone last chunk token is read on its own
+    ("synth-q0-q40e.asmbin", 300, 1), ("synth-q1-q4k.asmbin", 200, 4),
+    ("synth-q1-q4ke.asmbin", 131, 3), ("synth-q1-mixk.asmbin", 200, 4),
+    ("synth-q2-q40.asmbin", 170, 2), ("synth-q2-mix0.asmbin", 250, 3),
 ]
 
 
@@ -109,42 +125,52 @@ def main():
             fails += 1
         else:
             print(f"ok   {model} {n} prompt tokens T={t}: chunked = one at a time")
-    nk = 0
     tmp = tempfile.mkdtemp(prefix="batch-test-")
+
+    def chunk_case(tag, kargs, model, n, t, seed):
+        # chunks really used, and the logits and tokens of one token at a time
+        m = os.path.join(a.models, model)
+        base = pre + kargs + ["-m", m, "--tokens", long_tokens(n, seed), "-n", str(a.n),
+                              "-t", str(t), "--print-tokens", "--print-prompt-chunks"]
+        outs = {}
+        for flag in ([], ["--no-batch-prompt"]):
+            dump = os.path.join(tmp, f"{tag.replace('/', '-')}-{seed}-{len(flag)}.bin")
+            rc, err = run(base + ["--dump-logits", dump] + flag)
+            g, c = lines(err, "GEN_TOKENS"), lines(err, "PROMPT_CHUNKED")
+            logits = open(dump, "rb").read() if os.path.exists(dump) else None
+            outs[bool(flag)] = (rc, g[0] if g else None, c[0] if c else None, logits)
+        on, off = outs[False], outs[True]
+        why = []
+        if on[0] or off[0]:
+            why.append(f"rc {on[0]} / {off[0]}")
+        if on[2] != str(n - 1):
+            why.append(f"{on[2]} of {n} prompt tokens read in chunks (want {n - 1})")
+        if off[2] != "0":
+            why.append(f"--no-batch-prompt read {off[2]} in chunks")
+        if on[1] is None or on[1] != off[1]:
+            why.append(f"tokens {on[1]} != one at a time {off[1]}")
+        if not on[3] or on[3] != off[3]:
+            why.append("logits differ from one at a time")
+        if why:
+            print(f"FAIL {tag} {model} {n} prompt tokens T={t}: " + "; ".join(why))
+            return 1
+        print(f"ok   {tag} {model} {n} prompt tokens T={t}: {n - 1} read in chunks, "
+              f"logits ({len(on[3])} bytes) and tokens = one at a time")
+        return 0
+
+    nk = 0
     for kern in KERNELS:
         if kern == "exact" and not a.exact:
             print("SKIP exact build (no --exact)"); continue
         for i, (model, n, t) in enumerate(KLONG):
             nk += 1
-            m = os.path.join(a.models, model)
-            kargs = [a.exact] if kern == "exact" else [a.bin, "--kernel", kern]
-            base = pre + kargs + ["-m", m, "--tokens", long_tokens(n, 11 + i), "-n", str(a.n),
-                                  "-t", str(t), "--print-tokens", "--print-prompt-chunks"]
-            outs = {}
-            for flag in ([], ["--no-batch-prompt"]):
-                dump = os.path.join(tmp, f"{kern}-{i}-{len(flag)}.bin")
-                rc, err = run(base + ["--dump-logits", dump] + flag)
-                g, c = lines(err, "GEN_TOKENS"), lines(err, "PROMPT_CHUNKED")
-                logits = open(dump, "rb").read() if os.path.exists(dump) else None
-                outs[bool(flag)] = (rc, g[0] if g else None, c[0] if c else None, logits)
-            on, off = outs[False], outs[True]
-            why = []
-            if on[0] or off[0]:
-                why.append(f"rc {on[0]} / {off[0]}")
-            if on[2] != str(n - 1):
-                why.append(f"{on[2]} of {n} prompt tokens read in chunks (want {n - 1})")
-            if off[2] != "0":
-                why.append(f"--no-batch-prompt read {off[2]} in chunks")
-            if on[1] is None or on[1] != off[1]:
-                why.append(f"tokens {on[1]} != one at a time {off[1]}")
-            if not on[3] or on[3] != off[3]:
-                why.append("logits differ from one at a time")
-            if why:
-                print(f"FAIL {kern} {model} {n} prompt tokens T={t}: " + "; ".join(why))
-                fails += 1
-            else:
-                print(f"ok   {kern} {model} {n} prompt tokens T={t}: {n - 1} read in chunks, "
-                      f"logits ({len(on[3])} bytes) and tokens = one at a time")
+            fails += chunk_case(kern, [a.exact] if kern == "exact" else [a.bin, "--kernel", kern], model, n, t, 11 + i)
+    for kern, kargs in Q4KERNELS:
+        if kargs is None and not a.exact:
+            print("SKIP exact build, Q4 (no --exact)"); continue
+        for i, (model, n, t) in enumerate(Q4LONG):
+            nk += 1
+            fails += chunk_case(kern, [a.exact] if kargs is None else [a.bin] + kargs, model, n, t, 21 + i)
     shutil.rmtree(tmp, ignore_errors=True)
     print(f"batch: {fails} mismatches" if fails else f"batch: all {len(CASES) + len(LONG) + nk} cases match")
     return 1 if fails else 0
