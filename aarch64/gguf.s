@@ -120,7 +120,13 @@
         .equ    GG_KIDX,        416             // index in gg_keys of the key being read
         .equ    GG_PRE,         424             // tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other
         .equ    GG_TPLK,        432             // the chat template's kind (gg_tpl_sniff, ARCH_TPL_*), 0: none known
-        .equ    GG_SIZE,        448
+        .equ    GG_SPM,         440             // 1: tokenizer.ggml.model llama (SentencePiece), 0: gpt2
+        .equ    GG_SC_OFF,      448             // SentencePiece scores: file offset of the first, count
+        .equ    GG_SC_N,        456
+        .equ    GG_BOS,         464             // tokenizer.ggml.bos_token_id, add_bos_token,
+        .equ    GG_ADDBOS,      472             // add_space_prefix (as read; GG_HAVE says which were)
+        .equ    GG_ADDSP,       480
+        .equ    GG_SIZE,        496
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -141,6 +147,11 @@
         .equ    KEY_QWEN2,      40              // key 40 + i is key i (1..9) under the qwen2 prefix
         .equ    KEY_PRE,        50              // tokenizer.ggml.pre (llama, qwen2: required)
         .equ    KEY_SCALE,      51              // 51, 52: llama / qwen2 .rope.scaling.type (refused unless none)
+        .equ    KEY_SCORES,     53              // 53..56: a SentencePiece vocabulary (gg_spm_tables)
+        .equ    KEY_BOS,        54
+        .equ    KEY_ADDBOS,     55
+        .equ    KEY_ADDSP,      56
+        .equ    TOK_BYTE,       6
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2
         .equ    GA_QWEN2,       4
 
@@ -621,6 +632,8 @@ gg_parse:
         lsl     x10, x10, x27
         orr     x9, x9, x10
         str     x9, [x20, #GG_HAVE]
+        cmp     x27, #KEY_SCORES
+        b.hs    .Lkv_spm
         cmp     x27, #KEY_PRE
         b.hs    .Lkv_ext
         cmp     x27, #15
@@ -667,10 +680,22 @@ gg_parse:
         b.ne    .Lkv_type
         bl      gg_str
         cbz     x27, 91f
+        mov     x24, x0
+        mov     x25, x1
         ADDR    x2, gg_s_gpt2
         mov     x3, #4
         bl      gg_eq
         cbnz    x0, .Lkv
+        mov     x0, x24                         // llama: SentencePiece (llama files only)
+        mov     x1, x25
+        ADDR    x2, gg_s_llama
+        mov     x3, #5
+        bl      gg_eq
+        cbz     x0, 90f
+        mov     x9, #1
+        str     x9, [x20, #GG_SPM]
+        b       .Lkv
+90:
         FAIL    gg_e_tokmodel
 91:
         mov     x24, x0
@@ -821,6 +846,47 @@ gg_parse:
         bl      gg_eq
         cbnz    x0, .Lkv
         FAIL    gg_e_ropescale
+.Lkv_spm:                                       // scores, bos_token_id, add_bos_token, add_space_prefix
+        cmp     x27, #KEY_SCORES
+        b.ne    2f
+        cmp     x28, #9                         // an array of FLOAT32, at most 2^24 of them
+        b.ne    .Lkv_type
+        bl      gg_u32
+        cmp     x0, #6
+        b.ne    .Lkv_type
+        bl      gg_u64
+        lsr     x9, x0, #24
+        cbnz    x9, .Lkv_type
+        ldr     x9, [x20, #GG_POS]
+        stp     x9, x0, [x20, #GG_SC_OFF]
+        lsl     x0, x0, #2
+        bl      gg_adv
+        b       .Lkv
+2:
+        cmp     x27, #KEY_BOS
+        b.ne    3f
+        cmp     x28, #4                         // UINT32
+        b.ne    .Lkv_type
+        bl      gg_u32
+        str     x0, [x20, #GG_BOS]
+        b       .Lkv
+3:
+        cmp     x28, #7                         // add_bos_token, add_space_prefix: BOOL
+        b.ne    .Lkv_type
+        mov     x0, #1
+        bl      gg_need
+        ldrb    w9, [x0]
+        cmp     w9, #0
+        cset    x9, ne
+        add     x10, x20, #GG_ADDBOS
+        cmp     x27, #KEY_ADDBOS
+        b.eq    4f
+        add     x10, x20, #GG_ADDSP
+4:
+        str     x9, [x10]
+        mov     x0, #1
+        bl      gg_adv
+        b       .Lkv
 .Lkv_type:
         ldr     x0, [x20, #GG_KIDX]
         b       gg_fail_key
@@ -836,6 +902,11 @@ gg_parse:
         b.lo    14f                             // (head_dim = dim / heads); the
         bic     x12, x12, #(1 << 7)             // pre-tokenizer must be named
         orr     x12, x12, #(1 << KEY_PRE)
+        ldr     x10, [x20, #GG_SPM]             // SentencePiece: scores, no merges, any
+        cbz     x10, 14f                        // pre-tokenizer (llama.cpp reads none)
+        bic     x12, x12, #(1 << 13)
+        bic     x12, x12, #(1 << KEY_PRE)
+        orr     x12, x12, #(1 << KEY_SCORES)
 14:
         bics    x10, x12, x9
         b.eq    16f
@@ -864,6 +935,12 @@ gg_parse:
         lsl     x12, x13, x12
         bic     x10, x10, x12
         cbnz    x10, .Ltn_bad
+        ldr     x9, [x20, #GG_SPM]              // SentencePiece: llama files only
+        cbz     x9, 139f
+        cmp     x11, #GA_LLAMA
+        b.eq    17f
+        FAIL    gg_e_spmarch
+139:
         cmp     x11, #GA_LLAMA
         b.lo    140f
         ldr     x9, [x20, #GG_PRE]              // llama, qwen2: a pre-tokenizer the engine has,
@@ -2748,6 +2825,11 @@ gg_tokenizer:
         add     x10, x9, x10
         add     x10, x10, #63
         and     x10, x10, #~63                  // merge table at
+        ldr     x11, [x20, #GG_SPM]             // SentencePiece: its own tables there
+        cbz     x11, 40f                        // in place of the merge table
+        bl      gg_spm_layout
+        b       1f
+40:
         mov     x11, #((MODEL_HT_MASK + 1) * 16)
         add     x0, x10, x11
         ldr     x11, [x20, #GG_PRE]             // llama-bpe: | whole-token hash (ignore_merges)
@@ -2782,6 +2864,11 @@ gg_tokenizer:
         mov     x27, x11
         add     x11, x0, x10
         str     x11, [x19, #CTX_HT_PTR]
+        ldr     x12, [x20, #GG_SPM]
+        cbz     x12, 40f
+        str     xzr, [x19, #CTX_HT_PTR]
+        bl      gg_spm_rebase
+40:
         // working memory: tokens array | vocab * 8 | vocab * 4 | 2^HASH_BITS * 4
         ldp     x9, x10, [x20, #GG_TOK_OFF]
         ldr     x11, [x20, #GG_TOK_END]
@@ -2840,8 +2927,11 @@ gg_tokenizer:
         ldr     w13, [x25, x28, lsl #2]         // type
         cmp     w13, #TOK_UNUSED
         b.eq    .Ltk_hash
+        ldr     x14, [x20, #GG_SPM]
+        cbnz    x14, .Ltk_spm
         cmp     w13, #TOK_NORMAL
         b.eq    .Ltk_bpe
+.Ltk_text:
         mov     x14, x9                         // control, user-defined: the text as it is
 7:
         cbz     x14, .Ltk_hash
@@ -2887,6 +2977,57 @@ gg_tokenizer:
 10:
         strb    w16, [x27], #1
         b       8b
+.Ltk_spm:                                       // SentencePiece: a NORMAL token's U+2581 is a
+        cmp     w13, #TOK_BYTE                  // space, a BYTE token <0xNN> is that byte, any
+        b.eq    .Ltk_byte                       // other its text
+        cmp     w13, #TOK_NORMAL
+        b.ne    .Ltk_text
+        add     x14, x10, x9                    // end
+40:
+        cmp     x10, x14
+        b.hs    .Ltk_hash
+        ldrb    w15, [x10], #1
+        cmp     w15, #0xE2
+        b.ne    41f
+        sub     x16, x14, x10
+        cmp     x16, #2
+        b.lo    41f
+        ldrb    w16, [x10]
+        ldrb    w17, [x10, #1]
+        cmp     w16, #0x96
+        b.ne    41f
+        cmp     w17, #0x81
+        b.ne    41f
+        add     x10, x10, #2
+        mov     w15, #' '
+41:
+        strb    w15, [x27], #1
+        b       40b
+.Ltk_byte:
+        cmp     x9, #6
+        b.ne    .Ltk_badbyte
+        ldrb    w15, [x10]
+        cmp     w15, #'<'
+        b.ne    .Ltk_badbyte
+        ldrb    w15, [x10, #1]
+        cmp     w15, #'0'
+        b.ne    .Ltk_badbyte
+        ldrb    w15, [x10, #2]
+        cmp     w15, #'x'
+        b.ne    .Ltk_badbyte
+        ldrb    w15, [x10, #5]
+        cmp     w15, #'>'
+        b.ne    .Ltk_badbyte
+        ldrb    w15, [x10, #3]
+        bl      gg_hexd
+        lsl     w17, w15, #4
+        ldrb    w15, [x10, #4]
+        bl      gg_hexd
+        orr     w15, w15, w17
+        strb    w15, [x27], #1
+        b       .Ltk_hash
+.Ltk_badbyte:
+        FAIL    gg_e_bytetok
 .Ltk_hash:
         add     x0, x21, #8
         mov     x1, x9
@@ -2907,6 +3048,8 @@ gg_tokenizer:
         sub     x11, x27, x11
         ldr     x12, [x19, #CTX_TOK_OFFS_PTR]
         str     w11, [x12, x22, lsl #2]
+        ldr     x9, [x20, #GG_SPM]
+        cbnz    x9, .Lspm_post
 
         // ---- byte table: the token whose text is the character of byte b ----
         mov     x28, #0
@@ -3076,6 +3219,9 @@ gg_tokenizer:
         cbnz    x0, 23b
 24:
         FAIL    gg_e_specials
+.Lspm_post:                                     // SentencePiece: texts, scores, byte tokens;
+        bl      gg_spm_post                     // the template's tokens by their texts
+        bl      gg_tpl_compile
 25:
         ADDR    x21, g_ld
         ldp     x0, x1, [x21, #LD_TMP]
@@ -3167,6 +3313,291 @@ gg_whole:
 8:
         str     xzr, [x19, #CTX_TOK_WHOLE]      // (a vocabulary this large: merges only)
 9:
+        ret
+
+// ----------------------------------------------------------------------------
+// SentencePiece (tokenizer.ggml.model llama). Its tables follow the token
+// bytes of the tokenizer block, where a BPE vocabulary has its merge table:
+//   text offsets  u32[vocab + 1]   the token texts as the file has them
+//   texts                          (U+2581 for a space; every token type)
+//   score keys    u32[vocab]       tokenizer.ggml.scores as unsigned keys
+//   text hash     u32[2^TOK_WHOLE_BITS]  text -> 1 + id, the later id wins
+//   tok_spm's scratch: symbols, candidate pairs, the escaped text
+// The token bytes themselves are what the engine writes for a token: a
+// NORMAL token's text with U+2581 as a space, a BYTE token's byte, any other
+// token its text (gg_tokenizer, .Ltk_spm).
+//
+// gg_spm_layout(x10 offset of the tables in the block) -> x0 = block size;
+// the tables' offsets in g_spm. Keeps x9, x10; clobbers x11-x13.
+// gg_spm_rebase(x11 address of the tables): g_spm's offsets become addresses.
+// Leaf; clobbers x12-x14.
+// ----------------------------------------------------------------------------
+gg_spm_layout:
+        ADDR    x11, g_spm
+        mov     x0, x10
+        str     xzr, [x11, #SPM_TOFF]
+        add     x12, x22, #1
+        lsl     x12, x12, #2
+        add     x12, x12, #63
+        and     x12, x12, #~63
+        str     x12, [x11, #SPM_TXT]
+        ldr     x13, [x20, #GG_TOK_STRB]
+        add     x12, x12, x13
+        add     x12, x12, #63
+        and     x12, x12, #~63
+        str     x12, [x11, #SPM_KEY]
+        add     x12, x12, x22, lsl #2
+        add     x12, x12, #63
+        and     x12, x12, #~63
+        str     x12, [x11, #SPM_HASH]
+        mov     x13, #(4 << TOK_WHOLE_BITS)
+        add     x12, x12, x13
+        str     x12, [x11, #SPM_SYM]
+        movz    x13, #((SPM_MAX_SYM * 16) & 0xFFFF)
+        movk    x13, #((SPM_MAX_SYM * 16) >> 16), lsl #16
+        add     x12, x12, x13
+        str     x12, [x11, #SPM_HEAP]
+        movz    x13, #((SPM_MAX_SYM * 48) & 0xFFFF)
+        movk    x13, #((SPM_MAX_SYM * 48) >> 16), lsl #16
+        add     x12, x12, x13
+        str     x12, [x11, #SPM_BUF]
+        movz    x13, #((SPM_MAX_SYM * 3 + 64) & 0xFFFF)
+        movk    x13, #((SPM_MAX_SYM * 3 + 64) >> 16), lsl #16
+        add     x12, x12, x13
+        add     x0, x0, x12
+        ret
+
+gg_spm_rebase:
+        ADDR    x12, g_spm
+        mov     x13, #SPM_TOFF
+1:
+        ldr     x14, [x12, x13]
+        add     x14, x14, x11
+        str     x14, [x12, x13]
+        add     x13, x13, #8
+        cmp     x13, #SPM_BUF
+        b.ls    1b
+        ret
+
+// gg_hexd(w15 a hex digit's character) -> w15 its value; anything else fails.
+// Leaf; clobbers w16.
+gg_hexd:
+        sub     w16, w15, #'0'
+        cmp     w16, #9
+        b.ls    1f
+        orr     w16, w15, #0x20                 // a-f, A-F
+        sub     w16, w16, #'a'
+        cmp     w16, #5
+        b.hi    2f
+        add     w16, w16, #10
+1:
+        mov     w15, w16
+        ret
+2:
+        FAIL    gg_e_bytetok
+
+// ----------------------------------------------------------------------------
+// gg_spm_post(): the SentencePiece tables from gg_tokenizer's working memory
+// (x22 = vocab, x24 = token pointers, x26 = hash) and the file's scores; the
+// byte table (CTX_B2T_PTR: the token <0xNN> of each byte, or the token whose
+// text is the byte, as llama.cpp's byte_to_token); BOS and the space prefix
+// from tokenizer.ggml.bos_token_id / add_bos_token / add_space_prefix, with
+// llama.cpp's defaults (1, yes, yes) where the file has none.
+// x21 = g_spm, x23 = id
+// ----------------------------------------------------------------------------
+gg_spm_post:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x21, x23, [sp, #16]
+        ADDR    x21, g_spm
+        ldr     x9, [x20, #GG_SC_N]
+        cmp     x9, x22
+        b.eq    1f
+        FAIL    gg_e_scores
+1:
+        // ---- texts ----
+        ldr     x9, [x21, #SPM_TOFF]
+        ldr     x10, [x21, #SPM_TXT]
+        mov     x11, #0                         // bytes so far
+        mov     x23, #0
+1:
+        str     w11, [x9, x23, lsl #2]
+        ldr     x12, [x24, x23, lsl #3]
+        ldr     x13, [x12], #8                  // length, bytes
+2:
+        cbz     x13, 3f
+        ldrb    w14, [x12], #1
+        strb    w14, [x10, x11]
+        add     x11, x11, #1
+        sub     x13, x13, #1
+        b       2b
+3:
+        add     x23, x23, #1
+        cmp     x23, x22
+        b.lo    1b
+        str     w11, [x9, x22, lsl #2]
+        // ---- scores -> keys: x ^ 0x80000000 if x >= 0, else ~x (-0 is 0) ----
+        ldr     x0, [x20, #GG_SC_OFF]
+        lsl     x1, x22, #2
+        ldr     x2, [x21, #SPM_KEY]
+        bl      ld_read
+        cbz     x0, 4f
+        FAIL    gg_e_read
+4:
+        ldr     x9, [x21, #SPM_KEY]
+        mov     x10, x22
+        mov     w12, #0x80000000
+5:
+        ldr     w11, [x9]
+        cmp     w11, w12
+        csel    w11, wzr, w11, eq
+        mvn     w13, w11
+        eor     w14, w11, w12
+        tst     w11, w12
+        csel    w11, w13, w14, ne
+        str     w11, [x9], #4
+        subs    x10, x10, #1
+        b.ne    5b
+        // ---- the text hash ----
+        lsr     x9, x22, #(TOK_WHOLE_BITS - 1)  // at most half full
+        cbz     x9, 6f
+        FAIL    gg_e_spmbig
+6:
+        ldr     x9, [x21, #SPM_HASH]
+        mov     x10, #(1 << TOK_WHOLE_BITS)
+7:
+        str     wzr, [x9], #4
+        subs    x10, x10, #1
+        b.ne    7b
+        ldr     x9, [x21, #SPM_HASH]
+        ldr     x10, [x21, #SPM_TOFF]
+        ldr     x11, [x21, #SPM_TXT]
+        movz    x15, #0x01b3
+        movk    x15, #0x0100, lsl #32           // FNV prime
+        mov     x23, #0
+10:
+        add     x12, x10, x23, lsl #2
+        ldp     w0, w1, [x12]
+        sub     x1, x1, x0                      // length
+        cbz     x1, 18f
+        add     x0, x11, x0                     // bytes
+        movz    x2, #0x2325
+        movk    x2, #0x8422, lsl #16
+        movk    x2, #0x9ce4, lsl #32
+        movk    x2, #0xcbf2, lsl #48
+        mov     x3, x0
+        mov     x4, x1
+11:
+        ldrb    w5, [x3], #1
+        eor     x2, x2, x5
+        mul     x2, x2, x15
+        subs    x4, x4, #1
+        b.ne    11b
+        eor     x2, x2, x2, lsr #32
+        and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+12:
+        ldr     w3, [x9, x2, lsl #2]
+        cbz     w3, 17f
+        sub     w3, w3, #1                      // a token with this text already?
+        add     x4, x10, x3, lsl #2
+        ldp     w5, w6, [x4]
+        sub     x6, x6, x5
+        cmp     x6, x1
+        b.ne    16f
+        add     x5, x11, x5
+        mov     x7, #0
+13:
+        ldrb    w3, [x5, x7]
+        ldrb    w4, [x0, x7]
+        cmp     w3, w4
+        b.ne    16f
+        add     x7, x7, #1
+        cmp     x7, x1
+        b.lo    13b
+        b       17f                             // yes: the later id takes the slot
+16:
+        add     x2, x2, #1
+        and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+        b       12b
+17:
+        add     w3, w23, #1
+        str     w3, [x9, x2, lsl #2]
+18:
+        add     x23, x23, #1
+        cmp     x23, x22
+        b.lo    10b
+        // ---- byte table: "<0xNN>", else the byte itself ----
+        mov     x23, #0
+20:
+        sub     sp, sp, #16
+        ADDR    x9, gg_s_byte
+        ldrb    w10, [x9]
+        strb    w10, [sp]
+        ldrb    w10, [x9, #1]
+        strb    w10, [sp, #1]
+        ldrb    w10, [x9, #2]
+        strb    w10, [sp, #2]
+        ADDR    x9, gg_hexdig
+        lsr     x10, x23, #4
+        ldrb    w10, [x9, x10]
+        strb    w10, [sp, #3]
+        and     x10, x23, #15
+        ldrb    w10, [x9, x10]
+        strb    w10, [sp, #4]
+        mov     w10, #'>'
+        strb    w10, [sp, #5]
+        mov     x0, sp
+        mov     x1, #6
+        mov     x2, #0
+        mov     x3, #0
+        bl      gg_lookup
+        tbz     x0, #63, 21f
+        strb    w23, [sp]
+        mov     x0, sp
+        mov     x1, #1
+        mov     x2, #0
+        mov     x3, #0
+        bl      gg_lookup
+        tbz     x0, #63, 21f
+        FAIL    gg_e_nobyte
+21:
+        add     sp, sp, #16
+        ldr     x9, [x19, #CTX_B2T_PTR]
+        str     w0, [x9, x23, lsl #2]
+        add     x23, x23, #1
+        cmp     x23, #256
+        b.lo    20b
+        // ---- BOS, space prefix ----
+        ldr     x9, [x20, #GG_HAVE]
+        mov     x10, #1                         // add_bos_token: yes unless the file says no
+        tst     x9, #(1 << KEY_ADDBOS)
+        b.eq    22f
+        ldr     x10, [x20, #GG_ADDBOS]
+22:
+        mov     x11, #1                         // bos_token_id: 1 unless the file names another
+        tst     x9, #(1 << KEY_BOS)
+        b.eq    23f
+        ldr     x11, [x20, #GG_BOS]
+23:
+        cbz     x10, 24f
+        cmp     x11, x22
+        b.lo    231f
+        FAIL    gg_e_spmbos
+231:
+        add     x10, x11, #1
+24:
+        str     x10, [x21, #SPM_BOS]
+        mov     x10, #1                         // add_space_prefix: yes unless the file says no
+        tst     x9, #(1 << KEY_ADDSP)
+        b.eq    25f
+        ldr     x10, [x20, #GG_ADDSP]
+25:
+        str     x10, [x21, #SPM_PFX]
+        str     xzr, [x21, #SPM_STRIP]
+        mov     x10, #1
+        str     x10, [x21, #SPM_ON]
+        ldp     x21, x23, [sp, #16]
+        ldp     x29, x30, [sp], #32
         ret
 
 // ----------------------------------------------------------------------------
@@ -3365,6 +3796,9 @@ gg_tpl_rules:
         .byte   6
         NEEDLE  "<|im_start|>"
         NEEDLE  ""
+        .byte   7
+        NEEDLE  "[INST]"
+        NEEDLE  "[/INST]"
         .byte   0
         .text
 
@@ -3455,6 +3889,8 @@ gg_scalar_size: .byte   1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 gg_hdr_fields:  .byte   GG_EMB, GG_FF, GG_BLOCKS, GG_HEADS, GG_HEADS_KV, GG_KEY_LEN
 gg_s_qwen35:    .ascii  "qwen35"
 gg_s_gpt2:      .ascii  "gpt2"
+gg_s_byte:      .ascii  "<0x"
+gg_hexdig:      .ascii  "0123456789ABCDEF"
 gg_n_emb:       .asciz  "token_embd.weight"
 gg_n_onorm:     .asciz  "output_norm.weight"
 gg_n_output:    .asciz  "output.weight"
@@ -3517,6 +3953,10 @@ gg_k49:         .asciz  "qwen2.rope.freq_base"
 gg_k50:         .asciz  "tokenizer.ggml.pre"
 gg_k51:         .asciz  "llama.rope.scaling.type"
 gg_k52:         .asciz  "qwen2.rope.scaling.type"
+gg_k53:         .asciz  "tokenizer.ggml.scores"
+gg_k54:         .asciz  "tokenizer.ggml.bos_token_id"
+gg_k55:         .asciz  "tokenizer.ggml.add_bos_token"
+gg_k56:         .asciz  "tokenizer.ggml.add_space_prefix"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
 // header fields: 16 bytes each, the length first
         .balign 16
@@ -3615,7 +4055,12 @@ gg_e_read:      .asciz  "error: cannot read the model file\n"
 gg_e_mem:       .asciz  "error: not enough memory for the model\n"
 gg_e_untied:    .asciz  "error: model stores an untied lm_head (output.weight), which is not supported\n"
 gg_e_arch:      .asciz  "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)\n"
-gg_e_tokmodel:  .asciz  "error: GGUF tokenizer is not byte-level BPE (tokenizer.ggml.model is not gpt2)\n"
+gg_e_tokmodel:  .asciz  "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)\n"
+gg_e_spmarch:   .asciz  "error: GGUF file with a SentencePiece tokenizer (tokenizer.ggml.model llama) that is not a llama file\n"
+gg_e_scores:    .asciz  "error: GGUF tokenizer: scores and tokens differ in number\n"
+gg_e_bytetok:   .asciz  "error: GGUF tokenizer: a byte token is not <0xNN>\n"
+gg_e_spmbig:    .asciz  "error: GGUF tokenizer: more tokens than the SentencePiece tables hold\n"
+gg_e_spmbos:    .asciz  "error: GGUF tokenizer: tokenizer.ggml.bos_token_id is not a token\n"
 gg_e_template:  .asciz  "error: the chat template in the GGUF file is not a known Qwen template\n"
 gg_e_toktypes:  .asciz  "error: GGUF tokenizer: token types and tokens differ in number\n"
 gg_e_mixed:     .asciz  "error: GGUF tensors that the engine runs as one matrix (attn_q with attn_k, ffn_gate with ffn_up) have different types\n"
@@ -3628,7 +4073,7 @@ gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template n
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
 gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen)\n"
-gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1)\n"
+gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral)\n"
 gg_e_ropescale: .asciz  "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported\n"
 gg_e_tplspecial: .asciz "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary\n"
 gg_e_outq4:     .asciz  "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head\n"
@@ -3658,7 +4103,7 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
                 .quad   gg_k30, gg_k31, gg_k32, gg_k33, gg_k34, gg_k35, gg_k36, gg_k37, gg_k38, gg_k39
                 .quad   gg_k40, gg_k41, gg_k42, gg_k43, gg_k44, gg_k45, gg_k46, gg_k47, gg_k48, gg_k49
-                .quad   gg_k50, gg_k51, gg_k52, 0
+                .quad   gg_k50, gg_k51, gg_k52, gg_k53, gg_k54, gg_k55, gg_k56, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, 0

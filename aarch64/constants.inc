@@ -377,6 +377,22 @@
 .equ LT_BQ_SLOT,            6           // AF_QKV_BIAS: slots of the q, k and v biases
 .equ LT_BK_SLOT,            7
 .equ LT_BV_SLOT,            9
+// SentencePiece vocabulary (GGUF tokenizer.ggml.model llama): tokenizer.s g_spm,
+// filled by gguf.s gg_spm_post
+.equ SPM_ON,                0           // 1: the loaded file's vocabulary is SentencePiece
+.equ SPM_TOFF,              8           // u32[vocab + 1] offsets of the token texts as the file has them
+.equ SPM_TXT,               16          //   and the texts
+.equ SPM_KEY,               24          // u32[vocab] scores as unsigned keys: a higher score, a larger key
+.equ SPM_HASH,              32          // u32[2^TOK_WHOLE_BITS] token text -> 1 + id (FNV-1a, the later id wins)
+.equ SPM_SYM,               40          // scratch (tok_spm): SPM_MAX_SYM symbols {u32 off, n; i32 prev, next}
+.equ SPM_HEAP,              48          //   3 * SPM_MAX_SYM pairs {u64 key, u32 right, u32 size}
+.equ SPM_BUF,               56          //   the text, U+2581 for each space: 3 * SPM_MAX_SYM bytes
+.equ SPM_BOS,               64          // 1 + BOS id when add_bos_token (default yes), 0: none
+.equ SPM_PFX,               72          // add_space_prefix (default yes)
+.equ SPM_STRIP,             80          // tok_write_stdout drops a leading space of the next piece
+.equ SPM_SIZE,              96
+.equ SPM_MAX_IN,            32768       // bytes of text tok_spm reads in one call (the rest is cut)
+.equ SPM_MAX_SYM,           SPM_MAX_IN + 8
 
 // Layer table entry (built by model_init for every file version): absolute
 // pointers of the layer's tensors and the two shapes that depend on its type.

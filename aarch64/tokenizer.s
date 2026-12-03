@@ -1,11 +1,13 @@
 // ============================================================================
 // tokenizer.s -- AArch64 port of shared/tokenizer.asm.
-// Byte-level BPE encoder, raw token-byte writer and Qwen3 chat template.
+// Byte-level BPE encoder, raw token-byte writer and Qwen3 chat template;
+// SentencePiece for a GGUF file whose tokenizer.ggml.model is llama (tok_spm).
 //
 // Uses the pre-built Fibonacci-hashed open-addressing merge table directly
 // from the loaded model (zero heap allocations, zero libc).
 //
 //   tok_encode_bpe        (x0 text, x1 len, x2 uint32 *out, x3 max_toks) -> x0 n
+//                         (SentencePiece: the text as it is, no space in front)
 //   tok_build_chat_prompt (x0 prompt, x1 out, x2 max_toks, x3 raw, x4 think) -> x0 n
 //   tok_write_stdout      (x0 token_id)
 //   tok_tpl_close         (x0 out, x1 max_toks) -> x0 n: end of an assistant turn
@@ -229,6 +231,12 @@ tok_whole:
 // ----------------------------------------------------------------------------
         .type tok_encode_bpe, %function
 tok_encode_bpe:
+        ADDR    x9, g_spm
+        ldr     x9, [x9, #SPM_ON]
+        cbz     x9, 5f
+        mov     x4, #0
+        b       tok_spm_frag
+5:
         ADDR    x9, g_tok_pretok
         ldr     x9, [x9]
         cbz     x9, tok_bpe_piece
@@ -309,6 +317,13 @@ tok_build_chat_prompt:
         mov     x0, x19
         mov     x2, x20
         mov     x3, x21
+        ADDR    x9, g_spm                       // SentencePiece: BOS, a space in front,
+        ldr     x10, [x9, #SPM_ON]              // the reply keeps its first space
+        str     xzr, [x9, #SPM_STRIP]
+        cbz     x10, 12f
+        bl      tok_spm_raw
+        b       .Lcp_ret
+12:
         bl      tok_encode_bpe
         b       .Lcp_ret
 
@@ -321,6 +336,9 @@ tok_build_chat_prompt:
         mov     x2, x20
         mov     x3, x21
         bl      tok_tpl_chat
+        ADDR    x9, g_spm                       // SentencePiece: the reply's first piece
+        ldr     x10, [x9, #SPM_ON]              // loses its leading space (as llama.cpp's
+        str     x10, [x9, #SPM_STRIP]           // detokenizer has it)
         b       .Lcp_ret
 11:
         // Template ids from g_ctx: the v3 header's, or the Qwen3 ids (model_init)
@@ -392,27 +410,42 @@ tok_build_chat_prompt:
 // ----------------------------------------------------------------------------
 // The template of a llama / qwen2 GGUF file (arch.s, compiled into g_tpl_seq
 // by gg_tpl_compile). tok_tpl_seq(x0 sequence 0..3, x1 out, x2 room) -> x0 n:
-// its token ids as they are, its texts through tok_encode_bpe (-1 when a
-// text does not fit).
+// its token ids as they are, its texts through tok_encode_bpe (SentencePiece:
+// each a piece with the space prefix); -1 (TOK_TOO_LONG) when a text does not
+// fit. tok_tpl_items(x0 item, x1 out, x2 room, x3 items at most) -> x0 n: the
+// same from any item on.
 // tok_tpl_chat(x0 text, x1 length, x2 out, x3 max_toks) -> x0 n: the start of
 // the conversation (when it starts at position 0, or g_tpl_force says so),
 // the user prefix, the text, the generation prompt. The text gets the room
 // that is left after 32 tokens for the generation prompt. -1 (TOK_TOO_LONG)
-// when the text, or a sequence, does not fit.
+// when the text, or a sequence, does not fit. SentencePiece: a text item that
+// ends the user prefix and one that starts the generation prompt are one piece
+// with the text, as llama.cpp tokenizes the rendered template (Mistral:
+// "[INST]", " text ", "[/INST]").
 // ----------------------------------------------------------------------------
         .type tok_tpl_seq, %function
 tok_tpl_seq:
+        ADDR    x9, g_tpl_seq
+        mov     x10, #(TPL_ITEMS * 16)
+        madd    x0, x0, x10, x9
+        mov     x3, #TPL_ITEMS
+        .size tok_tpl_seq, . - tok_tpl_seq      // (on into tok_tpl_items)
+
+        .type tok_tpl_items, %function
+tok_tpl_items:
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
-        ADDR    x19, g_tpl_seq
-        mov     x9, #(TPL_ITEMS * 16)
-        madd    x19, x0, x9, x19                // item
+        str     x23, [sp, #48]
+        mov     x19, x0                         // item
         mov     x20, x1                         // out
         mov     x21, x2                         // room
         mov     x22, #0                         // n
+        mov     x23, x3                         // items left
 1:
+        cbz     x23, 9f
+        sub     x23, x23, #1
         ldp     x9, x10, [x19], #16
         cbz     x9, 9f
         cmp     x22, x21
@@ -427,7 +460,15 @@ tok_tpl_seq:
         add     x0, x10, #1
         add     x2, x20, x22, lsl #2
         sub     x3, x21, x22
+        ADDR    x9, g_spm
+        ldr     x4, [x9, #SPM_ON]
+        cbz     x4, 3f
+        ldr     x4, [x9, #SPM_PFX]
+        bl      tok_spm_frag
+        b       4f
+3:
         bl      tok_encode_bpe
+4:
         tbnz    x0, #63, 8f
         add     x22, x22, x0
         b       1b
@@ -435,11 +476,12 @@ tok_tpl_seq:
         mov     x22, x0                         // TOK_TOO_LONG
 9:
         mov     x0, x22
+        ldr     x23, [sp, #48]
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #64
         ret
-        .size tok_tpl_seq, . - tok_tpl_seq
+        .size tok_tpl_items, . - tok_tpl_items
 
         .type tok_tpl_chat, %function
 tok_tpl_chat:
@@ -469,6 +511,9 @@ tok_tpl_chat:
         tbnz    x0, #63, 9f
         add     x23, x23, x0
 2:
+        ADDR    x9, g_spm
+        ldr     x9, [x9, #SPM_ON]
+        cbnz    x9, .Ltc_spm
         mov     x0, #1                          // user prefix
         add     x1, x21, x23, lsl #2
         sub     x2, x22, x23
@@ -491,11 +536,73 @@ tok_tpl_chat:
         tbnz    x0, #63, 9f
         add     x0, x23, x0
 9:
+.Ltc_ret:
         ldr     x23, [sp, #48]
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #64
         ret
+.Ltc_spm:
+        sub     sp, sp, #64                     // parts: prefix text, the text, suffix text
+        stp     xzr, xzr, [sp]
+        stp     x19, x20, [sp, #16]
+        stp     xzr, xzr, [sp, #32]
+        ADDR    x10, g_tpl_seq
+        add     x10, x10, #(TPL_ITEMS * 16)     // the user prefix
+        mov     x3, #0
+1:
+        add     x9, x10, x3, lsl #4
+        ldr     x9, [x9]
+        cbz     x9, 2f
+        add     x3, x3, #1
+        b       1b
+2:
+        cbz     x3, 3f
+        sub     x11, x3, #1
+        add     x11, x10, x11, lsl #4
+        ldp     x9, x12, [x11]
+        cmp     x9, #2
+        b.ne    3f
+        ldrb    w13, [x12], #1                  // its last item is text: into the piece
+        stp     x12, x13, [sp]
+        sub     x3, x3, #1
+3:
+        mov     x0, x10
+        add     x1, x21, x23, lsl #2
+        sub     x2, x22, x23
+        bl      tok_tpl_items
+        tbnz    x0, #63, 5f
+        add     x23, x23, x0
+        ADDR    x10, g_tpl_seq
+        add     x10, x10, #(2 * TPL_ITEMS * 16) // the generation prompt
+        ldp     x9, x12, [x10]
+        cmp     x9, #2
+        b.ne    4f
+        ldrb    w13, [x12], #1                  // its first item is text: into the piece
+        stp     x12, x13, [sp, #32]
+        add     x10, x10, #16
+4:
+        str     x10, [sp, #48]
+        mov     x0, sp
+        add     x1, x21, x23, lsl #2
+        sub     x2, x22, x23                    // room - 32, or nothing
+        subs    x2, x2, #32
+        csel    x2, x2, xzr, hi
+        ADDR    x9, g_spm
+        ldr     x3, [x9, #SPM_PFX]
+        bl      tok_spm
+        tbnz    x0, #63, 5f
+        add     x23, x23, x0
+        ldr     x0, [sp, #48]
+        add     x1, x21, x23, lsl #2
+        sub     x2, x22, x23
+        mov     x3, #TPL_ITEMS
+        bl      tok_tpl_items
+        tbnz    x0, #63, 5f
+        add     x0, x23, x0
+5:
+        add     sp, sp, #64
+        b       .Ltc_ret
         .size tok_tpl_chat, . - tok_tpl_chat
 
         .type tok_tpl_close, %function
@@ -505,6 +612,380 @@ tok_tpl_close:
         mov     x0, #3
         b       tok_tpl_seq
         .size tok_tpl_close, . - tok_tpl_close
+
+// ----------------------------------------------------------------------------
+// SentencePiece (a GGUF file whose tokenizer.ggml.model is llama; tables:
+// gguf.s gg_spm_post, state: g_spm), as llama.cpp's llm_tokenizer_spm.
+//
+// tok_spm(x0 parts, x1 out, x2 max_toks, x3 prefix) -> x0 n. parts: three
+// {u64 bytes, u64 length} (length 0: none), taken one after the other as one
+// piece of text: U+2581 in front of it when x3 != 0 (add_space_prefix: a
+// piece that follows a special token or starts the text) and in place of
+// every space, at most SPM_MAX_IN bytes of the parts. The piece is cut into
+// UTF-8 characters (the length its lead byte gives); then, as long as two
+// neighbours make a token, the pair whose token has the highest score is
+// joined (equal scores: the leftmost pair). The pairs wait in a binary heap
+// keyed score << 32 | ~left; a pair whose sides have changed since it was
+// pushed is dropped when it comes up. A piece that is no token goes out as
+// the byte tokens of its bytes (CTX_B2T_PTR). All of it or nothing: -1
+// (TOK_TOO_LONG) when the parts have more than SPM_MAX_IN bytes or the tokens
+// do not fit in max_toks.
+// x19 = text, x20 = symbols, x21 = heap, x22 = pairs in it, x23 = score
+// keys, x24 = out, x25 = max_toks, x26 = n (and a counter), x27 = g_spm,
+// x28 = symbols, then the symbol being written
+// ----------------------------------------------------------------------------
+        .type tok_spm, %function
+tok_spm:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x27, g_spm
+        ldr     x19, [x27, #SPM_BUF]
+        ldr     x20, [x27, #SPM_SYM]
+        ldr     x21, [x27, #SPM_HEAP]
+        ldr     x23, [x27, #SPM_KEY]
+        mov     x24, x1
+        mov     x25, x2
+        mov     x26, #0
+        // ---- the text: U+2581 (E2 96 81) for the prefix and each space ----
+        mov     x9, #0                          // bytes of it
+        mov     w15, #0xE2
+        mov     w16, #0x96
+        mov     w17, #0x81
+        ldr     x10, [x0, #8]                   // no text: nothing, not even the prefix
+        ldr     x11, [x0, #24]
+        orr     x10, x10, x11
+        ldr     x11, [x0, #40]
+        orr     x10, x10, x11
+        cbz     x10, .Lspm_done
+        cbz     x3, 1f
+        strb    w15, [x19]
+        strb    w16, [x19, #1]
+        strb    w17, [x19, #2]
+        mov     x9, #3
+1:
+        MOVW    x12, SPM_MAX_IN                 // bytes of the parts left to read
+        mov     x13, #3
+        mov     x14, x0
+2:
+        ldp     x10, x11, [x14], #16            // part: bytes, length
+3:
+        cbz     x11, 5f
+        cbz     x12, .Lspm_long                 // more than SPM_MAX_IN bytes
+        ldrb    w8, [x10], #1
+        sub     x11, x11, #1
+        sub     x12, x12, #1
+        cmp     w8, #' '
+        b.ne    4f
+        add     x8, x19, x9
+        strb    w15, [x8]
+        strb    w16, [x8, #1]
+        strb    w17, [x8, #2]
+        add     x9, x9, #3
+        b       3b
+4:
+        strb    w8, [x19, x9]
+        add     x9, x9, #1
+        b       3b
+5:
+        subs    x13, x13, #1
+        b.ne    2b
+6:
+        cbz     x9, .Lspm_done
+        // ---- symbols {off, n, prev, next}: one per character ----
+        ADDR    x12, tok_u8len
+        mov     x10, #0
+        mov     x28, #0
+7:
+        ldrb    w11, [x19, x10]
+        lsr     w11, w11, #4
+        ldrb    w11, [x12, x11]
+        sub     x13, x9, x10
+        cmp     x11, x13
+        csel    x11, x11, x13, ls
+        add     x14, x20, x28, lsl #4
+        stp     w10, w11, [x14]
+        sub     w15, w28, #1
+        add     x10, x10, x11
+        add     w16, w28, #1
+        cmp     x10, x9
+        csinv   w16, w16, wzr, lo               // the last one: -1
+        stp     w15, w16, [x14, #8]
+        add     x28, x28, #1
+        cmp     x10, x9
+        b.lo    7b
+        // ---- every neighbour pair that is a token ----
+        mov     x22, #0
+        mov     x26, #1
+8:
+        cmp     x26, x28
+        b.hs    .Lspm_loop
+        sub     x0, x26, #1
+        mov     x1, x26
+        bl      tok_spm_pair
+        add     x26, x26, #1
+        b       8b
+        // ---- join the best pair until none is left ----
+.Lspm_loop:
+        cbz     x22, .Lspm_out
+        ldp     x0, x1, [x21]                   // the top: key, right | size << 32
+        sub     x22, x22, #1
+        add     x9, x21, x22, lsl #4
+        ldp     x12, x13, [x9]                  // the last pair sinks from the top
+        mov     x7, #0
+10:
+        lsl     x8, x7, #1
+        add     x8, x8, #1
+        cmp     x8, x22
+        b.hs    12f
+        add     x9, x21, x8, lsl #4
+        ldp     x10, x11, [x9]
+        add     x14, x8, #1
+        cmp     x14, x22
+        b.hs    11f
+        ldr     x15, [x9, #16]
+        cmp     x15, x10
+        b.ls    11f
+        mov     x8, x14
+        mov     x10, x15
+        ldr     x11, [x9, #24]
+11:
+        cmp     x10, x12
+        b.ls    12f
+        add     x16, x21, x7, lsl #4
+        stp     x10, x11, [x16]
+        mov     x7, x8
+        b       10b
+12:
+        add     x16, x21, x7, lsl #4
+        stp     x12, x13, [x16]
+        mvn     w2, w0                          // left
+        mov     w3, w1                          // right
+        lsr     x4, x1, #32                     // size when it was pushed
+        add     x5, x20, x2, lsl #4
+        add     x6, x20, x3, lsl #4
+        ldr     w7, [x5, #4]
+        ldr     w8, [x6, #4]
+        cbz     w7, .Lspm_loop
+        cbz     w8, .Lspm_loop
+        add     w9, w7, w8
+        cmp     w9, w4
+        b.ne    .Lspm_loop
+        str     w9, [x5, #4]                    // right into left
+        str     wzr, [x6, #4]
+        ldr     w10, [x6, #12]
+        str     w10, [x5, #12]
+        tbnz    w10, #31, 13f
+        add     x11, x20, x10, lsl #4
+        str     w2, [x11, #8]
+13:
+        mov     x26, x2
+        ldrsw   x0, [x5, #8]                    // (prev, left), (left, next)
+        mov     x1, x26
+        bl      tok_spm_pair
+        add     x5, x20, x26, lsl #4
+        mov     x0, x26
+        ldrsw   x1, [x5, #12]
+        bl      tok_spm_pair
+        b       .Lspm_loop
+        // ---- each symbol: its token, or its bytes' tokens ----
+.Lspm_out:
+        mov     x26, #0
+        mov     x28, #0
+20:
+        cmp     x26, x25
+        b.hs    .Lspm_long
+        add     x9, x20, x28, lsl #4
+        ldp     w10, w11, [x9]
+        add     x0, x19, x10
+        mov     x1, x11
+        bl      tok_spm_find
+        tbnz    x0, #63, 21f
+        str     w0, [x24, x26, lsl #2]
+        add     x26, x26, #1
+        b       23f
+21:
+        add     x9, x20, x28, lsl #4
+        ldp     w10, w11, [x9]
+        ADDR    x12, g_ctx
+        ldr     x12, [x12, #CTX_B2T_PTR]
+22:
+        cbz     x11, 23f
+        cmp     x26, x25
+        b.hs    .Lspm_long
+        ldrb    w13, [x19, x10]
+        ldr     w13, [x12, x13, lsl #2]
+        str     w13, [x24, x26, lsl #2]
+        add     x26, x26, #1
+        add     x10, x10, #1
+        sub     x11, x11, #1
+        b       22b
+23:
+        add     x9, x20, x28, lsl #4
+        ldrsw   x28, [x9, #12]
+        tbz     x28, #63, 20b
+        b       .Lspm_done
+.Lspm_long:
+        mov     x26, #-1                        // TOK_TOO_LONG: all of it or nothing
+.Lspm_done:
+        mov     x0, x26
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #96
+        ret
+        .size tok_spm, . - tok_spm
+
+// tok_spm_pair(x0 left, x1 right): push the pair when the two symbols' text
+// is a token (either index -1: nothing). tok_spm's registers; clobbers x0-x17.
+        .type tok_spm_pair, %function
+tok_spm_pair:
+        tbnz    x0, #63, 9f
+        tbnz    x1, #63, 9f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        add     x9, x20, x0, lsl #4
+        add     x10, x20, x1, lsl #4
+        ldp     w11, w12, [x9]
+        ldr     w13, [x10, #4]
+        add     x0, x19, x11
+        add     x1, x12, x13
+        bl      tok_spm_find
+        tbnz    x0, #63, 8f
+        ldr     w2, [x23, x0, lsl #2]           // score key
+        ldp     x3, x4, [sp, #16]
+        add     x9, x20, x3, lsl #4
+        add     x10, x20, x4, lsl #4
+        ldr     w11, [x9, #4]
+        ldr     w12, [x10, #4]
+        add     w12, w11, w12
+        mvn     w5, w3
+        orr     x5, x5, x2, lsl #32             // key
+        orr     x6, x4, x12, lsl #32            // right | size << 32
+        mov     x7, x22                         // a new leaf rises
+        add     x22, x22, #1
+1:
+        cbz     x7, 2f
+        sub     x8, x7, #1
+        lsr     x8, x8, #1
+        add     x9, x21, x8, lsl #4
+        ldp     x10, x11, [x9]
+        cmp     x5, x10
+        b.ls    2f
+        add     x12, x21, x7, lsl #4
+        stp     x10, x11, [x12]
+        mov     x7, x8
+        b       1b
+2:
+        add     x12, x21, x7, lsl #4
+        stp     x5, x6, [x12]
+8:
+        ldp     x29, x30, [sp], #32
+9:
+        ret
+        .size tok_spm_pair, . - tok_spm_pair
+
+// tok_spm_find(x0 bytes, x1 length) -> x0 = the token with this text, or -1.
+// Leaf; clobbers x1-x15.
+        .type tok_spm_find, %function
+tok_spm_find:
+        ADDR    x9, g_spm
+        ldr     x10, [x9, #SPM_HASH]
+        ldr     x11, [x9, #SPM_TOFF]
+        ldr     x12, [x9, #SPM_TXT]
+        cbz     x1, 8f
+        movz    x2, #0x2325
+        movk    x2, #0x8422, lsl #16
+        movk    x2, #0x9ce4, lsl #32
+        movk    x2, #0xcbf2, lsl #48
+        movz    x14, #0x01b3
+        movk    x14, #0x0100, lsl #32
+        mov     x3, #0
+1:
+        ldrb    w4, [x0, x3]
+        eor     x2, x2, x4
+        mul     x2, x2, x14
+        add     x3, x3, #1
+        cmp     x3, x1
+        b.lo    1b
+        eor     x2, x2, x2, lsr #32
+        and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+2:
+        ldr     w3, [x10, x2, lsl #2]
+        cbz     w3, 8f
+        sub     w3, w3, #1
+        add     x4, x11, x3, lsl #2
+        ldp     w5, w6, [x4]
+        sub     x6, x6, x5
+        cmp     x6, x1
+        b.ne    4f
+        add     x5, x12, x5
+        mov     x7, #0
+3:
+        ldrb    w13, [x5, x7]
+        ldrb    w15, [x0, x7]
+        cmp     w13, w15
+        b.ne    4f
+        add     x7, x7, #1
+        cmp     x7, x1
+        b.lo    3b
+        mov     x0, x3
+        ret
+4:
+        add     x2, x2, #1
+        and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+        b       2b
+8:
+        mov     x0, #-1
+        ret
+        .size tok_spm_find, . - tok_spm_find
+
+// tok_spm_frag(x0 text, x1 length, x2 out, x3 max_toks, x4 prefix) -> x0 n:
+// one piece of text (tok_spm). tok_spm_raw(x0 text, x1 length, x2 out, x3
+// max_toks) -> x0 n: --raw, BOS (add_bos_token) and the text as a piece that
+// starts the text.
+        .type tok_spm_frag, %function
+tok_spm_frag:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        stp     xzr, xzr, [sp, #32]
+        stp     xzr, xzr, [sp, #48]
+        add     x0, sp, #16
+        mov     x1, x2
+        mov     x2, x3
+        mov     x3, x4
+        bl      tok_spm
+        ldp     x29, x30, [sp], #64
+        ret
+        .size tok_spm_frag, . - tok_spm_frag
+
+        .type tok_spm_raw, %function
+tok_spm_raw:
+        ADDR    x9, g_spm
+        ldr     x4, [x9, #SPM_PFX]
+        ldr     x10, [x9, #SPM_BOS]
+        cbz     x10, tok_spm_frag
+        cbz     x3, tok_spm_frag
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        sub     w10, w10, #1
+        str     w10, [x2], #4
+        sub     x3, x3, #1
+        bl      tok_spm_frag
+        tbnz    x0, #63, 1f
+        add     x0, x0, #1
+1:
+        ldp     x29, x30, [sp], #16
+        ret
+        .size tok_spm_raw, . - tok_spm_raw
 
 // ----------------------------------------------------------------------------
 // void tok_write_stdout(uint32 token_id)
@@ -523,6 +1004,17 @@ tok_write_stdout:
         b.eq    1f
         ldr     x1, [x9, #CTX_TOK_BYTES_PTR]
         add     x1, x1, x11
+        ADDR    x9, g_spm                       // SentencePiece: the first piece of a
+        ldr     x10, [x9, #SPM_STRIP]           // reply loses its leading space
+        cbz     x10, 2f
+        str     xzr, [x9, #SPM_STRIP]
+        ldrb    w10, [x1]
+        cmp     w10, #' '
+        b.ne    2f
+        add     x1, x1, #1
+        subs    x2, x2, #1
+        b.eq    1f
+2:
         mov     x0, #1                          // stdout
         b       sys_write_all                   // tail call
 1:
@@ -539,5 +1031,8 @@ tok_work:                                       // tok_bpe_piece: a piece longer
         .global g_tok_pretok
 g_tok_pretok:                                   // 1 = pre-tokenize as the reference does (the default;
         .quad   1                               // --no-pretok / --pretok), as shared/tokenizer.asm
+        .section .rodata
+tok_u8len:                                      // UTF-8 length by the lead byte's top 4 bits
+        .byte   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4
         .bss
         .balign 8

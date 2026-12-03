@@ -1,7 +1,8 @@
 // ============================================================================
 // arch.s -- what the model families after Qwen3 / Qwen3.5 change, for GGUF
-// files: Llama 3.x (general.architecture llama) and Qwen2 / Qwen2.5 and the
-// models built on it (qwen2: Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen).
+// files: Llama 3.x and Mistral v0.3 (general.architecture llama) and Qwen2 /
+// Qwen2.5 and the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
+// DeepSeek-R1-Distill-Qwen).
 // gg_plan sets CTX_ARCH / CTX_AFLAGS; every .asmbin and every Qwen3 / Qwen3.5
 // GGUF file has both 0 and never comes here.
 //
@@ -36,6 +37,7 @@
         .global g_tok_tpl
         .global g_tpl_seq
         .global g_tpl_force
+        .global g_spm
 
 .macro  ADDR reg, sym
         adrp    \reg, \sym
@@ -211,6 +213,9 @@ arch_tpls:
         .quad   tq25_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
         // 6 ChatML without a system message
         .quad   tq_none, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+        // 7 Mistral v0.3: <s>[INST] user [/INST]answer</s>; the text around
+        // the user's is one SentencePiece piece with it (tok_tpl_chat)
+        .quad   tm_start, tm_pre, tm_suf, tm_close, tm_eos, tm_eos
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -285,6 +290,22 @@ tq_close:
 tq_imend: TX    "<|im_end|>"
 tq_eot: TX      "<|endoftext|>"
 
+tm_start:
+        TS      "<s>"
+        .byte   0
+tm_pre:
+        TS      "[INST]"
+        TT      " "
+        .byte   0
+tm_suf:
+        TT      " "
+        TS      "[/INST]"
+        .byte   0
+tm_close:
+        TS      "</s>"
+        .byte   0
+tm_eos: TX      "</s>"
+
         .data
         .balign 8
 g_tpl_force:                                    // tok_tpl_chat: -1: a conversation starts at
@@ -292,8 +313,10 @@ g_tpl_force:                                    // tok_tpl_chat: -1: a conversat
 
         .bss
         .balign 8
-g_tok_tpl:                                      // the kind (1..6, arch_tpls) of the file's template
+g_tok_tpl:                                      // the kind (1..7, arch_tpls) of the file's template
                                                 // in g_tpl_seq; 0: none (Qwen3, Qwen3.5)
         .skip   8
 g_tpl_seq:                                      // 4 sequences of TPL_ITEMS {u64 kind, u64 value}:
         .skip   4 * TPL_ITEMS * 16              // 1 token id, 2 text (len, bytes); kind 0 ends
+g_spm:                                          // a SentencePiece vocabulary (SPM_*, constants.inc):
+        .skip   SPM_SIZE                        // gguf.s gg_spm_post fills it, tokenizer.s reads it
