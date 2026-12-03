@@ -91,7 +91,9 @@ def main():
     if args.bench:
         print("shape (rows x K), tokens: AVX2 ms / VNNI ms (fastest of --reps calls, one thread)")
         for M, K in ((2048, 1024), (1024, 1024), (6144, 1024), (1024, 3072)):
-            for n in (32, 8):
+            for n in (128, 32, 8):
+                if n * M > (1 << 18):       # the driver's output buffers
+                    continue
                 x = make_x(rng, n, K)
                 w = make_rows(rng, M, K, 1)
                 vnni, a, b, c, tm = run(args.bin, M, K, n, 1, M // 2, args.reps, x, w)
@@ -108,7 +110,7 @@ def main():
     vnni_seen = None
     for i in range(args.cases):
         M, K = shapes[i % len(shapes)]
-        n = int(rng.choice([1, 2, 3, 4, 5, 7, 8, 13, 31, 32]))
+        n = int(rng.choice([1, 2, 3, 4, 5, 7, 8, 13, 31, 32, 33, 77, 128]))
         if n * M > (1 << 18):
             n = max(1, (1 << 18) // M)
         fp16 = 1 if i % 3 else 0

@@ -1996,15 +1996,19 @@ q8_xs:        resb (Q8_MAX_K / 32) * 4
 alignb 64
 q8_xsum:      resb (Q8_MAX_K / 32) * 4
 %ifndef QWEN35
-alignb 64
+alignb 4096
 q8b_xq:       resb Q8B_MAX_N * Q8B_XQ_STRIDE
 alignb 64
 q8b_xs:       resb Q8B_MAX_N * Q8B_XS_STRIDE
 %endif
 %if Q8V
-alignb 64
+; xq, xc and se of a token are read at the same offsets: the three tables
+; start 1 KiB apart modulo 4 KiB so that they do not share L1 sets
+alignb 4096
+              resb 1024
 q8v_xc:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
-alignb 64
+alignb 4096
+              resb 2048
 q8v_se:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
 %endif
 %endif

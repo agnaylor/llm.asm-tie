@@ -370,7 +370,14 @@
 %define CTX_GA_SIZE         (CTX_SIZE + 64)
 
 ; --- Batched prefill ---
-%define PREFILL_BATCH_MAX   32          ; max tokens per transformer_forward_batch
+; Max tokens per transformer_forward_batch: on Linux 128, so a weight matrix
+; is streamed from memory once per 128 prompt tokens; the bare-metal kernel
+; keeps 32 (its memory map)
+%ifdef BARE_METAL
+%define PREFILL_BATCH_MAX   32
+%else
+%define PREFILL_BATCH_MAX   128
+%endif
 %define PREFILL_MAX_K       MODEL_MAX_K ; max matmul K of the batched path: any model that loads
 ; Quantized activation slots; strides padded off 4 KiB multiples (L1D sets)
 %define Q8B_XQ_STRIDE       (PREFILL_MAX_K + 64)

@@ -5,7 +5,7 @@
 ; (matmul_q8_0_range) per token. Driven by scripts/test_q8b.py, which
 ; compares the three byte for byte.
 ;
-; stdin : u64 M, u64 K, u64 n (tokens, 1..32), u64 fp16 (1: v2 fp16 scales,
+; stdin : u64 M, u64 K, u64 n (tokens, 1..PREFILL_BATCH_MAX), u64 fp16 (1: v2 fp16 scales,
 ;         0: v1 fp32), u64 split (row where a 2nd call starts), u64 reps,
 ;         n * K f32 x, M rows of Q8_0 (row stride K + K/16 or K + K/8)
 ; stdout: u64 vnni (1: the VNNI kernel ran), then n * M f32 each of
@@ -266,7 +266,7 @@ vnni:    resq 1
 rstride: resq 1
 tm:      resq 2
 alignb 64
-xbuf:    resd 32 * 16384
+xbuf:    resd PREFILL_BATCH_MAX * 16384
 alignb 64
 outa:    resd MAX_OUT
 outb:    resd MAX_OUT
