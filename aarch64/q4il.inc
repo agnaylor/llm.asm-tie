@@ -155,7 +155,8 @@
 // ----------------------------------------------------------------------------
 // q4i_range_0 (x0 = interleaved base (group 0), x2 out, x3 K, x4 r0, x5 r1),
 // r0 < r1. Q4_0. Leaf; clobbers x0-x17, v0-v7, v16-v31.
-// F0..F3 = v24..v27, t = v28.
+// F0..F3 = v24..v27, t = v28. q4i_range_0_x / q4i_range_k_x: prompt chunks
+// (q8b_plain), x7 / x8 / x16 / x17 as q4.inc's _x entries.
 // ----------------------------------------------------------------------------
         .type q4i_range_0, %function
 q4i_range_0:
@@ -163,8 +164,10 @@ q4i_range_0:
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
-        adrp    x16, q8_xi8
-        add     x16, x16, :lo12:q8_xi8
+        adrp    x17, q8_xi8
+        add     x17, x17, :lo12:q8_xi8
+q4i_range_0_x:
+        mov     x16, x17                        // xi8
         and     x9, x3, #~127
         movi    v31.16b, #0x0F
         add     x10, x3, x3, lsl #3
@@ -214,16 +217,17 @@ q4i_range_0:
 // ----------------------------------------------------------------------------
         .type q4i_range_k, %function
 q4i_range_k:
-        stp     d8, d9, [sp, #-64]!
-        stp     d10, d11, [sp, #16]
-        stp     d12, d13, [sp, #32]
-        stp     d14, d15, [sp, #48]
         adrp    x7, q8_xq
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
         adrp    x16, q8_xsum
         add     x16, x16, :lo12:q8_xsum
+q4i_range_k_x:
+        stp     d8, d9, [sp, #-64]!
+        stp     d10, d11, [sp, #16]
+        stp     d12, d13, [sp, #32]
+        stp     d14, d15, [sp, #48]
         movi    v31.16b, #0x0F
         add     x10, x3, x3, lsl #2
         add     x10, x10, x3, lsl #5

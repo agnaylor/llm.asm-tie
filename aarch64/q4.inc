@@ -36,6 +36,9 @@
 //   The interleaved kernels of the run-time selection build (q4il.inc) run the
 //   same per-row operation sequence, so they give the same bytes.
 // matmul_q8_0_range dispatches here while matmul_set_wq4(1 | 2) is in effect.
+// Each kernel has an _x entry for prompt chunks (q8b_plain, matmul.s): the
+// same kernel on the activations of one vector of the chunk, x7 = codes, x8 =
+// scales, x16 = its q8_xsum, x17 = its q8_xi8, instead of q8_xq .. q8_xi8.
 // ============================================================================
 
         .global matmul_set_wq4
@@ -225,13 +228,14 @@ dequant_row_q4_0:
 // ----------------------------------------------------------------------------
         .type matmul_q4_0_range, %function
 matmul_q4_0_range:
-        subs    x6, x5, x4                      // rows_left
-        b.le    9f
-        add     x2, x2, x4, lsl #2
         adrp    x7, q8_xq
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
+matmul_q4_0_range_x:
+        subs    x6, x5, x4                      // rows_left
+        b.le    9f
+        add     x2, x2, x4, lsl #2
         and     x9, x3, #~127                   // K_128
         lsr     x10, x3, #1                     // K/2: scales start inside a row
         add     x1, x10, x3, lsr #4             // row_stride
@@ -312,15 +316,16 @@ matmul_q4_0_range:
 // ----------------------------------------------------------------------------
         .type matmul_q4k_range, %function
 matmul_q4k_range:
-        subs    x6, x5, x4
-        b.le    9f
-        add     x2, x2, x4, lsl #2
         adrp    x7, q8_xq
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
         adrp    x16, q8_xsum
         add     x16, x16, :lo12:q8_xsum
+matmul_q4k_range_x:
+        subs    x6, x5, x4
+        b.le    9f
+        add     x2, x2, x4, lsl #2
         lsr     x10, x3, #1                     // K/2: headers start
         add     x1, x10, x3, lsr #4             // row_stride
         madd    x11, x4, x1, x0
@@ -431,15 +436,17 @@ matmul_q4k_range:
 // ----------------------------------------------------------------------------
         .type matmul_q4_0_range, %function
 matmul_q4_0_range:
-        subs    x6, x5, x4
-        b.le    9f
-        add     x2, x2, x4, lsl #2
         adrp    x7, q8_xq
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
-        adrp    x16, q8_xi8
-        add     x16, x16, :lo12:q8_xi8
+        adrp    x17, q8_xi8
+        add     x17, x17, :lo12:q8_xi8
+matmul_q4_0_range_x:
+        subs    x6, x5, x4
+        b.le    9f
+        add     x2, x2, x4, lsl #2
+        mov     x16, x17                        // xi8
         and     x9, x3, #~127                   // K_128
         lsr     x10, x3, #1
         add     x1, x10, x3, lsr #4             // row_stride
@@ -523,15 +530,16 @@ matmul_q4_0_range:
 // ----------------------------------------------------------------------------
         .type matmul_q4k_range, %function
 matmul_q4k_range:
-        subs    x6, x5, x4
-        b.le    9f
-        add     x2, x2, x4, lsl #2
         adrp    x7, q8_xq
         add     x7, x7, :lo12:q8_xq
         adrp    x8, q8_xs
         add     x8, x8, :lo12:q8_xs
         adrp    x16, q8_xsum
         add     x16, x16, :lo12:q8_xsum
+matmul_q4k_range_x:
+        subs    x6, x5, x4
+        b.le    9f
+        add     x2, x2, x4, lsl #2
         lsr     x10, x3, #1
         add     x1, x10, x3, lsr #4             // row_stride
         madd    x11, x4, x1, x0
@@ -585,9 +593,21 @@ matmul_q4k_range:
         .endif  // A64_EXACT
 
 // matmul_q8_0_range branches here when q8_wtype != 0 (plain kernels: every
-// build except the run-time selection build). w16 = q8_wtype.
+// build except the run-time selection build). w16 = q8_wtype. Prompt chunks
+// (q8b_n not 0): the kernel's _x entry through q8b_plain.
         .type q4_plain_dispatch, %function
 q4_plain_dispatch:
+        .if     Q8B_PLAIN
+        adrp    x17, q8b_n
+        ldr     x17, [x17, :lo12:q8b_n]
+        cbz     x17, 1f
+        adr     x1, matmul_q4_0_range_x
+        cmp     w16, #2
+        b.ne    q8b_plain
+        adr     x1, matmul_q4k_range_x
+        b       q8b_plain
+1:
+        .endif
         cmp     w16, #2
         b.eq    matmul_q4k_range
         b       matmul_q4_0_range

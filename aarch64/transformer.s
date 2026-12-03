@@ -1401,7 +1401,8 @@ transformer_forward:
 // TFB_MAX on are only ever lent to tfb_prefill and get no KV cache. They run
 // with every Q8 kernel and in the exact build: kernels other than il8mmla
 // take the batched matmuls through q8b_plain (matmul.s), one vector at a time
-// per tile of rows.
+// per tile of rows. So do the Q4 kernels: prompt chunks also take Q4_0 /
+// Q4_K matrices (q8b_pf_q4), batched decode does not.
 // ============================================================================
         .equ    TFB_MAX, 16                     // --batch, --slots
         .if     TFB_PF_MAX < TFB_MAX
@@ -1462,7 +1463,8 @@ tfb_init:
 // tfb_setup(x0 B (2..TFB_PF_MAX), x1 n_kv, x2 decode): as tfb_init; slots
 // n_kv .. B-1 get arenas without a KV cache (tfb_prefill points them at the
 // sequence's). decode 1: the kernel must run batched decode (q8b_supported),
-// 0: prompt chunks only (q8b_pf_supported: any Q8 kernel)
+// Q8_0 weights only; 0: prompt chunks only (q8b_pf_supported: any Q8
+// kernel; Q4 matrices too where q8b_pf_q4 allows them)
         .type tfb_setup, %function
 tfb_setup:
         stp     x29, x30, [sp, #-80]!
@@ -1473,12 +1475,13 @@ tfb_setup:
         str     x25, [sp, #64]
         mov     x20, x0                         // B
         mov     x25, x1                         // n_kv
+        mov     x21, x2                         // decode
         ADDR    x19, g_ctx
         cmp     x20, #2
         b.lo    8f
         cmp     x20, #TFB_PF_MAX
         b.hi    8f
-        cbz     x2, 11f
+        cbz     x21, 11f
         bl      q8b_supported
         b       12f
 11:
@@ -1488,7 +1491,9 @@ tfb_setup:
         ldr     w9, [x19, #CTX_Q4_LAYERS]
         ldr     w10, [x19, #CTX_Q4_EMBED]
         orr     w9, w9, w10
-        cbnz    w9, 8f
+        cbz     w9, 13f
+        cbnz    x21, 8f                         // batched decode: Q8_0 only
+13:
         ldr     x9, [x19, #CTX_GATE_DIM]
         cbnz    x9, 8f
         ldr     x9, [x19, #CTX_N_LIN]
@@ -1506,6 +1511,13 @@ tfb_setup:
         add     x21, x21, #LT_STRIDE
         subs    x22, x22, #1
         b.ne    1b
+        ldr     w9, [x19, #CTX_Q4_LAYERS]       // Q4 matrices: prompt chunks
+        ldr     w10, [x19, #CTX_Q4_EMBED]       // with the Q4 kernels
+        orr     w9, w9, w10
+        cbz     w9, 14f
+        bl      q8b_pf_q4
+        cbz     x0, 8f
+14:
         // slot 0: the model's arena; slots 1 .. B-1: one arena each
         ldp     x23, x24, [x19, #CTX_ARENA_BASE]
         mov     x0, #0
@@ -1826,8 +1838,8 @@ tfb_mm:
         ret
         .size tfb_mm, . - tfb_mm
 
-// embedding row of token x0 into buf_x (Q8_0 embedding; ids without a row:
-// zeros), as transformer_forward step 1
+// embedding row of token x0 into buf_x (Q8_0 or Q4_0 embedding; ids without
+// a row: zeros), as transformer_forward step 1
         .type tfb_embed, %function
 tfb_embed:
         stp     x29, x30, [sp, #-32]!
@@ -1837,7 +1849,9 @@ tfb_embed:
         ldr     x9, [x19, #CTX_DIM]
         ldr     w10, [x19, #CTX_SCALE_SHIFT]
         lsr     x11, x9, x10
-        add     x11, x11, x9                    // emb row stride (Q8_0)
+        ldr     w13, [x19, #CTX_Q4_EMBED]
+        lsr     x14, x9, x13
+        add     x11, x11, x14                   // emb row stride (dim >> q4_embed) + (dim >> shift)
         ldr     x12, [x19, #CTX_EMB_ROWS]
         cmp     x0, x12
         b.lo    1f
@@ -1851,11 +1865,16 @@ tfb_embed:
         mov     x1, x0
         ldr     x0, [x19, #CTX_EMB_PTR]
         mov     x2, x9
-        mov     w3, #0
+        mov     w3, w13
         mov     x4, x11
         bl      q8_emb_row
         ldr     x1, [x19, #CTX_BUF_X]
         ldr     x2, [x19, #CTX_DIM]
+        ldr     w13, [x19, #CTX_Q4_EMBED]
+        cbz     w13, 4f
+        bl      dequant_row_q4_0
+        b       3f
+4:
         bl      dequant_row_q8_0
 3:
         ldr     x19, [sp, #16]
@@ -2153,6 +2172,7 @@ transformer_forward_batch:
         bl      tfb_run
         PROF_E 1
 .Ltb_layer:
+        SET_WT  LT_WT_PROJ
         ldr     x0, [x27, #LT_SLOT + 2*8]       // Q | K | V
         ldr     x1, [x27, #LT_PROJ_M]
         ldr     x2, [x19, #CTX_DIM]
@@ -2201,6 +2221,7 @@ transformer_forward_batch:
         PROF_B
         bl      tfb_run
         PROF_E 1
+        SET_WT  LT_WT_OUT
         ldr     x0, [x27, #LT_SLOT + 3*8]       // o_proj
         ldr     x1, [x19, #CTX_DIM]
         ldr     x2, [x19, #CTX_Q_DIM]
@@ -2212,6 +2233,7 @@ transformer_forward_batch:
         PROF_B
         bl      tfb_run
         PROF_E 1
+        SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]       // gate | up
         ldr     x1, [x19, #CTX_HIDDEN_DIM]
         add     x1, x1, x1
@@ -2224,6 +2246,7 @@ transformer_forward_batch:
         PROF_B
         bl      tfb_run
         PROF_E 1
+        SET_WT  LT_WT_DOWN
         ldr     x0, [x27, #LT_SLOT + 5*8]       // down
         ldr     x1, [x19, #CTX_DIM]
         ldr     x2, [x19, #CTX_HIDDEN_DIM]

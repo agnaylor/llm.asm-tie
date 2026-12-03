@@ -136,6 +136,11 @@ q4_kdesc:
         .quad   q4_kn1, q4i_range_0, matmul_q4_0_range, q4_repack_rows_0
         .quad           q4i_range_k, matmul_q4k_range, q4_repack_rows_k
         .equ    Q4_KDESC, 56
+// Per Q4 kernel, for prompt chunks (q8b_plain): the _x entries (q4.inc) for
+// Q4_0 (registered W, any other W), then for Q4_K.
+q4_kxdesc:
+        .quad   matmul_q4_0_range_x, matmul_q4_0_range_x, matmul_q4k_range_x, matmul_q4k_range_x
+        .quad   q4i_range_0_x, matmul_q4_0_range_x, q4i_range_k_x, matmul_q4k_range_x
 q4_kn0: .asciz  "q4r1"
 q4_kn1: .asciz  "q4il"
 q8_midr_path:
@@ -153,8 +158,12 @@ q8_miss_fn:     .quad   q8k_r2pf512             // any other W
                 .quad   matmul_q4_0_range
                 .quad   matmul_q4k_range
 q8_rp_fn:       .quad   0, 0, 0                 // repack for q8_register (0: none)
-q8_hit_xfn:     .quad   q8k_r2pf512_x           // Q8_0, prompt chunks (q8_kxdesc)
+q8_hit_xfn:     .quad   q8k_r2pf512_x           // prompt chunks, by weight type
+                .quad   matmul_q4_0_range_x     // (q8_kxdesc, q4_kxdesc)
+                .quad   matmul_q4k_range_x
 q8_miss_xfn:    .quad   q8k_r2pf512_x
+                .quad   matmul_q4_0_range_x
+                .quad   matmul_q4k_range_x
 q8_sel_id:      .quad   Q8K_DEFAULT
         .global q8_prefer_mmla
 q8_prefer_mmla: .quad   0
@@ -169,6 +178,8 @@ q8_numa_mask:   .quad   0                       // online nodes 0..63
 // matmul_q8_0_range (x0 W, x1 x, x2 out, x3 K, x4 r0, x5 r1): W in the copy
 // table -> q8_hit_fn[q8_wtype] on the copy, otherwise q8_miss_fn[q8_wtype] on
 // W. The table is sorted by W (q8_register), so this is a binary search.
+// Prompt chunks (q8b_n not 0): q8b_plain with q8_hit_xfn / q8_miss_xfn
+// [q8_wtype], or q8b_range for il8mmla (its entries 0).
 // Clobbers x1 (the unused x argument), x6-x9, x16, x17 before the kernel runs.
 // ----------------------------------------------------------------------------
         .type matmul_q8_0_range, %function
@@ -202,9 +213,9 @@ matmul_q8_0_range:
         adrp    x16, q8b_n                      // prompt chunks (q8b_quant inputs)
         ldr     x16, [x16, :lo12:q8b_n]
         cbz     x16, 95f
-        cbnz    w9, 95f
         adrp    x16, q8_miss_xfn
-        ldr     x1, [x16, :lo12:q8_miss_xfn]
+        add     x16, x16, :lo12:q8_miss_xfn
+        ldr     x1, [x16, x9, lsl #3]
         cbnz    x1, q8b_plain
 95:
         adrp    x16, q8_miss_fn
@@ -216,9 +227,9 @@ matmul_q8_0_range:
         adrp    x16, q8b_n                      // batched decode (q8b_quant inputs)
         ldr     x16, [x16, :lo12:q8b_n]
         cbz     x16, 94f
-        cbnz    w9, 94f
         adrp    x16, q8_hit_xfn
-        ldr     x1, [x16, :lo12:q8_hit_xfn]
+        add     x16, x16, :lo12:q8_hit_xfn
+        ldr     x1, [x16, x9, lsl #3]
         cbnz    x1, q8b_plain                   // other kernels: one vector at a time
         b       q8b_range                       // il8mmla
 94:
@@ -252,6 +263,28 @@ q8b_pf_supported:
         mov     x0, #1
         ret
         .size q8b_pf_supported, . - q8b_pf_supported
+
+// q8b_pf_q4() -> x0 = 1: prompt chunks of a model with Q4 matrices. The Q4
+// kernels read each vector of a chunk on its own (q8b_plain), so the inputs
+// are quantized one vector at a time (q8b_quant_plain) whatever the Q8
+// kernel: il8mmla's Q8_0 matrices then take its one-vector entry through
+// q8b_plain as well, instead of q8b_range. tfb_setup calls it only for prompt
+// chunks (--batch and --slots refuse Q4 matrices). Leaf.
+        .global q8b_pf_q4
+        .type q8b_pf_q4, %function
+q8b_pf_q4:
+        adrp    x9, q8_hit_xfn
+        ldr     x10, [x9, :lo12:q8_hit_xfn]
+        cbnz    x10, 1f
+        adr     x10, q8i_range_il8m_x
+        str     x10, [x9, :lo12:q8_hit_xfn]
+        adrp    x9, q8_miss_xfn
+        adr     x10, q8k_r2pf512_x
+        str     x10, [x9, :lo12:q8_miss_xfn]
+1:
+        mov     x0, #1
+        ret
+        .size q8b_pf_q4, . - q8b_pf_q4
 
 // ----------------------------------------------------------------------------
 // const char *q8_kernel_name_of(x0 id): name, or 0 for id >= Q8K_N. Leaf.
@@ -390,6 +423,17 @@ q4_kernel_set:
         add     x17, x17, #1
         cmp     x17, #3
         b.lo    1b
+        adrp    x9, q4_kxdesc                   // prompt chunks: the _x entries
+        add     x9, x9, :lo12:q4_kxdesc
+        add     x9, x9, x0, lsl #5
+        ldp     x10, x11, [x9]                  // Q4_0: hit, miss
+        ldp     x12, x13, [x9, #16]             // Q4_K: hit, miss
+        adrp    x14, q8_hit_xfn
+        add     x14, x14, :lo12:q8_hit_xfn
+        stp     x10, x12, [x14, #8]
+        adrp    x15, q8_miss_xfn
+        add     x15, x15, :lo12:q8_miss_xfn
+        stp     x11, x13, [x15, #8]
         adrp    x9, q4_sel_id
         str     x0, [x9, :lo12:q4_sel_id]
         mov     x0, #0

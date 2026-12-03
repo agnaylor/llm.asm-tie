@@ -2045,7 +2045,8 @@ worker_main:
         .equ    WS_BIAS_SZ, W_MAX_BIAS * 8
 
 // void ws_init(void): w_nslots = 1, or the slots --slots asked for, as far as
-// tfb_init allows (Qwen3 Q8_0 and the il8mmla kernel; otherwise one slot).
+// tfb_init allows (Qwen3 Q8_0 and the il8mmla kernel; otherwise one slot,
+// Q4 matrices included even where prompt chunks already set up buffers).
         .type ws_init, %function
 ws_init:
         stp     x29, x30, [sp, #-32]!
@@ -2058,6 +2059,11 @@ ws_init:
         b.lo    9f
         bl      q8b_supported                   // prompt chunks alone are not
         cbz     x0, 9f                          // enough: batched decode
+        ADDR    x10, g_ctx                      // needs Q8_0 weights too (a Q4
+        ldr     w11, [x10, #CTX_Q4_LAYERS]      // model's chunk buffers are
+        ldr     w12, [x10, #CTX_Q4_EMBED]       // there, so tfb_count alone
+        orr     w11, w11, w12                   // does not tell)
+        cbnz    w11, 9f
         mov     x10, #WS_MAX
         cmp     x19, x10
         csel    x19, x10, x19, hi
