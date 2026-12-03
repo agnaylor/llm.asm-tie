@@ -7,6 +7,9 @@ Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen) against scripts/arch_ref.py.
 
 Per file and engine binary:
 
+  ready   the worker's READY frame (--worker): 64 bytes, the kind of the
+          file's template and its special-token ids (DESIGN.md "Worker
+          mode") as the reference vocabulary has them, the end-of-turn ids
   tok     raw text (--raw): the engine's PROMPT_TOKENS are the reference
           tokenizer's ids (the file's vocabulary and merges, the
           pre-tokenizer of tokenizer.ggml.pre), on texts with numbers,
@@ -27,6 +30,7 @@ failure.
 import argparse
 import os
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -60,6 +64,46 @@ def ptoks(err):
             v = line.split(b":", 1)[1].strip()
             return [int(t) for t in v.split(b",")] if v else []
     return None
+
+
+# READY's template kinds: what the file's template writes (the rules of
+# gguf.s gg_tpl_rules), the special tokens READY lists, the end-of-turn tokens
+READY_KINDS = [
+    (1, ("<|start_header_id|>", "Cutting Knowledge Date"),
+     ["<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"], ["<|eot_id|>", "<|end_of_text|>"]),
+    (2, ("<|start_header_id|>",),
+     ["<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"], ["<|eot_id|>", "<|end_of_text|>"]),
+    (4, ("<｜Assistant｜><think>",),
+     ["<｜begin▁of▁sentence｜>", "<｜User｜>", "<｜Assistant｜>", "<think>", "<｜end▁of▁sentence｜>"],
+     ["<｜end▁of▁sentence｜>"] * 2),
+    (3, ("<｜Assistant｜>",),
+     ["<｜begin▁of▁sentence｜>", "<｜User｜>", "<｜Assistant｜>", "<｜end▁of▁sentence｜>"], ["<｜end▁of▁sentence｜>"] * 2),
+    (5, ("<|im_start|>", "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."),
+     ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
+    (6, ("<|im_start|>",), ["<|im_start|>", "<|im_end|>"], ["<|im_end|>", "<|endoftext|>"]),
+]
+
+
+def check_ready(eng, g, tok, timeout):
+    """-> (ok, message): the READY frame of `eng --worker` against the file."""
+    tpl = g.kv["tokenizer.chat_template"].decode()
+    kind, specials, ends = next((k, sp, e) for k, needles, sp, e in READY_KINDS if all(n in tpl for n in needles))
+    p = subprocess.Popen(eng + ["-c", "64", "--worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        hdr = p.stdout.read(8)
+        n = struct.unpack("<I", hdr[:4])[0] if len(hdr) == 8 else 0
+        pl = p.stdout.read(n)
+    finally:
+        p.stdin.close()
+        p.wait(timeout)
+    if len(hdr) != 8 or hdr[5] != 0x81 or n != 64 or len(pl) != 64:
+        return False, "READY header %r, %d payload bytes" % (hdr, len(pl))
+    w = struct.unpack("<16I", pl)
+    want_ids = [tok.id[t] for t in specials] + [0] * (6 - len(specials))
+    want_eos = [tok.id[t] for t in ends]
+    ok = w[1] == len(tok.tokens) and list(w[5:7]) == want_eos and w[9] == kind and list(w[10:16]) == want_ids
+    return ok, "kind %d ids %s eos %s%s" % (w[9], list(w[10:16]), list(w[5:7]),
+                                            "" if ok else ", want kind %d ids %s eos %s" % (kind, want_ids, want_eos))
 
 
 def main():
@@ -98,6 +142,8 @@ def main():
             chat_ids = tok.encode(arch_ref.chat_prompt(g, CHAT))
         for bname, bpath in (b.split("=", 1) for b in a.bin):
             eng = runner + [bpath, "-m", path] + thr
+            ok, msg = check_ready(eng, g, tok, a.timeout)
+            report(ok, "%s %s ready: %s" % (name, bname, msg))
             for i, text in enumerate(texts):
                 rc, out, err = run(eng + ["--raw", "-p", text, "-n", "1", "--print-tokens"], a.timeout)
                 got, want = ptoks(err), tok.encode(text, specials=False)
