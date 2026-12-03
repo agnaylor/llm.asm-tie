@@ -2355,6 +2355,8 @@ BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
 BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
+# how to run the x86-64 Linux test programs (an emulator on another host)
+BMX_MOCK_RUN ?= $(if $(filter x86_64,$(HOST_ARCH)),,qemu-x86_64)
 X86_OBJCOPY  ?= $(if $(filter x86_64,$(HOST_ARCH)),objcopy,x86_64-linux-gnu-objcopy)
 BMX_CFG      ?= $(BMX_DIR)/llm.cfg
 BMX_QEMU     ?= qemu-system-x86_64
@@ -2365,7 +2367,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
-        test-baremetal-power-x86 test-baremetal-md-x86
+        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
@@ -2447,6 +2449,16 @@ test-baremetal-power-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOT
 # The bearer token from a stand-in AWS, Azure and Google metadata service on the host
 test-baremetal-md-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/md_test.py $(BMX_TEST_ARGS)
+
+# ENA driver against a device model (x86/baremetal/tests/ena_mock.asm, a
+# Linux program), no hardware: the ARM driver's checks (ena_test.py)
+$(BMX_BUILD)/ena_mock.o: $(BMX_DIR)/tests/ena_mock.asm
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/ena_mock: $(BMX_BUILD)/ena_mock.o $(BMX_BUILD)/platform/ena.o $(BMX_BUILD)/platform/util.o
+	$(X86_LD) -static $^ -o $@
+test-ena-x86: $(BMX_BUILD)/ena_mock
+	$(PYTHON) $(BM_DIR)/tests/ena_test.py --bin $(BMX_BUILD)/ena_mock --run "$(BMX_MOCK_RUN)"
 
 # Q4_K and Q4_0 weights (.asmbin v3 with a layer table), console bytes against the
 # Linux binary (Qwen3.5 needs the engine's QWEN35 build: not in this image). The Q4
