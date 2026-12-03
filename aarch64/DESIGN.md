@@ -2402,17 +2402,18 @@ For an `.asmbin` v3 model 40 more bytes follow (76 in all): u32 ids of
 if THINK appends `<think>\n` to a CHAT segment's template. A front end
 that builds its own template needs them; token ids in requests are still
 accepted up to the vocabulary size.
-For a Llama 3.x or Qwen2 GGUF file ("Llama 3.x and Qwen2" below) 28 more
+For a Llama 3.x, Mistral or Qwen2 GGUF file ("Llama 3.x and Qwen2" below) 28 more
 bytes follow instead (64 in all): u32 the chat template's kind
 (`gg_tpl_sniff`: 1 Llama 3.1+, 2 Llama 3.0, 3 DeepSeek-R1, 4 DeepSeek-R1
 with `<think>\n` after `<｜Assistant｜>`, 5 Qwen2.5's ChatML with its default
-system message, 6 ChatML without one), then six u32: the template's special
+system message, 6 ChatML without one, 7 Mistral v0.3), then six u32: the template's special
 tokens in the order they first appear in its sequences (start, user prefix,
 generation prompt, end of an assistant turn), 0 after the last. Kinds 1 and
 2: `<|begin_of_text|>`, `<|start_header_id|>`, `<|end_header_id|>`,
 `<|eot_id|>`; 3: `<｜begin▁of▁sentence｜>`, `<｜User｜>`, `<｜Assistant｜>`,
 `<｜end▁of▁sentence｜>`; 4: the same with `<think>` before
-`<｜end▁of▁sentence｜>`; 5 and 6: `<|im_start|>`, `<|im_end|>`. EOS 1 and
+`<｜end▁of▁sentence｜>`; 5 and 6: `<|im_start|>`, `<|im_end|>`; 7: `<s>`,
+`[INST]`, `[/INST]`, `</s>`. EOS 1 and
 EOS 2 are the template's end-of-turn ids. The server builds the template
 from them (`server/archtmpl.go`). With `--slots` the slot count follows
 (68 bytes); the lengths 36, 76 and 64 with or without the slot count (and
@@ -3101,6 +3102,63 @@ itself (`server/archtmpl.go`), as it does for Qwen3.
 
 Not done: `--think` changes nothing for these files; a DeepSeek-R1 distill's earlier reasoning stays in the
 KV cache across `--chat` turns (its template drops it from the history).
+
+### SentencePiece and Mistral v0.3
+
+Mistral-7B-Instruct-v0.3 is a `llama` file with Llama 2's tokenizer:
+`tokenizer.ggml.model` = `llama` (SentencePiece), `tokenizer.ggml.scores`,
+256 BYTE tokens `<0x00>`..`<0xFF>`, no merges, `pre` = `default`. The
+forward pass is the llama one above (no `rope_freqs`, untied
+`output.weight`). The tokenizer follows llama.cpp's `llm_tokenizer_spm`.
+
+- `gg_parse`: `tokenizer.ggml.model` `gpt2` or `llama`, anything else
+  refused; `llama` only in a `llama` file. For it `tokenizer.ggml.scores`
+  (F32 array) is required instead of the merges, the pre-tokenizer is not
+  read (llama.cpp reads none for SentencePiece), and `bos_token_id`,
+  `add_bos_token` and `add_space_prefix` are read, with llama.cpp's
+  defaults 1, yes and yes.
+- `gg_tokenizer`: the token bytes hold what the engine writes for each
+  token: a NORMAL token's text with U+2581 as a space, a BYTE token's byte,
+  any other token its text. Where a BPE vocabulary has its merge table come
+  `gg_spm_layout`'s tables: the token texts as the file has them, the
+  scores as unsigned keys (a higher score, a larger key), a hash of text to
+  id (every token type; the later id wins, as llama.cpp's `token_to_id`),
+  and `tok_spm`'s scratch. The byte table holds the `<0xNN>` token of each
+  byte. `gg_spm_post` fills `g_spm` (arch.s, `SPM_*` in constants.inc).
+- `tok_spm(parts, out, max, prefix)`: three byte ranges taken as one piece
+  of text, U+2581 in front (the prefix) and in place of each space, cut
+  into UTF-8 characters (by the lead byte, as llama.cpp's
+  `unicode_len_utf8`). Neighbour pairs whose joined text is a token wait in
+  a binary heap keyed `score << 32 | ~left`; the top pair is joined unless
+  either side changed since it was pushed, and the new symbol's two
+  neighbour pairs are pushed. That is llama.cpp's priority queue: the
+  highest score first, the leftmost pair among equal scores. A symbol that
+  is no token goes out as its bytes' BYTE tokens. At most `SPM_MAX_IN`
+  (32 KiB) of text per call, in O(n log n).
+- Where a piece starts. llama.cpp splits the special tokens off the
+  rendered template first and puts a space in front of every piece of
+  text. So: `--raw` is BOS (`add_bos_token`) and the text with the prefix;
+  an empty text is BOS alone. In the chat template a text item that ends
+  the user prefix and one that starts the generation prompt join the
+  user's text in one piece: Mistral's `[INST]`, `" " + text + " "`,
+  `[/INST]` becomes `[INST]`, `▁▁text▁`, `[/INST]`, as llama.cpp gives it.
+  `tok_encode_bpe` (worker TEXT segments) encodes the text as it is, no
+  space in front: the front end writes that space itself.
+- Writing: `tok_write_stdout` drops the leading space of a chat reply's
+  first piece (llama.cpp's detokenizer drops it too); `--raw` and `--tokens`
+  keep it. Worker TOKEN frames carry the bytes unchanged; the server drops
+  the space.
+- Template kind 7 (`gg_tpl_rules`: the template writes `[INST]` and
+  `[/INST]`): start `<s>`, user prefix `[INST]` `" "`, generation prompt
+  `" "` `[/INST]`, end of an assistant turn `</s>`. Mistral v0.1 / v0.2
+  files, whose `[INST]` is plain text, fail with "a token the chat
+  template needs is not in the vocabulary".
+
+Text in a prompt is never a special token: `[INST]` typed by a user is
+plain text, as for the other families (llama.cpp with special-token parsing
+on would take it as the control token). Not done: USER_DEFINED tokens are
+not split off raw text (llama.cpp does; Mistral v0.3 has none); the server
+assumes `add_space_prefix` (Mistral v0.3 has no key, so the default holds).
 
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
 

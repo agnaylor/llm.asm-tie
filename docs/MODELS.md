@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build); the ARM64 engine also reads Mistral v0.3 GGUF files ([Mistral v0.3](#mistral-v03-gguf)).
 
 ## Qwen3
 
@@ -355,6 +355,43 @@ On c7a.4xlarge (EPYC Genoa) and c7i.4xlarge (Sapphire Rapids), 16 vCPUs, `make t
 On the Llama and Qwen2.5 files the x86 engine and the exact ARM64 build (under `qemu-aarch64`) give the same bytes: the logits of the chat prompt, its ids, an 8-token answer, and the worker's READY frame.
 
 Worker mode on both files: a chat segment gives the CLI's prompt ids and answer, three turns without a reset give the `--chat` REPL's answers and positions, and requests on `--slots 2` give the CLI's answer. READY carries the template block of the ARM64 engine (the kind, then up to six special-token ids), so the Go server serves these files with the x86 engine too: `make test-server-arch-x86` passes on the Llama and Qwen2.5 files.
+
+## Mistral v0.3 (GGUF)
+
+`Mistral-7B-Instruct-v0.3` is a `llama` file (32 layers, dim 4096, 32 heads, 8 KV heads, head dim 128, FFN 14336, RoPE base 1e6, no `rope_freqs`, untied `output.weight`) with a SentencePiece tokenizer: `tokenizer.ggml.model` = `llama`, 32,768 tokens with scores and types, 771 control tokens (`<s>`, `</s>`, `[INST]`, `[/INST]`, `[TOOL_CALLS]`, ...), 256 byte tokens `<0xNN>`, `add_bos_token` true. ARM64 engine only. How the engine reads it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#sentencepiece-and-mistral-v03).
+
+| | |
+|---|---|
+| Tokenizer | llama.cpp's SPM: special tokens split off, a space (U+2581) in front of each piece of text and in place of every space, the highest-scored pair of neighbours joined first (equal scores: the leftmost), bytes of what is no token as `<0xNN>`; `--raw` starts with BOS |
+| Chat template | `<s>[INST] text [/INST]`, the answer, `</s>`; `[INST]` `" text "` `[/INST]` tokenize as llama.cpp does: `[INST]`, `▁▁text▁`, `[/INST]` |
+| End of turn | `</s>` |
+| Output | U+2581 as a space, a byte token as its byte; the leading space of a chat reply dropped (CLI and server) |
+
+Limits that apply to the 7B Q8_0 file (7.7 GB): every row length is within the 16,384 of `MODEL_MAX_K` (FFN 14,336); 32 layers of at most 255; the vocabulary fits the SentencePiece tables (up to 2^18 tokens). The context is capped at 4,096 for every GGUF file (the file says 32,768) and defaults to `-c 2048`; the KV cache is `32 * max_seq * 1024 * 4` bytes for K and for V, 1 GiB at 4,096. Resident memory is about the file size plus the KV cache. A prompt holds at most 8,192 tokens; one tokenizer call reads at most 32 KiB of text.
+
+Checked under emulation (`make test-spm-a64`, `aarch64/tests/spm_test.py`), exact and fast build, on small llama files (dim 64) with a made-up SentencePiece vocabulary and with the real file's vocabulary, scores, token types, template and BOS settings (from the first 25 MB of `Mistral-7B-Instruct-v0.3-Q8_0.gguf`), against `scripts/arch_ref.py`'s own SentencePiece tokenizer (a heap as llama.cpp's, written apart from the engine): raw prompt ids for 12 hand-written texts (empty, leading / trailing / repeated spaces, newlines, tabs and CRLF, digits, CJK, emoji that need byte tokens, control-token texts, Cyrillic and accents), 24 random texts and a 6,000-byte one; chat prompt ids against the file's template rendered with jinja2; the READY frame (kind 7, `<s>` `[INST]` `[/INST]` `</s>`); logits against the numpy forward pass (KL 1.4e-4 with the real vocabulary); the bytes of a fixed answer (words, two spaces, a newline byte, CJK, the four byte tokens of an emoji, a control token, then `</s>`); five refusals. All pass.
+
+On the real file (`bartowski/Mistral-7B-Instruct-v0.3-GGUF`, Q8_0), Graviton4:
+
+- `make test-arch-a64` (r8g.4xlarge, 16 threads): prompt ids and chat ids match `scripts/arch_ref.py`; logits have the same top token, KL 6.5e-6; the greedy answer is "The capital of France is Paris." and stops at the end-of-turn token.
+- Prompt ids match llama.cpp b12855's `llama-tokenize` on 29 raw texts (spaces, tabs, CRLF, CJK, emoji with byte fallback, control-token text) and 6 chat renders. The empty text gives BOS alone here; `llama-tokenize` prints nothing for it.
+- `test-server-arch-a64`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
+- Speed against llama.cpp b12855 on the same file (c8g.4xlarge, median of 3; llama.cpp the faster of flash attention off and on):
+
+| threads | | TIE, tok/s | llama.cpp, tok/s | ratio |
+|---:|---|---:|---:|---:|
+| 8 | prompt, 596 / 512 tokens | 88.9 | 65.6 | 1.36 |
+| 8 | prompt, 2324 / 2048 tokens | 68.7 | 45.1 | 1.52 |
+| 16 | prompt, 596 / 512 tokens | 155.3 | 119.6 | 1.30 |
+| 16 | prompt, 2324 / 2048 tokens | 121.4 | 82.6 | 1.47 |
+| 8 | decode, empty context | 21.2 | 21.3 | 1.00 |
+| 8 | decode, 512 context | 19.5 | 17.0 | 1.15 |
+| 8 | decode, 2048 context | 16.7 | 13.7 | 1.22 |
+| 16 | decode, empty context | 33.7 | 32.4 | 1.04 |
+| 16 | decode, 512 context | 31.2 | 29.1 | 1.07 |
+| 16 | decode, 2048 context | 27.3 | 23.9 | 1.14 |
+
+Resident memory 7.5 GB for the model. Not run: the x86 engine (it does not read llama-SentencePiece files), Graviton2/3/5.
 
 ## Format versions
 

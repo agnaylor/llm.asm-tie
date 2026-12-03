@@ -122,6 +122,7 @@ special tokens as ids, role names and the template's other text as text.
 | DeepSeek-R1 distills (DeepSeek-R1-Distill-Qwen) | the start token, the system messages joined by a blank line, `<｜User｜>` content, `<｜Assistant｜>` content `<｜end▁of▁sentence｜>`; earlier answers lose everything up to their last `</think>`; the later template ends the prompt in `<think>\n` |
 | Qwen2.5, Qwen2.5-Coder | ChatML: `<\|im_start\|>role\n` content `<\|im_end\|>\n`, with Qwen's default system message ("You are Qwen, created by Alibaba Cloud. ...") when the first message is not a system message |
 | other ChatML files | ChatML without a default system message |
+| Mistral v0.3 | `<s>`, then `[INST]` `"  " + content + " "` `[/INST]` per user message and `" " + content` `</s>` per answer (no text for an empty one): the space llama.cpp puts in front of each piece of text is written into the text, since the engine encodes a TEXT segment as it is. User and assistant messages only, in turn from a user message, as the template demands (400 otherwise). The leading space of the reply is dropped; `/v1/decide` options get a space in front |
 
 A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and
