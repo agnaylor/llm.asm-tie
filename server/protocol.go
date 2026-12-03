@@ -63,6 +63,9 @@ const (
 	doneCtxReset    = 1
 	doneKVDiscarded = 2
 
+	// READY feature bits (the u32 after the slot count).
+	readyScoreInSlot = 1 // SCORE and POINT run in their own slot beside the others
+
 	errFrame     = 1
 	errVersion   = 2
 	errTooLarge  = 3
@@ -170,7 +173,12 @@ type ReadyInfo struct {
 	Version, Vocab, MaxSeq, MaxPrompt, MaxGen, EOS1, EOS2, Threads, Pool uint32
 	Tmpl                                                                 *TemplateIDs
 	Slots                                                                uint32 // requests at once (--slots); 1 without
+	Features                                                             uint32 // readyScoreInSlot; 0 when READY has no feature word
 }
+
+// ScoresInSlot: the engine runs SCORE and POINT in a slot while the other
+// slots generate, instead of only when every slot is free.
+func (ri ReadyInfo) ScoresInSlot() bool { return ri.Slots > 1 && ri.Features&readyScoreInSlot != 0 }
 
 // Done is the engine's DONE frame.
 type Done struct {
@@ -414,9 +422,15 @@ func readFrame(r io.Reader) (frame, error) {
 // model: 10 more u32 (ids of <|im_start|>, <|im_end|>, <think>, </think>,
 // "user", "assistant", "\n", "\n\n"; the sampling limit; 1 if thinking
 // appends "<think>\n" to the prompt). An engine started with --slots adds
-// one u32 at the end (40 or 80 bytes): its slots.
+// one u32 at the end (40 or 80 bytes): its slots. An engine with features
+// adds one more u32 after that (44 or 84 bytes): bit 0 readyScoreInSlot,
+// other bits ignored.
 func parseReady(p []byte) (ReadyInfo, error) {
-	slots := uint32(1)
+	slots, features := uint32(1), uint32(0)
+	if len(p) == 44 || len(p) == 84 {
+		features = binary.LittleEndian.Uint32(p[len(p)-4:])
+		p = p[:len(p)-4]
+	}
 	if len(p) == 40 || len(p) == 80 {
 		slots = binary.LittleEndian.Uint32(p[len(p)-4:])
 		p = p[:len(p)-4]
@@ -429,7 +443,7 @@ func parseReady(p []byte) (ReadyInfo, error) {
 	}
 	u := func(i int) uint32 { return binary.LittleEndian.Uint32(p[4*i:]) }
 	ri := ReadyInfo{Version: u(0), Vocab: u(1), MaxSeq: u(2), MaxPrompt: u(3), MaxGen: u(4), EOS1: u(5), EOS2: u(6),
-		Threads: u(7), Pool: u(8), Slots: slots}
+		Threads: u(7), Pool: u(8), Slots: slots, Features: features}
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
 			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0}

@@ -95,7 +95,20 @@ func TestTemplateV3(t *testing.T) {
 		t.Fatal("36-byte READY does not give the Qwen3 template")
 	}
 	if _, err = parseReady(ready[:44]); err == nil {
-		t.Fatal("44-byte READY accepted")
+		t.Fatal("44-byte READY with a bad slot count accepted")
+	}
+	// features: one u32 after the slots
+	r44 := append(append([]byte{}, ready[:36]...), 4, 0, 0, 0, 1, 0, 0, 0)
+	if info, err = parseReady(r44); err != nil || info.Slots != 4 || info.Tmpl != nil || !info.ScoresInSlot() {
+		t.Fatalf("parseReady 44: %+v %v", info, err)
+	}
+	r84 := append(append([]byte{}, ready...), 4, 0, 0, 0, 0xfe, 0, 0, 0)
+	if info, err = parseReady(r84); err != nil || info.Slots != 4 || info.Tmpl == nil || info.ScoresInSlot() {
+		t.Fatalf("parseReady 84: %+v %v", info, err)
+	}
+	r44[36] = 1 // one slot: nothing to run beside
+	if info, err = parseReady(r44); err != nil || info.ScoresInSlot() {
+		t.Fatalf("parseReady 44, one slot: %+v %v", info, err)
 	}
 	// --slots: one u32 more
 	r40 := append(append([]byte{}, ready[:36]...), 4, 0, 0, 0)

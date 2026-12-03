@@ -602,19 +602,31 @@ func (s *Supervisor) write(p *workerProc, data []byte, slot int) error {
 }
 
 // run sends one request frame for a slot and reads the engine's frames up to
-// its DONE or ERROR. With slots a request holds its slot; SCORE and POINT
-// (exclusive) wait until no slot is busy, because the engine runs them only
-// then.
-func (s *Supervisor) run(ctx context.Context, slot int, exclusive bool, data []byte, h handlers) (*Done, error) {
+// its DONE or ERROR. With slots a request holds its slot. A SCORE or POINT
+// (decision) does too when the engine says it runs them in a slot
+// (ReadyInfo.ScoresInSlot); otherwise it waits until no slot is busy and
+// keeps the others out, because the engine runs it only then.
+func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []byte, h handlers) (*Done, error) {
 	onToken, onLogprobs, onScored, onHidden := h.onToken, h.onLogprobs, h.onScored, h.onHidden
-	exclusive = exclusive || s.cfg.Slots <= 1
-	if err := s.gate.lock(ctx, exclusive); err != nil {
-		return nil, err
+	var p *workerProc
+	for {
+		s.mu.Lock()
+		p = s.cur
+		s.mu.Unlock()
+		exclusive := s.cfg.Slots <= 1 || (decision && (p == nil || !p.info.ScoresInSlot()))
+		if err := s.gate.lock(ctx, exclusive); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		p = s.cur
+		s.mu.Unlock()
+		if !exclusive && decision && (p == nil || !p.info.ScoresInSlot()) {
+			s.gate.unlock(false) // the engine restarted meanwhile, without the feature
+			continue
+		}
+		defer s.gate.unlock(exclusive)
+		break
 	}
-	defer s.gate.unlock(exclusive)
-	s.mu.Lock()
-	p := s.cur
-	s.mu.Unlock()
 	if p == nil || !s.ready.Load() {
 		return nil, errEngineUnavailable
 	}

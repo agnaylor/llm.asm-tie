@@ -19,6 +19,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +48,9 @@ func fakeSlotWorker(mode string) {
 	le.PutUint32(ready[16:], 8192)
 	le.PutUint32(ready[32:], 1)
 	ready = le.AppendUint32(ready, uint32(nslots))
+	if inSlot {
+		ready = le.AppendUint32(ready, readyScoreInSlot)
+	}
 	send(0, frameReady, ready)
 
 	var mu sync.Mutex
@@ -347,5 +351,84 @@ func TestDecideTimeExcludesSlotWait(t *testing.T) {
 	}
 	if ms := m.Decisions[0].Ms; ms > 200 {
 		t.Fatalf("first question %.0f ms of a %.0f ms request: it includes the wait", ms, m.Timing.TotalMs)
+	}
+}
+
+// An engine that runs SCORE and POINT in a slot (READY feature bit 0) gets
+// them while another slot generates; they finish before the long request
+// and give the same answers as alone. Without the feature they wait.
+func TestScoreInSlot(t *testing.T) {
+	sreq := &ScoreRequest{Groups: []ScoreGroup{
+		{Own: []Segment{{Kind: segTokens, Tokens: []uint32{1}}}, Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{2}}}, {{Kind: segTokens, Tokens: []uint32{3}}}}},
+		{Own: []Segment{{Kind: segTokens, Tokens: []uint32{4}}}, Cands: [][]Segment{{{Kind: segTokens, Tokens: []uint32{5}}}}},
+	}}
+	preq := &PointRequest{Groups: [][][]Segment{{{{Kind: segTokens, Tokens: []uint32{1, 2}}}, {{Kind: segTokens, Tokens: []uint32{3}}}}}}
+	strip := func(sc []Scored) []Scored {
+		out := append([]Scored(nil), sc...)
+		for i := range out {
+			out[i].At = 0
+		}
+		return out
+	}
+	for _, c := range []struct {
+		mode   string
+		inSlot bool
+	}{{"slots:3:score", true}, {"slots:3", false}} {
+		t.Run(c.mode, func(t *testing.T) {
+			sup, _ := newSlotSupervisor(t, c.mode, 3)
+			if got := sup.Info().ScoresInSlot(); got != c.inSlot {
+				t.Fatalf("ScoresInSlot %v", got)
+			}
+			alone, _, err := sup.View(0).Score(context.Background(), sreq)
+			if err != nil || len(alone) != 3 {
+				t.Fatalf("alone: %v %v", alone, err)
+			}
+			hAlone, _, err := sup.View(0).Point(context.Background(), preq)
+			if err != nil || len(hAlone) != 2 {
+				t.Fatalf("point alone: %v %v", hAlone, err)
+			}
+			longDone := make(chan time.Time, 1)
+			go func() {
+				sup.View(0).Generate(context.Background(), simpleReq(100), func(uint32, []byte) error { return nil })
+				longDone <- time.Now()
+			}()
+			waitFor(t, "the long request to start", func() bool {
+				sup.gate.mu.Lock()
+				defer sup.gate.mu.Unlock()
+				return sup.gate.shared == 1
+			})
+			var wg sync.WaitGroup
+			var side []Scored
+			var hSide []Hidden
+			var sErr, pErr error
+			var sEnd, pEnd time.Time
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				side, _, sErr = sup.View(1).Score(context.Background(), sreq)
+				sEnd = time.Now()
+			}()
+			go func() {
+				defer wg.Done()
+				hSide, _, pErr = sup.View(2).Point(context.Background(), preq)
+				pEnd = time.Now()
+			}()
+			wg.Wait()
+			end := <-longDone
+			if sErr != nil || pErr != nil {
+				t.Fatalf("beside the long request: %v %v", sErr, pErr)
+			}
+			if !reflect.DeepEqual(strip(side), strip(alone)) {
+				t.Fatalf("scores beside a request %v, alone %v", side, alone)
+			}
+			for i := range hSide {
+				if hSide[i].Group != hAlone[i].Group || hSide[i].Mark != hAlone[i].Mark || !reflect.DeepEqual(hSide[i].Vec, hAlone[i].Vec) {
+					t.Fatalf("vectors beside a request %v, alone %v", hSide, hAlone)
+				}
+			}
+			if before := sEnd.Before(end) && pEnd.Before(end); before != c.inSlot {
+				t.Fatalf("score and point ended before the long request: %v, want %v", before, c.inSlot)
+			}
+		})
 	}
 }
