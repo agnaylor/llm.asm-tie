@@ -48,7 +48,7 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 
 Larger models: put `qwen3-1.7b` (1.8 GB of weights) or `qwen3-4b` (4.3 GB) in the tag in place of `qwen3-0.6b`.
 
-The bare-metal image of each released model is on the [GitHub release](https://github.com/jpr5/llm.asm/releases) as `tie-<model>-v<version>-arm64.img.gz`, with its checksum and signature: how to check it and make a cloud image of it is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#the-raw-image).
+Every published image, with its `docker run` line: `curl https://trustedinference.ai/images`. The bare-metal image of each released model is on the [GitHub release](https://github.com/jpr5/llm.asm/releases) as `tie-<model>-v<version>-arm64.img.gz`, with its checksum and signature: how to check it and make a cloud image of it is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#the-raw-image).
 
 Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
 

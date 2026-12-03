@@ -232,6 +232,27 @@ Open: one repository per kind or per model would give each its own pull
 count and its own page on Docker Hub and the ECR Public gallery. The
 single repository was kept because today's tags live in one.
 
+### The list on the site
+
+`https://trustedinference.ai/images` is a plain-text list of the published
+images: per model row and kind, the reference (the moving tag `KIND-ROW`,
+else the newest version tag), what it is, the other tags and versions, and
+for a server image its `docker run` line; then the mirrors and the package
+page. `images.sh` builds it from the registry's tags (`crane ls`, without
+the `sha256-*` signature and attestation tags) matched against
+`models.tsv`, so a row's description comes from the same file the release
+builds from; a tag that matches no row is listed as it is. The list holds
+no date and changes only when the tags do.
+
+The release workflow's `site` job runs after the image jobs, also when some
+of them failed, and `site-images.sh` commits the list as `images` at the
+top of the `gh-pages` branch: only that file, only when it changed, as
+`github-actions[bot]`, on top of the branch as fetched. A push refused
+because the branch moved is tried again on the new tip, three times; nothing
+is force-pushed, so a squash of `gh-pages` by hand stays as it is. One such
+job runs at a time across releases (concurrency group `gh-pages-images`).
+Its permissions: `contents: write` and `packages: read`.
+
 ## Signing and attestations
 
 **Keyless in CI (the plan).** `.github/workflows/release.yml` signs with
@@ -672,6 +693,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `sign.sh ROW KIND` | cosign signature and model attestation, in every repository |
 | `verify.sh IMAGE`, `verify.sh --raw FILE` | what a user runs; `VERIFY_WAIT=` waits for a registry that lags |
 | `promote.sh ROW KIND` | moves the moving tags to the verified digest |
+| `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
+| `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes` |
@@ -716,7 +739,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied. `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied. `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
@@ -730,7 +753,7 @@ Not run, anywhere:
   particular `cosign attest --type <URI>` with a custom predicate, the
   bundle format of `cosign sign-blob`, and the output format `verify.sh`
   parses need a first real run;
-- the workflow's `draft` and `raw` jobs on GitHub, and with them
+- the workflow's `draft`, `raw` and `site` jobs on GitHub, and with them
   `cosign sign-blob` and `verify-blob` with a real bundle, `gh release
   view` of a draft, and the raw build on a hosted runner;
 - a Kev row's export in the release job (no pin file yet);
