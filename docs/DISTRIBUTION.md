@@ -342,7 +342,8 @@ or read for it here:
 
 The test rigs (`scripts/baremetal/`, `azure/`, `gcp/`) are not the
 publication path. They build an image with a random token and `trace=1`
-in `LLM.CFG` for one test run. `publish-*.sh` reuse their pieces (`vhd.py`,
+in `LLM.CFG` for one test run (with `TOKEN_FROM=metadata` the token is
+left out of `LLM.CFG` and passed as user data at launch). `publish-*.sh` reuse their pieces (`vhd.py`,
 `pack.py`, the `register-image` and `images create` parameters) on the
 released file instead.
 
@@ -451,16 +452,19 @@ Raw image:
   `"token_baked":true`, and the upload step refuses it.
 - `publish-*.sh` read `LLM.CFG` out of the image and refuse to make an
   image with a `token=` line public.
-- The test rigs always bake a random token and `trace=1`, keep the token
-  in `.state/token` (ignored by git) and, on AWS, upload the `LLM.CFG` to
-  the rig's bucket. An AMI, VHD or image made by a rig must never be
-  shared.
-- Consequence: **a released raw image has no authentication.** Whoever
-  reaches port 8080 can use `/v1/chat/completions`. The power-off and
-  reboot routes answer 403 without a token. [SECURITY.md](SECURITY.md)
-  already requires a private network with only the load balancer admitted;
-  for a public image that is the only protection until one of the options
-  below exists.
+- The test rigs bake a random token and `trace=1` (with
+  `TOKEN_FROM=metadata`: `trace=1` only, the token goes into the user data
+  at launch), keep the token in `.state/token` (ignored by git) and, on
+  AWS, upload the `LLM.CFG` to the rig's bucket. An AMI, VHD or image made
+  by a rig must never be shared.
+- Consequence: a released raw image carries no secret, and on a cloud it
+  takes its token from `TIE_TOKEN` in the instance's user data at boot
+  ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)). An
+  instance launched without one refuses every `/v1/` request (`/healthz`
+  and `/readyz` stay open). Under QEMU, where there is no metadata service,
+  the image without `token=` is open as before. [SECURITY.md](SECURITY.md)
+  still requires a private network with only the load balancer admitted:
+  the token crosses it in clear text.
 
 ## The bearer token
 
@@ -471,36 +475,24 @@ Secrets Manager or Parameter Store, a Kubernetes Secret as a volume or
 variable, a Cloud Run or Container Apps secret). The ECS template in
 `deploy/aws/` sets none. The image itself never contains one.
 
-Raw image: it reads `LLM.CFG` from its own boot volume and nothing else.
-It has no client for a metadata service, no user-data support, and no
-second configuration source. So today:
+Raw image: on a cloud it asks the instance metadata service for the
+user data right after DHCP and takes the token from a line
+`TIE_TOKEN=<token>` (AWS user data through IMDSv2, Azure `userData`,
+Google's `user-data` attribute); otherwise it uses `token=` of `LLM.CFG`;
+with neither it refuses every `/v1/` request
+([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)).
 
-| Option | Works today? | What it means |
-|---|---|---|
-| Public image, no token, network rules only | yes | the image as released; anyone inside the allowed network can use it |
-| Private copy with a token | yes | download the released file, verify it, `set-config.sh my.img --token-file FILE`, import it into your own account (`VISIBILITY=private PUBLISH=yes publish-*.sh`, or the cloud's own import). The token is in the image: whoever can read the image or its snapshot has it, and a new token is a new image |
-| Build your own image | yes | `BAKE_TOKEN=yes TOKEN_FILE=file raw-image.sh ROW`; the same properties |
+| Option | What it means |
+|---|---|
+| Public image, token in the user data | one released image for everyone: `TIE_TOKEN=...` in a user-data file at launch (`aws ec2 run-instances --user-data file://ud.txt`, `az vm create --user-data ud.txt`, `gcloud compute instances create --metadata-from-file user-data=ud.txt`). A new token is a new instance (or a restart after the user data is changed), not a new image. User data is not a secret store: anyone allowed to read the instance's attributes can read it ([SECURITY.md](SECURITY.md)) |
+| Public image, no user data | `/v1/` refused; only `/healthz` and `/readyz` answer |
+| Private copy with a token | download the released file, verify it, `set-config.sh my.img --token-file FILE`, import it into your own account (`VISIBILITY=private PUBLISH=yes publish-*.sh`, or the cloud's own import). Used when the user data has no `TIE_TOKEN`. The token is in the image: whoever can read the image or its snapshot has it |
+| Build your own image | `BAKE_TOKEN=yes TOKEN_FILE=file raw-image.sh ROW`; the same properties |
+| Open on purpose | a private copy with `metadata=off` and no `token=` (`set-config.sh my.img --no-token metadata=off`): anyone inside the allowed network can use it |
 
-Missing, in the order that seems cheapest (none is written, and the
-metadata details below are from memory, not checked):
-
-1. **Token from the instance metadata service at boot.** All three clouds
-   answer plain HTTP on a link-local address (AWS user data, Azure
-   `userData`, a Google instance attribute), which fits an image without
-   TLS. It needs an HTTP client in the image (today it only accepts
-   connections), a new `LLM.CFG` value such as `token=@metadata`, and the
-   rule already in place that a token that failed to arrive closes the API
-   rather than opening it. User data is not a secret store: anyone allowed
-   to describe the instance can read it.
-2. **`LLM.CFG` from a second small volume** attached at launch (a FAT
-   volume with only that file), read through UEFI before the image leaves
-   boot services. No network code, but a disk to create per deployment.
-3. **A secret manager** would need TLS and request signing inside the
-   image. Out of reach for now; the load balancer or a sidecar VM would
-   have to do it.
-
-Until then the honest description of the public cloud images is: an
-unauthenticated endpoint for a private subnet.
+Not built: a secret manager (it would need TLS and request signing inside
+the image; the load balancer or a sidecar would have to do it), and
+`LLM.CFG` from a second small volume attached at launch.
 
 ## Scripts
 
@@ -600,9 +592,11 @@ Still open:
 
 1. **Which rows ship first**: the release workflow builds only rows it can
    fetch from pinned sources (Qwen3-0.6B and 1.7B Q8_0 today).
-2. **The token for public raw images**: hold the public cloud images until
-   the image can read a token at boot, or publish them open with the
-   warning.
+2. **The token for public raw images**: the image now reads `TIE_TOKEN`
+   from the user data at boot and refuses `/v1/` without a token on a
+   cloud. Left to decide: whether that is enough to publish, once it has
+   been seen working on each cloud (so far only against stand-in metadata
+   services under QEMU).
 3. **The licence of upstream pull request #64's code** (question 6 above).
 4. **Kev's training data** (question 4 above) before a Kev image ships.
 

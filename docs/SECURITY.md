@@ -16,8 +16,9 @@ Assumed of an attacker:
   `max_tokens`, many requests at once, clients that read or write slowly.
 
 Trusted: the cloud host and hypervisor (and so the values the network
-card's device side supplies), the boot volume with `LLM.CFG`, and the model
-file's integrity. A model file that is truncated or damaged must be refused
+card's device side supplies), the cloud's instance metadata service (the
+image takes its token from the user data it serves), the boot volume with
+`LLM.CFG`, and the model file's integrity. A model file that is truncated or damaged must be refused
 with an error line; it is not treated as an attacker's input beyond that.
 
 ## The two servers are not equally protected
@@ -25,7 +26,7 @@ with an error line; it is not treated as an attacker's input beyond that.
 | | bare-metal image | container (`server/` + engine) |
 |---|---|---|
 | transport | plain HTTP only | TLS 1.2+ (`-tls-cert`, `-tls-key`), optional client certificates |
-| authentication | bearer token (`token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
+| authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level, memory readable, writable and executable | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
 | requests at once | one; 8 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
@@ -48,14 +49,28 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   unescaped; numbers, counts (256 messages) and `max_tokens` are bounded;
   the answer buffer is sized for the largest escaped completion.
 - Token: compared without stopping at the first difference. `token=` with
-  an empty value refuses every `/v1/` request. `/healthz` and `/readyz`
-  are open by design. The power routes (`POST /v1/internal/poweroff`,
-  `/reboot`) answer 403 unless a token is configured, and then need it.
+  an empty value refuses every `/v1/` request. On a cloud the token comes
+  from `TIE_TOKEN` in the instance's user data first, then from `token=`;
+  with neither (no user data, no `TIE_TOKEN` in it, no answer from the
+  metadata service) every `/v1/` request is refused, and so is an empty or
+  malformed `TIE_TOKEN`: a token that failed to arrive never opens the
+  API. Only `metadata=off` in `LLM.CFG`, or an instance without a cloud
+  network card, serves `/v1/` without a token when none is set. The token
+  is never printed, and the buffer the user data arrived in is cleared.
+  `/healthz` and `/readyz` are open by design. The power routes
+  (`POST /v1/internal/poweroff`, `/reboot`) answer 403 unless there is a
+  token, and then need it.
+- Metadata answers: read into a bounded buffer (an answer that does not
+  fit fails the lookup), status line, header and chunk sizes checked
+  against what arrived; only segments from the service's address to the
+  client's port reach the client.
 - Slow clients: 30 s for a request to arrive, 10 s of a full send buffer
   per connection, 10 s for a closed connection to drain
   ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)).
 - Tests: `make test-baremetal-sec-a64` (malformed frames and requests, the
-  slow-client cases, a seeded fuzz pass) and `make test-baremetal-tcp-a64`.
+  slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`
+  and `make test-baremetal-md-a64` (the token from stand-in metadata
+  services).
 
 Container (`server/`):
 
@@ -99,11 +114,18 @@ line and exit status 2 (`scripts/test_model_check.py`,
   while it sends an answer to a slow reader, for up to 10 s per
   connection). There is no per-client rate limit or fairness in either
   server.
-- **Initial sequence numbers and DHCP.** The image's TCP sequence numbers
-  come from a counter and the clock, not from a keyed hash; a DHCP answer
-  is accepted by its transaction id alone. Both matter only to an attacker
-  on the same layer-2 segment, which a cloud VPC does not give to other
-  tenants.
+- **Initial sequence numbers, DHCP and the metadata service.** The
+  image's TCP sequence numbers come from a counter and the clock, not from
+  a keyed hash; a DHCP answer is accepted by its transaction id alone; the
+  ARP answer for the next hop and the metadata service's answer are taken
+  as they come. All of these matter only to an attacker on the same
+  layer-2 segment, which a cloud VPC does not give to other tenants.
+- **User data is not a secret store.** Anyone allowed to read the
+  instance's attributes (AWS `ec2:DescribeInstanceAttribute`, Azure read
+  access to the VM, Google `compute.instances.get`) can read `TIE_TOKEN`,
+  and so can any code that reaches the metadata service from inside the
+  instance (only the image runs there). Limit those permissions as for the
+  token itself.
 - **Prompt content.** Text in a message is tokenized as text: the
   tokenizer does not look for the template's special tokens in it, so a
   user message does not forge a system turn at the token level. What the model does with instructions
@@ -125,17 +147,21 @@ line and exit status 2 (`scripts/test_model_check.py`,
    Gateway, Google's application load balancer): it terminates TLS for
    clients, forwards only complete requests, and so absorbs slow and
    half-open connections. Health check: `GET /readyz`.
-3. **Set the token** (`token=` in `LLM.CFG`; `API_KEY_FILE` for the
-   container), 32 random bytes or more, e.g. `openssl rand -hex 32`. With
+3. **Set the token**: for the image, `TIE_TOKEN=<token>` in the
+   instance's user data at launch ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)),
+   or `token=` in `LLM.CFG` of a private copy; `API_KEY_FILE` for the
+   container. 32 random bytes or more, e.g. `openssl rand -hex 32`. With
    the image, treat the path between load balancer and instance as the
-   only place the token may travel.
+   only place the token may travel. An image instance on a cloud started
+   without a token refuses every `/v1/` request.
 4. **Container: use TLS to the server itself** when the network between
    load balancer and container is shared (`-tls-cert`, `-tls-key`,
    optionally `-tls-client-ca`): [server/README.md](../server/README.md#tls).
-5. **Rotating the token.** Image: the token lives in `LLM.CFG` on the boot
-   volume; write a new volume (or image) with the new value and replace
-   the instance behind the load balancer, old instance out after the new
-   one is healthy. Container: the file is read once at start; replace the
+5. **Rotating the token.** Image: launch a new instance with the new
+   `TIE_TOKEN` in its user data (or a new volume with a new `token=`) and
+   replace the old one behind the load balancer once the new one is
+   healthy; the user data is read once, at boot, so changing it on a
+   running instance takes effect at its next restart. Container: the file is read once at start; replace the
    secret and restart, one replica at a time. Rotate after anyone with
    network visibility leaves, and on a schedule.
 6. **Model files.** Take them from a source you trust, keep a checksum

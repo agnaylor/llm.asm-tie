@@ -2948,6 +2948,16 @@ User documentation, the engine interface and the test results are in
 - `platform/net.s`, `tcp.s`, `http.s`, `api.s`: the boot core runs the whole
   network stack. While the engine generates, it polls the network once per
   token through the request's poll callback; the other cores compute.
+- `platform/metadata.s`: between DHCP and the HTTP server, the token from
+  the cloud's instance metadata service (cloud chosen by the network
+  driver's name: ena, netvsc, gvnic). An HTTP client with its own
+  one-connection TCP (active open, request in one segment, in-order
+  receive into a 260 KiB buffer, FIN or Content-Length ends it, chunked
+  answers joined); `net.s` hands it ARP replies for its next hop and the
+  segments from the service's address to its port, ahead of `tcp.s`. The
+  token found replaces `g_cfg`'s `token=` pointer; no token on a cloud
+  points it at an empty string, which `http.s` already treats as refusing
+  every `/v1/` request.
 - `engine/linux_abi.s`: the engine objects run as a guest with SPSel = 0; `svc` traps to the platform, which serves the sixteen
   system calls the engine makes (files are memory, `mmap` is the allocator,
   `clone` puts a thread on its own core, `futex` is WFE/SEV on a global

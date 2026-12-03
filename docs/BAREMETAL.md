@@ -16,7 +16,8 @@ QEMU. What was checked where: [Verified on hardware](#verified-on-hardware),
                 memory, serial console, ACPI, cores (PSCI) and a parallel-for
                 pool, clock, network card interface and drivers (ENA, gVNIC,
                 virtio-net, Hyper-V netvsc on VMBus), ARP/IPv4/ICMP/DHCP,
-                TCP, HTTP server, chat-completions API, console prompt loop
+                TCP, HTTP server, chat-completions API, instance metadata
+                client (the token at boot), console prompt loop
     engine/     what answers a request; one engine is linked in
                   asmllm.s + linux_abi.s   the engine of aarch64/*.s
                   echo.s                   no model; platform test
@@ -55,7 +56,10 @@ Boot sequence: UEFI loads the image; it reads `LLM.CFG`; the engine's load
 step reads the model through the firmware's file protocol (no disk driver of
 the image's own) straight into the memory layout its kernels use; the image
 leaves boot services, builds its own identity map, finds the console (ACPI SPCR), the
-cores (MADT, PSCI) and the network card, starts the engine, then serves HTTP.
+cores (MADT, PSCI) and the network card, starts the engine, on a cloud reads
+the bearer token from the instance's user data
+([Token from the instance metadata](#token-from-the-instance-metadata)), then
+serves HTTP.
 With no usable network card, or one that does not start, it says why and runs
 a prompt loop on the serial console instead.
 
@@ -74,7 +78,7 @@ exists even if the platform's own console does not come up.
 | `threads` | engine's choice | the engine picks usable cores minus one, at most 32 |
 | `ctx` | engine's choice | context length |
 | `port` | 8080 | HTTP listen port |
-| `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API |
+| `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |
 | `max_tokens` | 512 (console: 128) | completion length when the request has none |
 | `prompt` | | console mode: answer this prompt once, then exit |
@@ -87,12 +91,79 @@ exists even if the platform's own console does not come up.
 | `trace` | 0 | 1: list the PCI devices and print every step of network bring-up (registers, admin commands in full, DHCP messages; on Hyper-V every VMBus message and offered channel) |
 | `uart` | from the SPCR | console override: `pl011:ADDR`, `8250:ADDR` (byte registers), `8250w:ADDR` (32-bit registers), `pciserial:IOBASE` (16550 PCI card; QEMU test) |
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
+| `metadata` | `auto` | where the token at boot comes from: `auto` (the cloud of the network card: ENA AWS, netvsc Azure, gVNIC Google Cloud; virtio-net none), `aws`, `azure`, `gcp`, or `off` (`token=` alone, as on QEMU) |
+| `metadata_addr` | `169.254.169.254:80` | `A.B.C.D[:PORT]` of the metadata service; for tests |
 
 HTTP routes: `GET /healthz`, `GET /readyz`, `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered.
+
+### Token from the instance metadata
+
+A published image carries no token. On a cloud the image reads it from the
+instance's user data, asked of the cloud's metadata service right after
+DHCP (`platform/metadata.s`), so one image serves every deployment with a
+token of its own.
+
+User data: text, one `KEY=value` per line. The image takes the line that
+starts with `TIE_TOKEN=` (the last one if there are several) and ignores
+every other line, so the same user data can carry a cloud-init script or
+anything else. Other `TIE_` keys are kept for later settings. The value
+runs to the end of the line; a trailing CR, spaces and tabs are dropped. It
+must be 1 to 256 printable ASCII characters without spaces (`!` to `~`),
+for example `openssl rand -hex 32`:
+
+    TIE_TOKEN=3f6c0e1d9a...
+
+Which token the API requires:
+
+| | the API |
+|---|---|
+| `TIE_TOKEN` in the user data | requires it; `token=` of `LLM.CFG` is not used |
+| `TIE_TOKEN` empty, longer than 256 characters, or with a space or control character | refuses every `/v1/` request |
+| no `TIE_TOKEN` (no user data, or none in it), or no answer from the service | requires `token=` of `LLM.CFG` if there is one, otherwise refuses every `/v1/` request |
+| not on a cloud (virtio-net), or `metadata=off` | requires `token=` of `LLM.CFG` if there is one, otherwise is open (as before) |
+
+So an instance on a cloud never serves `/v1/` without a token unless its
+image says `metadata=off`. `/healthz` and `/readyz` stay open in every case;
+the power routes need the token like the rest of `/v1/`. The token is never
+printed; the console says where it came from, or why there is none, and how
+long the lookup took:
+
+    metadata: token from the AWS user data (3 ms)
+    metadata: no TIE_TOKEN in the Google Cloud user data; the token= of LLM.CFG is used (5 ms)
+    metadata: nothing from the Azure metadata service (no HTTP answer); no token= in LLM.CFG: every /v1/ request is refused (11013 ms)
+
+What is asked, on `169.254.169.254:80` in plain HTTP:
+
+| card | cloud | requests | user data at launch |
+|---|---|---|---|
+| ENA | AWS | `PUT /latest/api/token` with `X-aws-ec2-metadata-token-ttl-seconds: 60` (an IMDSv2 session), then `GET /latest/user-data` with `X-aws-ec2-metadata-token`. If the PUT is refused the GET goes without it (IMDSv1) and the console line says `without an IMDSv2 session`; a 404 means no user data | `aws ec2 run-instances --user-data file://ud.txt` |
+| netvsc | Azure | `GET /metadata/instance/compute/userData?api-version=2021-01-01&format=text` with `Metadata: true`; the answer is the base64 the user data is stored as, decoded by the image; an empty answer means none | `az vm create --user-data ud.txt` |
+| gVNIC | Google Cloud | `GET /computeMetadata/v1/instance/attributes/user-data` (`Host: metadata.google.internal`) with `Metadata-Flavor: Google`; a 404 means none | `gcloud compute instances create --metadata-from-file user-data=ud.txt` |
+
+The next hop is the gateway from DHCP (the service is not on the
+instance's subnet on any of the three). The client is one TCP connection at
+a time with its own small state machine beside `tcp.s` (which only accepts
+connections): 3 s per request, the SYN and the request sent again from
+0.25 s with doubling intervals, the answer read in order into a 260 KiB
+buffer (256 KiB of user data is Google's limit) and ended by the
+service's FIN or its `Content-Length`; chunked answers are joined. A
+lookup that gets no usable HTTP answer is tried 3 times, a second apart
+(11 s in all when the service accepts and never answers; about 2 s when
+the connection is refused); no ARP answer from the next hop in 3 s ends
+it. The answer buffer is cleared once the token
+is taken out of it.
+
+The test rigs take `TOKEN_FROM=metadata` when the image is built (no
+`token=` in `LLM.CFG`) and then pass `TIE_TOKEN=<the run's token>` as user
+data at launch; `USERDATA=file` at launch passes a file of one's own
+instead (AWS `1-upload-source.sh` / `3-launch.sh`, Azure `1-make-vhd.sh` /
+`3-launch.sh`, Google `1-prebuilt.sh` or `1-upload-source.sh` /
+`3-launch.sh`). On AWS, `IMDS_V2_ONLY=1` at launch turns IMDSv1 off for the
+instance.
 
 ### Boot timings and memory
 
@@ -187,7 +258,7 @@ Routes (all need the bearer token):
 |---|---|
 | `GET /v1/internal/power` | the source and what has been requested: `{"source":"pl061","address":151191552,"power_button_pin":3,"sleep_button_pin":4,"stop_ms":2000,"request":"none","action":"none"}`; also the `power` member of `/v1/internal/boot` |
 | `GET /v1/internal/power/event` | held open (2 connections at most) and answered with the same object when a request arrives: `request` is `power button`, `sleep button`, `HTTP`, `Hyper-V shutdown` or `Hyper-V restart`, `action` is `poweroff` or `reset` |
-| `POST /v1/internal/poweroff`, `POST /v1/internal/reboot` | the same as a button from the network; 403 unless `token=` is configured |
+| `POST /v1/internal/poweroff`, `POST /v1/internal/reboot` | the same as a button from the network; 403 unless the image has a token (`token=` or `TIE_TOKEN`) |
 
 The console shows `power: ...` (the source and pins) at boot, then
 `power: power button: stop requested` (or `sleep button`, `HTTP`;
@@ -1157,6 +1228,7 @@ measures speed.
 | Synthetic model of Qwen3-0.6B's shape with Q4_K projections (424 MB, `make test-baremetal-big-q4k-a64`) | identical to the Linux binary |
 | Hyper-V code against a model of the host (`make test-hyperv-a64`): hypercalls, SynIC registers and message slot, VMBus versions 5.3 / 5.1 / 4.0, offers, GPADLs of 8 to 512 pages, channel open, both rings wrapped twice in each direction (8200 frames out, 15000 and more in), NVSP 6.1 / 5 / 1, RNDIS, send-section and ring back pressure, 12 kinds of malformed input, VF announcement, shutdown and restart requests through `power.s` down to the PSCI call and the object `/v1/internal/power` returns | pass in 6 host variants; five planted bugs (ring trailer, GPADL message size, RNDIS data offset, receive-buffer bound, missing signal to a waiting host) each failed it |
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
+| Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
 | Sources assemble with clang | yes |
 
 The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
@@ -1253,3 +1325,9 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   `param` for a bad content part names the message, not the part; invalid
   UTF-8 inside a JSON string is passed through.
 - Console mode keeps no conversation history.
+- The token from the instance metadata has met only the stand-in services
+  of `md_test.py`, not AWS, Azure or Google Cloud. Not handled: a user data
+  that is gzip-compressed or a MIME multipart (a `TIE_TOKEN=` line must be in
+  the text as stored), IPv6-only instances. The user data is read once, at
+  boot: a new token takes effect when the instance restarts after its user
+  data was changed.
