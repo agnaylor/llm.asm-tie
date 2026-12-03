@@ -161,6 +161,7 @@ Graviton3 (c7g.4xlarge), llama.cpp b12855 (commit 9a278b0), `scripts/quality/` (
 | Real Kev-0.8B through `/v1/systemone`, exact x86 engine, all 764 questions of `transfer-v4` development | development host | same top option as Kev's recording in 753 (the other eleven are near ties); accuracy 0.652 on the 656 unmodified items against Kev's 0.648 ([server/README.md](../server/README.md#kev-08b-on-the-engines)) |
 | Real Kev-0.8B, exact A64 under qemu against the x86 engine | development host | same HIDDEN bytes |
 | Real Kev-4B through `/v1/systemone`, fast ARM engine, 12 threads, all 764 questions of `transfer-v4` | Graviton3 (c7g.4xlarge) | accuracy 0.840 on the 656 unmodified items against Kev's published 0.838 (0.823 on all 764); Brier score 0.224 against Kev's 0.242 (the difference is not explained); the same top option as a float32 reference on all 19 items sampled, logits within 0.20; median 2.6 s per request |
+| Real Kev-4B through `/v1/systemone`, x86 engine, all 764 questions of `transfer-v4`, scored as on Graviton3 | c7a, c7i | accuracy 0.838 (c7a) and 0.837 (c7i) against Kev's published 0.838; median 4.7 s and 5.2 s per request |
 
 ## Server under load
 
@@ -255,7 +256,7 @@ Server:
 - Several engines (`WORKERS`) on anything but Graviton3 with Qwen3-0.6B; with Qwen3.5 models; the memory cap with a model close to the machine's memory.
 - Load on x86 hardware, with Qwen3.5, Q4 or GGUF models other than Qwen3-0.6B Q8_0, through TLS, behind a load balancer.
 - `/v1/decide`: how good or how well calibrated its answers are beyond the fourteen prompts; real Qwen3.5 weights.
-- `/v1/systemone`: Kev-0.8B on hardware; Kev-4B on x86; states longer than the suite's (380 tokens) and anything near Kev's 8,192; requests with several questions on real weights beyond one example; Kev's other suites, test split and calibration error; Kev's SDK client; Kev-9B and larger.
+- `/v1/systemone`: Kev-0.8B on hardware; states longer than the suite's (380 tokens) and anything near Kev's 8,192; requests with several questions on real weights beyond one example; Kev's other suites, test split and calibration error; Kev's SDK client; Kev-9B and larger.
 - The Go front end's multi-message rendering for Qwen3.5 (system messages, earlier assistant turns) against the Hugging Face chat template; only a single user message is compared with the CLI.
 
 Engines:

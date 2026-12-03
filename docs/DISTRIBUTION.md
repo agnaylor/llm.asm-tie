@@ -94,8 +94,8 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3-4b-q4_k_m` | gguf | arm64 | never built | no run recorded | no run recorded |
 | `qwen3.5-2b-q8_0` | export, 2.0 GB | amd64, arm64 | never built (the amd64 image needs the Qwen3.5 build of the x86 engine, see below) | not booted with real weights (synthetic Qwen3.5 models under QEMU only) | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; not re-run since the pre-tokenizer became the default |
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
-| `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | never built | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
-| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; never built. The release builds it once its pin file exists ([Kev rows](#kev-rows)) | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). Not run on x86 |
+| `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | server image only; never built. Pinned (`pins/kev-0.8b-q8_0.tsv`), `ship` still `hold` | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
+| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; ships: pinned in `pins/kev-4b-q8_0.tsv` ([Kev rows](#kev-rows)), built once `DIST_ROWS` names it | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). x86 engine on c7a and c7i: 0.838 and 0.837, median 4.7 s and 5.2 s per request |
 
 Reading it:
 
@@ -106,13 +106,14 @@ Reading it:
   and `unsloth/Qwen3.5-2B-GGUF` were looked at; the 0.6B and 4B names in
   `models.tsv` follow the pattern and were not checked. Qwen's own
   `Qwen/Qwen3-0.6B-GGUF` holds a Q8_0 file only.
-- Kev-4B runs in the engines and ran on Graviton3; its server image has
-  not been built. The amd64 half needs the Qwen3.5 build of the x86
-  engine, which no image has used yet, and Kev-4B has not run on x86.
+- Kev-4B runs on both engines (Graviton3; c7a and c7i on x86); its server
+  image has not been built, and no image has used the Qwen3.5 build of the
+  x86 engine yet.
 - Revisions: `models.tsv` pins the Hugging Face commit for Qwen3-0.6B and
-  1.7B (the ones `scripts/ci_fetch_model.sh` uses) and the base revision
-  Kev-0.8B was trained on. Every other row says `unpinned`: its revision
-  and checksum must be recorded before it ships.
+  1.7B (the ones `scripts/ci_fetch_model.sh` uses) and the bases of the two
+  Kev rows, whose pin files hold every revision and checksum. Every other
+  row says `unpinned`: its revision and checksum must be recorded before it
+  ships.
 
 The Dockerfile was extended for the rows that were impossible before
 (none of this was built, there is no Docker daemon on the development
@@ -135,26 +136,31 @@ pinned commits, by `scripts/export_weights.py --kev` inside the release job
 (`fetch-weights.sh`). The pins are in `scripts/dist/pins/ROW.tsv`, one line
 per file, tab-separated:
 
-    Qwen/Qwen3.5-4B-Base  <40-hex commit>  config.json                       <sha256>
-    Qwen/Qwen3.5-4B-Base  <40-hex commit>  model-00001-of-00002.safetensors  <sha256>
+    Qwen/Qwen3.5-4B-Base  1001bb4d...  config.json                                   -
+    Qwen/Qwen3.5-4B-Base  1001bb4d...  model.safetensors-00001-of-00002.safetensors  df547074...
     ...
-    jaredpalmer/kev-4b    <40-hex commit>  adapter_config.json               <sha256>
-    jaredpalmer/kev-4b    <40-hex commit>  adapter_model.safetensors         <sha256>
-    jaredpalmer/kev-4b    <40-hex commit>  head.pt                           <sha256>
-    export                -                kev-4b-q8_0.asmbin                <sha256>   (optional)
+    jaredpalmer/kev-4b    6cfce5c2...  head.pt                                       dd633435...
+    export                -            kev-4b-q8_0.asmbin                            4953166a...
+    export                -            kev-4b-q8_0.asmbin.kev                        d2049279...
 
-The base files are `config.json`, `tokenizer.json`, the safetensors shards
-and their index; the Kev files are the three above. A repository must be the
-row's `upstream` or `extra_upstream`, each with one commit; where
-`models.tsv` pins the upstream revision the pin file must agree. Every line
-is checked before the first download, every download against its sha256,
-and the export against the optional last line. The two commits go into the
-image labels, the model attestation and the notice.
+A repository must be the row's `upstream` or `extra_upstream`, each with
+one commit; where `models.tsv` pins the upstream revision the pin file must
+agree. The sha256 of a file is the LFS checksum Hugging Face reports. A
+file stored without one (`config.json`, the index, `tokenizer_config.json`,
+`adapter_config.json`) has `-` and is pinned by its commit alone, which is
+allowed only when the export is pinned too: every byte that goes into the
+export is then checked through the export's checksum. Every line is checked
+before the first download, every download against its sha256, and the
+exported `.asmbin` and `.kev` against the `export` lines. The two commits go
+into the image labels, the model attestation and the notice.
 
-Kev-4B has no pin file yet. Kev's card names Kev 1.0 as revision `139fdd94`
-of `jaredpalmer/kev-4b`, on `Qwen/Qwen3.5-4B-Base` revision `1001bb4d`;
-the full commit ids and the checksums are read from Hugging Face when the
-file is written. Then `kev-4b-q8_0` goes into `DIST_ROWS`.
+The exports pinned are the files that were validated: for Kev-4B the export
+run on Graviton (accuracy 0.840 on `transfer-v4`, [MODELS.md](MODELS.md#kev-decision-models)),
+for Kev-0.8B the one MODELS.md names. A release job whose export differs
+fails before anything is pushed. Kev-4B is pinned to the Hugging Face
+`main` of `jaredpalmer/kev-4b` (`6cfce5c2`); Kev's card names Kev 1.0 as
+`139fdd94`, and the adapter and head are the bytes that were validated (the
+`.kev` header holds their checksums).
 
 Sizes: the image layer holding the model is 4.5 GB: under ECR Public's
 10,000 MiB per layer [2] and Cloud Run's 9.9 GB [5], and close to the
@@ -547,11 +553,13 @@ line, none of which is fixed yet.
 | Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |
 | Kev adapter and head | Apache-2.0 | "Copyright 2026 Jared Palmer"; no NOTICE file | `LICENSE` of `jaredpalmer/kev` on GitHub |
+| Kev's training data | each dataset its own (`licenses/notices/kev-data.txt`) | CC BY 4.0 credits for Banking77, CodeReviewer, FlakeFlagger, Aegis 2.0 | Kev's model card; the sources' own pages |
 
 An exported `.asmbin` is a modified form of the weights, so the notice
 carries a statement of the changes (Apache-2.0, section 4(b)): quantized,
 rewritten in the `.asmbin` layout; for Kev also "adapter merged into the
-base weights". A stock GGUF is shipped unmodified and the notice says whose
+base weights", "head repackaged", and that neither Alibaba Cloud nor Jared
+Palmer endorses the image. A stock GGUF is shipped unmodified and the notice says whose
 file it is.
 
 Unclear, to be decided by the owner before any weights ship:
@@ -570,19 +578,25 @@ Unclear, to be decided by the owner before any weights ship:
    project ships only its own conversions, made from Qwen's weights; stock
    GGUF files from other publishers stay something a user loads, not
    something we ship.
-4. **Kev's training data.** The card lists thirteen public datasets
-   (reviews, news, banking intents, consumer complaints and others) and
-   says the licence of each source is recorded in suite manifests. Those
-   manifests are not in the released checkpoint and were not read, and the
-   terms of the listed datasets were not read either. The
-   weights are offered under Apache-2.0 by their author; what the data
-   terms mean for redistribution of a merged model is unstated. The card
+4. **Kev's training data.** Settled: Kev ships with the Apache-2.0
+   notices and a training-data notice. Kev's card lists thirteen Hugging
+   Face datasets plus CodeReviewer, FlakeFlagger and data Kev's code
+   generates. The notice (`licenses/notices/kev-data.txt`) lists them with
+   the licence or terms of each at its source, says that each keeps its own
+   and that no training or evaluation data is in the image, and carries the
+   CC BY 4.0 credits for Banking77, CodeReviewer, FlakeFlagger and Aegis
+   2.0. The terms of three sources limit commercial use of the data: the
+   Yelp dataset agreement, the Amazon Multilingual Reviews Corpus
+   (academic research only) and AG's corpus; the notice says so and that
+   whether such terms reach the weights is not settled. Nothing from Kev's
+   `evals/` folder is shipped (it holds Yelp and Amazon text). Kev's card
    also says: no use for consequential decisions about people without
-   human review. The notice says the manifests were not reviewed.
+   human review.
 5. **The Hugging Face repository `jaredpalmer/kev-0.8b` has no licence
    file**, only `license: apache-2.0` in its card; the text and the
-   copyright line come from the GitHub repository. `jaredpalmer/kev-4b`
-   has not been checked for one.
+   copyright line come from the GitHub repository. Whether
+   `jaredpalmer/kev-4b` has one was not checked; the image carries the
+   GitHub repository's text and line either way.
 6. **Upstream pull request #64 (the Q4 format and x86 kernels)** was not
    merged upstream when its code was taken. It was offered to an MIT
    project; its author has not stated a licence beyond that.
@@ -756,7 +770,8 @@ Not run, anywhere:
 - the workflow's `draft`, `raw` and `site` jobs on GitHub, and with them
   `cosign sign-blob` and `verify-blob` with a real bundle, `gh release
   view` of a draft, and the raw build on a hosted runner;
-- a Kev row's export in the release job (no pin file yet);
+- a Kev row's export in the release job, and so whether it gives the
+  pinned bytes;
 - any registry, any release upload, any cloud call;
 - a container of any row other than the three published Qwen3 Q8_0 ones.
 
@@ -773,7 +788,7 @@ Settled:
    (the default alias; the alias `jpr5` is requested and waits for AWS's
    approval). No Docker Hub for now.
 3. **Signing identity**: keyless, through the release workflow.
-4. **Licences**: see questions 1 to 3 and 7 above.
+4. **Licences**: see questions 1 to 4 and 7 above.
 5. **Cloud images**: AWS us-east-1, us-west-2 and eu-west-1, with the
    account's block on public AMIs lifted in those regions; the Darkridge
    Google project and Azure subscription.
@@ -783,16 +798,15 @@ Settled:
 Still open:
 
 1. **Which rows ship**: the release workflow builds only rows it can
-   fetch from pinned sources: Qwen3-0.6B and 1.7B Q8_0 today, a Kev row
-   once its pin file exists. The 1.7B raw image has not been booted.
+   fetch from pinned sources: Qwen3-0.6B and 1.7B Q8_0, and the Kev rows.
+   Kev-4B ships; Kev-0.8B is pinned and held. The 1.7B raw image has not
+   been booted.
 2. **The token for public raw images**: the image now reads `TIE_TOKEN`
    from the user data at boot and refuses `/v1/` without a token on a
    cloud. Left to decide: whether that is enough to publish, once it has
    been seen working on each cloud (so far only against stand-in metadata
    services under QEMU).
 3. **The licence of upstream pull request #64's code** (question 6 above).
-4. **Kev's training data** (question 4 above) before a Kev image ships;
-   Kev-4B also needs its pin file and a first run on x86.
 
 ## Sources
 
