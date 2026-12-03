@@ -45,6 +45,10 @@ class Page
     CGI.escapeHTML(s.to_s)
   end
 
+  def slug(s)
+    s.to_s.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-|-\z/, '')
+  end
+
   # Inline markup in the YAML: `code` and [text](url), nothing else.
   def md(s)
     t = h(s)
@@ -239,11 +243,26 @@ def render(tpl, page)
   ERB.new(File.read(File.join(__dir__, tpl)), nil, '-').result(page.instance_eval { binding })
 end
 
+# The "On this page" sidebar: every h2 and h3 that has an id, in page order,
+# placed after the lede (a sticky column on wide screens, a dropdown on narrow ones).
+def add_toc(html, slug)
+  items = html.scan(%r{<h([23]) id="([^"]+)"[^>]*>(.*?)</h\1>}m).map do |lvl, id, inner|
+    t = inner.gsub(%r{<span class="badge[^"]*">.*?</span>}m, '').gsub(/<[^>]+>/, '')
+    [lvl, id, CGI.unescapeHTML(t).strip.squeeze(' ')]
+  end
+  dup = items.map { |i| i[1] }.group_by(&:itself).select { |_, v| v.size > 1 }.keys
+  abort "#{slug}: duplicate heading ids #{dup.join(', ')}" unless dup.empty?
+  return html if items.size < 2
+  lis = items.map { |l, id, t| %(      <li class="l#{l}"><a href="##{id}">#{CGI.escapeHTML(t)}</a></li>\n) }.join
+  toc = %(  <details class="toc" open>\n    <summary>On this page</summary>\n    <nav aria-label="On this page"><ul>\n#{lis}    </ul></nav>\n  </details>\n)
+  html.sub(%r{(<p class="lede">.*?</p>\n)}m) { "#{$1}\n#{toc}" }
+end
+
 families.each do |fam|
   page = Page.new(fam, release, families)
   dir = File.join(out, 'models', fam['slug'])
   FileUtils.mkdir_p(dir)
-  File.write(File.join(dir, 'index.html'), render('model.html.erb', page))
+  File.write(File.join(dir, 'index.html'), add_toc(render('model.html.erb', page), fam['slug']))
   puts "models/#{fam['slug']}/index.html"
 end
 FileUtils.mkdir_p(File.join(out, 'models'))

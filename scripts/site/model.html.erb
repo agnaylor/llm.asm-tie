@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=1">
+<link rel="stylesheet" href="/models.css?v=2">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -116,7 +116,7 @@
   <p class="note"><%= md f['no_baremetal'] %></p>
 <% end -%>
 <% if f['source'] -%>
-  <h3>From source</h3>
+  <h3 id="source">From source</h3>
   <p><%= md f['source']['text'] %></p>
   <%= cmd(f['source']['code']) %>
 <% end -%>
@@ -124,8 +124,8 @@
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">untested as written</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">run by us</span> means we have.</p>
 <% recipes.each do |rc| -%>
-  <section class="recipe" id="<%= h rc['id'] %>">
-    <h3><%= h rc['title'] %> <%= badge(rc['status']) %></h3>
+  <section class="recipe">
+    <h3 id="<%= h(rc['id'] || slug(rc['title'])) %>"><%= h rc['title'] %> <%= badge(rc['status']) %></h3>
     <p><%= md rc['text'] %></p>
     <%= cmd(rc['code']) %>
 <% if rc['gotchas'] && !rc['gotchas'].empty? -%>
@@ -145,7 +145,7 @@
   <p><%= md(f['call_intro'] || 'Set `HOST` to the address and `TOKEN` to the bearer token from above.') %></p>
 <% f['endpoints'].each do |e| -%>
   <section class="endpoint">
-    <h3><code><%= h e['path'] %></code> <%= badge(e['status']) %></h3>
+    <h3 id="<%= slug(e['path']) %>"><code><%= h e['path'] %></code> <%= badge(e['status']) %></h3>
     <p><%= md e['text'] %></p>
     <%= cmd(e['code']) %>
 <% if e['answer'] -%>
@@ -216,5 +216,6 @@
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=1" defer></script>
 </body>
 </html>
