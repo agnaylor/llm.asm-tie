@@ -181,3 +181,24 @@ default rel
 %define MSR_X2APIC_ICR  0x830
 %define MSR_GS_BASE     0xC0000101
 %define MSR_EFER        0xC0000080
+
+; --- network card driver record (nic.asm), as aarch64/.../bm.inc ---
+%define NICD_PROBE      0
+%define NICD_TX         8
+%define NICD_RX         16
+%define NICD_MAC        24
+%define NICD_NAME       32
+%define NICD_RETRY      40              ; or 0
+%define NICD_JSON       48              ; or 0
+%define NICD_SIZE       56
+; counters of the network stack (g_net_stat, nic.asm), 8 bytes each; the
+; ARM numbering, of which phase 2 counts the first two
+%define NS_SEND_REFUSED 0
+%define NS_IP_SUM       1
+%define NS_TCP_SUM      2
+%define NS_COUNT        19
+; NSTAT n: count one
+%macro  NSTAT 1
+    inc     qword [rel g_net_stat + 8 * %1]
+%endmacro
+%define NIC_MTU_BUF     2048            ; buffer size for one frame
