@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=2">
+<link rel="stylesheet" href="/models.css?v=3">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -82,35 +82,19 @@
 
   <h2 id="get">Get it</h2>
 <% if f['images'] && !f['images'].empty? -%>
-  <p>Container images, signed with cosign, for linux/amd64 and linux/arm64, release <%= h r['version'] %>. Mirrored with the same tags and digests at <code><%= h r['mirror'] %></code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Image</th><th>Kind</th><th>Digest</th></tr></thead>
+  <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code><%= h r['mirror'] %></code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll"><table class="bench">
+    <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
 <% f['images'].each do |t| i = image(t) -%>
-      <tr><td class="k"><code><%= h i['ref'] %></code></td><td class="q"><%= h i['kind'] %></td><td class="q"><code class="digest"><%= h i['digest'] %></code></td></tr>
+      <tr><td class="k"><code><%= h i['ref'] %></code></td><td class="q"><%= md i['kind'] %></td></tr>
 <% end -%>
     </tbody>
   </table></div>
 <% end -%>
 <% if f['baremetal'] -%>
 <% b = f['baremetal'] -%>
-  <p>Bare-metal images, arm64, no operating system, on <a href="<%= h r['release_url'] %>/tag/v<%= h r['version'] %>">the GitHub release</a> with their checksums and Sigstore signatures:</p>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Raw image</th><th>sha256 of the .gz</th></tr></thead>
-    <tbody>
-<% b['rows'].each do |row| rw = raw(row) -%>
-      <tr><td class="k"><code><%= h rw['file'] %></code></td><td class="q"><code class="digest"><%= h rw['sha256_gz'] %></code></td></tr>
-<% end -%>
-    </tbody>
-  </table></div>
-  <div class="table-scroll wide"><table class="bench">
-    <thead><tr><th>Public AMI, v<%= h r['version'] %></th><th>us-west-2</th><th>us-east-1</th><th>eu-west-1</th></tr></thead>
-    <tbody>
-<% b['rows'].each do |row| a = ami(row) -%>
-      <tr><td class="k"><%= h b['labels'][row] %></td><td><code><%= h a['us-west-2'] %></code></td><td><code><%= h a['us-east-1'] %></code></td><td><code><%= h a['eu-west-1'] %></code></td></tr>
-<% end -%>
-    </tbody>
-  </table></div>
+  <p>Bare-metal images (arm64, no operating system) of <%= h b['rows'].map { |row| b['labels'][row] }.join(' and ') %> are on <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the same images are in us-west-2, us-east-1 and eu-west-1; the AWS command below finds the newest.</p>
 <% end -%>
 <% if f['no_baremetal'] -%>
   <p class="note"><%= md f['no_baremetal'] %></p>

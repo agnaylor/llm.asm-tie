@@ -4,15 +4,9 @@
 #   ruby scripts/site/models.rb OUTDIR      # OUTDIR: a checkout of the gh-pages branch
 #
 # Writes OUTDIR/models/index.html and OUTDIR/models/<slug>/index.html.
-# One YAML file per model family; release.yml holds what changes with every
-# release (version, image digests, raw-image checksums, AMI ids).
-#
-# TODO(release hook): the release workflow's `site` job already rewrites
-# /images on every tag. It can rewrite scripts/site/families/release.yml the same way,
-# from the release assets (*.aws.txt for the AMI ids, *.sha256 for the raw
-# images) and the container package's versions (digest per tag), then run this
-# script into its gh-pages checkout. Not wired yet: release.yml is edited by
-# hand for now.
+# One YAML file per model family; release.yml holds the shared settings. No
+# page carries a release number, digest, checksum or AMI id, so a release
+# needs no edit here.
 
 require 'yaml'
 require 'erb'
@@ -76,14 +70,6 @@ class Page
     img.merge('tag' => tag, 'ref' => "#{r['registry']}:#{tag}")
   end
 
-  def raw(row)
-    r['raw'][row] or abort "#{f['slug']}: raw image #{row} not in release.yml"
-  end
-
-  def ami(row)
-    r['amis'][row] or abort "#{f['slug']}: AMIs for #{row} not in release.yml"
-  end
-
   # The ways to stand a container image up; the same for every family that ships one.
   def container_recipes(c)
     img = image(c['image'])
@@ -103,7 +89,7 @@ class Page
                 "docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN #{env}#{img['ref']}\n" \
                 "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
       'gotchas' => [
-        "Pin a release with the versioned tag `#{img['tag']}-v#{r['version']}` or the digest `#{img['digest']}`.",
+        "The tag follows the latest release. To pin one, add its number: `#{img['tag']}-v<release>`. `docker buildx imagetools inspect #{img['ref']}` shows the digest.",
         "`--cpus N` limits the engine too: it runs N-1 threads.",
         "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
       ] + (c['docker_gotchas'] || []),
@@ -165,12 +151,15 @@ class Page
   # The bare-metal image: public AMIs, and the raw image for Azure and Google Cloud.
   def baremetal_recipes(b)
     row = b['rows'].first
-    a = ami(row)
-    rw = raw(row)
+    # The newest release's file, found without a release number in the page.
+    fetch = "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+            "F=tie-#{row}-$V-arm64.img.gz\n" \
+            "curl -LO #{r['release_url']}/download/$V/$F -LO #{r['release_url']}/download/$V/$F.sha256\n" \
+            "shasum -a 256 -c $F.sha256 && gunzip $F\n"
     out = []
     out << {
       'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI', 'status' => 'tested',
-      'text' => "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship; to pin one version, use its id from the table above.",
+      'text' => "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`.",
       'code' => "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
                 "  --filters 'Name=name,Values=tie-#{row}-v*' \\\n" \
                 "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
@@ -190,11 +179,10 @@ class Page
     out << {
       'id' => 'azure-bm', 'title' => 'Azure, bare-metal image', 'status' => 'untested',
       'text' => "There is no Azure Marketplace image. The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
-      'code' => "curl -LO #{r['release_url']}/download/v#{r['version']}/#{rw['file']}\n" \
-                "echo \"#{rw['sha256_gz']}  #{rw['file']}\" | shasum -a 256 -c && gunzip #{rw['file']}\n" \
+      'code' => fetch + \
                 "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
                 "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-                "./0-check.sh && ./1-make-vhd.sh ../../../../#{rw['file'].sub(/\.gz\z/, '')}\n" \
+                "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
                 "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
                 "TOKEN=$TOKEN ./5-http-test.sh     # /healthz, /v1/models, a chat",
       'gotchas' => [
@@ -207,12 +195,11 @@ class Page
     out << {
       'id' => 'gcp-bm', 'title' => 'Google Cloud, bare-metal image', 'status' => 'untested',
       'text' => "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it on an Axion (C4A) instance. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
-      'code' => "curl -LO #{r['release_url']}/download/v#{r['version']}/#{rw['file']}\n" \
-                "echo \"#{rw['sha256_gz']}  #{rw['file']}\" | shasum -a 256 -c && gunzip #{rw['file']}\n" \
+      'code' => fetch + \
                 "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/gcp\n" \
                 "export PROJECT=your-project\n" \
                 "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-                "./0-check.sh c4a-standard-4 && ./1-prebuilt.sh ../../../../#{rw['file'].sub(/\.gz\z/, '')}\n" \
+                "./0-check.sh c4a-standard-4 && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
                 "USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4\n" \
                 "TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel",
       'gotchas' => [
@@ -255,7 +242,8 @@ def add_toc(html, slug)
   return html if items.size < 2
   lis = items.map { |l, id, t| %(      <li class="l#{l}"><a href="##{id}">#{CGI.escapeHTML(t)}</a></li>\n) }.join
   toc = %(  <details class="toc" open>\n    <summary>On this page</summary>\n    <nav aria-label="On this page"><ul>\n#{lis}    </ul></nav>\n  </details>\n)
-  html.sub(%r{(<p class="lede">.*?</p>\n)}m) { "#{$1}\n#{toc}" }
+  html.sub('<main id="main" class="wrap article v">', '<main id="main" class="wrap article v has-toc">')
+      .sub(%r{(<p class="lede">.*?</p>\n)}m) { "#{$1}\n#{toc}" }
 end
 
 families.each do |fam|

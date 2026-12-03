@@ -1,6 +1,5 @@
-# What changes with every release. scripts/site/models.rb reads it; the
-# release workflow is meant to rewrite it (see the TODO in that script).
-version: 0.5.4
+# Settings the model pages share. Nothing here changes with a release: the
+# pages point at the latest release and look the newest AMI up by name.
 registry: ghcr.io/jpr5/tie
 mirror: public.ecr.aws/l8v8o8l0/tie
 release_url: https://github.com/jpr5/llm.asm/releases
@@ -8,37 +7,12 @@ ami_owner: "035136508051"
 
 images:
   server-qwen3-0.6b-q8_0:
-    kind: server
-    digest: sha256:dda11c843deb6a9988572c9047baa5cfe9adf389af707a331724ce44fc4b1efe
+    kind: API server
   server-qwen3-1.7b-q8_0:
-    kind: server
-    digest: sha256:cd37d290348bee2da239fe82c4f5c238da56bb99a14ef1a5d01a74d428b95c3c
+    kind: API server
   eval-qwen3-0.6b-q8_0:
-    kind: eval (engine only, chat REPL)
-    digest: sha256:4549f18873ff8438d137e5027f9b2474ceaadf87ad0b3503846840f7aa70562b
+    kind: Engine only, chat in a terminal
   eval-qwen3-1.7b-q8_0:
-    kind: eval (engine only, chat REPL)
-    digest: sha256:e5f838dc0602baeb834415a1ae4c05b393b21c6e5fd54cd884b8ccb238143c16
+    kind: Engine only, chat in a terminal
   server-kev-4b-q8_0:
-    kind: server, /v1/systemone
-    digest: sha256:05cf50a92a75dafb66d270d3d39b10faf9018b10ba2ae06d6e708f32b396ce14
-
-raw:
-  qwen3-0.6b-q8_0:
-    file: tie-qwen3-0.6b-q8_0-v0.5.4-arm64.img.gz
-    sha256_gz: 81146e562965bd96b45b256152ef3598d488bbb6808ba573a90ea6c0fffbc1b1
-    sha256_img: a065cab2f955f5f1198edc42848c269b969c3a44b9b5fbea5141fb8fa63f167b
-  qwen3-1.7b-q8_0:
-    file: tie-qwen3-1.7b-q8_0-v0.5.4-arm64.img.gz
-    sha256_gz: c6a0ca1a2efec95b00479547ba6386278073e2db501a73bb74ac2c8f8a46381e
-    sha256_img: 84cb1a4cc51be44ca365e8470e96359b6ca201aa9ceca30255e743511777278f
-
-amis:
-  qwen3-0.6b-q8_0:
-    us-west-2: ami-0987ddbc6b3c27511
-    us-east-1: ami-0e60f4f5541bf0541
-    eu-west-1: ami-0e930d693db938212
-  qwen3-1.7b-q8_0:
-    us-west-2: ami-063294fcebd183b87
-    us-east-1: ami-0086acab42a36d4ba
-    eu-west-1: ami-000a288e64da17bfc
+    kind: API server with Kev's decision endpoint, `/v1/systemone`
