@@ -20,8 +20,9 @@
 #          (config.sh: no token=, no metadata=off, no metadata_addr=) and the
 #          .img.gz unpacks to the checked .img. A release that does not exist
 #          is created as a draft, so nothing is public until it is published
-#          by hand. On a draft, files of the same name are replaced (a job run
-#          again); on a published release they are refused. A .img.gz of
+#          (the release workflow's publish job, or by hand). On a draft,
+#          files of the same name are replaced (a job run again); on a
+#          published release they are refused. A .img.gz of
 #          2 GiB or more is uploaded in parts (GitHub's limit per asset);
 #          `cat IMG.gz.part-* > IMG.gz` puts it together again.
 #

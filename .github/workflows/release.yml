@@ -3,7 +3,8 @@ name: Release images
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
 # with the scripts in scripts/dist/, builds, signs and attaches the raw
 # bare-metal images to the draft GitHub release of the tag, makes public AMIs
-# of them, and updates the image list of the site (gh-pages). It runs only
+# of them, boots one, publishes the release once all of that passed, and
+# updates the image list of the site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
 # has these variables (Settings -> Secrets and variables -> Actions ->
 # Variables):
@@ -313,7 +314,7 @@ jobs:
             echo "release $TAG exists"
           else
             gh release create "$TAG" --draft --verify-tag --title "$PROJECT $TAG" \
-              --notes "Draft made by the release workflow. Publish it by hand."
+              --notes "Draft made by the release workflow; published when the release jobs pass."
           fi
 
   # The raw bare-metal image of each row with a raw form: built, gzipped,
@@ -427,3 +428,134 @@ jobs:
               echo "no image: the build did not finish"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Boots the new us-west-2 AMI of one row (qwen3-0.6b-q8_0 when the release
+  # has it, otherwise its first raw row) on a c7g.large, with a token in the
+  # user data and port 8080 open to this runner only, and waits for a chat
+  # completion. The instance and its security group are removed whatever
+  # happens.
+  boot:
+    name: boot the AMI
+    needs: [plan, raw]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
+      needs.raw.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write      # read the draft release's AMI list
+      id-token: write      # the role for the AMIs
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      RAW: ${{ needs.plan.outputs.raw }}
+      AWS_REGION: us-west-2
+      INSTANCE_TYPE: c7g.large
+    steps:
+      - name: AMI of the row
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ROW=$(python3 -c 'import json,sys; r=[x["row"] for x in json.loads(sys.argv[1])]; print("qwen3-0.6b-q8_0" if "qwen3-0.6b-q8_0" in r else r[0])' "$RAW")
+          gh release download "v$VERSION" -p "$PROJECT-$ROW-v$VERSION-arm64.img.aws.txt" -O aws.txt
+          AMI=$(awk -v r="$AWS_REGION" '$1 == r {print $2}' aws.txt)
+          case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI for $ROW"; cat aws.txt; exit 1 ;; esac
+          echo "ROW=$ROW" >> "$GITHUB_ENV"
+          echo "AMI=$AMI" >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Launch
+        run: |
+          TOKEN=$(openssl rand -hex 16)
+          echo "::add-mask::$TOKEN"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          MYIP=$(curl -fsS https://checkip.amazonaws.com)
+          VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+          SG=$(aws ec2 create-security-group --group-name "tie-boot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+               --description "release boot test: HTTP from the runner" --vpc-id "$VPC" \
+               --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" --query GroupId --output text)
+          echo "SG=$SG" >> "$GITHUB_ENV"
+          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8080 --cidr "$MYIP/32" > /dev/null
+          printf 'TIE_TOKEN=%s\n' "$TOKEN" > userdata.txt
+          ID=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --security-group-ids "$SG" \
+               --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
+               --user-data file://userdata.txt \
+               --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" \
+               --query 'Instances[0].InstanceId' --output text)
+          rm userdata.txt
+          echo "ID=$ID" >> "$GITHUB_ENV"
+          aws ec2 wait instance-running --instance-ids "$ID"
+          IP=$(aws ec2 describe-instances --instance-ids "$ID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          echo "$ID ($INSTANCE_TYPE, $AMI) at $IP"
+
+      - name: Chat completion
+        run: |
+          t0=$(date +%s)
+          while [ $(( $(date +%s) - t0 )) -lt 600 ]; do
+            if curl -fsS -m 60 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+                 -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16}' \
+                 "http://$IP:8080/v1/chat/completions" > reply.json 2>/dev/null &&
+               python3 -c 'import json,sys; c=json.load(open("reply.json"))["choices"][0]["message"]["content"]; print(repr(c)); sys.exit(not c.strip())'; then
+              echo "answered after $(( $(date +%s) - t0 )) s"
+              echo "### boot $ROW v$VERSION: $AMI answered on $INSTANCE_TYPE" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$AMI gave no chat completion in 10 minutes"
+          aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -40 || true
+          exit 1
+
+      - name: Terminate
+        if: always()
+        run: |
+          if [ -n "${ID:-}" ]; then
+            aws ec2 terminate-instances --instance-ids "$ID" > /dev/null
+            aws ec2 wait instance-terminated --instance-ids "$ID"
+          fi
+          if [ -n "${SG:-}" ]; then
+            for _ in 1 2 3 4 5 6 7 8; do
+              aws ec2 delete-security-group --group-id "$SG" && exit 0
+              sleep 15
+            done
+            echo "::error::security group $SG not deleted"; exit 1
+          fi
+
+  # Publishes the draft release once every image and raw job passed and the
+  # AMI answered (or no AMI was made: no DIST_AMI_ROLE_ARN). A draft whose
+  # notes are still a placeholder gets GitHub's generated notes.
+  publish:
+    name: publish the release
+    needs: [plan, image, draft, raw, boot]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' &&
+      needs.plan.result == 'success' && needs.draft.result == 'success' &&
+      (needs.image.result == 'success' || needs.image.result == 'skipped') &&
+      needs.raw.result == 'success' &&
+      (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write      # publish the release
+    steps:
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+            echo "$TAG is published already"; exit 0
+          fi
+          case "$(gh release view "$TAG" --json body --jq .body)" in
+            "Draft made by "*)
+              gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
+              gh release edit "$TAG" --notes-file notes.md ;;
+          esac
+          gh release edit "$TAG" --draft=false --latest
+          echo "### $TAG published" >> "$GITHUB_STEP_SUMMARY"

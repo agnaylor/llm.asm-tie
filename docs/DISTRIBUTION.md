@@ -436,8 +436,15 @@ with exactly this ref's identity, and `upload`. The upload step refuses an
 image whose `LLM.CFG` has `token=`, `metadata=off` or `metadata_addr=`
 (`cfg_gate` in `config.sh`, the check of `publish-*.sh`), and a `.img.gz`
 that does not unpack to the checked `.img`. A `draft` job creates the
-release as a draft beforehand if the tag has none, so nothing is public
-until it is published by hand. A job run again replaces its files on a
+release as a draft beforehand if the tag has none. Nothing is public
+until the `publish` job runs: it needs every image and raw job to pass and,
+with `DIST_AMI_ROLE_ARN`, the `boot` job, which launches the new us-west-2
+AMI of `qwen3-0.6b-q8_0` (or the first raw row) on a c7g.large with a token
+in the user data and port 8080 open to the runner only, waits up to 10
+minutes for a chat completion, and always terminates the instance and
+deletes its security group. A draft whose notes are still a placeholder
+gets GitHub's generated notes; the release is marked latest. Any failure
+leaves the draft for a re-run. A job run again replaces its files on a
 draft; on a published release it refuses any file name that is there
 already. Run from the Actions tab on a branch, the job builds and packs
 only. Its permissions: `contents: write` (the upload) and `id-token: write`
