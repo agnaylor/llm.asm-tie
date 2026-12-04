@@ -32,6 +32,17 @@
 ;
 ; so a number ends the text that expression sees: a space before a digit is
 ; no prefix of it, and a run of spaces before a digit stays whole.
+;
+; With g_tok_gpt4o set (GGUF tokenizer.ggml.pre gpt-4o: Phi-4-mini) the
+; expression is the gpt-4o one (o200k), as aarch64/pretok.s matches it:
+;
+;   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+C?
+;   | [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*C?
+;   | \p{N}{1,3} | ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+;
+; with C = (?i:'s|'t|'re|'ve|'m|'ll|'d), in which the reference's case
+; folding lets 's be "'\u017F" (long s) too. Words split at a change from
+; lower to upper case; Lm, Lo and the marks belong to both halves.
 ; ============================================================================
 
 bits 64
@@ -42,6 +53,9 @@ default rel
 %define C_NUMBER    2
 %define C_SPACE     3                   ; whitespace other than CR, LF
 %define C_NL        4                   ; CR, LF
+%define G_UPPER     5                   ; pt_class4 (gpt-4o): \p{Lu} \p{Lt}; C_LETTER is then
+%define G_LOWER     6                   ; \p{Lm} \p{Lo} only (letters of both cases)
+%define G_MARK      7                   ; \p{M}
 
 section .text
 
@@ -49,11 +63,13 @@ global pretok_next
 %ifndef QWEN35
 global g_tok_num3
 global g_tok_gpt2
+global g_tok_gpt4o
 %endif
 
 ; ----------------------------------------------------------------------------
 ; pt_class(rdi p, rsi end; p < end) -> rax = class of the character at p,
-; rdx = its bytes. Leaf; clobbers rcx, r8-r11.
+; rdx = its bytes; r9d = its code point when rdx > 1, its byte when rdx = 1.
+; Leaf; clobbers rcx, r8-r11.
 ; ----------------------------------------------------------------------------
 pt_class:
     movzx   r9d, byte [rdi]
@@ -243,6 +259,8 @@ pretok_next:
 %ifndef QWEN35
     cmp     qword [rel g_tok_gpt2], 0
     jne     .gpt2
+    cmp     qword [rel g_tok_gpt4o], 0
+    jne     .g4
 %endif
 
     ; (?i:'s|'t|'re|'ve|'m|'ll|'d)
@@ -546,6 +564,252 @@ pretok_next:
     mov     rax, r14
     sub     rax, rbx
     jmp     .ret
+
+    ; ---- gpt-4o ----
+    ; the two word alternatives: the optional first character (a character
+    ; that is no letter, number, CR or LF) taken, then not taken, for the
+    ; first and then for the second (pg_word)
+.g4:
+    mov     rdi, rbx
+    mov     rsi, rbp
+    call    pt_class4
+    mov     r12, rax                    ; class of the first character
+    mov     r13, rdx                    ; its bytes
+    xor     r15d, r15d                  ; second alternative after that character
+    cmp     r12, C_OTHER
+    je      .g4_lead
+    cmp     r12, C_SPACE
+    je      .g4_lead
+    cmp     r12, G_MARK
+    jne     .g4_plain
+.g4_lead:
+    lea     rdi, [rbx + r13]
+    cmp     rdi, rbp
+    jae     .g4_plain
+    call    pg_word
+    mov     r15, rdx
+    test    rax, rax
+    jnz     .g4_suffix
+.g4_plain:
+    mov     rdi, rbx
+    call    pg_word
+    test    rax, rax
+    jnz     .g4_suffix
+    mov     rax, r15
+    test    rax, rax
+    jnz     .g4_suffix
+    mov     rax, rdx
+    test    rax, rax
+    jnz     .g4_suffix
+    cmp     r12, C_NUMBER               ; \p{N}{1,3} (g_tok_num3 is set)
+    je      .number
+
+    ;  ?[^\s\p{L}\p{N}]+[\r\n/]*
+    cmp     byte [rbx], ' '
+    jne     .g4_p2
+    lea     rdi, [rbx + 1]
+    call    pg_qrun
+    lea     rcx, [rbx + 1]
+    cmp     rax, rcx
+    ja      .g4_p3
+.g4_p2:
+    cmp     r12, C_OTHER
+    je      .g4_pq
+    cmp     r12, G_MARK
+    jne     .space                      ; whitespace: as above
+.g4_pq:
+    mov     rdi, rbx
+    call    pg_qrun
+.g4_p3:
+    cmp     rax, rbp
+    jae     .g4_p4
+    movzx   ecx, byte [rax]
+    cmp     ecx, 10
+    je      .g4_p5
+    cmp     ecx, 13
+    je      .g4_p5
+    cmp     ecx, '/'
+    jne     .g4_p4
+.g4_p5:
+    inc     rax
+    jmp     .g4_p3
+.g4_p4:
+    sub     rax, rbx
+    jmp     .ret
+
+    ; rax = end of the word: (?i:'s|'t|'re|'ve|'m|'ll|'d)?
+.g4_suffix:
+    mov     rcx, rbp
+    sub     rcx, rax                    ; bytes left
+    cmp     rcx, 2
+    jb      .g4_s0
+    cmp     byte [rax], 0x27
+    jne     .g4_s0
+    movzx   r8d, byte [rax + 1]
+    mov     r9d, r8d
+    or      r9d, 0x20
+    cmp     r9d, 's'
+    je      .g4_s2
+    cmp     r9d, 't'
+    je      .g4_s2
+    cmp     r9d, 'm'
+    je      .g4_s2
+    cmp     r9d, 'd'
+    je      .g4_s2
+    cmp     rcx, 3
+    jb      .g4_s0
+    movzx   r10d, byte [rax + 2]
+    cmp     r8d, 0xC5                   ; U+017F, long s: 's by case folding
+    jne     .g4_re
+    cmp     r10d, 0xBF
+    je      .g4_s3
+.g4_re:
+    or      r10d, 0x20
+    cmp     r10d, 'e'
+    jne     .g4_ll
+    cmp     r9d, 'r'
+    je      .g4_s3
+    cmp     r9d, 'v'
+    je      .g4_s3
+.g4_ll:
+    cmp     r9d, 'l'
+    jne     .g4_s0
+    cmp     r10d, 'l'
+    jne     .g4_s0
+.g4_s3:
+    inc     rax
+.g4_s2:
+    add     rax, 2
+.g4_s0:
+    sub     rax, rbx
+    jmp     .ret
+
+; ----------------------------------------------------------------------------
+; pg_word(rdi p; p < end) -> rax = end of the first gpt-4o word alternative
+; at p, rdx = end of the second, each 0 when it does not match there. Its
+; run of [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}] is taken as far as it goes, then
+; [\p{Ll}\p{Lm}\p{Lo}\p{M}]* (which can only start with a lower-case letter).
+; The first alternative needs one character of that: if there is none, a
+; backtracking matcher gives back the run's characters until the last Lm, Lo
+; or mark, which then is the one. The second needs a run. rbp = end of the
+; text (pretok_next's). Keeps rbx, rbp, r12-r15.
+; pg_qrun(rdi p) -> rax = end of the run of [^\s\p{L}\p{N}] at p.
+; pt_class4(rdi p, rsi end) -> rax = class (C_*, G_*), rdx = bytes: pt_class
+; with letters split by case and the marks told apart. Clobbers rcx, r8-r11.
+; ----------------------------------------------------------------------------
+pg_word:
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12, rdi                    ; start
+    mov     r13, rdi                    ; end of the run
+    xor     r14d, r14d                  ; end of its last Lm, Lo or mark
+.run:
+    cmp     r13, rbp
+    jae     .run_done
+    mov     rdi, r13
+    mov     rsi, rbp
+    call    pt_class4
+    cmp     rax, G_UPPER
+    je      .run_adv
+    cmp     rax, C_LETTER
+    je      .run_both
+    cmp     rax, G_MARK
+    jne     .run_done
+.run_both:
+    lea     r14, [r13 + rdx]
+.run_adv:
+    add     r13, rdx
+    jmp     .run
+.run_done:
+    mov     r15, r13
+.low:
+    cmp     r15, rbp
+    jae     .low_done
+    mov     rdi, r15
+    mov     rsi, rbp
+    call    pt_class4
+    cmp     rax, G_LOWER
+    je      .low_adv
+    cmp     rax, C_LETTER
+    je      .low_adv
+    cmp     rax, G_MARK
+    jne     .low_done
+.low_adv:
+    add     r15, rdx
+    jmp     .low
+.low_done:
+    mov     rax, r14
+    cmp     r15, r13
+    cmova   rax, r15
+    xor     edx, edx
+    cmp     r13, r12
+    cmova   rdx, r15
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+
+pg_qrun:
+    push    r12
+    mov     r12, rdi
+.lp:
+    cmp     r12, rbp
+    jae     .done
+    mov     rdi, r12
+    mov     rsi, rbp
+    call    pt_class4
+    cmp     rax, C_OTHER
+    je      .adv
+    cmp     rax, G_MARK
+    jne     .done
+.adv:
+    add     r12, rdx
+    jmp     .lp
+.done:
+    mov     rax, r12
+    pop     r12
+    ret
+
+pt_class4:
+    call    pt_class
+    cmp     eax, C_LETTER
+    je      .letter
+    test    eax, eax
+    jnz     .ret                        ; number, whitespace, CR / LF
+    cmp     rdx, 1                      ; other: a mark? (valid multi-byte only)
+    jbe     .ret
+    lea     r10, [rel uc_mark]
+    lea     r11, [rel uc_mark_end]
+    call    pt_in
+    mov     eax, C_OTHER
+    jnc     .ret
+    mov     eax, G_MARK
+.ret:
+    ret
+.letter:
+    cmp     rdx, 1
+    ja      .uni
+    mov     eax, G_UPPER                ; ASCII
+    cmp     r9d, 'a'
+    jb      .ret
+    mov     eax, G_LOWER
+    ret
+.uni:
+    lea     r10, [rel uc_lower]
+    lea     r11, [rel uc_lower_end]
+    call    pt_in
+    mov     eax, G_LOWER
+    jc      .ret
+    lea     r10, [rel uc_upper]
+    lea     r11, [rel uc_upper_end]
+    call    pt_in
+    mov     eax, G_UPPER
+    jc      .ret
+    mov     eax, C_LETTER               ; Lm, Lo
+    ret
 %endif
 
 %ifndef QWEN35
@@ -553,6 +817,7 @@ section .data
 align 8
 g_tok_num3:     dq 0                    ; 1 = numbers in runs of up to three (Llama 3); set at load
 g_tok_gpt2:     dq 0                    ; 1 = digits alone, then GPT-2's expression (smollm, refact); set at load
+g_tok_gpt4o:    dq 0                    ; 1 = the gpt-4o expression (Phi-4-mini); set at load
 %endif
 
 section .rodata
