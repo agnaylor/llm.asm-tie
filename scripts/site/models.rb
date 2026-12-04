@@ -233,6 +233,45 @@ class Page
     (f['how'] || []).map { |k| HOW[k] or abort "#{f['slug']}: no note #{k} in how.yml" } + (f['how_extra'] || [])
   end
 
+
+  # Is it fast enough? Writing speed, one request at a time, from measured numbers only.
+  # Decision models (Kev) are judged on time per request instead.
+  def speed_rank(s)
+    return(s['ms'] <= 1000 ? 2 : 0) if s['ms']
+    s['tok_s'] >= 20 ? 2 : (s['tok_s'] >= 10 ? 1 : 0)
+  end
+
+  def tier(s)
+    label, cls = [['batch only', 'off'], ['usable', 'warn'], ['good', 'ok']][speed_rank(s)]
+    %(<span class="badge #{cls}">#{label}</span>)
+  end
+
+  def speed_value(s)
+    s['ms'] ? "#{s['ms'] >= 1000 ? format('%.1f s', s['ms'] / 1000.0) : "#{s['ms']} ms"} per request" : "#{s['tok_s']} tok/s"
+  end
+
+  def speed
+    f['speed'] || []
+  end
+
+  # Models in the sizing table with no measured speed.
+  def speed_unmeasured
+    (f['sizing'] || []).map { |z| z['model'] }.reject { |m| speed.any? { |s| s['model'] == m } }
+  end
+
+  # Per model: the smallest measured machine in the "good" tier (first listed on a tie).
+  def speed_recommended
+    speed.map { |s| s['model'] }.uniq.map do |m|
+      rows = speed.each_with_index.select { |s, _| s['model'] == m && speed_rank(s) == 2 }
+      best = rows.min_by { |s, i| [s['vcpu'], i] }
+      [m, best && best[0]]
+    end
+  end
+
+  def speed_none_usable?
+    !speed.empty? && speed.none? { |s| speed_rank(s) >= 1 }
+  end
+
   def recipes
     list = []
     list.concat(container_recipes(f['container'])) if f['container']

@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=14">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=7">
+<link rel="stylesheet" href="/models.css?v=8">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -37,6 +37,9 @@
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> <%= h f['name'] %></p>
   <h1><%= h f['title'] %></h1>
   <p class="lede"><%= md f['lede'] %></p>
+<% if speed_none_usable? -%>
+  <p class="note"><span class="badge off">batch only</span> No machine we've measured runs this fast enough to use interactively yet: under 10 tok/s writing. Fine for batch work. See <a href="#sizing-tier">Fast enough?</a></p>
+<% end -%>
 
   <dl class="spec glance">
 <% f['glance'].each do |k, v| -%>
@@ -155,6 +158,28 @@
 <% end -%>
     </tbody>
   </table></div>
+<% end -%>
+<% unless speed.empty? -%>
+  <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
+  <div class="table-scroll wide"><table class="bench tiers">
+    <thead><tr><th>Model</th><th>Where</th><th><%= speed.any? { |s| s['ms'] } ? 'Measured' : 'Writing speed' %></th><th>Tier</th></tr></thead>
+    <tbody>
+<% speed.each do |s| -%>
+      <tr><td class="k"><%= md s['model'] %></td><td class="q"><%= md s['where'] %></td><td class="n"><%= h speed_value(s) %></td><td><%= tier(s) %></td></tr>
+<% end -%>
+<% speed_unmeasured.each do |m| -%>
+      <tr><td class="k"><%= md m %></td><td class="q">-</td><td class="n">not measured</td><td></td></tr>
+<% end -%>
+    </tbody>
+  </table></div>
+<% speed_recommended.each do |m, s| -%>
+  <p class="note"><strong>Recommended for <%= md m %>:</strong> <%= s ? "#{md s['where']}, #{h speed_value(s)}." : 'no measured machine reaches the good tier yet.' %></p>
+<% end -%>
+<% if speed.any? { |s| s['ms'] } -%>
+  <p class="note"><span class="badge ok">good</span> about 1 second or less per request; <span class="badge off">batch only</span> slower. A decision sits inside someone else's request, so time per request is what counts. <a href="#how">Why</a></p>
+<% else -%>
+  <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
+<% end -%>
 <% end -%>
 <% if f['numbers'] -%>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>

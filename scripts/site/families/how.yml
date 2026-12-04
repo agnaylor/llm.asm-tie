@@ -73,3 +73,14 @@ exact:
     default) the server always picks the most likely token, so repeated requests match too. On Intel with
     AMX the images read prompts with the faster 8-bit path, which gives up that match for speed (answers
     still repeat run to run); `TIE_EXACT=1` keeps exact mode.
+
+tiers:
+  title: Fast enough to use
+  text: >-
+    Matching llama.cpp doesn't help if the answer crawls. Adults read about 238 to 260 words a minute
+    ([Brysbaert, 2019](https://doi.org/10.1016/j.jml.2019.104047)), about 4 to 7 tokens a second, so a chat
+    you read as it streams needs about 10 tok/s; hosted chat services aim for 30 or more. We mark each
+    measured machine good (20 tok/s or more, what apps and agents should target), usable (10 to 20) or batch
+    only (under 10). Decisions (Kev, `/v1/decide`) sit inside someone else's request, so they're judged on
+    time per request: about 1 second or less. Embeddings and reranking run in batches and have no floor;
+    their pages show throughput.

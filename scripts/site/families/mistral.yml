@@ -101,6 +101,19 @@ sizing:
     memory: 6 GB
     cpus: 16 or more
     notes: "4.8 GB for the model (its 6-bit parts become 8-bit at load), plus the context. Writes 46 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU), against 33.7 for the 8-bit file."
+speed:
+  - model: Mistral-7B-Instruct-v0.3, Q8_0
+    where: Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads
+    vcpu: 4
+    tok_s: 6.3
+  - model: Mistral-7B-Instruct-v0.3, Q8_0
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 33.7
+  - model: Mistral-7B-Instruct-v0.3, Q4_K_M
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 46.0
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
     value: 1.30 to 1.52x as fast
@@ -123,7 +136,7 @@ numbers:
   - what: Text split into tokens, vs llama.cpp
     value: identical
     where: 29 texts and 6 chat conversations
-how: [terms, threads, chunks, context, decide]
+how: [terms, threads, chunks, context, decide, tiers]
 licence:
   - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.

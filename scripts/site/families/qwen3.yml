@@ -176,6 +176,31 @@ sizing:
     memory: 2.5 GB
     cpus: 8 to 16
     notes: About 1.8 GB in memory.
+speed:
+  - model: Qwen3-0.6B
+    where: c7g.xlarge (AWS Graviton3, 4 vCPU), 4 threads
+    vcpu: 4
+    tok_s: 129
+  - model: Qwen3-0.6B
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 103.4
+  - model: Qwen3-1.7B
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 38.9
+  - model: Qwen3-1.7B
+    where: Graviton4 .16xlarge (64 vCPU), 16 threads
+    vcpu: 64
+    tok_s: 121.1
+  - model: Qwen3-4B
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 17.6
+  - model: Qwen3-4B
+    where: Graviton4 .16xlarge (64 vCPU), 16 threads
+    vcpu: 64
+    tok_s: 56.0
 numbers:
   - what: Writing speed vs llama.cpp, 8-bit, best thread count
     value: 0.6B 11 to 22% faster, 1.7B 6 to 11% faster
@@ -207,7 +232,7 @@ numbers:
   - what: Embeddings per second, 128 / 512-token texts, 16 threads
     value: 14.6 / 3.0 (llama.cpp 6.1 / 1.1)
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU). On c7i (Intel) llama.cpp is faster; on c7a (AMD) they're level
-how: [terms, q8, threads, chunks, context, slots, decide, exact]
+how: [terms, q8, threads, chunks, context, slots, decide, exact, tiers]
 licence:
   - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
   - TIE itself is MIT.

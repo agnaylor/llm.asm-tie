@@ -120,6 +120,27 @@ sizing:
     memory: 8 GB
     cpus: 16
     notes: "Model 4.5 GB; 4.3 GB in use under Docker. Measured on 16-vCPU AWS machines (c8g, c7g, c7a, c7i .4xlarge). Each engine takes one request at a time; `WORKERS=2` runs two engines, each on half the CPUs."
+speed:
+  - model: Kev-4B
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), release 0.5.4
+    vcpu: 16
+    ms: 452
+  - model: Kev-4B
+    where: c9g.4xlarge (AWS Graviton5, 16 vCPU), release 0.5.4
+    vcpu: 16
+    ms: 444
+  - model: Kev-4B
+    where: c7g.4xlarge (AWS Graviton3, 16 vCPU), release 0.5.4
+    vcpu: 16
+    ms: 533
+  - model: Kev-4B
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), release 0.5.3
+    vcpu: 16
+    ms: 4700
+  - model: Kev-4B
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), release 0.5.3
+    vcpu: 16
+    ms: 5200
 numbers:
   - what: Accuracy on Kev's test suite (`transfer-v4`, 656 items)
     value: 0.840 (Graviton4, Graviton3), 0.838 (AMD EPYC), 0.837 (Intel Sapphire Rapids)
@@ -130,7 +151,7 @@ numbers:
   - what: Time per request, median, x86
     value: 4.7 s (c7a.4xlarge, AMD EPYC), 5.2 s (c7i.4xlarge, Intel Sapphire Rapids)
     where: release 0.5.3; not re-measured since
-how: [terms, threads, chunks]
+how: [terms, threads, chunks, tiers]
 how_extra:
   - title: Why scoring, not a chat model asked for JSON
     text: >-

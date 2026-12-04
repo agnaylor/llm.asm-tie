@@ -125,6 +125,11 @@ sizing:
     memory: 1 to 2 GB
     cpus: 4 to 16
     notes: About the file size in memory, plus room for the context.
+speed:
+  - model: DeepSeek-R1-Distill-Qwen-1.5B
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 41.8
 numbers:
   - what: Writing speed, DeepSeek-R1-Distill-Qwen-1.5B
     value: about 41.8 tok/s
@@ -132,7 +137,7 @@ numbers:
   - what: Vs llama.cpp
     value: not measured yet for these families
     where: "-"
-how: [terms, q8, threads, chunks, context, decide]
+how: [terms, q8, threads, chunks, context, decide, tiers]
 licence:
   - >-
     Each file is under its publisher's licence: Llama 3.2 under Meta's Llama 3.2 Community License, the

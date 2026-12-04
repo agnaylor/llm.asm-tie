@@ -87,6 +87,19 @@ sizing:
     memory: 3 GB
     cpus: 8 to 16
     notes: The Q8_0 file is 2.02 GB.
+speed:
+  - model: Qwen3.5-2B
+    where: Graviton2 .16xlarge (64 vCPU), 8 threads
+    vcpu: 64
+    tok_s: 52.8
+  - model: Qwen3.5-2B
+    where: Graviton3 .16xlarge (64 vCPU), 8 threads
+    vcpu: 64
+    tok_s: 74.2
+  - model: Qwen3.5-2B
+    where: Graviton4 .16xlarge (64 vCPU), 8 threads
+    vcpu: 64
+    tok_s: 77.3
 numbers:
   - what: Writing speed vs llama.cpp, 8-bit, best thread count
     value: 9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)
@@ -94,7 +107,7 @@ numbers:
   - what: Reading prompts in chunks vs one token at a time
     value: 3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output
     where: 512 and 2,000 tokens, 16 threads; 4-bit GGUF files get this in the next release
-how: [terms, q8, threads, chunks, decide, exact]
+how: [terms, q8, threads, chunks, decide, exact, tiers]
 licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.

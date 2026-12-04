@@ -79,6 +79,23 @@ sizing:
     memory: 6 GB
     cpus: 8 to 16
     notes: "3.8 GB in memory at 4,096 tokens of context, measured (3.9 GB on x86). Writing speed follows memory bandwidth, since each token reads the whole 4.1 GB file: 60.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU) at 16 threads, 35.6 at 8; about 21 on c7i.4xlarge and 18.5 on c7a.4xlarge (16 vCPU), at 8 or 16 threads."
+speed:
+  - model: Phi-4-mini-instruct, Q8_0
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 60.7
+  - model: Phi-4-mini-instruct, Q8_0
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 35.6
+  - model: Phi-4-mini-instruct, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 21.5
+  - model: Phi-4-mini-instruct, Q8_0
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 18.5
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
     value: 1.30 to 1.37x as fast
@@ -101,7 +118,7 @@ numbers:
   - what: x86 reading the prompt, vs llama.cpp
     value: 0.88 to 0.93x on c7a; 0.35 to 0.38x on c7i (0.71 to 0.95x with --fast-prompt), where llama.cpp uses AMX
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 551 and 2,151 tokens
-how: [terms, threads, context, decide]
+how: [terms, threads, context, decide, tiers]
 licence:
   - Phi-4-mini-instruct is MIT (Microsoft). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.
