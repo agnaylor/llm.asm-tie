@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""arch_test.py -- the engine on llama / qwen2 / granite / phi3 GGUF files
+"""arch_test.py -- the engine on llama / qwen2 / qwen3 / granite / phi3 GGUF files
 (Llama 3.x, Mistral v0.3, SmolLM2, Qwen2.5, Qwen2.5-Coder,
-DeepSeek-R1-Distill-Qwen, Granite 3.x, Phi-4-mini) against
+DeepSeek-R1-Distill-Qwen, Qwen3, Granite 3.x, Phi-4-mini) against
 scripts/arch_ref.py. Either engine: the ARM64 builds (make test-arch-a64) or
 the x86 default build (make test-arch-x86; Llama and Qwen2 files only); the
 command line and output they share.
@@ -13,7 +13,9 @@ Per file and engine binary:
 
   ready   the worker's READY frame (--worker): 64 bytes, the kind of the
           file's template and its special-token ids (DESIGN.md "Worker
-          mode") as the reference vocabulary has them, the end-of-turn ids
+          mode") as the reference vocabulary has them, the end-of-turn ids;
+          a Qwen3 file: the 36-byte frame (no template block), its vocabulary
+          size and the ids of <|im_end|> and <|endoftext|>
   tok     raw text (--raw): the engine's PROMPT_TOKENS are the reference
           tokenizer's ids (the file's vocabulary and merges, the
           pre-tokenizer of tokenizer.ggml.pre; a SentencePiece vocabulary:
@@ -26,7 +28,8 @@ Per file and engine binary:
           without the package)
   chat    the chat prompt: the engine's ids are those of the file's own
           tokenizer.chat_template rendered by jinja2 (one user message,
-          add_generation_prompt) and tokenized with special tokens
+          add_generation_prompt; a Qwen3 file with enable_thinking false, as
+          the engine's chat without --think) and tokenized with special tokens
           (skipped, and said so, without the jinja2 package)
   logits  --dump-logits of the chat prompt against the numpy forward pass
           (activations rounded to Q8_0 as the engine's kernels do): the same
@@ -126,7 +129,10 @@ READY_KINDS = [
 def check_ready(eng, g, tok, timeout):
     """-> (ok, message): the READY frame of `eng --worker` against the file."""
     tpl = g.kv["tokenizer.chat_template"].decode()
-    kind, specials, ends = next((k, sp, e) for k, needles, sp, e in READY_KINDS if all(n in tpl for n in needles))
+    qwen3 = g.kv["general.architecture"] == b"qwen3"
+    if not qwen3:
+        kind, specials, ends = next((k, sp, e) for k, needles, sp, e in READY_KINDS
+                                    if all(n in tpl for n in needles))
     p = subprocess.Popen(eng + ["-c", "64", "--worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         hdr = p.stdout.read(8)
@@ -135,6 +141,14 @@ def check_ready(eng, g, tok, timeout):
     finally:
         p.stdin.close()
         p.wait(timeout)
+    if qwen3:        # the Qwen3 frame: no template block (the template is built in)
+        if len(hdr) != 8 or hdr[5] != 0x81 or n != 36 or len(pl) != 36:
+            return False, "READY header %r, %d payload bytes (want 36)" % (hdr, len(pl))
+        w = struct.unpack("<9I", pl)
+        want_eos = [tok.id["<|im_end|>"], tok.id["<|endoftext|>"]]
+        ok = w[1] == len(tok.tokens) and list(w[5:7]) == want_eos
+        return ok, "36 bytes, vocab %d eos %s%s" % (w[1], list(w[5:7]), "" if ok else ", want vocab %d eos %s"
+                                                     % (len(tok.tokens), want_eos))
     if len(hdr) != 8 or hdr[5] != 0x81 or n != 64 or len(pl) != 64:
         return False, "READY header %r, %d payload bytes" % (hdr, len(pl))
     w = struct.unpack("<16I", pl)
