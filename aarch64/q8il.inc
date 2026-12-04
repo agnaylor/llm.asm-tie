@@ -66,6 +66,18 @@
         .else
         addp    v26.4s, v26.4s, v27.4s
         .endif
+        .elseif Q8_IL == 4                      // piece c = 4 bytes of each of the 4 rows
+        movi    v26.4s, #0                      // lanes are rows: no reduction
+        movi    v27.4s, #0
+        sdot    v26.4s, v2.16b, v0.4b[0]
+        sdot    v27.4s, v3.16b, v0.4b[1]
+        sdot    v26.4s, v4.16b, v0.4b[2]
+        sdot    v27.4s, v5.16b, v0.4b[3]
+        sdot    v26.4s, v6.16b, v1.4b[0]
+        sdot    v27.4s, v7.16b, v1.4b[1]
+        sdot    v26.4s, v24.16b, v1.4b[2]
+        sdot    v27.4s, v25.16b, v1.4b[3]
+        add     v26.4s, v26.4s, v27.4s
         .else
         movi    v26.4s, #0
         movi    v27.4s, #0
@@ -274,6 +286,12 @@ q8_repack_rows\sfx:
         ldp     x6, x17, [x14, #16]
         str     x6, [x15, #64]
         str     x17, [x15, #96]
+        .elseif Q8_IL == 4
+        .irp    c, 0, 2, 4, 6
+        ldp     w6, w17, [x14, #(\c * 4)]
+        str     w6, [x15, #(\c * 16)]
+        str     w17, [x15, #((\c + 1) * 16)]
+        .endr
         .elseif Q8_IL == 16
         ldp     q0, q1, [x14]
         str     q0, [x15]
@@ -348,6 +366,12 @@ q8_unpack_row\sfx:
         ldr     x6, [x15, #64]
         ldr     x17, [x15, #96]
         stp     x6, x17, [x14, #16]
+        .elseif Q8_IL == 4
+        .irp    c, 0, 2, 4, 6
+        ldr     w6, [x15, #(\c * 16)]
+        ldr     w17, [x15, #((\c + 1) * 16)]
+        stp     w6, w17, [x14, #(\c * 4)]
+        .endr
         .elseif Q8_IL == 16
         ldr     q0, [x15]
         ldr     q1, [x15, #64]
@@ -392,6 +416,9 @@ q8_unpack_row\sfx:
         .set    Q8_IL, 8
         .set    Q8_MMLA, 1
         Q8IL_FUNCS _il8m
+        .set    Q8_IL, 4
+        .set    Q8_MMLA, 0
+        Q8IL_FUNCS _il4
         .else
         Q8IL_FUNCS _t
         .endif
@@ -673,6 +700,12 @@ q8_emb_row:
         add     x11, x11, :lo12:q8_unpack_row_il8m
         adrp    x10, q8_repack_rows_il8m
         add     x10, x10, :lo12:q8_repack_rows_il8m
+        cmp     x9, x10
+        b.eq    3f
+        adrp    x11, q8_unpack_row_il4
+        add     x11, x11, :lo12:q8_unpack_row_il4
+        adrp    x10, q8_repack_rows_il4
+        add     x10, x10, :lo12:q8_repack_rows_il4
         cmp     x9, x10
         b.eq    3f
         adrp    x11, q4_unpack_row_0
@@ -1186,6 +1219,246 @@ q8b_range:
         add     sp, sp, #Q8B_FRAME
         ret
         .size q8b_range, . - q8b_range
+
+// ============================================================================
+// q8b4_range: prompt chunks on the il4sdot copy (IL 4). The inputs are
+// quantized one vector at a time (q8b_quant_plain: codes of vector s at
+// q8b_px + s*K, scales at q8b_ps + s*K/8), as for q8b_plain. Per 4-row group
+// the vectors are taken two at a time: each block's 128 weight bytes are
+// loaded once and used for both, with sdot by element (lanes are the rows,
+// so there is no reduction). Per vector the arithmetic is il4sdot's
+// one-vector kernel's (q8i_range_il4): one exact int total per row and block,
+// scvtf, fmul(row scales, x scale), fmla into F[block % 4] (tail blocks into
+// t), ((F0+F1)+(F2+F3)) + t, the NaN mapping. Each output row therefore has
+// the bytes of that kernel for that vector. An odd last vector runs the
+// one-vector kernel on the group.
+// x0 copy base (group 0), x3 K, x4 r0, x5 r1 (r0 < r1).
+// ============================================================================
+
+// One block for vectors a (x at x13, scales in v22) and b (x at x16, scales
+// in v15): weights at x15. Accumulators v<fa> / v<fb>.
+.macro  Q4B2 fp16, fa, fb, lane
+        ldp     q0, q1, [x13], #32
+        ldp     q13, q14, [x16], #32
+        ldp     q2, q3, [x15]
+        ldp     q4, q5, [x15, #32]
+        ldp     q6, q7, [x15, #64]
+        ldp     q24, q25, [x15, #96]
+        .if     \fp16
+        ldr     d21, [x15, #128]
+        add     x15, x15, #136
+        .else
+        ldr     q21, [x15, #128]
+        add     x15, x15, #144
+        .endif
+        movi    v26.4s, #0                      // one int total per vector:
+        movi    v28.4s, #0                      // eight sdot each, no add
+        sdot    v26.4s, v2.16b, v0.4b[0]
+        sdot    v28.4s, v2.16b, v13.4b[0]
+        sdot    v26.4s, v3.16b, v0.4b[1]
+        sdot    v28.4s, v3.16b, v13.4b[1]
+        sdot    v26.4s, v4.16b, v0.4b[2]
+        sdot    v28.4s, v4.16b, v13.4b[2]
+        sdot    v26.4s, v5.16b, v0.4b[3]
+        sdot    v28.4s, v5.16b, v13.4b[3]
+        sdot    v26.4s, v6.16b, v1.4b[0]
+        sdot    v28.4s, v6.16b, v14.4b[0]
+        sdot    v26.4s, v7.16b, v1.4b[1]
+        sdot    v28.4s, v7.16b, v14.4b[1]
+        sdot    v26.4s, v24.16b, v1.4b[2]
+        sdot    v28.4s, v24.16b, v14.4b[2]
+        sdot    v26.4s, v25.16b, v1.4b[3]
+        sdot    v28.4s, v25.16b, v14.4b[3]
+        scvtf   v26.4s, v26.4s
+        scvtf   v28.4s, v28.4s
+        .if     \fp16
+        fcvtl   v21.4s, v21.4h
+        .endif
+        fmul    v23.4s, v21.4s, v22.s[\lane]
+        fmla    v\fa\().4s, v26.4s, v23.4s
+        fmul    v23.4s, v21.4s, v15.s[\lane]
+        fmla    v\fb\().4s, v28.4s, v23.4s
+.endm
+
+// store v<v> (rows 4g..4g+3) to x2 for rows in [x21, x22); x10 = 4g
+.macro  Q4ST v
+        add     x11, x2, x10, lsl #2
+        cmp     x10, x21
+        b.lo    1f
+        add     x12, x10, #4
+        cmp     x12, x22
+        b.hi    1f
+        str     q\v, [x11]
+        b       5f
+1:
+        .irp    l, 0, 1, 2, 3
+        add     x12, x10, #\l
+        cmp     x12, x21
+        b.lo    2f
+        cmp     x12, x22
+        b.hs    2f
+        add     x12, x11, #(4 * \l)
+        st1     {v\v\().s}[\l], [x12]
+2:
+        .endr
+5:
+.endm
+
+// vectors x27, x27+1 against group x25 (pointer x15)
+.macro  Q4PAIR fp16
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v8.2d, #0
+        movi    v9.2d, #0
+        movi    v10.2d, #0
+        movi    v11.2d, #0
+        movi    v12.2d, #0
+        and     x6, x20, #~127
+        cbz     x6, 3f
+2:
+        ldr     q22, [x14], #16
+        ldr     q15, [x17], #16
+        Q4B2    \fp16, 16, 8, 0
+        Q4B2    \fp16, 17, 9, 1
+        Q4B2    \fp16, 18, 10, 2
+        Q4B2    \fp16, 19, 11, 3
+        subs    x6, x6, #128
+        b.ne    2b
+3:
+        and     x6, x20, #127
+        cbz     x6, 5f
+4:
+        ldr     s22, [x14], #4
+        ldr     s15, [x17], #4
+        Q4B2    \fp16, 20, 12, 0
+        subs    x6, x6, #32
+        b.ne    4b
+5:
+        fadd    v16.4s, v16.4s, v17.4s
+        fadd    v18.4s, v18.4s, v19.4s
+        fadd    v16.4s, v16.4s, v18.4s
+        fadd    v16.4s, v16.4s, v20.4s
+        cmeq    v29.4s, v16.4s, v30.4s          // A64 default NaN -> x86's
+        bit     v16.16b, v31.16b, v29.16b
+        fadd    v8.4s, v8.4s, v9.4s
+        fadd    v10.4s, v10.4s, v11.4s
+        fadd    v8.4s, v8.4s, v10.4s
+        fadd    v8.4s, v8.4s, v12.4s
+        cmeq    v29.4s, v8.4s, v30.4s
+        bit     v8.16b, v31.16b, v29.16b
+.endm
+
+        .type q8b4_range, %function
+q8b4_range:
+        stp     x29, x30, [sp, #-160]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        stp     d8, d9, [sp, #96]
+        stp     d10, d11, [sp, #112]
+        stp     d12, d13, [sp, #128]
+        stp     d14, d15, [sp, #144]
+        mov     x19, x0                         // copy base
+        mov     x20, x3                         // K
+        mov     x21, x4                         // r0
+        mov     x22, x5                         // r1
+        adrp    x23, q8b_n
+        ldr     x23, [x23, :lo12:q8b_n]         // B
+        adrp    x28, g_fp16_scales
+        ldr     w28, [x28, :lo12:g_fp16_scales]
+        cmp     w28, #0
+        lsr     x24, x3, #3
+        lsr     x9, x3, #4
+        csel    x24, x9, x24, ne
+        add     x24, x24, x3
+        lsl     x24, x24, #2                    // group stride
+        lsr     x25, x4, #2                     // g
+        add     x26, x5, #3
+        lsr     x26, x26, #2                    // g_end
+10:
+        movz    w10, #0x7FC0, lsl #16
+        dup     v30.4s, w10
+        movz    w10, #0xFFC0, lsl #16
+        dup     v31.4s, w10
+        mov     x27, #0                         // s
+11:
+        add     x9, x27, #1
+        cmp     x9, x23
+        b.hs    14f
+        adrp    x13, q8b_px
+        add     x13, x13, :lo12:q8b_px
+        madd    x13, x27, x20, x13              // codes of s
+        add     x16, x13, x20                   // codes of s+1
+        lsr     x9, x20, #3
+        adrp    x14, q8b_ps
+        add     x14, x14, :lo12:q8b_ps
+        madd    x14, x27, x9, x14               // scales of s
+        add     x17, x14, x9                    // scales of s+1
+        madd    x15, x25, x24, x19              // group
+        cbnz    w28, 12f
+        Q4PAIR  0
+        b       13f
+12:
+        Q4PAIR  1
+13:
+        lsl     x10, x25, #2                    // first row of the group
+        adrp    x9, q8b_out
+        add     x9, x9, :lo12:q8b_out
+        ldr     x2, [x9, x27, lsl #3]
+        Q4ST    16
+        adrp    x9, q8b_out
+        add     x9, x9, :lo12:q8b_out
+        add     x12, x27, #1
+        ldr     x2, [x9, x12, lsl #3]
+        Q4ST    8
+        add     x27, x27, #2
+        b       11b
+14:
+        cmp     x27, x23                        // odd B: the last vector alone
+        b.hs    15f
+        mov     x0, x19
+        adrp    x9, q8b_out
+        add     x9, x9, :lo12:q8b_out
+        ldr     x2, [x9, x27, lsl #3]
+        mov     x3, x20
+        lsl     x4, x25, #2
+        cmp     x4, x21
+        csel    x4, x21, x4, lo                 // max(r0, 4g)
+        add     x5, x4, #0
+        lsl     x5, x25, #2
+        add     x5, x5, #4
+        cmp     x5, x22
+        csel    x5, x22, x5, hi                 // min(r1, 4g + 4)
+        adrp    x7, q8b_px
+        add     x7, x7, :lo12:q8b_px
+        madd    x7, x27, x20, x7
+        lsr     x9, x20, #3
+        adrp    x8, q8b_ps
+        add     x8, x8, :lo12:q8b_ps
+        madd    x8, x27, x9, x8
+        bl      q8i_range_il4_x
+15:
+        add     x25, x25, #1
+        cmp     x25, x26
+        b.lo    10b
+        ldp     d14, d15, [sp, #144]
+        ldp     d12, d13, [sp, #128]
+        ldp     d10, d11, [sp, #112]
+        ldp     d8, d9, [sp, #96]
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #160
+        ret
+        .size q8b4_range, . - q8b4_range
 
         .bss
         .balign 64

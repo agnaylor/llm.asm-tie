@@ -11,6 +11,8 @@
 //   2 r2pf512   q8k_r2pf512       two rows, 512 B prefetch per row stream (V15 walk)
 //   3 il16sdot  q8i_range_il16    4-row interleaved copy made at load, sdot, IL 16
 //   4 il8mmla   q8i_range_il8m    same with smmla, IL 8; needs HWCAP2_I8MM
+//   5 il4sdot   q8i_range_il4     same with sdot by element, IL 4 (no
+//               reduction per block); prompt chunks: q8b4_range
 // The Q4 kernels (both Q4-A5, identical bytes; q4.inc, q4il.inc):
 //   0 q4r1      matmul_q4_0_range / matmul_q4k_range   one row, file layout
 //   1 q4il      q4i_range_0 / q4i_range_k   4-row interleaved copy made at
@@ -35,7 +37,8 @@
         .equ    Q8K_R2PF512, 2
         .equ    Q8K_IL16SDOT, 3
         .equ    Q8K_IL8MMLA, 4
-        .equ    Q8K_N, 5
+        .equ    Q8K_IL4SDOT, 5
+        .equ    Q8K_N, 6
         .equ    Q8K_DEFAULT, Q8K_R2PF512        // unknown CPU, MIDR unreadable
         .equ    Q4K_R1, 0
         .equ    Q4K_IL, 1
@@ -106,7 +109,7 @@
         .section .rodata
         .balign 8
 q8_sel_tab:
-        Q8SEL   0x41, 0xd0c, 16, Q8K_IL16SDOT, Q8K_R1LEGACY, 16, Q4K_IL, Q4K_R1  // Neoverse N1 (Graviton2): il16sdot, q4il <= 16 threads
+        Q8SEL   0x41, 0xd0c, 16, Q8K_IL4SDOT, Q8K_R1LEGACY, 16, Q4K_IL, Q4K_R1   // Neoverse N1 (Graviton2, Ampere Altra): il4sdot, q4il <= 16 threads
         Q8SEL   0x41, 0xd40, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL  // Neoverse V1 (Graviton3): il16sdot, q4il
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
         Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il8mmla, q4il <= 8 threads
@@ -123,6 +126,7 @@ q8_kdesc:
         .quad   q8_kn2, q8k_r2pf512, q8k_r2pf512, 0
         .quad   q8_kn3, q8i_range_il16, q8k_r2pf512, q8_repack_rows_il16
         .quad   q8_kn4, q8i_range_il8m, q8k_r2pf512, q8_repack_rows_il8m
+        .quad   q8_kn5, q8i_range_il4, q8k_r2pf512, q8_repack_rows_il4
 // Per kernel, for prompt chunks (q8b_plain): its entry taking the activation
 // codes / scales in x7 / x8, for registered W and for any other W. 0: il8mmla,
 // which has its own batched kernel (q8b_range) and pair layout (q8b_quant).
@@ -132,11 +136,17 @@ q8_kxdesc:
         .quad   q8k_r2pf512_x, q8k_r2pf512_x
         .quad   q8i_range_il16_x, q8k_r2pf512_x
         .quad   0, 0
+        .quad   q8i_range_il4_x, q8k_r2pf512_x
+// Per kernel, for prompt chunks on its copy: a kernel that takes all vectors
+// of the chunk at once (q8b_quant_plain's layout), or 0 (q8b_plain / q8b_range).
+q8_kbdesc:
+        .quad   0, 0, 0, 0, 0, q8b4_range
 q8_kn0: .asciz  "r1legacy"
 q8_kn1: .asciz  "r1none"
 q8_kn2: .asciz  "r2pf512"
 q8_kn3: .asciz  "il16sdot"
 q8_kn4: .asciz  "il8mmla"
+q8_kn5: .asciz  "il4sdot"
 // Q4 kernel descriptors: name, then for Q4_0 and for Q4_K: function for a
 // registered (copied) W, function for any other W, repack function (0: none).
         .balign 8
@@ -174,6 +184,7 @@ q8_hit_xfn:     .quad   q8k_r2pf512_x           // prompt chunks, by weight type
 q8_miss_xfn:    .quad   q8k_r2pf512_x
                 .quad   matmul_q4_0_range_x
                 .quad   matmul_q4k_range_x
+q8_hit_bfn:     .quad   0                       // prompt chunks, Q8_0 copies (q8_kbdesc)
 q8_sel_id:      .quad   Q8K_DEFAULT
         .global q8_prefer_mmla
 q8_prefer_mmla: .quad   0
@@ -237,6 +248,12 @@ matmul_q8_0_range:
         adrp    x16, q8b_n                      // batched decode (q8b_quant inputs)
         ldr     x16, [x16, :lo12:q8b_n]
         cbz     x16, 94f
+        cbnz    w9, 96f                         // Q8_0 copies: a whole-chunk kernel?
+        adrp    x16, q8_hit_bfn
+        ldr     x16, [x16, :lo12:q8_hit_bfn]
+        cbz     x16, 96f
+        br      x16
+96:
         adrp    x16, q8_hit_xfn
         add     x16, x16, :lo12:q8_hit_xfn
         ldr     x1, [x16, x9, lsl #3]
@@ -296,8 +313,9 @@ q8b_pf_q4:
         ret
         .size q8b_pf_q4, . - q8b_pf_q4
 
-// q8b_pf_batched() -> x0 = 1 if prompt chunks run q8b_range: il8mmla and no
-// Q4 matrices (q8b_pf_q4). Leaf.
+// q8b_pf_batched() -> x0 = 1 if prompt chunks run a kernel that takes several
+// vectors at once: q8b_range (il8mmla and no Q4 matrices, q8b_pf_q4) or the
+// kernel's own whole-chunk entry (il4sdot: q8b4_range). Leaf.
         .global q8b_pf_batched
         .type q8b_pf_batched, %function
 q8b_pf_batched:
@@ -309,6 +327,10 @@ q8b_pf_batched:
         ldr     x9, [x9, :lo12:q8_hit_xfn]
         cmp     x9, #0
         csel    x0, x0, xzr, eq
+        adrp    x9, q8_hit_bfn
+        ldr     x9, [x9, :lo12:q8_hit_bfn]
+        cmp     x9, #0
+        csinc   x0, x0, xzr, eq
         ret
         .size q8b_pf_batched, . - q8b_pf_batched
 
@@ -532,6 +554,11 @@ q8_kernel_set:
         str     x13, [x9, :lo12:q8_hit_xfn]
         adrp    x9, q8_miss_xfn
         str     x14, [x9, :lo12:q8_miss_xfn]
+        adrp    x9, q8_kbdesc
+        add     x9, x9, :lo12:q8_kbdesc
+        ldr     x13, [x9, x0, lsl #3]
+        adrp    x9, q8_hit_bfn
+        str     x13, [x9, :lo12:q8_hit_bfn]
         adrp    x9, q8_hit_fn
         str     x10, [x9, :lo12:q8_hit_fn]
         adrp    x9, q8_miss_fn

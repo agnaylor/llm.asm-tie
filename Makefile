@@ -638,12 +638,13 @@ $(A64_RDIR)/asm-llm: $(subst @MM@,$(A64_RDIR)/matmul.o,$(A64_P1_TMPL))
 # Kernel-test drivers of the run-time selection build: kt_a64 with every call
 # forced to one kernel (tests/kt_sel.s, KT_KERNEL = index in RT_KERNELS, which
 # is the kernel id order of q8sel.inc).
-RT_KERNELS := r1legacy r1none r2pf512 il16sdot il8mmla
+RT_KERNELS := r1legacy r1none r2pf512 il16sdot il8mmla il4sdot
 RT_KID_r1legacy := 0
 RT_KID_r1none   := 1
 RT_KID_r2pf512  := 2
 RT_KID_il16sdot := 3
 RT_KID_il8mmla  := 4
+RT_KID_il4sdot  := 5
 
 $(A64_RDIR)/kt_sel-%.o: $(A64_DIR)/tests/kt_sel.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_RDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym KT_KERNEL=$(RT_KID_$*) $< -o $@

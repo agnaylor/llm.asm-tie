@@ -52,7 +52,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
 
-KERNELS = ["r1legacy", "r1none", "r2pf512", "il16sdot", "il8mmla"]
+KERNELS = ["r1legacy", "r1none", "r2pf512", "il16sdot", "il8mmla", "il4sdot"]
 Q4_KERNELS = ["q4r1", "q4il"]
 NUMA_MIN_THREADS = 3    # q8sel.inc Q8_NUMA_MIN_THREADS
 KSUFFIX_RE = e2e.KERNEL_SUFFIX_RE
@@ -172,7 +172,7 @@ def chosen(runner, binary, model, extra):
 
 # (MIDR_EL1, -t, expected kernel) with i8mm present (qemu -cpu max)
 SEL_CASES = [
-    ("0x413fd0c1", 1, "il16sdot"), ("0x413fd0c1", 16, "il16sdot"), ("0x413fd0c1", 17, "r1legacy"),
+    ("0x413fd0c1", 1, "il4sdot"), ("0x413fd0c1", 16, "il4sdot"), ("0x413fd0c1", 17, "r1legacy"),
     ("0x413fd0c1", 64, "r1legacy"),
     ("0x411fd401", 1, "il16sdot"), ("0x411fd401", 8, "il16sdot"), ("0x411fd401", 9, "il16sdot"),
     ("0x411fd401", 64, "il16sdot"),
@@ -218,7 +218,7 @@ def cmd_sel(a):
         check(f"MIDR {midr} -t {t} {' '.join(auto)}, default -> {dexp} (got {k}, rc {rc})", rc == 0 and k == dexp, err if rc else b"")
     # --no-batch (the x86 engine's name for --no-batch-prompt) keeps the table's choice too
     rc, k, err = chosen(a.run, a.rt, model, ["--midr", "0x413fd0c1", "-t", "1", "--no-batch"])
-    check(f"MIDR 0x413fd0c1 -t 1 --no-batch -> il16sdot (got {k}, rc {rc})", rc == 0 and k == "il16sdot", err if rc else b"")
+    check(f"MIDR 0x413fd0c1 -t 1 --no-batch -> il4sdot (got {k}, rc {rc})", rc == 0 and k == "il4sdot", err if rc else b"")
     # automatic count on a large machine: 64 usable CPUs -> 32 threads
     rc, k, err = chosen(a.run, a.rt, model, ["--midr", "0x410fd840", "-t", "0", "--cpus", "64"])
     exp = "il8mmla" if i8mm else "il16sdot"
@@ -240,6 +240,7 @@ def cmd_sel(a):
             (["--midr", "0x410fd841", "-t", "4"], "batched", "plain"),
             (["--midr", "0x410fd841", "-t", "32"], "batched", "plain"),
             (["--midr", "0x410fd841", "-t", "32", "--kernel", "r1none"], "plain", "plain"),
+            (["--midr", "0x410fd841", "-t", "32", "--kernel", "il4sdot"], "batched", "batched"),
             (["--midr", "0x410fd841", "-t", "32", "--no-batch-prompt"], "off", "off"),
             (["--midr", "0x413fd0c1", "-t", "32"], "plain", "plain"),
             (["--midr", "0x0", "-t", "8"], "plain", "plain")]:
@@ -258,7 +259,7 @@ def cmd_sel(a):
     # errors
     rc, out, err = run(a.run, a.rt, ["-m", model, "-n", "1", "--kernel", "nope"])
     check("unknown --kernel name: exit 1, names listed, no stdout",
-          rc == 1 and not out and b"error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla\n" == err, err)
+          rc == 1 and not out and b"error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot\n" == err, err)
     if a.run_noi8mm is None:
         print("SKIP  no-i8mm runner checks (need e.g. 'qemu-aarch64 -cpu neoverse-n1'; RT_RUN_NOI8MM)")
     else:
@@ -287,7 +288,7 @@ def cmd_sel(a):
             m = KSUFFIX_RE.search(err)
             return rc, (m.group(2).decode() if m else None), (m.group(3).decode() if m and m.group(3) else None), err
 
-        for midr, t, k8, k4 in [("0x413fd0c1", 16, "il16sdot", "q4il"), ("0x413fd0c1", 17, "r1legacy", "q4r1"),
+        for midr, t, k8, k4 in [("0x413fd0c1", 16, "il4sdot", "q4il"), ("0x413fd0c1", 17, "r1legacy", "q4r1"),
                                 ("0x411fd401", 64, "il16sdot", "q4il"),
                                 ("0x410fd4f1", 8, "il16sdot", "q4il"), ("0x410fd4f1", 9, "il8mmla", "q4il"),
                                 ("0x410fd840", 4, "il8mmla", "q4il"), ("0x410fd840", 5, "il8mmla", "q4il"),
