@@ -234,7 +234,9 @@ def main():
                           % (f, name, b" ".join(on[2]).decode()),
                           on[0] == 0 and off[0] == 0 and on[2] == [b"PROMPT_CHUNKED:69"] and on[1] == off[1]
                           and len(on[1]) == 1 and on[3] == off[3] and len(on[3]) > 0)
-                    if name != "fast":
+                    if name != "fast" or b"i8mm" in subprocess.run(
+                            runner + [binary, "--kernel", "il8mmla", "-m", m, "-n", "1"],
+                            capture_output=True).stderr:
                         continue
                     # batched decode as batch_test.py does it: sequence s starts at prompt token s
                     base = runner + [binary, "-m", m, "--kernel", "il8mmla", "-t", "2"]

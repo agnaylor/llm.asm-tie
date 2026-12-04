@@ -105,7 +105,11 @@ def main():
     a = ap.parse_args()
     pre = shlex.split(a.run)
     fails = 0
-    for model, b, t in CASES:
+    probe = subprocess.run(pre + [a.bin, "--kernel", "il8mmla", "-m", "/nonexistent"], capture_output=True)
+    i8mm = b"i8mm" not in probe.stderr
+    if not i8mm:
+        print("SKIP  --batch cases (il8mmla: CPU without i8mm)")
+    for model, b, t in (CASES if i8mm else []):
         m = os.path.join(a.models, model)
         base = pre + [a.bin, "-m", m, "--kernel", "il8mmla"]
         rc, err = run(base + ["-p", PROMPT, "-n", "1", "-t", "1", "--print-tokens"])
@@ -135,7 +139,7 @@ def main():
                 bad += 1
         fails += bad
         print(f"{'ok  ' if not bad else 'FAIL'} {model} B={b} T={t}: {b - bad} of {b} sequences match")
-    for i, (model, n, t) in enumerate(LONG):
+    for i, (model, n, t) in enumerate(LONG if i8mm else []):
         m = os.path.join(a.models, model)
         base = pre + [a.bin, "-m", m, "--kernel", "il8mmla", "--tokens", long_tokens(n, i + 1),
                       "-n", str(a.n), "-t", str(t), "--print-tokens"]
@@ -218,7 +222,7 @@ def main():
         return 0
 
     nk = 0
-    for kern in KERNELS:
+    for kern in (KERNELS if i8mm else [k for k in KERNELS if k != "il8mmla"]):
         if kern == "exact" and not a.exact:
             print("SKIP exact build (no --exact)"); continue
         for i, (model, n, t) in enumerate(KLONG):
@@ -238,7 +242,7 @@ def main():
             nk += 1
             fails += q4kb_case(model, n, 61 + i, q4k)
     if a.models35:
-        for kern in Q35KERNELS:
+        for kern in (Q35KERNELS if i8mm else [k for k in Q35KERNELS if k != "il8mmla"]):
             if kern == "exact" and not a.exact:
                 print("SKIP exact build, Qwen3.5 (no --exact)"); continue
             for i, (model, n, t, span) in enumerate(Q35LONG):

@@ -806,6 +806,12 @@ def main():
     cfg.q35_models = os.path.abspath(cfg.q35_models) if cfg.q35_models else ""
     cfg.q35_bin = os.path.abspath(cfg.q35_bin) if cfg.q35_bin else ""
     cfg.real_model = os.path.abspath(cfg.real_model) if cfg.real_model else ""
+    if cfg.kernel == "il8mmla":
+        probe = subprocess.run(cfg.run + [cfg.bin, "--kernel", "il8mmla", "-m", "/nonexistent"],
+                               capture_output=True)
+        if b"i8mm" in probe.stderr:
+            print("SKIP  il8mmla (CPU without i8mm): every group with the kernel the binary picks")
+            cfg.kernel = ""
     want = set(filter(None, cfg.group.split(",")))
     t0 = time.monotonic()
     for name, fn in GROUPS:
