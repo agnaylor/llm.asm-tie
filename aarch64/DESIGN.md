@@ -952,7 +952,7 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 
 | CPU (MIDR implementer / part) | AWS | kernel |
 |---|---|---|
-| Arm 0x41 / Neoverse N1 0xd0c | Graviton2 | `il16sdot` at <= 16 threads, else `r1legacy` |
+| Arm 0x41 / Neoverse N1 0xd0c | Graviton2, Ampere Altra | `il4sdot` at <= 16 threads, else `r1legacy` |
 | Arm 0x41 / Neoverse V1 0xd40 | Graviton3 | `il16sdot` |
 | Arm 0x41 / Neoverse V2 0xd4f | Graviton4 | `il16sdot` at <= 8 threads, else `il8mmla` |
 | Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il8mmla` |

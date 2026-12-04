@@ -111,14 +111,14 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 
 | CPU | AWS | kernel | Q4 kernel |
 |---|---|---|---|
-| Neoverse N1 | Graviton2 | `il16sdot` up to 16 threads, `r1legacy` above | `q4il` up to 16 threads, `q4r1` above |
+| Neoverse N1 | Graviton2, Azure Ampere Altra (Dpsv5) | `il4sdot` up to 16 threads, `r1legacy` above | `q4il` up to 16 threads, `q4r1` above |
 | Neoverse V1 | Graviton3 | `il16sdot` | `q4il` |
 | Neoverse V2 | Graviton4 | `il16sdot` up to 8 threads, `il8mmla` above | `q4il` |
 | Neoverse V3 | Graviton5 | `il8mmla` | `q4il` up to 8 threads, `q4r1` above |
 | Apple | - | `il16sdot` | `q4il` |
 | any other / unreadable | - | `r2pf512` | `q4r1` |
 
-- `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`.
+- `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`.
 - `il8mmla` needs i8mm. Without it `--kernel il8mmla` exits with status 4, and a table row that picks it gets `il16sdot`.
 - Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks; turning the chunks off ([below](#prompts-in-chunks-batched-decode)) or `--kernel il16sdot` keeps the table's choice.
 - `il16sdot` and `il8mmla` work on an interleaved layout of the weights, written as the model is loaded (the only copy in memory).
