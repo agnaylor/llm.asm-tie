@@ -171,6 +171,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <li>No released container or bare-metal image yet.</li>
     <li>TIE&#39;s own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file, on ARM64.</li>
     <li>{&quot;Qwen3.5-4B and 9B GGUF files are refused for now&quot;=&gt;&quot;their attention layout isn&#39;t supported yet.&quot;}</li>
+    <li>The context goes up to what a GGUF file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens hasn&#39;t been tested on Qwen3.5.</li>
     <li>The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.</li>
   </ul>
 

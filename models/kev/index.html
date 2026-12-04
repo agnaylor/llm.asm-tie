@@ -254,6 +254,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <ul class="plain">
     <li>No bare-metal image yet (the model is over the image&#39;s 4 GiB file limit, and the bare-metal server has no <code>/v1/systemone</code>).</li>
     <li>About 8,000 bytes of state and questions per request.</li>
+    <li>Context: 2,048 tokens by default, up to 4,096 (<code>CTX_LEN</code>).</li>
     <li>Our numbers are for the 8-bit model TIE runs, not Kev&#39;s full-precision original; the server README measures the difference.</li>
     <li><code>/v1/systemone/permute</code> and <code>/v1/systemone/separate</code> from Kev&#39;s server are not implemented.</li>
     <li>Kev-0.8B, Kev-9B and Kev-27B are not shipped.</li>
