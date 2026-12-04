@@ -781,7 +781,7 @@ topologies (`--placement-test` with `-t 0` prints `auto: <n>`).
 
 ## Exact and fast kernels (`A64_EXACT`, `Q8_VARIANT`)
 
-Since December 2026 exact mode is the A5 arithmetic for Q8 and Q4-A5 for Q4 (docs/VERIFICATION.md "What exact means"), on both engines. The x86-order kernels described below ("exact" variant, the Q4 "Exact arithmetic (x86 order)") are history: an `A64_EXACT=1` build runs a plain one-row A5 kernel (`q8e_range_x`) and the plain Q4-A5 kernels, and the dual binary runs every mode on the fast object, with `--exact` turning q4kb off. Exact and fast output now differ only for Q4_K prompt chunks read by q4kb.
+Since December 2026 exact mode is the A5 arithmetic for Q8 and Q4-A5 for Q4 (docs/VERIFICATION.md "What exact means"), on both engines. The x86-order kernels described below ("exact" variant, the Q4 "Exact arithmetic (x86 order)") are history: an `A64_EXACT=1` build runs a plain one-row A5 kernel (`q8e_range_x`) and the plain Q4-A5 kernels, and the dual binary runs every mode on the fast object, with `--exact` turning q4kb off. Exact and fast output now differ only for Q4_K prompt chunks read by q4kb. Qwen3.5 models never use q4kb (tfb_setup passes no Q4_K type for them), so their output is the same in every mode, as on x86.
 
 
 `matmul_q8_0_range` exists in two modes, chosen at assemble time with

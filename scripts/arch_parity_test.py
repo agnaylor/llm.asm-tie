@@ -8,7 +8,9 @@ compares, byte for byte:
      fail the same way (no model, files the loaders refuse, a prompt past
      MAX_PROMPT_TOKENS);
   3. the generated text and the prompt logits in each mode (--exact, the
-     default; --fast; --fast-prompt), so the three flags mean the same on both
+     default; --fast; --fast-prompt), for the synthetic .asmbin files and the
+     generated GGUF files (Qwen3.5 with Q4_K matrices included), so the three
+     flags mean the same on both
      (needs AVX-512 VNNI for the x86 fast modes);
   4. that each engine takes the other one's --kernel names and keeps its
      automatic choice.
@@ -122,16 +124,17 @@ def main():
                     gguf_to_asmbin.convert(gf, w, widen=True)
                     models.append((w, name + " --widen .asmbin"))
                 for m, what in models:
-                    outs = []
-                    for b in (xb, A):
-                        lf = os.path.join(d, "l")
-                        r = run(b + ["-m", m, "-p", prompt, "-n", "8", "-t", "2", "--exact",
-                                     "--dump-all-logits", lf], T)
-                        outs.append((r[0], r[1], open(lf, "rb").read() if os.path.exists(lf) else b""))
-                        if os.path.exists(lf):
-                            os.unlink(lf)
-                    check("%s --exact: same text, logits and exit status" % what,
-                          outs[0] == outs[1] and outs[0][0] == 0, "exit %d vs %d" % (outs[0][0], outs[1][0]))
+                    for mode in ("--exact", "--fast", "--fast-prompt"):
+                        outs = []
+                        for b in (xb, A):
+                            lf = os.path.join(d, "l")
+                            r = run(b + ["-m", m, "-p", prompt, "-n", "8", "-t", "2", mode,
+                                         "--dump-all-logits", lf], T)
+                            outs.append((r[0], r[1], open(lf, "rb").read() if os.path.exists(lf) else b""))
+                            if os.path.exists(lf):
+                                os.unlink(lf)
+                        check("%s %s: same text, logits and exit status" % (what, mode),
+                              outs[0] == outs[1] and outs[0][0] == 0, "exit %d vs %d" % (outs[0][0], outs[1][0]))
 
     print("arch_parity_test: %d failure(s)" % len(FAILS))
     return 1 if FAILS else 0

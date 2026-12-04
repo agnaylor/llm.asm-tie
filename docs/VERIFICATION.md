@@ -29,7 +29,7 @@ Accuracy: against an f64 dot product of the same 8-bit inputs (real Qwen3-0.6B r
 
 Hashes and fingerprints recorded below before December 2026 are of the previous definition. Under the current one, the logits of 32 tokens from `--raw -p "Explain why the sky is blue, briefly." --exact` have one md5 per file on c7i, c7a, c6g, c7g and c8g at 1, 8 and 16 threads: Qwen3-0.6B Q8_0 `41844d28`, Qwen3-1.7B Q8_0 `40b9b2b0`, Qwen3-1.7B Q4_K_M `3d6ee86f`, Mistral-7B-Instruct-v0.3 Q4_K_M `cb1dcec6`, Qwen3-8B Q8_0 `5b90e1be` (first 8 hex digits).
 
-Fast mode (`--fast`, `--fast-prompt`) differs only in Q4_K prompt chunks, which it reads with activations rounded per 256 values (llama.cpp's q8_K). The AVX1 and SSE2 x86 builds have no fused multiply-add and are outside this definition.
+Fast mode (`--fast`, `--fast-prompt`) differs only in Q4_K prompt chunks, which it reads with activations rounded per 256 values (llama.cpp's q8_K); Qwen3.5 models read those with exact mode's arithmetic too, so for them every mode gives the same bytes. The AVX1 and SSE2 x86 builds have no fused multiply-add and are outside this definition.
 
 ## Same output on every machine: Qwen3
 

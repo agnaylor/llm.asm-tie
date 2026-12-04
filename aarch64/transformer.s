@@ -1594,6 +1594,11 @@ tfb_setup:
         orr     w9, w9, w10
         cbz     w9, 14f
         ldr     w0, [x19, #CTX_Q4_TYPE]         // q4kb: Q4_K projections
+        ldr     x9, [x19, #CTX_GATE_DIM]        // but not Qwen3.5: the x86 Qwen3.5
+        ldr     x10, [x19, #CTX_N_LIN]          // build reads a prompt one token at
+        orr     x9, x9, x10                     // a time, so every mode keeps the
+        cmp     x9, #0                          // one-vector Q4 kernel's bytes
+        csel    w0, w0, wzr, eq
         bl      q8b_pf_q4
         cbz     x0, 8f
 14:
