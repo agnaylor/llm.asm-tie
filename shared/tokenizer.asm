@@ -234,7 +234,23 @@ tok_bpe_piece:
     xor     eax, eax
     jmp     .exit
 .done:
-    mov     rax, rbx
+    ; a byte without a token (-1 in the byte table: some GGUF vocabularies,
+    ; gg_tokenizer) merges with nothing and is dropped, as llama.cpp and the
+    ; reference tokenizer drop it
+    xor     ecx, ecx                    ; read
+    xor     edx, edx                    ; written
+.drop:
+    cmp     rcx, rbx
+    jae     .drop_done
+    mov     eax, [r15 + rcx*4]
+    inc     rcx
+    cmp     eax, -1
+    je      .drop
+    mov     [r15 + rdx*4], eax
+    inc     rdx
+    jmp     .drop
+.drop_done:
+    mov     rax, rdx
 %ifndef BARE_METAL
     cmp     qword [rsp], 0
     je      .exit

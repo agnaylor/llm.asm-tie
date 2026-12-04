@@ -1,7 +1,10 @@
 ; ============================================================================
 ; arch.asm -- what the model families after Qwen3 change, for GGUF files:
-; Llama 3.x (general.architecture llama) and Qwen2 / Qwen2.5 and the models
-; built on it (qwen2: Qwen2.5, Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen). The
+; Llama 3.x and SmolLM2 (general.architecture llama), Qwen2 / Qwen2.5 and
+; the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
+; DeepSeek-R1-Distill-Qwen), IBM Granite 3.x (granite: llama's layout with
+; four scales, which gg_granite turns into g_arch_emb, g_arch_attsc,
+; g_arch_logit and the RMSNorm epsilon). The
 ; x86 side of aarch64/arch.s. gguf_load sets the state below for such a
 ; file; model_init clears it first (arch_reset), so every .asmbin and every
 ; Qwen3 GGUF file has it all 0 and never comes here. Default Linux build only
@@ -20,6 +23,9 @@
 ;                    rope_freqs.weight (Llama 3.1+ frequency scaling), once
 ;                    the arena has them
 ;   rope_pairs       (rdi vec, rsi cos, rdx sin, rcx heads, r8 head_dim) leaf
+;   arch_emb         (rdi embedding row of dim floats) times g_arch_emb, if set
+;                    (Granite)
+;   arch_logits      (rdi logits) times g_arch_logit, if set (Granite)
 ;
 ; The chat templates (arch_tpls) are data, the same as aarch64/arch.s: per
 ; template the token sequences of a conversation's start, the text before
@@ -36,6 +42,7 @@ default rel
 
 extern g_ctx
 extern g_tok_num3
+extern g_tok_gpt2
 extern rope_apply_avx2
 extern vec_add_avx2
 
@@ -44,6 +51,11 @@ global arch_qk
 global arch_qk_group
 global arch_rope_freqs
 global rope_pairs
+global arch_emb
+global arch_logits
+global g_arch_emb
+global g_arch_attsc
+global g_arch_logit
 global arch_tpls
 global g_arch_flags
 global g_arch_bias
@@ -65,6 +77,53 @@ arch_reset:
     mov     [rel g_tok_whole], rax
     mov     [rel g_tok_tpl], rax
     mov     [rel g_tok_num3], rax
+    mov     [rel g_tok_gpt2], rax
+    mov     [rel g_arch_emb], rax       ; (and g_arch_attsc) no Granite scales
+    mov     [rel g_arch_logit], rax
+    ret
+
+; ----------------------------------------------------------------------------
+; void arch_emb(float *x): x[i] *= g_arch_emb, i < dim (a multiple of 32), when
+; that is set. void arch_logits(float *z): z[i] *= g_arch_logit, i < vocab
+; size (any number), when that is set. Clobber rax, rcx, ymm0, ymm1.
+; ----------------------------------------------------------------------------
+arch_emb:
+    mov     eax, [rel g_arch_emb]
+    test    eax, eax
+    jz      arch_scale.ret
+    lea     rcx, [rel g_ctx]
+    mov     rcx, [rcx + CTX_DIM]
+    jmp     arch_scale
+
+arch_logits:
+    mov     eax, [rel g_arch_logit]
+    test    eax, eax
+    jz      arch_scale.ret
+    lea     rcx, [rel g_ctx]
+    mov     rcx, [rcx + CTX_VOCAB_SIZE]
+; rdi[i] *= eax (f32 bits), i < rcx: one multiply per float, as aarch64/arch.s
+arch_scale:
+    vmovd   xmm0, eax
+    vbroadcastss ymm0, xmm0
+.v8:
+    cmp     rcx, 8
+    jb      .v1
+    vmulps  ymm1, ymm0, [rdi]
+    vmovups [rdi], ymm1
+    add     rdi, 32
+    sub     rcx, 8
+    jmp     .v8
+.v1:
+    test    rcx, rcx
+    jz      .done
+    vmulss  xmm1, xmm0, [rdi]
+    vmovss  [rdi], xmm1
+    add     rdi, 4
+    dec     rcx
+    jmp     .v1
+.done:
+    vzeroupper
+.ret:
     ret
 
 ; ----------------------------------------------------------------------------
@@ -313,6 +372,14 @@ arch_tpls:
     dq      tq25_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
     ; 6 ChatML without a system message
     dq      tq_none, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    ; 7 Mistral v0.3 on the ARM64 engine (aarch64/arch.s); never picked here
+    ; (gg_tpl_rules has no rule 7: the x86 engine reads no SentencePiece file)
+    dq      tq_none, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    ; 8 SmolLM2: ChatML with SmolLM's default system message
+    dq      ts_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    ; 9 Granite 3.x: its default system message (no tools, no documents);
+    ; a space after every <|end_of_text|>, as the file's template writes it
+    dq      tg_start, tg_pre, tg_suf, tg_close, tg_eot, tg_eot
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -387,6 +454,39 @@ tq_close:
 tq_imend: TX "<|im_end|>"
 tq_eot: TX  "<|endoftext|>"
 
+ts_start:
+    TS      "<|im_start|>"
+    TT      `system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face`
+    TS      "<|im_end|>"
+    TT      `\n`
+    db      0
+
+tg_start:
+    TS      "<|start_of_role|>"
+    TT      "system"
+    TS      "<|end_of_role|>"
+    TT      "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
+    TS      "<|end_of_text|>"
+    TT      " "
+    db      0
+tg_pre:
+    TS      "<|start_of_role|>"
+    TT      "user"
+    TS      "<|end_of_role|>"
+    db      0
+tg_suf:
+    TS      "<|end_of_text|>"
+    TT      " "
+    TS      "<|start_of_role|>"
+    TT      "assistant"
+    TS      "<|end_of_role|>"
+    db      0
+tg_close:
+    TS      "<|end_of_text|>"
+    TT      " "
+    db      0
+tg_eot: TX  "<|end_of_text|>"
+
 section .data
 align 8
 g_tpl_force:                            ; tok_tpl_chat: -1: a conversation starts at
@@ -398,8 +498,12 @@ g_arch_flags:   resq 1                  ; AF_*: 0 for every .asmbin and Qwen3 fi
 g_arch_bias:    resq 1                  ; AF_QKV_BIAS: f32 [layer][q | k | v] in the image
 g_arch_ropeff:  resq 1                  ; f32 [head_dim / 2] RoPE frequency divisors, 0: none
 g_arch_lm:      resq 1                  ; untied LM head (output.weight, Q8_0 rows), 0: tied
+g_arch_emb:     resd 1                  ; Granite: f32 bits, embedding times this (es / rs), 0: as it is
+g_arch_attsc:   resd 1                  ; Granite: f32 bits, attention scores times this, 0: 1 / sqrt(head_dim)
+g_arch_logit:   resd 1                  ; Granite: f32 bits, logits times this (1 / ls), 0: as they are
+                resd 1
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; the kind (1..6, arch_tpls) of the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..9, arch_tpls; 7 not here) of the file's template
                                         ; in g_tpl_seq; 0: none (Qwen3)
 g_tpl_seq:      resb 4 * TPL_ITEMS * 16 ; 4 sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends

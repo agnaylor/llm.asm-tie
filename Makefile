@@ -2189,6 +2189,19 @@ test-arch-x86: $(TARGET)
 	$(PYTHON) $(A64_DIR)/tests/arch_test.py $(foreach f,$(ARCH_GGUF),--gguf $(f)) --run "$(X86_RUN)" \
 		--bin x86=$(TARGET) $(ARCH_TEST_FLAGS)
 
+# SmolLM2 and Granite 3.x on the x86 engine (default build): test-arch-tok-a64's generated
+# models with each file's tokenizer, native.
+#   make test-arch-tok-x86 ARCH_TOK="SmolLM2-1.7B-Instruct-Q8_0.gguf granite-3.1-2b-instruct-Q8_0.gguf"
+.PHONY: test-arch-tok-x86
+test-arch-tok-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	@test -n "$(strip $(ARCH_TOK))" || { echo "test-arch-tok-x86: give ARCH_TOK=\"file.gguf ...\""; exit 1; }
+	@mkdir -p $(ARCH_TOK_DIR)
+	$(foreach f,$(ARCH_TOK),$(PYTHON) $(A64_DIR)/tests/gen_gguf.py --out $(ARCH_TOK_DIR) --tokenizer-from $(f) \
+		--name $(notdir $(f)).tok.gguf &&) true
+	$(PYTHON) $(A64_DIR)/tests/arch_test.py --synth $(foreach f,$(ARCH_TOK),--gguf $(ARCH_TOK_DIR)/$(notdir $(f)).tok.gguf) \
+		--run "$(X86_RUN)" --bin x86=$(TARGET)
+
 test-gguf-real-x86: $(GGUF_X86_DEP)
 	$(PYTHON) scripts/test_gguf.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
 		--bin $(TARGET) --bin35 $(Q35_TARGET) $(if $(GGUF_IMAGE),--image)

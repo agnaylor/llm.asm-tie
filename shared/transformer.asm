@@ -65,6 +65,10 @@ extern arch_qk_group
 extern arch_rope_freqs
 extern g_arch_flags
 extern g_arch_lm
+extern g_arch_attsc
+extern g_arch_logit
+extern arch_emb
+extern arch_logits
 %endif
 
 extern init_rope_freqs
@@ -1348,8 +1352,12 @@ model_check:
     lea     r13, [r12 + rdx]
     xor     esi, esi
 .mc_b2t:
-    cmp     [r13 + rsi*4], ebx
+    mov     edx, [r13 + rsi*4]
+    cmp     edx, -1                     ; a byte without a token (GGUF: dropped, tok_bpe_piece)
+    je      .mc_b2t_next
+    cmp     edx, ebx
     jae     .mc_ret
+.mc_b2t_next:
     inc     esi
     cmp     esi, 256
     jb      .mc_b2t
@@ -1717,8 +1725,12 @@ model_check:
     lea     r13, [r12 + rdx]
     xor     esi, esi
 .mc_b2t:
-    cmp     [r13 + rsi*4], ebx
+    mov     edx, [r13 + rsi*4]
+    cmp     edx, -1                     ; a byte without a token (GGUF: dropped, tok_bpe_piece)
+    je      .mc_b2t_next
+    cmp     edx, ebx
     jae     .mc_ret
+.mc_b2t_next:
     inc     esi
     cmp     esi, 256
     jb      .mc_b2t
@@ -2128,13 +2140,21 @@ transformer_forward:
 .no_state_zero:
 
 %endif
-    ; Precompute att_scale = 1.0f / sqrt(head_dim) and gqa_ratio = n_heads / n_kv_heads
+    ; Precompute att_scale = 1.0f / sqrt(head_dim) (or the file's: Granite)
+    ; and gqa_ratio = n_heads / n_kv_heads
     mov     rax, [rbx + CTX_HEAD_DIM]
     vcvtsi2ss xmm0, xmm0, rax
     vsqrtss xmm0, xmm0, xmm0
     vmovss  xmm1, [rel t_one]
     vdivss  xmm1, xmm1, xmm0
     vmovss  [rsp + 112], xmm1
+%if ARCH_GG
+    mov     eax, [rel g_arch_attsc]
+    test    eax, eax
+    jz      .att_sc
+    mov     [rsp + 112], eax
+.att_sc:
+%endif
 
     mov     rax, [rbx + CTX_N_HEADS]
     xor     edx, edx
@@ -2171,6 +2191,10 @@ transformer_forward:
     TAP_CALL -1
 %endif
 .emb_done:
+%if ARCH_GG
+    mov     rdi, [rbx + CTX_BUF_X]      ; Granite: times its embedding scale (arch.asm)
+    call    arch_emb
+%endif
 
 %ifdef QWEN35
     ; 2. Compute RoPE cos/sin tables ONCE for this position (reused by all layers!)
@@ -2679,6 +2703,10 @@ transformer_forward:
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8,  [rbx + CTX_DIM]
     call    tp_matmul_q8_0
+%if ARCH_GG
+    mov     rdi, [rbx + CTX_BUF_LOGITS] ; Granite: over its logit scale (arch.asm)
+    call    arch_logits
+%endif
 
 .done:
 %ifdef QWEN35
@@ -2924,6 +2952,12 @@ bb_j_emb:
     add     rsi, [rbx + CTX_BB_X]
     mov     rdx, rax
     call    dequant_row_q8_0
+%if ARCH_GG
+    mov     rdi, r12                    ; Granite: times its embedding scale (arch.asm)
+    imul    rdi, [rbp + 152]
+    add     rdi, [rbx + CTX_BB_X]
+    call    arch_emb
+%endif
 
     mov     rdi, r12
     imul    rdi, [rbp + 184]
@@ -3326,6 +3360,13 @@ transformer_forward_batch:
     vmovss  xmm1, [rel t_one]
     vdivss  xmm1, xmm1, xmm0
     vmovss  [rsp + 112], xmm1           ; att_scale = 1 / sqrt(head_dim)
+%if ARCH_GG
+    mov     eax, [rel g_arch_attsc]     ; or the file's (Granite)
+    test    eax, eax
+    jz      .att_sc
+    mov     [rsp + 112], eax
+.att_sc:
+%endif
     mov     rax, [rbx + CTX_N_HEADS]
     xor     edx, edx
     div     qword [rbx + CTX_N_KV_HEADS]
@@ -3585,6 +3626,10 @@ transformer_forward_batch:
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8,  [rbx + CTX_DIM]
     call    tp_matmul_q8_0
+%if ARCH_GG
+    mov     rdi, [rbx + CTX_BUF_LOGITS] ; Granite: over its logit scale (arch.asm)
+    call    arch_logits
+%endif
     jmp     .done
 
     ; 3'. Several sequences: every row's BX[b] += BXB[b] and final RMSNorm
@@ -3610,6 +3655,20 @@ transformer_forward_batch:
     shl     r9,  2
     mov     rax, [rbx + CTX_VOCAB_SIZE]
     call    bb_matmul
+%if ARCH_GG
+    cmp     dword [rel g_arch_logit], 0 ; Granite: every row's logits over its logit
+    je      .done                       ; scale (arch.asm)
+    xor     r12d, r12d
+.lg_scale:
+    mov     rdi, [rbx + CTX_VOCAB_SIZE]
+    imul    rdi, r12
+    shl     rdi, 2
+    add     rdi, [rsp + 224]
+    call    arch_logits
+    inc     r12
+    cmp     r12, [rsp + 136]
+    jb      .lg_scale
+%endif
 
 .done:
     add     rsp, 296

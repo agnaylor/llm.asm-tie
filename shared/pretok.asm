@@ -23,6 +23,15 @@
 ; reference also normalizes to NFC and takes special tokens out of the text
 ; first; this does neither. Same pieces as aarch64/pretok.s. Llama 3's
 ; expression (a llama-bpe GGUF file, g_tok_num3) takes \p{N}{1,3} for \p{N}.
+;
+; With g_tok_gpt2 set (GGUF tokenizer.ggml.pre smollm or refact: SmolLM2,
+; Granite) the text is cut as llama.cpp cuts it for those: every \p{N}
+; alone, then GPT-2's expression on the text between them
+;
+;   's|'t|'re|'ve|'m|'ll|'d | ?\p{L}+ | ?\p{N}+ | ?[^\s\p{L}\p{N}]+ | \s+(?!\S) | \s+
+;
+; so a number ends the text that expression sees: a space before a digit is
+; no prefix of it, and a run of spaces before a digit stays whole.
 ; ============================================================================
 
 bits 64
@@ -39,6 +48,7 @@ section .text
 global pretok_next
 %ifndef QWEN35
 global g_tok_num3
+global g_tok_gpt2
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -230,6 +240,10 @@ pretok_next:
     push    r15
     mov     rbx, rdi
     lea     rbp, [rdi + rsi]
+%ifndef QWEN35
+    cmp     qword [rel g_tok_gpt2], 0
+    jne     .gpt2
+%endif
 
     ; (?i:'s|'t|'re|'ve|'m|'ll|'d)
     cmp     byte [rbx], 0x27
@@ -424,9 +438,121 @@ pretok_next:
     ret
 
 %ifndef QWEN35
+    ; ---- smollm / refact: \p{N} alone, else GPT-2's expression up to the next \p{N} ----
+.gpt2:
+    mov     rdi, rbx
+    mov     rsi, rbp
+    call    pt_class
+    mov     r12, rax                    ; class of the first character
+    mov     rax, rdx                    ; \p{N}: one character
+    cmp     r12, C_NUMBER
+    je      .ret
+    ;  's|'t|'re|'ve|'m|'ll|'d (lower case only)
+    cmp     byte [rbx], 0x27
+    jne     .g_run
+    mov     r10, rbp
+    sub     r10, rbx
+    cmp     r10, 2
+    jb      .g_run
+    movzx   ecx, byte [rbx + 1]
+    mov     eax, 2
+    cmp     ecx, 's'
+    je      .ret
+    cmp     ecx, 't'
+    je      .ret
+    cmp     ecx, 'm'
+    je      .ret
+    cmp     ecx, 'd'
+    je      .ret
+    cmp     r10, 3
+    jb      .g_run
+    movzx   edx, byte [rbx + 2]
+    mov     eax, 3
+    cmp     ecx, 'r'
+    jne     .g_c1
+    cmp     edx, 'e'
+    je      .ret
+.g_c1:
+    cmp     ecx, 'v'
+    jne     .g_c2
+    cmp     edx, 'e'
+    je      .ret
+.g_c2:
+    cmp     ecx, 'l'
+    jne     .g_run
+    cmp     edx, 'l'
+    je      .ret
+.g_run:
+    ;  ?\p{L}+ |  ?[^\s\p{L}\p{N}]+ : r14 = end of the run so far, r15 = its class
+    mov     r14, rbx
+    mov     r15, r12
+    cmp     byte [rbx], ' '
+    jne     .g_cls
+    lea     r14, [rbx + 1]
+    cmp     r14, rbp
+    jae     .g_space
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class
+    mov     r15, rax
+.g_cls:
+    cmp     r15, C_LETTER
+    je      .g_lp
+    cmp     r15, C_OTHER
+    jne     .g_space
+.g_lp:
+    cmp     r14, rbp
+    jae     .g_end
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class
+    cmp     rax, r15
+    jne     .g_end
+    add     r14, rdx
+    jmp     .g_lp
+.g_end:
+    mov     rax, r14
+    sub     rax, rbx
+    jmp     .ret
+.g_space:
+    ; whitespace: over the run,
+    ;   \s+(?!\S)  all but the last character when two or more and
+    ;              something other than a number or the end follows
+    ;   \s+        else all of it
+    mov     r14, rbx                    ; cursor
+    xor     r15d, r15d                  ; start of the last character
+    xor     r13d, r13d                  ; characters
+.gs_lp:
+    cmp     r14, rbp
+    jae     .gs_all
+    mov     rdi, r14
+    mov     rsi, rbp
+    call    pt_class
+    cmp     rax, C_SPACE
+    jb      .gs_end
+    mov     r15, r14
+    add     r14, rdx
+    inc     r13
+    jmp     .gs_lp
+.gs_end:
+    cmp     rax, C_NUMBER
+    je      .gs_all
+    cmp     r13, 2
+    jb      .gs_all
+    mov     rax, r15
+    sub     rax, rbx
+    jmp     .ret
+.gs_all:
+    mov     rax, r14
+    sub     rax, rbx
+    jmp     .ret
+%endif
+
+%ifndef QWEN35
 section .data
 align 8
 g_tok_num3:     dq 0                    ; 1 = numbers in runs of up to three (Llama 3); set at load
+g_tok_gpt2:     dq 0                    ; 1 = digits alone, then GPT-2's expression (smollm, refact); set at load
 %endif
 
 section .rodata
