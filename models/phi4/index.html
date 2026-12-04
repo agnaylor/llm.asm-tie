@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Phi-4-mini on TIE · Trusted Inference Engine</title>
-<meta name="description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 1.6 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed and reads prompts more slowly.">
+<meta name="description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed and reads prompts more slowly.">
 <meta property="og:title" content="Phi-4-mini on TIE">
-<meta property="og:description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 1.6 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed and reads prompts more slowly.">
+<meta property="og:description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed and reads prompts more slowly.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/models/phi4/">
@@ -36,7 +36,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Phi-4-mini</p>
   <h1>Phi-4-mini-instruct (GGUF)</h1>
-  <p class="lede">Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.5 to 1.6 times as fast as llama.cpp on the same file and writes at about the same speed or a little faster. On x86 (Intel Sapphire Rapids, AMD EPYC Genoa) it writes at about llama.cpp&#39;s speed and reads prompts more slowly.</p>
+  <p class="lede">Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file and writes at about the same speed or a little faster. On x86 (Intel Sapphire Rapids, AMD EPYC Genoa) it writes at about llama.cpp&#39;s speed and reads prompts more slowly.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -155,7 +155,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
-      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.50 to 1.59x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 tokens</td></tr>
+      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.54 to 1.98x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">0.99 to 1.08x; 60.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Output, vs an independent reference implementation</td><td class="n">same next token, KL divergence under 1e-4</td><td class="q">r8g.4xlarge (AWS Graviton4, 16 vCPU), the real weights</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">111 texts (12 with accented capitals) and 8 chat conversations, on Graviton4, c7i.4xlarge and c7a.4xlarge</td></tr>
