@@ -2,11 +2,11 @@ slug: phi4
 order: 6
 name: Phi-4-mini
 title: Phi-4-mini-instruct (GGUF)
-summary: Microsoft's 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.3 to 1.4 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp's speed and reads prompts more slowly.
+summary: Microsoft's 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 1.6 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp's speed and reads prompts more slowly.
 card: 3.8B from the standard GGUF file. Both engines.
 lede: >-
   Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard
-  model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.3 to 1.4 times as fast as llama.cpp
+  model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.5 to 1.6 times as fast as llama.cpp
   on the same file and writes at about the same speed or a little faster. On x86 (Intel Sapphire Rapids, AMD
   EPYC Genoa) it writes at about llama.cpp's speed and reads prompts more slowly.
 glance:
@@ -102,8 +102,8 @@ speed:
     tok_s: 18.5
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
-    value: 1.30 to 1.37x as fast
-    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 551 and 2,151 tokens
+    value: 1.50 to 1.59x as fast
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 tokens
   - what: Writing the answer, vs llama.cpp
     value: 0.99 to 1.08x; 60.7 tok/s at 16 threads, empty context
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)

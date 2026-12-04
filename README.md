@@ -90,7 +90,7 @@ Method: median of 3 interleaved rounds on `.16xlarge` instances, one instance pe
 
 Graviton5 has two NUMA nodes. Its row is against llama.cpp under `numactl --interleave=all`, from a separate run; Qwen3.5-2B has no such run. Without interleaving llama.cpp is further behind on every model.
 
-Time to first response: prompts are read 32 tokens at a time. On a c8g.4xlarge (Graviton4, 16 threads, Qwen3-0.6B) a 512-token prompt takes 0.44 s and a 2,000-token prompt 3.4 s, against 1.7 s and 8.9 s one token at a time. Every Graviton generation: [TTFR](docs/BENCHMARKS.md#time-to-first-response-ttfr).
+Time to first response: prompts are read 128 tokens at a time. On a c8g.4xlarge (Graviton4, 16 threads, Qwen3-0.6B) that is about 1,590 tok/s for a 512-token prompt and 840 for 2,048 tokens. Every Graviton generation: [TTFR](docs/BENCHMARKS.md#time-to-first-response-ttfr).
 
 Decoding 16 sequences together: 1,221 tok/s against llama.cpp's 999 on a Graviton3, 1,355 against 1,035 on a Graviton4 ([docs/BENCHMARKS.md](docs/BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts)). The server batches concurrent requests the same way: on 12 Graviton3 CPUs one engine serves 221 tok/s to one client and 540 tok/s to four, each answer byte-identical to what it would be alone ([server/README.md](server/README.md#slots)).
 

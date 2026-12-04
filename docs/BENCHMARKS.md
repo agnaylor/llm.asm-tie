@@ -113,7 +113,7 @@ Reading the prompt at 4 threads: 356, 168 and 121 tok/s for 512, 2,048 and 3,072
 
 ## Time to first response (TTFR)
 
-Time to first response is nearly all the time to read the prompt: its length divided by the prompt speed. Prompts are read in chunks of up to 32 tokens by default ([USAGE.md](USAGE.md#prompts-in-chunks-batched-decode)); `--no-batch-prompt` reads them one token at a time.
+Time to first response is nearly all the time to read the prompt: its length divided by the prompt speed. Prompts are read in chunks of up to 128 tokens by default ([USAGE.md](USAGE.md#prompts-in-chunks-batched-decode)); `--no-batch-prompt` reads them one token at a time.
 
 16 threads on a 16-vCPU instance of each Graviton generation, Qwen3-0.6B Q8_0, ARM fast build, seconds to read the prompt (prompt length / median prompt tok/s), chunks / one token at a time:
 
@@ -898,6 +898,33 @@ On Graviton, quiet machines, the same comparison: c6g.4xlarge (Graviton2, no i8m
 | c7g | `il8mmla` (default) | 2000 | 86.1 / 172.9 | 140.9 / 339.3 | 178.7 / 508.7 |
 
 On Graviton3 the default `il8mmla` already read prompts in chunks before this change; it stays ahead of `il16sdot` with chunks (10 to 40% on prompts, decode within about 3%), so the default kernel is unchanged. Decode speed is the same with chunks on or off on both machines.
+
+### ARM, prompt chunks of 128 tokens
+
+Prompts are now read up to 128 tokens at a time on ARM, as on the x86 Linux engine (was 32). Each weight matrix is streamed once per 128 prompt tokens instead of once per 32, and the attention of a chunk reads each block of the KV cache for more tokens at once. The output bytes are unchanged: logits after a 1,100-token prompt and 24 generated tokens are identical with chunks of 32, 64 and 128, exact and fast builds, all five models below, on all three machines. Writing speed is unchanged. With `--slots`, a slot reads its prompt 32 tokens at a time while another slot is busy, so the other slots' next tokens wait no longer than before.
+
+Prompt tok/s, ARM fast build, prompts of repeated English prose, median of 3 interleaved rounds, chunks of 32 (before) / 128 (now), 16 vCPU instances:
+
+| Machine | Model | Threads | 512-token prompt | 2,048-token prompt |
+|---|---|---:|---:|---:|
+| c6g.4xlarge (Graviton2) | Qwen3-0.6B | 8 | 435 / 468 | 225 / 273 |
+| c6g.4xlarge | Qwen3-0.6B | 16 | 812 / 888 | 431 / 515 |
+| c6g.4xlarge | Qwen3-1.7B | 16 | 348 / 371 | 255 / 286 |
+| c6g.4xlarge | SmolLM2-1.7B | 16 | 295 / 308 | — |
+| c7g.4xlarge (Graviton3) | Qwen3-0.6B | 16 | 1,242 / 1,389 | 604 / 760 |
+| c7g.4xlarge | Qwen3-1.7B | 16 | 547 / 614 | 371 / 452 |
+| c7g.4xlarge | Qwen3-1.7B Q4_K_M | 16 | 460 / 492 | 329 / 381 |
+| c7g.4xlarge | SmolLM2-1.7B | 16 | 434 / 494 | 259 / 347 |
+| c7g.4xlarge | Phi-4-mini | 16 | 237 / 276 | — |
+| c8g.4xlarge (Graviton4) | Qwen3-0.6B | 16 | 1,391 / 1,593 | 681 / 842 |
+| c8g.4xlarge | Qwen3-1.7B | 16 | 618 / 715 | 424 / 516 |
+| c8g.4xlarge | Qwen3-1.7B Q4_K_M | 16 | 544 / 596 | 388 / 449 |
+| c8g.4xlarge | SmolLM2-1.7B | 16 | 489 / 566 | 300 / 381 |
+| c8g.4xlarge | Phi-4-mini | 16 | 282 / 321 | — |
+
+At 8 threads the gains are similar: 1.01 to 1.21x on Graviton2, 1.06 to 1.21x on Graviton3, 1.09 to 1.31x on Graviton4. Against llama.cpp b12855 (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, earlier runs on the same instance types): Graviton2 now 0.86 to 1.01x (was 0.73 to 0.97x), the remaining gap at 2,048-token prompts; Graviton3 1.34 to 3.01x; Graviton4 1.37 to 2.78x.
+
+Memory: the extra prompt-chunk buffers grow with the chunk. Peak RSS with `-c 32768` and a 2,048-token prompt, 16 threads: Qwen3-0.6B 1,124 MB before, 1,158 MB now; Qwen3-1.7B 2,294 MB before, 2,330 MB now (the same on all three machines).
 
 ### x86, reading the prompt with AVX-512 VNNI
 

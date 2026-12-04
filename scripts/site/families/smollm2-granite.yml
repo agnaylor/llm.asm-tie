@@ -6,8 +6,8 @@ summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from t
 card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 and x86-64.
 lede: >-
   SmolLM2 and Granite 3.x run on TIE's ARM64 and x86-64 engines straight from the published 8-bit GGUF files. On AWS
-  Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.1
-  to 1.3 times.
+  Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.4
+  to 1.7 times.
 glance:
   What it is: SmolLM2 (Hugging Face) and Granite 3.0 / 3.1 (IBM), small open chat models. Apache-2.0.
   Good for: A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).
@@ -142,7 +142,7 @@ speed:
     tok_s: 8.6
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
-    value: Granite 1.31 to 1.71x as fast; SmolLM2 1.14 to 1.27x
+    value: SmolLM2 1.37 to 1.68x as fast; Granite 1.31 to 1.71x (measured with the earlier 32-token chunks)
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
   - what: Writing the answer, vs llama.cpp
     value: Granite 1.05 to 1.29x; SmolLM2 0.92 to 1.23x (llama.cpp is faster only at 8 threads with an empty context)
