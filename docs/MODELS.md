@@ -566,7 +566,7 @@ On the x86 engine (default build), the same file on c7i.4xlarge (Xeon Platinum 8
 - Prompt ids match llama.cpp b12855's `llama-tokenize` on 99 raw texts, 12 texts with cased non-ASCII words and 8 chat renders.
 - `test-server-arch-x86`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
 - Resident size 3.9 GiB at `-c 4096`.
-- Speed against llama.cpp b12855: [BENCHMARKS.md](BENCHMARKS.md#x86-phi-4-mini). Decode with an empty context is 0.96 to 1.02 of llama.cpp's speed, with 2048 tokens in the cache 0.95 to 1.00 at 8 threads and 0.79 to 0.88 at 16; prompts are slower, 0.88 to 0.93 on the c7a and 0.35 to 0.38 on the c7i, where llama.cpp reads prompts with AMX (0.71 to 0.95 with `--fast-prompt`).
+- Speed against llama.cpp b12855: [BENCHMARKS.md](BENCHMARKS.md#x86-phi-4-mini). Decode with an empty context is 0.96 to 1.02 of llama.cpp's speed, with 2048 tokens in the cache 0.95 to 1.07 ([x86, decode at 16 threads](BENCHMARKS.md#x86-decode-at-16-threads)); prompts are slower, 0.88 to 0.93 on the c7a and 0.35 to 0.38 on the c7i, where llama.cpp reads prompts with AMX (0.71 to 0.95 with `--fast-prompt`).
 
 On the development host (AVX2), `make test-phi3-x86` passes and the x86 engine's e2e recordings are unchanged.
 

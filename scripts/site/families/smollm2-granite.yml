@@ -132,6 +132,14 @@ speed:
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 threads
     vcpu: 16
     tok_s: 18.0
+  - model: granite-3.1-8b-instruct, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 11.3
+  - model: granite-3.1-8b-instruct, Q8_0
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 8.6
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
     value: Granite 1.31 to 1.71x as fast; SmolLM2 1.14 to 1.27x
@@ -146,7 +154,7 @@ numbers:
     value: "c7a: 0.76 to 0.99x. c7i: 0.37 to 0.51x by default, 0.58 to 1.13x with `--fast-prompt`"
     where: c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
   - what: Writing the answer on x86, vs llama.cpp
-    value: 0.85 to 1.11x (Granite 8B 0.97 to 1.11x)
+    value: 0.83 to 1.12x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a
     where: c7a.4xlarge and c7i.4xlarge
   - what: Text split into tokens, vs llama.cpp
     value: Granite identical; SmolLM2 identical but for one case (below)

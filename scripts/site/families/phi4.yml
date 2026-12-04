@@ -93,6 +93,10 @@ speed:
     vcpu: 16
     tok_s: 21.5
   - model: Phi-4-mini-instruct, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 23.4
+  - model: Phi-4-mini-instruct, Q8_0
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
     vcpu: 16
     tok_s: 18.5
@@ -113,7 +117,7 @@ numbers:
     value: same next token, KL divergence under 1e-4
     where: c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa), 16 vCPU each, the real weights
   - what: x86 writing the answer, vs llama.cpp
-    value: 0.96 to 1.02x with an empty context; 0.79 to 0.88x with 2,048 tokens in the cache at 16 threads
+    value: 0.96 to 1.06x with an empty context; 0.95 to 1.07x with 2,048 tokens in the cache
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
   - what: x86 reading the prompt, vs llama.cpp
     value: 0.88 to 0.93x on c7a; 0.35 to 0.38x on c7i (0.71 to 0.95x with --fast-prompt), where llama.cpp uses AMX

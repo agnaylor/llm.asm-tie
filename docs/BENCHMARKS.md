@@ -409,7 +409,7 @@ The same file on the x86 engine (default build): c7i.4xlarge (Xeon Platinum 8488
 | c7i, `--fast-prompt` | 8 | 274 / 287 | 176 / 241 | 21.6 / 21.1 | 17.3 / 17.3 |
 | c7i, `--fast-prompt` | 16 | 273 / 320 | 190 / 268 | 21.3 / 21.9 | 14.9 / 18.3 |
 
-On the c7i the exact kernels read prompts at 0.35 to 0.38 of llama.cpp's AMX speed, as with Qwen3 above; `--fast-prompt` (AMX) brings that to 0.71 to 0.95, with output of its own. Decode with 2048 tokens in the cache at 16 threads is 0.79 to 0.88 of llama.cpp's. The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
+On the c7i the exact kernels read prompts at 0.35 to 0.38 of llama.cpp's AMX speed, as with Qwen3 above; `--fast-prompt` (AMX) brings that to 0.71 to 0.95, with output of its own. Decode with 2048 tokens in the cache at 16 threads was 0.79 to 0.88 of llama.cpp's; it is now 0.95 on the c7a and 1.06 on the c7i ([x86, decode at 16 threads](#x86-decode-at-16-threads)). The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
 
 ## Graviton4 and Sapphire Rapids, Qwen3-8B to 32B, Llama 3.1-8B, Qwen2.5-7B
 
@@ -1024,6 +1024,41 @@ The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, m
 - Apple M5: a MacBook running a Linux arm64 VM (Docker Desktop, 18 CPUs visible, container limited to 12), 3 rounds. llama.cpp built with `-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm`.
 
 `make bench-a64` runs the same kind of interleaved sweep (see `scripts/bench_compare.sh`). Its default prompt differs from the one above; set `PROMPT=...` in the environment and `BENCH_ROUNDS=3` to match.
+
+### x86, decode at 16 threads
+
+Two changes to the x86 thread pool and decode attention:
+
+- One thread per usable CPU (the automatic count since the thread count change) now keeps the pool spinning between jobs. Before, that count put the pool in the mode where each worker sleeps on a futex and is woken for every job, about a microsecond per job each way.
+- Decode attention work items keep the query heads of one KV head together, so the thread that takes an item reads that head's cached K and V rows once for all its query heads. The split depends only on the head and chunk counts, not on the thread count.
+
+c7i.4xlarge (Xeon Platinum 8488C, 8 cores, 16 vCPU, automatic count 15) and c7a.4xlarge (EPYC 9R14, 16 cores), x86 default build, before and after on the same instance, best of 3; 2048: after a prompt of about 2,150 tokens. llama.cpp b12855 `llama-bench -n 64 -d N -r 3`, the faster of flash attention off and on. tok/s, before / after / llama.cpp:
+
+| machine | model | threads | context | before | after | llama.cpp |
+|---|---|---:|---:|---:|---:|---:|
+| c7i | Qwen3-0.6B | 15 | 0 | 133.1 | 133.2 | 110.7 |
+| c7i | Qwen3-0.6B | 16 | 0 | 108.0 | 139.1 | 129.5 |
+| c7i | Qwen3-0.6B | 16 | 2048 | 58.6 | 78.1 | 73.3 |
+| c7i | Qwen3-1.7B | 16 | 0 | 43.2 | 49.0 | 47.8 |
+| c7i | Phi-4-mini-instruct | 16 | 0 | 21.8 | 23.4 | 22.1 |
+| c7i | Phi-4-mini-instruct | 8 | 2048 | 18.0 | 18.6 | 17.4 |
+| c7i | Phi-4-mini-instruct | 16 | 2048 | 16.8 | 19.5 | 18.4 |
+| c7i | granite-3.1-8b-instruct | 16 | 0 | 10.7 | 11.3 | 10.1 |
+| c7i | granite-3.1-8b-instruct | 16 | 2048 | 9.4 | 9.8 | 8.8 |
+| c7i | granite-3.1-2b-instruct | 16 | 0 | 29.9 | 33.4 | 32.3 |
+| c7i | SmolLM2-1.7B-Instruct | 16 | 0 | 42.3 | 47.2 | 48.9 |
+| c7a | Qwen3-0.6B | 16 | 0 | 98.5 | 98.3 | 102.6 |
+| c7a | Qwen3-0.6B | 16 | 2048 | 51.3 | 63.3 | 65.4 |
+| c7a | Qwen3-1.7B | 16 | 0 | 37.6 | 38.5 | 38.5 |
+| c7a | Phi-4-mini-instruct | 16 | 0 | 17.8 | 18.1 | 18.0 |
+| c7a | Phi-4-mini-instruct | 16 | 2048 | 13.4 | 15.1 | 15.9 |
+| c7a | granite-3.1-8b-instruct | 16 | 0 | 8.5 | 8.6 | 8.6 |
+| c7a | granite-3.1-8b-instruct | 16 | 2048 | 6.3 | 6.5 | 7.8 |
+| c7a | SmolLM2-1.7B-Instruct | 16 | 0 | 37.0 | 37.8 | 39.4 |
+
+At 8 threads nothing moves by more than 1% except Phi-4-mini with 2048 in the cache (+2 to 3%). Output is unchanged: `test-threads-x86` and `test-slots-x86` pass; the e2e cases match the build before the change except those the harness checks against the ARM engine's values (usage text, and on the c7i the automatic thread count); and Qwen3-0.6B, Phi-4-mini and Granite 8B answers to a 2,000-token prompt are byte-identical before and after at thread counts from 1 to 16 on both machines.
+
+Still behind on the c7a: Qwen3-0.6B with an empty context at 16 threads (0.96x; at 8 threads 1.09x), SmolLM2 (0.95 to 0.96x), and Granite 8B with 2048 in the cache (0.83x). Granite 8B with an empty context reads its 8.7 GB of weights at 8.6 tok/s, about 74 GB/s, as llama.cpp does; on a c7a.4xlarge neither gets past that, and it stays under 10 tok/s.
 
 ## Where llama.cpp wins or ties, and other caveats
 
