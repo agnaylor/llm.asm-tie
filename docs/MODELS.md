@@ -495,7 +495,7 @@ The same three files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) an
 - `make test-server-arch-x86` (one slot, two slots, streaming) with each file on c7i: pass.
 - Resident memory with `-c 4096`: 1.8 GB, 2.7 GB and 8.6 GB.
 
-Speed against llama.cpp b12855 on the same file: tok/s, TIE / llama.cpp, mean of 2 runs; llama.cpp `llama-bench`, the faster of flash attention off and on. On c7i, llama.cpp reads prompts with AMX; the server images turn on `--fast-prompt` there by themselves.
+Speed against llama.cpp b12855 on the same file: tok/s, TIE / llama.cpp, mean of 2 runs; llama.cpp `llama-bench`, the faster of flash attention off and on. On c7i, llama.cpp reads prompts with AMX; the server images turn on `--fast-prompt` there by themselves, and on c7a too.
 
 | machine | model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
 |---|---|---:|---:|---:|---:|---:|

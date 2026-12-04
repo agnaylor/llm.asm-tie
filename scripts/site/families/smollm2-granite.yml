@@ -164,7 +164,7 @@ licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "On Intel (c7i), TIE reads prompts at about 0.4x llama.cpp unless `--fast-prompt` is on; the server images turn it on by themselves on CPUs with AMX."
+  - "On Intel (c7i), TIE reads prompts at about 0.4x llama.cpp unless `--fast-prompt` is on; the server images turn it on by themselves on Intel CPUs with AMX and on AMD from Zen 4 on."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
   - "Tested on Graviton4, c7i and c7a; not on Graviton2, 3 or 5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."

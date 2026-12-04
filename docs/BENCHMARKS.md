@@ -1111,7 +1111,21 @@ Prompt tok/s with `--fast-prompt` on c7a.4xlarge, median of 3, against llama.cpp
 | Mistral-7B Q4_K_M | 16 | 512 | 200.4 | 154.4 | 1.30 |
 | Mistral-7B Q4_K_M | 16 | 2,048 | 181.7 | 139.1 | 1.31 |
 
-On a 434-token prompt (best of 3, 16 threads) Qwen3-1.7B Q8_0 went from 399.7 to 978.9 tok/s with `--fast-prompt`, where the default reads 535.6, and Mistral-7B Q4_K_M from 160.6 to 208.7 (default 117.3). The server images still keep the default on AMD. On c7i the images use AMX; `--kernel vnni` with this kernel reads Qwen3-1.7B Q8_0 prompts faster than AMX (641.5 against 591.4 tok/s at 8 threads) and Mistral-7B Q4_K_M slightly slower (140.6 against 143.9).
+On a 434-token prompt (best of 3, 16 threads) Qwen3-1.7B Q8_0 went from 399.7 to 978.9 tok/s with `--fast-prompt`, where the default reads 535.6, and Mistral-7B Q4_K_M from 160.6 to 208.7 (default 117.3). The server images now use `--fast-prompt` on AMD too ([when the images use --fast-prompt](#x86-when-the-images-use---fast-prompt)). On c7i the images use AMX; `--kernel vnni` with this kernel reads Qwen3-1.7B Q8_0 prompts faster than AMX (641.5 against 591.4 tok/s at 8 threads) and Mistral-7B Q4_K_M slightly slower (140.6 against 143.9).
+
+### x86, when the images use --fast-prompt
+
+The server images start the engine with `--fast-prompt` on Intel CPUs with AMX-INT8 and on AMD CPUs with AVX-512 VNNI, because there it reads prompts faster than the default on every file measured. Prompt tok/s, the engine alone, 434-token prompt, 16 threads, best of 3, exact / `--fast-prompt`; c7a and c8a on 1d5ea60, c7i on 3341074:
+
+| model | c7a.4xlarge (AMD Zen 4) | c8a.4xlarge (AMD Zen 5) | c7i.4xlarge (Intel Sapphire Rapids, AMX) |
+|---|---:|---:|---:|
+| Qwen3-0.6B Q8_0 | 1,320 / 2,000 | 2,339 / 3,424 | 738 / 1,078 |
+| Qwen3-1.7B Q8_0 | 529 / 977 | 891 / 1,511 | 266 / 507 |
+| Qwen3-1.7B Q4_K_M | 530 / 948 | 865 / 1,650 | 242 / 533 |
+| Mistral-7B Q8_0 | 117 / 200 | 159 / 321 | 56.4 / 133 |
+| Mistral-7B Q4_K_M | 118 / 208 | 188 / 354 | 51.9 / 120 |
+
+Across 434- and about 1,700-token prompts at 8 and 16 threads `--fast-prompt` is 1.3 to 2.0 times as fast as the default on the two AMD machines and 1.3 to 2.9 on the c7i. Before the 8-bit fast prompt kernel without AMX (above), Q8_0 files on AMD read prompts 0.6 to 0.9 times as fast with `--fast-prompt`, so the images kept the default there. `TIE_EXACT=1` keeps exact mode; Qwen3.5 models stay exact. What exact means: the same bytes on every machine and at every thread count.
 
 ### x86, prompts on the second thread of each core
 

@@ -11,7 +11,7 @@ terms:
     - "Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it."
     - "llama.cpp: the widely used open-source engine we compare against, on the same file and machine."
     - "Threads: CPU cores the engine uses."
-    - "Exact mode: the same output bytes on every machine and thread count. Fast mode, which our ARM images and Intel images with AMX use, can differ from it in the last digits."
+    - "Exact mode: the same output bytes on every machine and thread count. Fast mode, which our ARM images use, and our x86 images on Intel with AMX and on AMD Zen 4 and later while reading prompts, can differ from it in the last digits."
 
 q8:
   title: 8-bit or 4-bit weights
@@ -71,10 +71,10 @@ exact:
     Exact mode gives byte-identical output on ARM64 and x86-64, at any thread count and any number of
     slots, so an answer changes only when the model file or the request does. At `temperature` 0 (the
     default) the server always picks the most likely token, so repeated requests match too. Our images
-    trade some of that for speed: the ARM images run the fast build, and Intel images with AMX read prompts
-    with the fast 8-bit path. Their answers still repeat run to run and at any thread count, but can differ
-    from exact mode in the last digits. Other x86 images run exact. On Intel, `TIE_EXACT=1` keeps exact
-    mode; on ARM, build the image with `A64_EXACT=1`.
+    trade some of that for speed: the ARM images run the fast build, and x86 images on Intel with AMX and on AMD Zen 4 and later
+    read prompts with the fast 8-bit path. Their answers still repeat run to run and at any thread count,
+    but can differ from exact mode in the last digits. Other x86 CPUs run exact. On x86, `TIE_EXACT=1`
+    keeps exact mode; on ARM, build the image with `A64_EXACT=1`.
 
 tiers:
   title: Fast enough to use

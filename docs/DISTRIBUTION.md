@@ -655,9 +655,9 @@ Container images, read from the `Dockerfile` (no image was built here):
   as well. The weights and the licences come in as named contexts that
   hold exactly those files.
 - The server image picks the engine's prompt mode at start: `--fast-prompt`
-  on x86-64 CPUs with AMX-INT8 (Intel Sapphire Rapids and later), exact on
-  other x86-64 CPUs; `TIE_EXACT=1` keeps exact mode
-  ([server/README.md](../server/README.md#prompt-mode-on-intel)). The arm64
+  on x86-64 CPUs with AMX-INT8 (Intel Sapphire Rapids and later) and on AMD
+  CPUs with AVX-512 VNNI (Zen 4 and later), exact on other x86-64 CPUs; `TIE_EXACT=1` keeps exact mode
+  ([server/README.md](../server/README.md#prompt-mode-on-x86)). The arm64
   images, the AMIs and the raw images hold the ARM fast build (`A64_EXACT=0`):
   the same bytes at any thread count and on any ARM CPU, not the exact
   mode's. Build with `A64_EXACT=1` for exact output on ARM. The x86 eval

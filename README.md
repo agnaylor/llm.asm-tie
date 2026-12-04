@@ -22,7 +22,7 @@ Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-
 - **You can read all of it.** One codebase, one language, from firmware handoff to the last token on the wire.
 - **Quick on cheap ARM.** Faster than llama.cpp at generating text on Graviton2 to 4 for every model measured ([Performance](#performance)).
 - **Boots fast.** On a c7g.xlarge, launch to first completion took [15.5 to 22.5 s](docs/BAREMETAL.md#cold-start-against-linux) (medians of two sets of three launches), against 50.0 s for the same engine on Linux, at the same speed once running (98.4 tokens/s against 97.0).
-- **llama.cpp's quality, and the same bytes everywhere in exact mode.** Perplexity within 0.5% of llama.cpp on the same GGUF file across nine Qwen3 and Qwen3.5 files. Exact mode gives the same bytes on ARM64 and x86-64 at any thread count. The released images trade that for speed on ARM and on Intel with AMX: they run fast mode, which repeats run to run but can differ from exact mode in the last digits. Other x86 images run exact.
+- **llama.cpp's quality, and the same bytes everywhere in exact mode.** Perplexity within 0.5% of llama.cpp on the same GGUF file across nine Qwen3 and Qwen3.5 files. Exact mode gives the same bytes on ARM64 and x86-64 at any thread count. The released images trade that for speed on ARM, on Intel with AMX and on AMD Zen 4 and later: they run fast mode, which repeats run to run but can differ from exact mode in the last digits. Other x86 images run exact.
 
 What's in the repo:
 
