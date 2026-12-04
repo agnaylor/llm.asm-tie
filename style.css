@@ -230,3 +230,7 @@ section.flip > .section-copy > p:not(.kicker) { max-width: 420px; }
 }
 .term .cur { display: inline-block; width: 0.6em; height: 1.1em; margin-left: 1px; vertical-align: text-bottom; background: var(--jade); animation: term-blink 1s steps(1) infinite; }
 @keyframes term-blink { 50% { opacity: 0; } }
+
+/* Grid children may shrink below their content (long commands in cards scroll inside their box). */
+.cards > *, .models > *, .compare > * { min-width: 0; }
+.card pre, .card .snippet { max-width: 100%; overflow-x: auto; }

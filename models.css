@@ -121,3 +121,9 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 /* Fast enough?: the model and the speed stay readable; the tier badge never wraps. */
 .model-page .bench.tiers td.k { min-width: 8em; }
 .model-page .bench.tiers td.n { white-space: nowrap; }
+
+/* Phones: nothing in the article may widen the page; code scrolls inside its box. */
+@media (max-width: 640px) {
+  .model-page .article > * { min-width: 0; max-width: 100%; }
+  .model-page pre { max-width: 100%; overflow-x: auto; }
+}
