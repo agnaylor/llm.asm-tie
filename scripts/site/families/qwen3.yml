@@ -259,10 +259,10 @@ numbers:
     value: "1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x (0.46 to 0.54x in exact mode). 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x"
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU)
   - what: AMD, vs llama.cpp, 4 to 16 threads
-    value: "1.7B: writing 0.92 to 1.08x; reading 1.63 to 1.84x with --fast-prompt (the images' default here), 0.96 to 1.03x in exact mode"
+    value: "1.7B: writing 0.95 to 1.04x; reading 1.70 to 1.78x with --fast-prompt (the images' default here), 0.97 to 1.01x in exact mode"
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU)
   - what: 4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file
-    value: "1.7B: 1.63 to 1.84x on Graviton4, 1.49 to 1.83x on Graviton3; writing unchanged at 1.26 to 1.61x. x86 in exact mode: 0.51 to 0.62x on c7i, 0.80 to 0.88x on c7a; with --fast-prompt (the images' default on Intel and AMD) 0.96 to 1.12x on c7i, 0.82 to 0.88x on c7a (c7a measured before the newest 8-bit fast kernel)"
+    value: "1.7B: 1.63 to 1.84x on Graviton4, 1.49 to 1.83x on Graviton3; writing unchanged at 1.26 to 1.61x. x86 in exact mode: 0.51 to 0.62x on c7i, 0.77 to 0.84x on c7a; with --fast-prompt (the images' default on Intel and AMD) 1.37 to 1.48x on c7a, 0.96 to 1.12x on c7i"
     where: c8g.4xlarge and c7g.4xlarge (AWS Graviton4 and 3, 16 vCPU), c7i.4xlarge and c7a.4xlarge, 4 to 16 threads, prompts of 512 and 2,048 tokens
   - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)

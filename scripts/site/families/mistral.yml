@@ -158,14 +158,14 @@ numbers:
     value: same next token, KL divergence under 1e-5, both files
     where: c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa), 16 vCPU each, the real weights
   - what: x86 writing the answer, 8-bit file, vs llama.cpp
-    value: 1.00 to 1.10x; 0.94x with 2,048 tokens in the cache at 16 threads
+    value: 1.06 to 1.10x on c7i, 0.97 to 1.02x on c7a
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
   - what: x86 reading the prompt, 8-bit file, vs llama.cpp
-    value: 0.93 to 0.95x on c7a; 0.39 to 0.43x on c7i (0.92 to 1.13x with --fast-prompt), where llama.cpp uses AMX
+    value: "with --fast-prompt (the images' default on both): 1.55 to 1.62x on c7a, 1.16 to 1.23x on c7i at 8 threads and 0.96 to 0.99x at 16; in exact mode 0.92 to 0.95x on c7a, 0.40 to 0.49x on c7i, where llama.cpp uses AMX"
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 596 and 2,324 tokens
   - what: x86, 4-bit file (Q4_K_M), vs llama.cpp
-    value: "writing 1.24 to 1.25x on c7i, 0.92 to 0.93x on c7a; reading a prompt 0.72 to 0.74x on c7a, 0.40 to 0.44x on c7i (0.64 to 0.67x with --fast-prompt)"
-    where: c7i.4xlarge and c7a.4xlarge, writing at 8 and 16 threads, prompts at 16 threads of about 600 and 2,300 tokens
+    value: "writing 1.22 to 1.27x on c7i, 0.90 to 0.95x on c7a; reading a prompt with --fast-prompt (the images' default on both) 1.30 to 1.31x on c7a, 1.07 to 1.11x on c7i at 8 threads and 0.97 to 0.99x at 16; in exact mode 0.72 to 0.76x on c7a, 0.43 to 0.52x on c7i"
+    where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads, prompts of about 600 and 2,300 tokens
 how: [terms, threads, chunks, context, decide, tiers]
 licence:
   - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.

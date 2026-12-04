@@ -1206,6 +1206,21 @@ Exact prompt tok/s on c7i.4xlarge, 434-token prompt, best of 3, same instance:
 
 AMD keeps the previous kernel (unchanged within noise on c7a). Exact mode stays at about half of llama.cpp's prompt speed on c7i: its arithmetic converts and adds every 4-product lane separately (8 conversions and 8 fused multiply-adds per 32 weights per row and token), where llama.cpp does one float step per 32 weights.
 
+### x86 against llama.cpp at 595cf18, fast mode on both chips
+
+Prompt reading (prompts of about 600 and 2,300 tokens for Mistral-7B, 512 and 2,048 for Qwen3-1.7B) and writing (16 tokens after 512 and 2,048 of context), this engine against llama.cpp b12855 `llama-bench` on the same instance, the faster of its flash attention off and on, median of 3. `--fast-prompt` is what the images run on both machines; "exact" is the engine's default.
+
+| machine | model | prompts, `--fast-prompt` | prompts, exact | writing |
+|---|---|---|---|---|
+| c7a.4xlarge | Qwen3-1.7B Q8_0 | 1.70 to 1.78x | 0.97 to 1.01x | 0.95 to 1.04x |
+| c7a.4xlarge | Qwen3-1.7B Q4_K_M | 1.37 to 1.48x | 0.77 to 0.84x | 0.80 to 0.96x |
+| c7a.4xlarge | Mistral-7B Q8_0 | 1.55 to 1.62x | 0.92 to 0.95x | 0.97 to 1.02x |
+| c7a.4xlarge | Mistral-7B Q4_K_M | 1.30 to 1.31x | 0.72 to 0.76x | 0.90 to 0.95x |
+| c7i.4xlarge | Mistral-7B Q8_0 | 1.16 to 1.23x (8 threads), 0.96 to 0.99x (16) | 0.40 to 0.49x | 1.06 to 1.10x |
+| c7i.4xlarge | Mistral-7B Q4_K_M | 1.07 to 1.11x (8 threads), 0.97 to 0.99x (16) | 0.43 to 0.52x | 1.22 to 1.27x |
+
+On c7i llama.cpp reads prompts 10 to 14% faster at 16 threads than at 8, and this engine does not. llama.cpp's AMX kernels (`amx/mmq.cpp`) alternate vector work (unpacking 4-bit codes, applying scales) with tile multiplies, and a core has one AMX unit, so the second thread of a core overlaps one with the other. This engine's fast VNNI kernels already keep the core's dot-product port busy from one thread. Giving the second thread of each core the AMX version of the 8-bit kernel while the first runs VNNI (same output bytes) gained 7% on Qwen3-1.7B Q8_0 at 16 threads and nothing on the other models, so it is not in.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
