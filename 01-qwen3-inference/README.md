@@ -84,7 +84,7 @@ There is no dynamic section in this file.
 
 ### AArch64 (ARM64) Build
 
-On an ARMv8.2-A + dotprod + LSE host (e.g. AWS Graviton2 or newer) `make inference` builds the pure A64 port (`aarch64/`) to the same `build/asm-llm` path; `make inference-a64` is the explicit target, also for cross builds. `A64_EXACT=1` selects the kernel that is bit-exact with the x86 `FAST_Q8=1` build, `A64_EXACT=0` (default) the fast kernel. The CLI below applies unchanged, including the default `-t`. Details: [aarch64/DESIGN.md](../aarch64/DESIGN.md) and the top-level [README](../README.md).
+On an ARMv8.2-A + dotprod + LSE host (e.g. AWS Graviton2 or newer) `make inference` builds the pure A64 port (`aarch64/`) to the same `build/asm-llm` path; `make inference-a64` is the explicit target, also for cross builds. The binary has both modes, as the x86 one: `--exact` (default) is bit-exact with the x86 `FAST_Q8=1` build, `--fast` runs the fast kernels, `--fast-prompt` the fast ones while reading a prompt (`A64_EXACT=1` or `0` builds one mode only). The CLI below applies unchanged, including the default `-t`. Details: [aarch64/DESIGN.md](../aarch64/DESIGN.md) and the top-level [README](../README.md).
 
 ### 4. Run Inference
 

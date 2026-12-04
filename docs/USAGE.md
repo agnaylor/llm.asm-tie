@@ -27,7 +27,7 @@ make all                           # aarch64 host: project 01 only; 02 and 03 ar
 Explicit A64 targets work on both hosts. On x86-64 they use `aarch64-linux-gnu-` binutils (`A64_PREFIX`), and the test targets run the binaries under `qemu-aarch64 -cpu max` (`A64_RUN`):
 
 ```bash
-make inference-a64                 # -> build/a64/asm-llm (mode chosen by A64_EXACT, default fast)
+make inference-a64                 # -> build/a64/asm-llm (both modes: --exact, --fast, --fast-prompt)
 make inference-a64-exact           # -> build/a64/exact/asm-llm
 make inference-a64-fast            # -> build/a64/fast/asm-llm
 qemu-aarch64 -cpu max build/a64/asm-llm -m models/qwen3-0.6b-q8_0.asmbin -p "Hello" -n 16   # on x86-64
@@ -70,14 +70,14 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 | Toggle | Architecture | Values |
 |---|---|---|
 | `FAST_Q8` | x86-64 | `1` (default): INT8xINT8 AVX2 kernel; `0`: FP32 activations |
-| `A64_EXACT` | AArch64 | `0` (default): fast mode, kernel per `Q8_VARIANT` (default `rt`: chosen at startup; a number builds one fixed variant); `1`: exact mode |
-| `--fast`, `--exact`, `--fast-prompt` | x86-64 | run-time; `--exact` (default): the x86 recordings' arithmetic; `--fast`: the ARM fast build's (CPUs with AVX-512 VNNI); `--fast-prompt`: the fast arithmetic while a prompt is read, the exact one while generating |
+| `--exact`, `--fast`, `--fast-prompt` | both | run-time, the same meaning on both engines: `--exact` (default): the same bytes on every machine and thread count; `--fast`: the fast 8-bit kernels throughout (x86: CPUs with AVX-512 VNNI); `--fast-prompt`: the fast kernels while a prompt is read, the exact ones while generating |
+| `A64_EXACT` | AArch64 | build option: unset (default): both modes in one binary; `1` or `0`: the exact or the fast kernels only (a smaller binary that refuses the other modes, exit 1). `Q8_VARIANT` picks the fast Q8 kernel (default `rt`: chosen at startup; a number builds one fixed variant) |
 
-- Exact mode (`make inference-a64 A64_EXACT=1`) produces byte-identical output to the x86 `FAST_Q8=1` binary for the same model, prompt and seed.
+- Exact mode (`--exact`, the default) produces byte-identical output on ARM and x86 (`FAST_Q8=1`) for the same model, prompt and seed. So do `--fast` and `--fast-prompt` for Q8_0 matrices; for Q4_K matrices see below.
 - Fast mode sums the same integer block products in a different floating-point order, so its output differs from exact mode: logits are within a derived error bound, and greedy output can differ at near ties.
 - Both modes give identical output at every thread count, and all fast kernels give identical output to each other.
 - The x86 engine's `--fast` gives the ARM fast build's output byte for byte for Q8_0 matrices: one exact integer total per 32-weight block, as the ARM fast kernels compute it (`shared/matmul_fast.inc`). Prompt chunks run on AMX-INT8 where the CPU has it (Sapphire Rapids and later), else on AVX-512 VNNI; decode on AVX-512 VNNI. It needs AVX512F, DQ, BW, VL and AVX512_VNNI: elsewhere, and with `--kernel avx2`, `--fast` exits with status 4. `--kernel vnni` keeps AMX out. Q4 matrices keep the exact arithmetic (the ARM fast build has its own Q4 kernels, so a model with Q4 matrices does not give its bytes). Exact mode is the default (`FAST_DEFAULT` in `01-qwen3-inference/main.asm`).
-- `--fast-prompt` (x86) reads prompts with the fast kernels (AMX-INT8 on Sapphire Rapids and later) and generates with the exact ones, so prompts get AMX's speed and generation keeps the exact 1-token kernels'. The output is its own: neither the exact recordings' nor the ARM fast build's past the prompt. It is the same at any thread count and with `--no-batch`, and in worker mode for every slot (`make test-fast-prompt-x86`). Same CPU needs and exit status as `--fast`. The engine's default stays `--exact`; the server images add `--fast-prompt` on Intel CPUs with AMX-INT8 and AMD CPUs with AVX-512 VNNI unless `TIE_EXACT=1` or `ENGINE_ARGS` names a mode ([server/README.md](../server/README.md#prompt-mode-on-x86)).
+- `--fast-prompt` (x86) reads prompts with the fast kernels (AMX-INT8 on Sapphire Rapids and later) and generates with the exact ones, so prompts get AMX's speed and generation keeps the exact 1-token kernels'. The output is its own: neither the exact recordings' nor the ARM fast build's past the prompt. It is the same at any thread count and with `--no-batch`, and in worker mode for every slot (`make test-fast-prompt-x86`). Same CPU needs and exit status as `--fast`. The engine's default stays `--exact`; the server images add `--fast-prompt` on Intel CPUs with AMX-INT8 and AMD CPUs with AVX-512 VNNI unless `TIE_EXACT=1` or `ENGINE_ARGS` names a mode ([server/README.md](../server/README.md#engine-mode)).
 - With `--fast` or `--fast-prompt`, prompt chunks read Q4_K matrices with their own kernel on AVX-512 VNNI: the activations rounded to 8 bits with one scale per 256 values, as llama.cpp's q8_K does, and integer sums per super-block. The bytes are the same at any thread count, with `--no-batch` and in `--chat`. `--no-q4k-batch` keeps the exact Q4_K kernels (the previous `--fast-prompt` bytes) for prompt chunks.
 - Both engines cut prompt text with the reference tokenizer's pre-tokenizer before BPE ([MODELS.md](MODELS.md#tokenizer)), in every build; `--no-pretok` gives upstream's tokenization (the text as one piece), `--pretok` is the default spelled out. The expression is the one of the model's architecture: Qwen3.5's counts combining marks as letters.
 
@@ -136,7 +136,8 @@ Q4 matrices ([MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k)) have the
 - `--q4-kernel q4r1|q4il` forces the Q4 kernel. `--kernel` still selects the kernel for the Q8_0 matrices of the file, by default the embedding / LM head.
 - Prompt chunks read Q4_K matrices with `smmla` on CPUs with i8mm (Graviton3 and later, q4kb): each token's activations are quantized to int8 with one scale per 256 values, as llama.cpp does for Q4_K, so the logits differ slightly from reading the prompt one token at a time (the same at any thread count). `--no-q4k-batch` reads them with the one-vector Q4 kernel instead, the bytes of one token at a time. Without i8mm, and in exact mode, the one-vector kernel is used.
 - For a model with Q4 tensors the statistics line ends with `kernel=<name>, q4=<name>`.
-- In exact mode (`A64_EXACT=1`) a Q4 file gives the x86 engine's output byte for byte at any thread count.
+- In exact mode a Q4 file gives the x86 engine's output byte for byte at any thread count.
+- `--fast-prompt` on ARM keeps the weights in the file's layout, which the exact kernels read too: the fast Q8 kernel is `r2pf512` and the Q4 kernel `q4r1` (the same bytes as the other fast kernels), with no interleaved copies and no NUMA copy, so prompts read somewhat slower than with `--fast`, and Q4_K prompt chunks take the one-vector kernel (the bytes of `--fast --no-q4k-batch`). Worker slots need `--fast` and `il8mmla`: in the other modes the ARM engine runs one slot.
 - The NUMA placement and worker mode work with Q4 files.
 
 The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 32 threads on Graviton2-5. Decode tok/s, `q4r1` / `q4il`:

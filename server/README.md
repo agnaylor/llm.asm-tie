@@ -614,7 +614,7 @@ slots to be free. Qwen3.5 has one slot on both engines; its SCORE keeps
 DeltaNet state copies that are not per slot.
 
 
-## Prompt mode on x86
+## Engine mode
 
 On Intel CPUs with AMX-INT8 (Sapphire Rapids and later: AWS c7i, m7i, r7i,
 Azure and Google instances of the same generation) and AMD CPUs with
@@ -624,10 +624,14 @@ Intel), and tokens are generated with the exact ones. The output can differ
 slightly from exact mode, and is the same from run to run and at any thread
 count. On other x86-64 CPUs (Intel without AMX, which is not measured, and
 CPUs without AVX-512 VNNI) and any engine run through `ENGINE_RUN` the
-engine keeps its exact default. The arm64 image's engine is the ARM fast
-build, chosen when the image is built (`A64_EXACT=0`), not by the server. Qwen3.5 models (Kev included) keep it too:
-the x86 Qwen3.5 engine reads a prompt one token at a time, so the fast path
-gains nothing there.
+engine keeps its exact default. On arm64 the server starts the engine with
+`--fast`: the Graviton fast kernels read and generate faster, with the same
+bytes at any thread count. Qwen3.5 models (Kev included) keep exact mode on
+x86-64: the x86 Qwen3.5 engine reads a prompt one token at a time, so the fast
+path gains nothing there. Both engines take the same three flags with the
+same meaning (`--exact`, the default; `--fast`; `--fast-prompt`). On arm64,
+exact mode and `--fast-prompt` run one slot per worker: the ARM engine's
+batched decode is a fast kernel (`il8mmla`).
 
 Measured on c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU), the
 server at its automatic thread count, one 1,520-token prompt, request time,
@@ -685,8 +689,8 @@ Every flag has an environment variable; the flag wins.
 | `-listen` | `LISTEN` | `:8080` | listen address |
 | `-engine` | `ENGINE_PATH` | `/asm-llm` | engine binary |
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
-| `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, or `--kernel avx2`) is used as given, see [Prompt mode on x86](#prompt-mode-on-x86) |
-| `-exact` | `TIE_EXACT` | off | keep the engine's exact mode on Intel CPUs with AMX and AMD CPUs with AVX-512 VNNI, where the server otherwise adds `--fast-prompt` |
+| `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
+| `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64) or `--fast-prompt` (Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |

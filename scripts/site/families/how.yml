@@ -73,8 +73,8 @@ exact:
     default) the server always picks the most likely token, so repeated requests match too. Our images
     trade some of that for speed: the ARM images run the fast build, and x86 images on Intel with AMX and on AMD Zen 4 and later
     read prompts with the fast 8-bit path. Their answers still repeat run to run and at any thread count,
-    but can differ from exact mode in the last digits. Other x86 CPUs run exact. On x86, `TIE_EXACT=1`
-    keeps exact mode; on ARM, build the image with `A64_EXACT=1`.
+    but can differ from exact mode in the last digits. Other x86 CPUs run exact. `TIE_EXACT=1` keeps
+    exact mode on every image.
 
 tiers:
   title: Fast enough to use

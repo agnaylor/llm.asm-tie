@@ -654,14 +654,16 @@ Container images, read from the `Dockerfile` (no image was built here):
   `out/` is outside it; `config.local.sh` and `.env` are excluded by name
   as well. The weights and the licences come in as named contexts that
   hold exactly those files.
-- The server image picks the engine's prompt mode at start: `--fast-prompt`
-  on x86-64 CPUs with AMX-INT8 (Intel Sapphire Rapids and later) and on AMD
-  CPUs with AVX-512 VNNI (Zen 4 and later), exact on other x86-64 CPUs; `TIE_EXACT=1` keeps exact mode
-  ([server/README.md](../server/README.md#prompt-mode-on-x86)). The arm64
-  images, the AMIs and the raw images hold the ARM fast build (`A64_EXACT=0`):
-  the same bytes at any thread count and on any ARM CPU, not the exact
-  mode's. Build with `A64_EXACT=1` for exact output on ARM. The x86 eval
-  image runs the engine directly and keeps its exact default.
+- Both engines have the same three modes (`--exact`, the default; `--fast`;
+  `--fast-prompt`). The server image picks the one measured faster on the
+  CPU at start: `--fast` on arm64, `--fast-prompt` on x86-64 CPUs with
+  AMX-INT8 (Intel Sapphire Rapids and later) and on AMD CPUs with AVX-512
+  VNNI (Zen 4 and later), exact on other x86-64 CPUs. `TIE_EXACT=1` keeps
+  exact mode on every image
+  ([server/README.md](../server/README.md#engine-mode)). The AMIs and the raw
+  images (no operating system) start the engine with `engine=--fast` from
+  their LLM.CFG; `engine=--exact` there gives exact output. The eval images
+  run the engine directly and keep its exact default.
 - No build argument is a secret. The optional download in the weights
   stage is anonymous. A Hugging Face token must not be added as a build
   argument (arguments end up in the image history and in the provenance);

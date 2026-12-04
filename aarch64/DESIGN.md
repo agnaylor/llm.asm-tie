@@ -789,16 +789,30 @@ topologies (`--placement-test` with `-t 0` prints `auto: <n>`).
   test-kernels-a64` and `make test-e2e-a64` always build and test this mode
   (`build/a64/exact/`, `build/a64/kt_a64`, `build/a64/test_math`), whatever
   the default is. `matmul.s` assembled without any `--defsym` is exact.
-- `A64_EXACT=0` (the Makefile default): fast kernels, `Q8_VARIANT=rt`
-  (default: run-time selection, below) or a fixed variant `Q8_VARIANT=n`.
-  Contract: weight bytes in [-127, 127] (what the exporter writes).
+- `A64_EXACT=0`: fast kernels, `Q8_VARIANT=rt` (default: run-time
+  selection, below) or a fixed variant `Q8_VARIANT=n`. Contract: weight bytes
+  in [-127, 127] (what the exporter writes).
+- Unset (the Makefile default): both, in one binary (`build/a64/dual/`,
+  `mmdual.s`), chosen at run time with the x86 flags and meanings: `--exact`
+  (default), `--fast`, `--fast-prompt`. `matmul.s` is assembled twice with
+  `A64_DUAL` (the data the rest of the engine reads directly, `q8b_n`,
+  `q8b_out`, `q8_prefer_mmla`, `q4kb_off`, is left to `mmdual.s`), every
+  defined global renamed `mx_*` / `mf_*`, and `mmdual.s` routes each name the
+  engine takes from `matmul.o`: kernels by the current phase (`mm_prompt`,
+  called where x86 calls `q8_prompt`: prefill start / end / cancel, worker
+  slots, prompt chunks of SCORE / POINT runs), start-up and load-time calls
+  by the mode. `--fast-prompt` keeps the file layout that the exact kernels
+  read: the fast object runs `r2pf512` / `q4r1`, no interleaved copies, no
+  NUMA copy. One-mode builds take only their own mode (other mode flags:
+  exit 1). `make test-dual-a64` checks each mode against the one-mode builds.
 
 Builds (only `matmul.o` depends on the mode; it is assembled per mode into its
 own directory, so modes cannot mix):
 
 | path | contents |
 |---|---|
-| `build/a64/asm-llm` | the `A64_EXACT`-selected binary (relinked when the mode changes) |
+| `build/a64/asm-llm` | the `A64_EXACT`-selected binary (both modes when unset; relinked when the mode changes) |
+| `build/a64/dual/asm-llm` | both modes (the default) |
 | `build/a64/exact/asm-llm`, `build/a64/fast/asm-llm` | both modes side by side (`inference-a64-exact`, `inference-a64-fast`; fast uses `Q8_VARIANT`) |
 | `build/a64/rt/asm-llm` | the run-time selection build, whatever `Q8_VARIANT` is |
 | `build/a64/var/{asm-llm,q8_bench,kt_a64}-vN` | every variant in `Q8_VARIANTS` (`make a64-variants`); `q8_bench-exact` too |

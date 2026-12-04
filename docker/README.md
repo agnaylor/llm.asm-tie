@@ -6,7 +6,7 @@ either platform, chosen by `TARGETARCH`:
 | platform | engine | CPU |
 |---|---|---|
 | `linux/amd64` | x86-64 (`01-qwen3-inference`, `FAST_Q8`) | AVX2 + FMA + F16C (Intel Haswell, AMD Excavator / Zen or newer) |
-| `linux/arm64` | AArch64 port (`aarch64/`, `A64_EXACT`, `Q8_VARIANT`) | ARMv8.2-A + dotprod + LSE (Graviton2+, Apple Silicon) |
+| `linux/arm64` | AArch64 port (`aarch64/`, `Q8_VARIANT`) | ARMv8.2-A + dotprod + LSE (Graviton2+, Apple Silicon) |
 
 Every build step runs on the build platform: both engines are assembled with
 nasm or cross binutils, the front end is cross-compiled with Go, and the
@@ -133,14 +133,13 @@ make image-eval-multi   WEIGHTS=models/qwen3-0.6b-bf16 IMAGE=asm-llm:1.0-eval OC
 Variables: `IMAGE` (default `asm-llm`; the full `registry/name:tag` for the
 `-multi` targets), `TAG` (`latest`), `WEIGHTS`, `PLATFORM` (host platform),
 `PLATFORMS` (`linux/amd64,linux/arm64`), `OCI_OUT`, `FAST_Q8` (x86: 1 INT8
-kernel, 0 FP32 activations), `A64_EXACT` (ARM: 0 fast kernel, 1 kernel
-bit-exact with x86), `Q8_VARIANT` (`rt`), `HF_DOWNLOAD` (0), `DOCKER_FLAGS`
+kernel, 0 FP32 activations), `Q8_VARIANT` (ARM fast kernel, `rt`), `HF_DOWNLOAD` (0), `DOCKER_FLAGS`
 (extra build flags). The same without make:
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 --target server \
   --build-context hf-weights=models/qwen3-0.6b-bf16 \
-  --build-arg A64_EXACT=0 --build-arg Q8_VARIANT=rt \
+  --build-arg Q8_VARIANT=rt \
   -t registry.example.com/asm-llm:1.0 --push .
 ```
 
@@ -226,7 +225,7 @@ The server listens on port 8080 (`LISTEN`, default `:8080`). Every setting
 is a flag or an environment variable; the ones most often changed are
 `THREADS` (0 = automatic), `CTX_LEN` (2048), `QUEUE_SIZE` (4),
 `REQUEST_TIMEOUT` (5m), `DEFAULT_MAX_TOKENS` (512), `MODEL_NAME`
-(`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. On Intel CPUs with AMX (Sapphire Rapids and later) and AMD CPUs from Zen 4 on the server image reads prompts with the faster 8-bit path (`--fast-prompt`); output can differ slightly from exact mode, and `TIE_EXACT=1` keeps exact mode ([server/README.md](../server/README.md#prompt-mode-on-x86)). The `linux/arm64` image holds the fast build (`A64_EXACT=0`), which can also differ slightly from exact mode; build with `--build-arg A64_EXACT=1` for exact output. Keep `QUEUE_SIZE` short
+(`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. On Intel CPUs with AMX (Sapphire Rapids and later) and AMD CPUs from Zen 4 on the server image reads prompts with the faster 8-bit path (`--fast-prompt`); output can differ slightly from exact mode, and `TIE_EXACT=1` keeps exact mode ([server/README.md](../server/README.md#engine-mode)). The `linux/arm64` image starts the engine with `--fast`, which can also differ slightly from exact mode; `TIE_EXACT=1` keeps exact mode there too. Keep `QUEUE_SIZE` short
 behind a load balancer and make it long for a single instance:
 [server/README.md](../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The image sets
 `ENGINE_PATH=/asm-llm` and `MODEL_PATH=/model/model.asmbin`. Full table:

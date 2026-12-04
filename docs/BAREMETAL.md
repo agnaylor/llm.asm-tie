@@ -29,7 +29,7 @@ The x86-64 counterpart, `x86/baremetal/` (`BOOTX64.EFI`), is in progress:
 Needs `binutils-aarch64-linux-gnu`, `qemu-system-arm`, `qemu-efi-aarch64`,
 `mtools`, `dosfstools`, `gdisk` (on an aarch64 host: the native binutils).
 
-    make baremetal-a64 [A64_EXACT=1]                  # build/a64/bm/asmllm-{fast,exact}/BOOTAA64.EFI
+    make baremetal-a64                                # build/a64/bm/asmllm-dual/BOOTAA64.EFI (engine=--exact|--fast|--fast-prompt)
     make baremetal-a64 BM_ENGINE=echo                 # build/a64/bm/echo/BOOTAA64.EFI
     make baremetal-image-a64 MODEL=x.asmbin [BM_CFG=file]   # .../disk.img
     make baremetal-run-a64 MODEL=x.asmbin [BM_SMP=4 BM_RAM=2G BM_PORT=8080]
