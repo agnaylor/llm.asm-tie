@@ -67,7 +67,7 @@
     <div><dt>Good for</dt><dd>Using a model you already know, or a coder or reasoning model, with TIE&#39;s server.</dd></div>
     <div><dt>Shipped</dt><dd>No images. GGUF files from Hugging Face, loaded as they are.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
-    <div><dt>Engines</dt><dd>ARM64 and x86-64; both give identical output on the files below in exact mode. On Intel with AMX the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and <code>TIE_EXACT=1</code> forces exact.</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 and x86-64; both give identical output on the 0.5B to 1.5B files below in exact mode (the 7B and 8B files give the same perplexity, not compared byte for byte). On Intel with AMX the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and <code>TIE_EXACT=1</code> forces exact.</dd></div>
   </dl>
 
 
@@ -82,7 +82,9 @@
       <tr><td class="k">Qwen2.5-0.5B-Instruct, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen2.5-0.5b">how</a></td><td class="n" data-label="Weights">676 MB</td><td class="q">Matches the reference, on the same machines.</td></tr>
       <tr><td class="k">Qwen2.5-Coder-1.5B-Instruct</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen2.5-coder-1.5b">how</a></td><td class="n" data-label="Weights">-</td><td class="q">Matches the reference on c7a (AMD) and c7i (Intel).</td></tr>
       <tr><td class="k">DeepSeek-R1-Distill-Qwen-1.5B</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-deepseek-r1-1.5b">how</a></td><td class="n" data-label="Weights">-</td><td class="q">Matches the reference on c7a (AMD) and c7i (Intel). It reasons out loud before it answers.</td></tr>
-      <tr><td class="k">Llama 3.2 3B, Llama 3.1 8B, Qwen2.5 7B</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Being tested. Llama 3.0, 3.1 8B and 3.3 files, and files in K formats (such as Q4_K_M), haven&#39;t been run.</td></tr>
+      <tr><td class="k">Qwen2.5-7B-Instruct, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen2.5-7b">how</a></td><td class="n" data-label="Weights">8.10 GB</td><td class="q">Verified on AWS Graviton4 and Intel Sapphire Rapids: perplexity within 0.3% of llama.cpp&#39;s.</td></tr>
+      <tr><td class="k">Llama-3.1-8B-Instruct, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-llama-3.1-8b">how</a></td><td class="n" data-label="Weights">8.54 GB</td><td class="q">Runs and answers correctly on Graviton4 and Sapphire Rapids. Its perplexity is 1% lower than llama.cpp&#39;s and its logits sit further from llama.cpp&#39;s than the Qwen files&#39; do; we haven&#39;t found why.</td></tr>
+      <tr><td class="k">Llama 3.2 3B, Llama 3.0 and 3.3, Qwen2.5-14B</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Not run. Neither are files in K formats (such as Q4_K_M).</td></tr>
     </tbody>
   </table></div>
 
@@ -111,6 +113,16 @@ build/server/server -engine build/a64/asm-llm -model models/qwen2.5-coder-1.5b-i
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf \
   https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/9cc28b17e86fa2415fcb070f8ee5ec27c965aa61/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf
 build/server/server -engine build/a64/asm-llm -model models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen2.5-7b">Qwen2.5-7B-Instruct <span class="badge ok">verified</span></h4>
+  <p>bartowski&#39;s Q8_0 file, at the revision we ran. We ran the engine on its own, as below, on Graviton4 and on Intel; the server line is the same as for the smaller files but hasn&#39;t been run with this one.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen2.5-7B-Instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q8_0.gguf
+build/a64/asm-llm -m models/Qwen2.5-7B-Instruct-Q8_0.gguf -p &quot;What is the capital of France?&quot; -n 32</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-llama-3.1-8b">Llama-3.1-8B-Instruct <span class="badge ok">verified</span></h4>
+  <p>bartowski&#39;s Q8_0 file, as for Qwen2.5-7B. Run the same way, engine only.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf \
+  https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/bf5b95e96dac0462e2a09145ec66cae9a3f12067/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf
+build/a64/asm-llm -m models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf -p &quot;What is the capital of France?&quot; -n 32</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
@@ -184,6 +196,8 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k">Qwen2.5-0.5B, Llama-3.2-1B</td><td class="n">1 to 2 GB</td><td class="n">4 to 16</td><td class="q">About the file size in memory, plus room for the context.</td></tr>
+      <tr><td class="k">Qwen2.5-7B</td><td class="n">12 GB</td><td class="n">16</td><td class="q">8.1 GB in memory after loading on Graviton4, 8.7 GB on Intel. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB).</td></tr>
+      <tr><td class="k">Llama-3.1-8B</td><td class="n">12 GB</td><td class="n">16</td><td class="q">8.6 GB in memory after loading on Graviton4, 9.1 GB on Intel. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB).</td></tr>
     </tbody>
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
@@ -191,17 +205,24 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
     <tbody>
       <tr><td class="k">DeepSeek-R1-Distill-Qwen-1.5B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">41.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen2.5-7B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">32.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen2.5-7B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">12.6 tok/s</td><td><span class="badge warn">usable</span></td></tr>
+      <tr><td class="k">Llama-3.1-8B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">31.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Llama-3.1-8B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">11.4 tok/s</td><td><span class="badge warn">usable</span></td></tr>
       <tr><td class="k">Qwen2.5-0.5B, Llama-3.2-1B</td><td class="q">-</td><td class="n">not measured</td><td></td></tr>
     </tbody>
   </table></div>
   <p class="note"><strong>Recommended for DeepSeek-R1-Distill-Qwen-1.5B:</strong> c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads, 41.8 tok/s.</p>
+  <p class="note"><strong>Recommended for Qwen2.5-7B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 32.7 tok/s.</p>
+  <p class="note"><strong>Recommended for Llama-3.1-8B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 31.1 tok/s.</p>
   <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
       <tr><td class="k">Writing speed, DeepSeek-R1-Distill-Qwen-1.5B</td><td class="n">about 41.8 tok/s</td><td class="q">c7a.4xlarge (AMD EPYC, 16 vCPU), 16 threads</td></tr>
-      <tr><td class="k">Vs llama.cpp</td><td class="n">not measured yet for these families</td><td class="q">-</td></tr>
+      <tr><td class="k">Qwen2.5-7B / Llama-3.1-8B vs llama.cpp, 16 threads</td><td class="n">reading a prompt 1.16 / 1.27x, writing 1.04 / 1.03x (32.7 and 31.1 tok/s)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">The same on Intel, 8 and 16 threads</td><td class="n">writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x with the faster 8-bit path, 0.35 to 0.41x in exact mode</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td></tr>
     </tbody>
   </table></div>
   <p class="note">Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
@@ -225,7 +246,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <ul class="plain">
     <li>GGUF files only; TIE&#39;s own <code>.asmbin</code> format isn&#39;t available for these.</li>
     <li>Files that use rope scaling (<code>rope.scaling.type</code> other than <code>none</code>, a way to stretch the context) are refused, and so are chat formats TIE doesn&#39;t recognize.</li>
-    <li>Larger files are being checked; see the variants table.</li>
+    <li>Qwen2.5-7B and Llama-3.1-8B ran with the engine only, not yet through the server.</li>
     <li>The context goes up to what the file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.</li>
   </ul>
 

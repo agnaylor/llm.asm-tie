@@ -97,7 +97,7 @@
       <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-q4">how</a></td><td class="n" data-label="Weights">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Tested on Graviton2 to 5 and an Apple M5; prompt reading measured on c7i and c7a.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-embedding">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. On main; images come with the next release.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-reranker">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. On main; images come with the next release.</td></tr>
-      <tr><td class="k">Qwen3-8B and larger</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">They have a separate output table, which TIE doesn&#39;t support yet. In progress.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-8B">Qwen3-8B</a>, <a href="https://huggingface.co/Qwen/Qwen3-14B">14B</a>, <a href="https://huggingface.co/Qwen/Qwen3-32B">32B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-8b">how</a></td><td class="n" data-label="Weights">8.71, 15.70 and 34.82 GB (Q8_0)</td><td class="q">Qwen&#39;s GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B). On main; no image.</td></tr>
     </tbody>
   </table></div>
 
@@ -129,6 +129,11 @@ build/server/server -engine build/a64/asm-llm -model models/qwen3-4b-q8_0.asmbin
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
   https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf
 build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gguf -model-name qwen3-1.7b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen3-8b">Qwen3-8B, 14B and 32B <span class="badge ok">verified</span></h4>
+  <p>Qwen&#39;s own Q8_0 files, at the revisions we ran. For 14B use <code>Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q8_0.gguf</code>, for 32B <code>Qwen/Qwen3-32B-GGUF/resolve/938a7432affaec9157f883a87164e2646ae17555/Qwen3-32B-Q8_0.gguf</code>. We ran the engine on its own, as below, on Graviton4 and on Intel (8B and 14B). The server loads these files the way it loads the 4-bit file above, but hasn&#39;t been run with them.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-8B-Q8_0.gguf \
+  https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf
+build/a64/asm-llm -m models/Qwen3-8B-Q8_0.gguf -p &quot;What is the capital of France?&quot; -n 32</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen3-embedding">Qwen3-Embedding-0.6B <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 file. Answers <code>/v1/embeddings</code>. Both engines.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
@@ -317,6 +322,9 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     <tbody>
       <tr><td class="k">Qwen3-0.6B</td><td class="n">1 GB</td><td class="n">4 to 16</td><td class="q">About 0.65 GB in memory. 4 vCPU is enough for one request at a time; more vCPU reads prompts faster.</td></tr>
       <tr><td class="k">Qwen3-1.7B</td><td class="n">2.5 GB</td><td class="n">8 to 16</td><td class="q">About 1.8 GB in memory.</td></tr>
+      <tr><td class="k">Qwen3-8B</td><td class="n">12 GB</td><td class="n">16</td><td class="q">8.7 GB in memory after loading (9.4 GB on Intel), plus 288 KiB of KV cache per token of context. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB).</td></tr>
+      <tr><td class="k">Qwen3-14B</td><td class="n">20 GB</td><td class="n">16</td><td class="q">15.7 GB in memory (16.6 GB on Intel), plus 320 KiB per token. Ran on r8g.4xlarge and r7i.4xlarge (128 GiB).</td></tr>
+      <tr><td class="k">Qwen3-32B</td><td class="n">40 GB</td><td class="n">16</td><td class="q">34.8 GB in memory, plus 512 KiB per token. Ran on r8g.4xlarge (128 GiB); about 8 tok/s at 16 threads.</td></tr>
     </tbody>
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
@@ -329,11 +337,19 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
       <tr><td class="k">Qwen3-1.7B</td><td class="q">Graviton4 .16xlarge (64 vCPU), 16 threads</td><td class="n">121.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen3-4B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">17.6 tok/s</td><td><span class="badge warn">usable</span></td></tr>
       <tr><td class="k">Qwen3-4B</td><td class="q">Graviton4 .16xlarge (64 vCPU), 16 threads</td><td class="n">56.0 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-8B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">33.4 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-8B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">11.4 tok/s</td><td><span class="badge warn">usable</span></td></tr>
+      <tr><td class="k">Qwen3-14B</td><td class="q">r8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">17.1 tok/s</td><td><span class="badge warn">usable</span></td></tr>
+      <tr><td class="k">Qwen3-14B</td><td class="q">r7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">6.56 tok/s</td><td><span class="badge off">batch only</span></td></tr>
+      <tr><td class="k">Qwen3-32B</td><td class="q">r8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">7.78 tok/s</td><td><span class="badge off">batch only</span></td></tr>
     </tbody>
   </table></div>
   <p class="note"><strong>Recommended for Qwen3-0.6B:</strong> c7g.xlarge (AWS Graviton3, 4 vCPU), 4 threads, 129 tok/s.</p>
   <p class="note"><strong>Recommended for Qwen3-1.7B:</strong> c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads, 38.9 tok/s.</p>
   <p class="note"><strong>Recommended for Qwen3-4B:</strong> Graviton4 .16xlarge (64 vCPU), 16 threads, 56.0 tok/s.</p>
+  <p class="note"><strong>Recommended for Qwen3-8B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 33.4 tok/s.</p>
+  <p class="note"><strong>Recommended for Qwen3-14B:</strong> no measured machine reaches the good tier yet.</p>
+  <p class="note"><strong>Recommended for Qwen3-32B:</strong> no measured machine reaches the good tier yet.</p>
   <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
@@ -348,6 +364,9 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
       <tr><td class="k">16 requests at once</td><td class="n">1,221 tok/s (llama.cpp 999)</td><td class="q">Graviton3, Qwen3-0.6B</td></tr>
       <tr><td class="k">Bare-metal AWS image, launch to first answer</td><td class="n">15.5 to 22.5 s (Linux with the same engine: 50 s); once running, a first answer takes 0.3 s (0.6B), 0.7 s (1.7B)</td><td class="q">c7g.xlarge (AWS Graviton3, 4 vCPU)</td></tr>
       <tr><td class="k">Qwen3-Embedding-0.6B against Hugging Face float32, 60 texts</td><td class="n">cosine similarity 0.9985 at least, mean 0.9993</td><td class="q">AWS Graviton3 and 4, c7i (Intel), c7a (AMD)</td></tr>
+      <tr><td class="k">Qwen3-8B / 14B / 32B vs llama.cpp, Q8_0 GGUF, 16 threads</td><td class="n">reading a prompt 1.31 / 1.20 / 1.33x, writing 1.05 / 1.02 / 1.03x (33.4, 17.1 and 7.8 tok/s). At 8 threads llama.cpp writes faster on 14B (0.90x)</td><td class="q">c8g.4xlarge (8B) and r8g.4xlarge (14B, 32B), AWS Graviton4, 16 vCPU</td></tr>
+      <tr><td class="k">Qwen3-8B / 14B vs llama.cpp on Intel, 8 and 16 threads</td><td class="n">writing 1.01 to 1.09x; reading a prompt 0.84 to 1.24x with the faster 8-bit path, 0.31 to 0.48x in exact mode</td><td class="q">c7i.4xlarge (8B), r7i.4xlarge (14B), AWS Intel Sapphire Rapids, 16 vCPU</td></tr>
+      <tr><td class="k">Qwen3-8B / 14B / 32B perplexity against llama.cpp, wikitext-2</td><td class="n">within 0.5%; the same top token as llama.cpp at 98.3 to 98.8% of positions</td><td class="q">AWS Graviton4 and Intel Sapphire Rapids (8B, 14B)</td></tr>
       <tr><td class="k">Embeddings per second, 128 / 512-token texts, 16 threads</td><td class="n">14.6 / 3.0 (llama.cpp 6.1 / 1.1)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU). On c7i (Intel) llama.cpp is faster; on c7a (AMD) they&#39;re level</td></tr>
     </tbody>
   </table></div>
@@ -375,7 +394,7 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens.</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
     <li>The released bare-metal images are ARM64 only. An x86-64 one, on main, boots AWS c7i.large (Intel) and c7a.large (AMD) into the same server; no release image of it yet, and it doesn&#39;t run on Azure or Google Cloud yet.</li>
-    <li>Qwen3-8B and larger are not supported yet.</li>
+    <li>Qwen3-8B, 14B and 32B: run from Qwen&#39;s GGUF files with the engine; not yet through the server, and 32B not on x86. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance&#39;s disk, 2 to 7 s once it is in the page cache.</li>
     <li>Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 <code>context_length_exceeded</code>; send fewer or shorter inputs per request.</li>
   </ul>
 
