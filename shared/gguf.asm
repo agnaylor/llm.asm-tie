@@ -20,9 +20,9 @@
 ;               the engine's row layouts, the norm vectors
 ;
 ; A Qwen3 file with output.weight (an untied LM head, Qwen3-8B and larger),
-; default build only: past the image's end, output.weight as Q8_0 rows
-; (gg_walk_lm); gg_publish hands its address to arch.asm (g_arch_lm), the
-; flags stay 0.
+; default build only: the .asmbin of an untied model, output.weight as Q8_0
+; rows after the final norm (gg_walk_lm), its offset at header offset 112 and
+; the tied flag clear; with Q4_K groups, version 4 (the mask at 120).
 ;
 ; A Llama 3.x (llama) or Qwen2 / Qwen2.5 (qwen2) file, default build only:
 ; the Qwen3 image of the model (no QK-norm vectors: zeros in their places),
@@ -181,6 +181,8 @@ global gguf_load
 %define GH_OFF_NORM     96
 %define GH_SIZE         104
 %define GH_MASK_V3      112             ; u32 projection mask of a Q4 version 3 file
+%define GH_OFF_LM       112             ; u64 offset of an untied LM head (version 2 or 4)
+%define GH_MASK_V4      120             ; u32 projection mask of a version 4 file
 %define GH_TABLE        128             ; Qwen3.5 (version 3, layer table)
 %define GH_TYPE_MASK    136
 %define GH_LIN_KH       144
@@ -2047,10 +2049,18 @@ gg_walk:
     call    gg_walk_ext                 ; past the Qwen3 image: what it has no place for
     jmp     .ext_done
 .no_ext:
-    call    gg_walk_lm                  ; qwen3: an untied LM head
+    call    gg_walk_lm                  ; qwen3: an untied LM head is the .asmbin's own
+    mov     rax, [rel gg_x_lm]          ; (off_lm_head, tied flag clear; the file ends
+    test    rax, rax                    ; after it)
+    jz      .ext_done
+    mov     [rbx + GH_OFF_LM], rax
+    and     dword [rbx + GH_FLAGS], ~HDR_FLAG_TIED_EMB
+    PAD64
+    WPOS_TO [rbx + GH_SIZE]
 .ext_done:
 %endif
-    ; Q4_K groups: version 3 with the projection mask at 112 (the script's choice)
+    ; Q4_K groups: version 3 with the projection mask at 112 (the script's
+    ; choice); with an untied LM head at 112, version 4 with the mask at 120
     mov     eax, [rel gg_q4]
     xor     ecx, ecx
     test    eax, GQ_QKV
@@ -2069,10 +2079,19 @@ gg_walk:
     jz      .m4
     or      ecx, 0x40
 .m4:
+    test    dword [rbx + GH_FLAGS], HDR_FLAG_TIED_EMB
+    jz      .m_v4
     mov     [rbx + GH_MASK_V3], ecx
     test    ecx, ecx
     jz      gg_walk_ret
     mov     dword [rbx + GH_VERSION], 3
+    jmp     .m_q4
+.m_v4:
+    mov     [rbx + GH_MASK_V4], ecx
+    test    ecx, ecx
+    jz      gg_walk_ret
+    mov     dword [rbx + GH_VERSION], 4
+.m_q4:
     or      dword [rbx + GH_FLAGS], HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4K
 gg_walk_ret:
     add     rsp, 8
@@ -4116,18 +4135,8 @@ gg_tpl_compile:
     FAIL    gg_e_meta
 
 ; gg_publish: a llama / qwen2 image is built; its flags and the addresses
-; of the gg_walk_ext items go to arch.asm (model_init cleared them before).
-; A qwen3 image: the untied LM head's address alone (flags 0).
+; of the gg_walk_ext items go to arch.asm (model_init cleared them before)
 gg_publish:
-    cmp     qword [rel gg_arch], 1
-    jne     .family
-    mov     rdx, [rel gg_x_lm]
-    test    rdx, rdx
-    jz      .done
-    add     rdx, [rel gg_img]
-    mov     [rel g_arch_lm], rdx
-    ret
-.family:
     cmp     qword [rel gg_arch], GA_LLAMA
     jb      .done
     mov     rcx, [rel gg_img]
