@@ -231,7 +231,7 @@ What the automatic `-t` picks, against one thread fewer (upstream's rule) and, w
 
 Bold: the automatic count. Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads then lost to both 15 and 8, and the engine kept one CPU free with SMT until the measurement below. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
 
-Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 threads](#x86-decode-at-16-threads) (main 7a74b1f, best of 3, 750-token prompt, decode with an empty cache and after about 2,100 tokens), 16 threads against 15: Qwen3-0.6B prompt +4%, decode +4% empty and -3% at 2,100; Qwen3-1.7B +5%, +5%, +1%; Phi-4-mini +4%, +5%, +40% (13.1 to 18.3 tok/s); Qwen3-8B +3%, +5%, +5%. So the automatic count is 16 there too. Known small loss: Qwen3-0.6B decode with a long context, 68.2 tok/s at 16 threads against 70.1 at 15. Raw output: `threads-all/20261203-2159`.
+Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 threads](#x86-decode-at-16-threads) (main 7a74b1f, best of 3, 750-token prompt, decode with an empty cache and after about 2,100 tokens), 16 threads against 15: Qwen3-0.6B prompt +4%, decode +4% empty and -3% at 2,100; Qwen3-1.7B +5%, +5%, +1%; Phi-4-mini +4%, +5%, +40% (13.1 to 18.3 tok/s); Qwen3-8B +3%, +5%, +5%. So the automatic count is 16 there too. Known small loss: Qwen3-0.6B decode with a long context, 68.2 tok/s at 16 threads against 70.1 at 15. Since [x86, decode shares by core and L3 domain](#x86-decode-shares-by-core-and-l3-domain), 16 threads beat 15 there (87.5 against 83.1 tok/s). Raw output: `threads-all/20261203-2159`.
 
 #### Under a CPU quota
 
@@ -1242,6 +1242,28 @@ c7i.4xlarge (Xeon Platinum 8488C, 8 cores, 16 vCPU, automatic count 15) and c7a.
 At 8 threads nothing moves by more than 1% except Phi-4-mini with 2048 in the cache (+2 to 3%). Output is unchanged: `test-threads-x86` and `test-slots-x86` pass; the e2e cases match the build before the change except those the harness checks against the ARM engine's values (usage text, and on the c7i the automatic thread count); and Qwen3-0.6B, Phi-4-mini and Granite 8B answers to a 2,000-token prompt are byte-identical before and after at thread counts from 1 to 16 on both machines.
 
 Still behind on the c7a: Qwen3-0.6B with an empty context at 16 threads (0.96x; at 8 threads 1.09x), SmolLM2 (0.95 to 0.96x), and Granite 8B with 2048 in the cache (0.83x). Granite 8B with an empty context reads its 8.7 GB of weights at 8.6 tok/s, about 74 GB/s, as llama.cpp does; on a c7a.4xlarge neither gets past that, and it stays under 10 tok/s.
+
+### x86, decode shares by core and L3 domain
+
+A 1-token matmul or attention job gave each thread an equal fixed share, and every thread waited for the last. On a c7i with more threads than cores, the threads that share a core run at about 0.6 of a thread alone on one, so the lone threads waited on the pairs: 9 threads ran Qwen3-0.6B at 0.7 of 8. On the c7a the 16 cores sit on two L3 domains (CCDs) with their own links to memory, and an odd thread count put more rows on one of them, so counts alternated up and down.
+
+Now each thread's share is weighted: 3 parts for a thread that shares its core with another of the pool's threads, 5 for one alone, and each L3 domain gets an equal part of the rows whatever number of threads it holds. Attention on a pool whose threads share cores leaves the last quarter of its items to be claimed by whichever threads finish first. Rows and items are still independent and merged in a fixed order, so output is byte-identical at every thread count (`test-threads-x86`, `test-slots-x86` and `test-worker-x86` pass on both machines; Qwen3-0.6B logits and text after a 2,000-token prompt are identical to main at 1, 7, 9 and 16 threads).
+
+c7i.4xlarge and c7a.4xlarge, main 6dff7aa before / after on the same instance, interleaved, best of 3; 2048: after a prompt of about 2,150 tokens. Decode tok/s:
+
+| machine | model | context | 8 | 9 | 10 | 12 | 14 | 15 | 16 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| c7i | Qwen3-0.6B | 0 | 136 / 136 | 92 / 134 | 101 / 137 | 118 / 141 | 136 / 147 | 144 / 149 | 152 / 152 |
+| c7i | Qwen3-0.6B | 2048 | 79 / 79 | 52 / 76 | 55 / 78 | 65 / 79 | 74 / 82 | 77 / 83 | 83.2 / 87.5 |
+| c7i | Qwen3-1.7B | 0 | 49.2 / 49.1 | 31.3 / 46.2 | 34.5 / 47.2 | 40.7 / 49.2 | 47.3 / 51.1 | 50.1 / 52.2 | 52.6 / 52.4 |
+| c7i | Qwen3-1.7B | 2048 | 39.0 / 38.9 | | | 31.7 / 38.7 | 36.6 / 40.3 | 38.4 / 40.8 | 40.9 / 42.0 |
+| c7i | Mistral-7B Q4_K_M | 0 | 18.1 / 18.1 | | | 16.3 / 18.9 | 18.8 / 19.7 | 20.1 / 20.0 | 21.0 / 21.0 |
+| c7a | Qwen3-0.6B | 0 | 111 / 111 | 104 / 111 | 111 / 111 | 110 / 110 | 106 / 106 | 102 / 105 | 97 / 105 |
+| c7a | Qwen3-0.6B | 2048 | 63.2 / 63.1 | 60.1 / 62.8 | 61.7 / 61.6 | 62.6 / 62.6 | 62.1 / 62.0 | 59.9 / 61.7 | 64.3 / 63.6 |
+| c7a | Qwen3-1.7B | 0 | 38.6 / 38.6 | 36.2 / 38.7 | 38.8 / 38.8 | 38.9 / 38.8 | 38.8 / 38.8 | 37.6 / 38.7 | 38.9 / 39.0 |
+| c7a | Mistral-7B Q4_K_M | 0 | 15.0 / 15.1 | | | 15.3 / 15.3 | 15.2 / 15.2 | 14.8 / 15.2 | 15.2 / 15.3 |
+
+Still not right: on the c7i, 9 threads are 1 to 6% slower than 8 (Qwen3-1.7B 49.1 to 46.2), and giving the paired threads less (2 or 1.5 parts to 5) makes 10 to 14 threads worse, so the loss is the cost of one more thread to wait for, not the split. On the c7a, Qwen3-0.6B with an empty context gives back about 5% from 12 to 16 threads, the cost of syncing the two L3 domains for every job of a small model. Raw output: `opt-x86-decode/20261204-0132` and `20261204-0153`.
 
 ### x86, Q4_K_M files: Q4_K rows per layer
 
