@@ -111,7 +111,7 @@ docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:r
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3-0.6b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code> shows the digest.</li>
-      <li><code>--cpus N</code> limits the engine too: it runs N-1 threads.</li>
+      <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
       <li>Needs release 0.5.4 or later. The 0.5.3 engine can&#39;t run Mistral.</li>
       <li>Give it at least 10 GB of memory: the model alone takes 7.5 GB (7.7 GB on x86-64).</li>
