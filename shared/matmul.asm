@@ -1938,10 +1938,20 @@ q8v_quant:
     mov     rsi, r14
     mov     r8, r12
     call    q8v_prep
-    cmp     dword [rel g_q8amx], 0
-    je      .done
     cmp     dword [rel g_q8f_on], 0
     je      .done
+    cmp     dword [rel g_q8amx], 0
+    jne     .amx
+    imul    rdi, r13, Q8V_STRIDE
+    lea     rax, [rel q8v_xc]
+    add     rdi, rax                    ; xc row
+    imul    rsi, r13, Q8B_XS_STRIDE
+    lea     rax, [rel q8f_xcs]
+    add     rsi, rax
+    mov     rdx, r12
+    call    q8f_xcs_prep                ; fast kernel without AMX: block xc totals
+    jmp     .done
+.amx:
     mov     rdi, r13
     mov     rsi, rbx
     mov     rdx, r14
@@ -2530,6 +2540,9 @@ alignb 64
 q8b_xs:       resb Q8B_MAX_N * Q8B_XS_STRIDE
 alignb 64
 q8b_xsum:     resb Q8B_MAX_N * Q8B_XS_STRIDE    ; per token: the Q4_K kernels' block sums
+%if Q8V
+q8f_xcs:      resb Q8B_MAX_N * Q8B_XS_STRIDE    ; per token: the blocks' xc totals (q8f_vnni_range)
+%endif
 %endif
 %if Q8V
 ; xq, xc and se of a token are read at the same offsets: the three tables
