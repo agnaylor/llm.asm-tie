@@ -974,6 +974,33 @@ c7i.4xlarge and c7a.4xlarge, Qwen3 Q4_K_M, prompt tok/s, median of 3, against ll
 
 Writing speed is unchanged. Still behind llama.cpp: this kernel keeps exact-mode bytes, so activations stay float per 32 values; llama.cpp rounds them to 8 bits per 256 values (q8_K) and on c7i uses AMX. A `--fast-prompt` Q4_K kernel with that rounding is next.
 
+### x86, Q4_K prompt chunks with --fast-prompt
+
+With `--fast` or `--fast-prompt`, prompt chunks now read Q4_K matrices with a kernel of their own: the activations rounded to 8 bits with one scale per 256 values (llama.cpp's q8_K), the 4-bit codes multiplied against them in integers (`vpmaddubsw`, then `vpdpwssd` with the sub-block scales), one float step per super-block. The prompt's last token still goes through the exact kernel. The default (`--exact`) bytes are unchanged: logits and tokens identical to the previous build at `-t 1, 8, 16` on real Qwen3-0.6B and 1.7B Q4_K_M files, c7i and c7a. `--fast-prompt` output is the same at `-t 1, 8, 16`, with `--no-batch` and in `--chat`; `make test-q4kf` checks the kernel against an integer model of it. `--no-q4k-batch` gives the previous `--fast-prompt` bytes.
+
+How close to exact, logits after a 751-token prompt (KL divergence from `--exact`, same top token in every case):
+
+| model | previous `--fast-prompt` | now |
+|---|---:|---:|
+| Qwen3-0.6B Q4_K_M | 1.4e-3 | 1.0e-3 |
+| Qwen3-1.7B Q4_K_M | 2.0e-3 | 3.3e-3 |
+
+Prompt tok/s, `--fast-prompt`, median of 3, against llama.cpp b12855 (`-DGGML_NATIVE=ON`), same instance per row:
+
+| machine | model | threads | prompt | before | after | llama.cpp | after / llama.cpp |
+|---|---|---:|---:|---:|---:|---:|---:|
+| c7i | 1.7B | 8 | 512 | 342.3 | 484.6 | 584.4 | 0.83 |
+| c7i | 1.7B | 8 | 2,048 | 300.2 | 405.0 | 474.0 | 0.85 |
+| c7i | 1.7B | 16 | 512 | 337.7 | 467.0 | 676.7 | 0.69 |
+| c7i | 1.7B | 16 | 2,048 | 294.2 | 391.9 | 531.7 | 0.74 |
+| c7i | 0.6B | 8 | 512 | 789.1 | 1,006.4 | 1,387.7 | 0.73 |
+| c7i | 0.6B | 16 | 512 | 767.9 | 883.2 | 1,637.1 | 0.54 |
+| c7a | 1.7B | 16 | 512 | 404.3 | 450.9 | 636.2 | 0.71 |
+| c7a | 1.7B | 16 | 2,048 | 356.2 | 402.6 | 552.7 | 0.73 |
+| c7a | 0.6B | 16 | 512 | 1,120.2 | 1,238.9 | 1,482.8 | 0.84 |
+
+On c7i, `--fast-prompt` reads Q4_K prompts 1.3 to 2.0 times as fast as the default now (751 tokens, 1 to 16 threads; 1.7B at 8 threads: 264 to 480 tok/s). On c7a it is not faster than the default (491.8 against 457.1 tok/s for the same 751 tokens at 16 threads): the Q4_K matrices take 24% of the prompt time instead of 31%, but the files' Q6_K matrices go through the fast 8-bit kernel, which without AMX takes 36% where the exact one takes 27% (perf, Qwen3-0.6B, 1 thread). The server images turn `--fast-prompt` on only on CPUs with AMX-INT8, so AMD machines keep the default. Writing speed is unchanged. On c7i, 16 threads (two per core) read prompts slower than 8 here, while llama.cpp gains from them.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
