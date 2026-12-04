@@ -1072,6 +1072,25 @@ Prompt tok/s with `--fast-prompt` (on 35235a5, before Mistral's mixed groups bec
 
 Before this change the same `--fast-prompt` runs were at 0.69 to 0.84x on c7i and 0.67 to 0.73x on c7a for Mistral-7B, and 0.69 to 0.85x on c7i for Qwen3-1.7B. On a 434-token prompt (best of 3), Mistral-7B went from 92.5 to 131.3 tok/s on c7i at 16 threads, and from 93.5 to 113.4 on c7a, where the default reads 105.2: `--fast-prompt` is now faster than the default on c7a too (Qwen3-1.7B: 488.2 against 459.8 at 16 threads). The server images still turn it on only on CPUs with AMX-INT8. On c7i, 16 threads still read prompts no faster than 8.
 
+### x86, the 8-bit fast prompt kernel without AMX, one row per lane
+
+Without AMX (AMD, or `--kernel vnni`), `--fast` and `--fast-prompt` read Q8_0 matrices, and the 6-bit parts of Q4_K_M files that become 8-bit at load, with a new kernel: one matrix row per 32-bit lane, 16 rows against 16 tokens, the rows' bytes transposed once per 32-weight block so each `vpdpbusd` covers 16 rows. Each accumulator starts at the block's total of -128 times the token's codes (filled when the token is quantized), so the products stay the true signed ones. Per row and token it runs the same integer and float steps as before, so the output is the same: `make test-q8f` passes, `--fast-prompt` output is byte for byte the previous build's on Qwen3-1.7B Q8_0 and Mistral-7B Q4_K_M at `-t 1, 8, 16` and `--fast` on Qwen3-0.6B Q8_0 (c7a and c7i), and `make test-fast-prompt-x86` and `make test-fast-e2e-x86` pass on c7a (263 cases byte for byte with the ARM fast build). The kernel alone runs 2.9 to 3.3 times as fast on c7a (`make bench-q8f`). Machines with AMX keep the AMX kernel.
+
+Prompt tok/s with `--fast-prompt` on c7a.4xlarge, median of 3, against llama.cpp b12855 (`-DGGML_NATIVE=ON`), same instance:
+
+| model | threads | prompt | this engine | llama.cpp | ratio |
+|---|---:|---:|---:|---:|---:|
+| Qwen3-1.7B Q8_0 | 8 | 512 | 491.6 | 271.5 | 1.81 |
+| Qwen3-1.7B Q8_0 | 8 | 2,048 | 396.8 | 243.3 | 1.63 |
+| Qwen3-1.7B Q8_0 | 16 | 512 | 874.7 | 474.6 | 1.84 |
+| Qwen3-1.7B Q8_0 | 16 | 2,048 | 710.9 | 425.7 | 1.67 |
+| Mistral-7B Q4_K_M | 8 | 512 | 110.5 | 84.0 | 1.32 |
+| Mistral-7B Q4_K_M | 8 | 2,048 | 98.6 | 76.1 | 1.29 |
+| Mistral-7B Q4_K_M | 16 | 512 | 200.4 | 154.4 | 1.30 |
+| Mistral-7B Q4_K_M | 16 | 2,048 | 181.7 | 139.1 | 1.31 |
+
+On a 434-token prompt (best of 3, 16 threads) Qwen3-1.7B Q8_0 went from 399.7 to 978.9 tok/s with `--fast-prompt`, where the default reads 535.6, and Mistral-7B Q4_K_M from 160.6 to 208.7 (default 117.3). The server images still keep the default on AMD. On c7i the images use AMX; `--kernel vnni` with this kernel reads Qwen3-1.7B Q8_0 prompts faster than AMX (641.5 against 591.4 tok/s at 8 threads) and Mistral-7B Q4_K_M slightly slower (140.6 against 143.9).
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
