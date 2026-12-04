@@ -29,7 +29,7 @@ threads:
     Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a
     c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU)
     has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads
-    than CPUs slows it down: TIE runs one thread per CPU (one fewer on x86 with hyperthreads) and respects a container's CPU limit.
+    than CPUs slows it down: TIE runs one thread per CPU and respects a container's CPU limit.
     [Thread benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size)
 
 context:

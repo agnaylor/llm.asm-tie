@@ -77,7 +77,7 @@ exists even if the platform's own console does not come up.
 |---|---|---|
 | `mode` | `server` | `server` or `console` |
 | `model` | `MODEL.BIN` | payload file in the volume root |
-| `threads` | engine's choice | the engine uses every core, at most 32 (x86 with SMT: one less) |
+| `threads` | engine's choice | the engine uses every core, at most 32 |
 | `ctx` | engine's choice | context length |
 | `port` | 8080 | HTTP listen port |
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |

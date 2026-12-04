@@ -226,12 +226,12 @@ What the automatic `-t` picks, against one thread fewer (upstream's rule) and, w
 | c7a.4xlarge (Zen 4, 16 vCPU, no SMT) | 15 | 104.0 | 61.1 | 1293.7 |
 | | **16** | 101.5 | 61.0 | 1341.1 |
 | c7i.4xlarge (Sapphire Rapids, 8 cores, 16 vCPU) | 8 | 125.2 | 64.1 | 831.8 |
-| | **15** | 133.3 | 73.1 | 814.2 |
-| | 16 | 106.0 | 64.2 | 692.6 |
+| | 15 | 133.3 | 73.1 | 814.2 |
+| | **16** | 106.0 | 64.2 | 692.6 |
 
-Bold: the automatic count. Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads lost to both 15 and 8, so with SMT the engine keeps one CPU free. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
+Bold: the automatic count. Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads then lost to both 15 and 8, and the engine kept one CPU free with SMT until the measurement below. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
 
-Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 threads](#x86-decode-at-16-threads) (main 7a74b1f, best of 3, 750-token prompt, decode with an empty cache and after about 2,100 tokens), 16 threads against 15: Qwen3-0.6B prompt +4%, decode +4% empty and -3% at 2,100; Qwen3-1.7B +5%, +5%, +1%; Phi-4-mini +4%, +5%, +40% (13.1 to 18.3 tok/s); Qwen3-8B +3%, +5%, +5%. The automatic count there stays 15 for now. Raw output: `threads-all/20261203-2159`.
+Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 threads](#x86-decode-at-16-threads) (main 7a74b1f, best of 3, 750-token prompt, decode with an empty cache and after about 2,100 tokens), 16 threads against 15: Qwen3-0.6B prompt +4%, decode +4% empty and -3% at 2,100; Qwen3-1.7B +5%, +5%, +1%; Phi-4-mini +4%, +5%, +40% (13.1 to 18.3 tok/s); Qwen3-8B +3%, +5%, +5%. So the automatic count is 16 there too. Known small loss: Qwen3-0.6B decode with a long context, 68.2 tok/s at 16 threads against 70.1 at 15. Raw output: `threads-all/20261203-2159`.
 
 #### Under a CPU quota
 
