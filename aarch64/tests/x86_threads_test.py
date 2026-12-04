@@ -4,9 +4,7 @@
   x86_threads_test.py --bin build/asm-llm --model <synth .asmbin> [--run "..."]
 
 Without -t (or with -t 0) the x86 engine runs one thread per usable CPU,
-min(32, U), one less (at least 1) when the mask's CPUs include SMT siblings
-and the cgroup quota does not set U (fewer distinct package/core ids than CPUs), with
-U = CPUs in the affinity mask capped by the cgroup CPU quota
+min(32, U), with U = CPUs in the affinity mask capped by the cgroup CPU quota
 (shared/threads.asm, tp_init, tp_auto_threads); the decode statistics line
 reports the pool size as threads=<T>. Checked against the harness copy of
 the rule (e2e.cgroup_cpu_limit, e2e.x86_default_threads) with fake cgroup
@@ -22,7 +20,7 @@ siblings, and nothing is pinned with one L3 domain and no SMT, with as many
 threads as CPUs, or when the topology files are missing; then a real run on
 a fake two-domain topology has its one thread pinned to CPU 0. With -t 0,
 --placement-test also prints the automatic count over those CPUs ("auto:
-<n>"): one per CPU, one less with SMT, 32 at most.
+<n>"): one per CPU, 32 at most.
 python3 stdlib only. Exit 0 if every check passes.
 """
 
@@ -110,7 +108,7 @@ def main():
             lim = e2e.cgroup_cpu_limit(root, proc) or 0
             check(lim == want, "%s: harness limit %d, want %d" % (name, lim, want))
             u = min(aff, want) if want else aff
-            exp = e2e.auto_threads(u, e2e.has_smt() and not (want and want < aff))
+            exp = e2e.auto_threads(u)
             check(exp == e2e.x86_default_threads(root, proc), "%s: harness default differs" % name)
             out, t = llm("--cgroup-root", root, "--proc-cgroup", proc)
             check(t == exp, "%s: threads=%r want %d" % (name, t, exp))
@@ -138,9 +136,8 @@ def main():
             check(t == 1 and out == ref, "taskset 1 CPU: threads=%r" % t)
             out, t = llm("-t", "4", pre=("taskset", "-c", str(cpu)))
             check(t == 4 and out == ref, "taskset 1 CPU, -t 4: threads=%r" % t)
-            twol = sorted(os.sched_getaffinity(0))[:2]
-            two = ",".join(str(c) for c in twol)
-            want2 = e2e.auto_threads(2, e2e.has_smt(twol))
+            two = ",".join(str(c) for c in sorted(os.sched_getaffinity(0))[:2])
+            want2 = 2
             out, t = llm(pre=("taskset", "-c", two))
             check(t == want2 and out == ref, "taskset 2 CPUs: threads=%r want %d" % (t, want2))
             out, t = llm("--cpus", "3", pre=("taskset", "-c", two))
@@ -183,10 +180,10 @@ def main():
                   "placement %s %d CPUs -t %d: %r, want %r" % (name, ncpu, nthr, got, want))
         topos["big40"] = topo("big40", [(0, 0, i) for i in range(40)])
         for name, ncpu, want in [("amd16", 16, "auto: 16\nplacement: none"),
-                                 ("smt16", 16, "auto: 15\nplacement: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14"),
+                                 ("smt16", 16, "auto: 16\nplacement: none"),
                                  ("smt16", 6, "auto: 6\nplacement: none"),
-                                 ("dual16", 16, "auto: 15\nplacement: 0,4,1,5,2,6,3,7,8,12,9,13,10,14,11"),
-                                 ("smt16", 12, "auto: 11\nplacement: 0,1,2,3,4,5,6,7,8,9,10"),
+                                 ("dual16", 16, "auto: 16\nplacement: none"),
+                                 ("smt16", 12, "auto: 12\nplacement: none"),
                                  ("flat8", 8, "auto: 8\nplacement: none"),
                                  ("big40", 40, "auto: 32\nplacement: none")]:
             p = subprocess.run(run + [a.bin, "--sysfs-cpu", topos[name], "--placement-test", str(ncpu),

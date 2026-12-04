@@ -739,22 +739,20 @@ same `U`.
 
 Without `-t`, or with `-t 0`, both engines run one thread per usable CPU
 `U` ("Spin budget and usable CPUs": the affinity mask capped by the cgroup
-CPU quota), at most 32 (upstream's cap). x86 only: one less (at least 1)
-when the mask's CPUs include SMT siblings (fewer distinct
-`physical_package_id`/`core_id` pairs under
-`/sys/devices/system/cpu/cpuN/topology` than CPUs; without those files,
-CPUID leaf 0xB's threads per core above 1) and the cgroup quota does not set
-U. Under a quota (`docker run --cpus=N`) N threads beat N - 1 by 10 to 35%,
-and by 1 to 24% with another process busy in the cgroup (BENCHMARKS.md,
-"Under a CPU quota"), SMT or not.
+CPU quota), at most 32 (upstream's cap), SMT or not. Under a quota
+(`docker run --cpus=N`) N threads beat N - 1 by 10 to 35%, and by 1 to 24%
+with another process busy in the cgroup (BENCHMARKS.md, "Under a CPU
+quota").
 
 Upstream's rule (66c4ed5) was min(32, max(1, A - 1)) everywhere, A = the
 affinity CPU count. Measured with `scripts/load/ctxbench.sh` (BENCHMARKS.md,
 "Default thread count"): every CPU is faster on a 4- and a 16-vCPU Graviton
 (decode and prompt) and on a 16-vCPU Zen 4 without SMT (prompt +4 to 10%);
 on a Sapphire Rapids c7i.4xlarge (8 cores, 16 hardware threads) 15 threads
-beat both 16 and 8. `--cpus` (test hook) counts as given. The two engines
-print the same `threads=` on hosts without SMT and under a quota.
+first beat both 16 and 8; after the x86 pool change (543b328) 16 beat 15 in
+11 of 12 measurements (Qwen3-0.6B decode with 2,000 tokens in the cache:
+-3%). `--cpus` (test hook) counts as given. The two engines print the same
+`threads=`.
 `docker run --cpus=4` gives 4 threads. `-t N` (N > 0) is clamped
 to [1, 64] with signed compares on both, and `threads=` prints the pool
 size. Usage line (both): `-t <threads>  Thread count (default: auto)`. The
@@ -763,7 +761,7 @@ before the merge, with the earlier rule (all usable CPUs):
 `docker run --cpus=4` of the amd64 eval image ran 32 threads at 0.28 tok/s
 before any automatic count existed on x86; the arm64 image picked 4 threads
 by itself. `make test-threads-x86` (`tests/x86_threads_test.py`) checks the
-x86 default under fake cgroup trees, `--cpus`, `taskset` and fake SMT
+x86 default under fake cgroup trees, `--cpus`, `taskset` and fake
 topologies (`--placement-test` with `-t 0` prints `auto: <n>`).
 
 ### Pool tests

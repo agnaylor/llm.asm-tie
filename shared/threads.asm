@@ -158,7 +158,6 @@ tp_init:
     push    r13
 
     mov     r12, rdi                    ; save requested n_threads (0 = auto)
-    mov     dword [rel tp_quota_cap], 0
     mov     r13, [rel tp_cpus_ovr]
     test    r13, r13
     jnz     .have_avail
@@ -172,13 +171,11 @@ tp_init:
     cmp     rax, r13
     jae     .have_avail
     mov     r13, rax
-    mov     dword [rel tp_quota_cap], 1 ; the quota sets the count
 .have_avail:
 
     test    r12, r12
     jnz     .chk_min
-    ; Auto default: one thread per usable CPU, less one with SMT unless a CPU
-    ; quota sets the count, at most 32
+    ; Auto default: one thread per usable CPU, at most 32
     mov     rdi, r13
     call    tp_auto_threads
     mov     rdi, rax
@@ -983,130 +980,21 @@ pl_list:
     ret
 
 ; uint64 tp_auto_threads(uint64 avail): the automatic -t: one thread per
-; usable CPU, min(32, avail), or one less (at least 1) when some of the CPUs
-; are hardware threads of one core (SMT; tp_cores) and no cgroup CPU quota
-; smaller than the affinity mask set avail (tp_quota_cap). Measured
-; (docs/BENCHMARKS.md, "Default thread count"): on a 16-vCPU Graviton or
-; Zen 4 all 16 threads are fastest; on a Sapphire Rapids c7i.4xlarge (8
-; cores, 16 hardware threads) 15 threads beat 16 on Qwen3-0.6B decode with
-; 2,000 tokens in the cache (3%), 16 the rest. Under docker --cpus=N,
-; N threads beat N - 1 by 1 to 35%, with SMT too. --cpus counts as given.
+; usable CPU (a cgroup CPU quota included), min(32, avail), at least 1.
+; Measured (docs/BENCHMARKS.md, "Automatic thread count"): every CPU is
+; fastest on a 16-vCPU Graviton and Zen 4, on a Sapphire Rapids c7i.4xlarge
+; with SMT in all but one case (Qwen3-0.6B decode with 2,000 tokens in the
+; cache, -3%), and under docker --cpus=N.
 tp_auto_threads:
-    push    rbx
-    mov     rbx, rdi
-    cmp     qword [rel tp_cpus_ovr], 0
-    jne     .cap
-    cmp     dword [rel tp_quota_cap], 0
-    jne     .cap
-    call    tp_cores                    ; rdi = avail
+    mov     rax, rdi
     test    rax, rax
-    jz      .cap
-    cmp     rax, rdx                    ; cores < CPUs: SMT
-    jae     .cap
-    cmp     rbx, 1
-    jbe     .cap
-    dec     rbx
-.cap:
-    test    rbx, rbx
     jnz     .max
-    mov     ebx, 1
-.max:
-    cmp     rbx, DEFAULT_MAX_THREADS
-    jbe     .done
-    mov     ebx, DEFAULT_MAX_THREADS
-.done:
-    mov     rax, rbx
-    pop     rbx
-    ret
-
-; uint64 tp_cores(uint64 avail) -> rax, rdx: physical cores among the CPUs
-; the pool may run on (rax) and those CPUs (rdx): distinct
-; physical_package_id / core_id under /sys/devices/system/cpu/cpuN/topology.
-; Without that topology (bare metal, a container without /sys): the CPUs
-; (avail if the mask is unknown) over the hardware threads per core of CPUID
-; leaf 0xB, at least 1.
-tp_cores:
-    push    rbx
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 8
-    mov     r13, rdi
-    call    pl_list
-    test    rax, rax
-    jz      .nosys
-    mov     r13, rax
-    xor     r12d, r12d                  ; CPU index
-    xor     r14d, r14d                  ; cores
-.lp:
-    cmp     r12, r13
-    jae     .counted
-    lea     rbx, [rel pl_cpu]
-    mov     edi, [rbx + r12 * 4]
-    lea     rsi, [rel s_pl_pkg]
-    call    pl_readnum
-    test    rax, rax
-    js      .nosys
-    shl     rax, 20
-    mov     [rsp], rax
-    lea     rbx, [rel pl_cpu]
-    mov     edi, [rbx + r12 * 4]
-    lea     rsi, [rel s_pl_core]
-    call    pl_readnum
-    test    rax, rax
-    js      .nosys
-    or      rax, [rsp]
-    lea     rbx, [rel pl_core]
-    mov     [rbx + r12 * 4], eax
-    xor     ecx, ecx
-.scan:
-    cmp     rcx, r12
-    jae     .new
-    cmp     [rbx + rcx * 4], eax
-    je      .next
-    inc     rcx
-    jmp     .scan
-.new:
-    inc     r14
-.next:
-    inc     r12
-    jmp     .lp
-.counted:
-    mov     rax, r14
-    mov     rdx, r13
-    jmp     .done
-.nosys:
-    xor     eax, eax
-    cpuid
-    mov     r8d, 1
-    cmp     eax, 0xB
-    jb      .div
-    mov     eax, 0xB
-    xor     ecx, ecx
-    cpuid
-    shr     ecx, 8
-    and     ecx, 0xFF
-    cmp     ecx, 1                      ; level 0 is the SMT level
-    jne     .div
-    movzx   ebx, bx                     ; hardware threads per core
-    test    ebx, ebx
-    jz      .div
-    mov     r8d, ebx
-.div:
-    mov     rax, r13
-    xor     edx, edx
-    div     r8
-    test    rax, rax
-    jnz     .cpus
     mov     eax, 1
-.cpus:
-    mov     rdx, r13
+.max:
+    cmp     rax, DEFAULT_MAX_THREADS
+    jbe     .done
+    mov     eax, DEFAULT_MAX_THREADS
 .done:
-    add     rsp, 8
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbx
     ret
 
 ; void tp_pin_self(uint64 tid): pin the calling thread to tp_place[tid] when tp_pin
@@ -1768,7 +1656,6 @@ tp_done_arr:  resb MAX_THREADS * 64
 alignb 8
 tp_cpus_ovr:  resq 1                    ; tp_set_cpus value (0 = none)
 tp_pin:       resd 1                    ; 1: threads pinned to tp_place (tp_plan)
-tp_quota_cap: resd 1                    ; 1: the cgroup quota set avail_cpus (tp_init)
 tp_sysfs_cpu: resq 1                    ; tp_set_sysfs_cpu value (0 = /sys/devices/system/cpu/cpu)
 tp_place_test: resq 1                   ; tp_place_report: fake CPU count (0 = real)
 tp_place:     resd MAX_THREADS          ; CPU of each thread id
