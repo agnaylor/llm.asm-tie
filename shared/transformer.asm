@@ -4369,9 +4369,25 @@ gqa_attn_ctx:
     jae     .h_done
 %if SSE2 == 0
     mov     [rsp + 88], r12
+    ; item -> (head unit, chunk): the g units of one KV head come next to
+    ; each other for each chunk, so a thread's slice reads a chunk of the
+    ; cached K and V once for all of them (g = gqa_ratio, or gqa_ratio / 2
+    ; for pair items): unit = (item / (g * nchunk)) * g + item % g,
+    ; chunk = (item / g) % nchunk. Which thread computes an item does not
+    ; change its result.
+    mov     ecx, [rsp + 20]
+    cmp     qword [rel ga_pair], 0
+    je      .g_set
+    shr     ecx, 1
+.g_set:
     mov     rax, r12
     xor     edx, edx
-    div     qword [rbx + CTX_GA_NCHUNK]
+    div     rcx
+    mov     r8, rdx                     ; unit within the KV head
+    xor     edx, edx
+    div     qword [rbx + CTX_GA_NCHUNK] ; rax = KV head, rdx = chunk
+    imul    rax, rcx
+    add     rax, r8
     mov     r12, rax                    ; head unit
     shl     rdx, ATT_CHUNK_SHIFT
     mov     [rsp + 64], rdx             ; t0
