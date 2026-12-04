@@ -2905,8 +2905,6 @@ transformer_prefill:
     jb      .per_token
     cmp     qword [rbx + CTX_BB_X], 0
     je      .per_token
-    cmp     dword [rbx + CTX_Q4_EMBED], 0   ; Q4_0 embedding / LM head
-    jne     .per_token
 
 .chunk_lp:
     test    r13, r13
@@ -3079,14 +3077,31 @@ bb_j_emb:
     mov     ecx, [rbx + CTX_SCALE_SHIFT]
     mov     rdx, rax
     shr     rdx, cl
+%ifdef QWEN35
     add     rdx, rax                    ; emb_row_stride
+%else
+    mov     ecx, [rbx + CTX_Q4_EMBED]   ; emb_row_stride = (dim >> q4_embed) + (dim >> scale_shift)
+    mov     r8, rax
+    shr     r8, cl
+    add     rdx, r8
+%endif
     imul    rdi, rdx
     add     rdi, [rbx + CTX_EMB_PTR]
     mov     rsi, r12
     imul    rsi, [rbp + 152]
     add     rsi, [rbx + CTX_BB_X]
     mov     rdx, rax
+%if Q4_ON
+%ifndef QWEN35
+    test    ecx, ecx
+    jz      .emb_q8
+    call    dequant_row_q4_0
+    jmp     .emb_done
+.emb_q8:
+%endif
+%endif
     call    dequant_row_q8_0
+.emb_done:
 %if ARCH_GG
     mov     rdi, r12                    ; Granite: times its embedding scale (arch.asm)
     imul    rdi, [rbp + 152]
@@ -3456,8 +3471,8 @@ transformer_forward_batch:
     mov     [rsp + 248], rax
 %if Q8V_QUANT
     ; A prompt chunk of one sequence with Q4_K matrices under --fast /
-    ; --fast-prompt: its rows through q4kf but the one whose logits are taken
-    ; (matmul_q4kf.inc)
+    ; --fast-prompt: its rows through q4kf but the one whose logits are taken,
+    ; when two or more (matmul_q4kf.inc)
     cmp     qword [rsp + 208], 0
     jne     .kf_set
     call    transformer_q4kf_ok
@@ -3468,6 +3483,10 @@ transformer_forward_batch:
     je      .kf_n
     dec     rsi
 .kf_n:
+    ; a lone token is read with the exact kernel, as the ARM engine reads
+    ; one on its own (the same bytes on both)
+    cmp     rsi, 2
+    jb      .kf_set
     mov     edi, 1
     call    matmul_q4kf_set
 .kf_set:
@@ -3775,7 +3794,7 @@ transformer_forward_batch:
     call    rmsnorm_avx2
 
 %if Q4_ON
-    xor     edi, edi                    ; the LM head: Q8_0 here (a Q4_0 one is read per token)
+    mov     edi, [rbx + CTX_Q4_EMBED]   ; the LM head: the embedding's type, as transformer_forward
     call    matmul_set_wq4
 %endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; lm_head (== embed when tied)
@@ -3803,7 +3822,7 @@ transformer_forward_batch:
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
 %if Q4_ON
-    xor     edi, edi                    ; the LM head: Q8_0 here (a Q4_0 one is read per token)
+    xor     edi, edi                    ; the LM head: Q8_0 here (several sequences: Q8_0 models only)
     call    matmul_set_wq4
 %endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR]
