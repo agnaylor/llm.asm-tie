@@ -5,29 +5,429 @@
 ; Taken by q4_batch_range while g_wq4 == 2, g_q8vnni != 0 and K % 256 == 0.
 ; Per (row, token) it runs the floating-point operations of the 1-token
 ; kernel (matmul_q4k_range) in that kernel's order, so every output has its
-; bytes:
-;   - the 8 int32 lane dots of a 32-weight sub-block (4 products each) are
-;     the same integers: vpdpbusd of the 4-bit codes (u8, 0..15) with x (s8)
-;     equals vpmaddubsw + vpmaddwd, and nothing saturates (15 * 128 * 2).
-;   - one zmm holds two sub-blocks' 8 lanes: accumulator A of a token is
-;     [acc0 | acc1] of the 1-token kernel and B is [acc2 | acc3]. A group's
-;     codes zmm is [low nibbles | high nibbles] of its 32 packed bytes, the
-;     same sub-block pair the 1-token kernel feeds to acc0/acc1 (or
-;     acc2/acc3), against the 64 activation bytes of that pair.
-;   - the sub-block scale S_j = fl(fl(d * sc_j) * xs_j): fl(d * sc_j) per
-;     row as there, xs_j from q8v_se (the block's sx in each of its 8 lanes,
-;     written by q8v_quant), so the product is the same float per lane; the
-;     min term acc += fl(dmin * m_j) * xsum_j as there; the same reduction
-;     ((acc0 + acc1) + (acc2 + acc3)) - min, two vhaddps, high half last.
-; Each group's codes are unpacked once for 4 tokens. Rows run in blocks of
-; Q4KV_RB, token groups of 4 inside a block (activations stay in L1/L2, the
-; block's rows in L2). A token group past q8b_n reads the next batch slots
-; (inside the buffers: PREFILL_BATCH_MAX is a multiple of 4) and does not
-; store them. The first token is q4k_tstart (0, or q4kf_nf while q4kf reads
+; bytes. The 1-token kernel keeps 4 accumulators of 8 lanes (acc0..acc3) and
+; a min accumulator of 8 lanes; per super-block:
+;   min[j]     += fl(m_j * dmin) * xsum_j          (fused), j = 0..7
+;   acc[j%4][q] += float(T_jq) * fl(fl(sc_j * d) * xs_j)   (fused),
+;     j = 0..7 in order, q = 0..7: T_jq the sum of the 4 products of
+;     sub-block j's codes 4q..4q+3 (u8, 0..15) and the activation codes
+;     (s8), exact
+; and at the end e_q = ((acc0[q] + acc1[q]) + (acc2[q] + acc3[q])) - min[q],
+; out = ((e0 + e1) + (e2 + e3)) + ((e4 + e5) + (e6 + e7)).
+;
+; Kernel (q4ke_batch_range, taken on Intel CPUs; q4kvr_batch_range below
+; elsewhere): 16 rows (one per dword lane) against up to 8 tokens at a time,
+; the accumulators of the 8 tokens in the frame (about 22 KB, so that the
+; frames of two SMT siblings fit one 48 KB L1; 16 tokens lost 19% at 16
+; threads on c7i). Per super-block the 16
+; rows' scales are decoded once (fl(sc_j * d), fl(m_j * dmin) as floats);
+; per group of 64 weights the rows' code bytes are transposed once so that
+; lane r holds row r's 4 bytes at k .. k+3, then per token and sub-block one
+; vmulps gives fl(fl(sc_j * d) * xs_j) of the 16 rows and per lane q one
+; vpdpbusd with the token's 4 activation codes broadcast gives T_jq of all
+; 16 rows (from 1.5 * 2^23, see .sb). The first token is q4k_tstart (0, or q4kf_nf while q4kf reads
 ; the tokens before it, matmul_q4kf.inc).
 ; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1.
 ; ============================================================================
 
+%define Q4KV_XQS        Q8B_XQ_STRIDE
+%define Q4KV_XSS        Q8B_XS_STRIDE
+%define Q4E_TG          8                       ; tokens per pass (two SMT siblings' frames fit one L1)
+%define Q4E_AS          (Q4E_TG * 8 * 64)       ; ACC stride of a
+%define Q4E_QS          (Q4E_TG * 64)           ; ACC stride of q, MIN stride of j
+; frame (64-byte aligned)
+%define Q4E_ACC         0                       ; [a][q][t]: a * Q4E_AS + q * Q4E_QS + t * 64
+%define Q4E_MIN         (4 * Q4E_AS)            ; [j][t]: j * Q4E_QS + t * 64
+%define Q4E_DSC         (Q4E_MIN + 8 * Q4E_QS)  ; 8 x 64: fl(sc_j * d) of the 16 rows
+%define Q4E_DM          (Q4E_DSC + 512)         ; 8 x 64: fl(m_j * dmin)
+%define Q4E_T           (Q4E_DM + 512)          ; 8 x 64: the group's codes, row r in lane r
+%define Q4E_OFF         (Q4E_T + 512)           ; 16 x 8: row i's offset, min(i, rows - 1) * stride
+%define Q4E_W           (Q4E_OFF + 128)
+%define Q4E_OUT         (Q4E_W + 8)
+%define Q4E_K           (Q4E_W + 16)
+%define Q4E_STRIDE      (Q4E_W + 24)
+%define Q4E_R1          (Q4E_W + 32)
+%define Q4E_ROW         (Q4E_W + 40)            ; block start
+%define Q4E_T0          (Q4E_W + 48)            ; first token of the pass
+%define Q4E_NT          (Q4E_W + 56)            ; its tokens
+%define Q4E_SB          (Q4E_W + 64)            ; super-block offset in the row's codes (K/2 units)
+%define Q4E_SP          (Q4E_W + 72)
+%define Q4E_FRAME       (Q4E_W + 80 + 64)       ; about 22 KB
+
+; Q4E_LOAD: the 32 code bytes at r13 + rax of the block's 16 rows, transposed:
+; dword lane r of [rsp + Q4E_T + 64 q] = dword q of row r. Clobbers zmm0..15,
+; r8, r9.
+%macro Q4E_LOAD 0
+%assign qe_i 0
+%rep 8
+    mov         r8, [rsp + Q4E_OFF + 8 * qe_i]
+    mov         r9, [rsp + Q4E_OFF + 8 * qe_i + 64]
+    add         r8, rax
+    add         r9, rax
+    vmovdqu     ymm%[qe_i], [r13 + r8]
+    vinserti64x4 zmm%[qe_i], zmm%[qe_i], [r13 + r9], 1
+%assign qe_i qe_i + 1
+%endrep
+%assign qe_i 0
+%rep 4
+%assign qe_a 2 * qe_i
+%assign qe_b 2 * qe_i + 1
+%assign qe_c 8 + 2 * qe_i
+%assign qe_d 9 + 2 * qe_i
+    vpunpckldq  zmm%[qe_c], zmm%[qe_a], zmm%[qe_b]
+    vpunpckhdq  zmm%[qe_d], zmm%[qe_a], zmm%[qe_b]
+%assign qe_i qe_i + 1
+%endrep
+    vpunpcklqdq zmm0, zmm8, zmm10
+    vpunpckhqdq zmm1, zmm8, zmm10
+    vpunpcklqdq zmm2, zmm9, zmm11
+    vpunpckhqdq zmm3, zmm9, zmm11
+    vpunpcklqdq zmm4, zmm12, zmm14
+    vpunpckhqdq zmm5, zmm12, zmm14
+    vpunpcklqdq zmm6, zmm13, zmm15
+    vpunpckhqdq zmm7, zmm13, zmm15
+%assign qe_i 0
+%rep 4
+%assign qe_b 4 + qe_i
+    vmovdqa64   zmm8, zmm%[qe_i]
+    vpermt2q    zmm8, zmm25, zmm%[qe_b]
+    vpermt2q    zmm%[qe_i], zmm26, zmm%[qe_b]
+    vmovdqa32   [rsp + Q4E_T + 64 * qe_i], zmm8
+    vmovdqa32   [rsp + Q4E_T + 64 * qe_i + 256], zmm%[qe_i]
+%assign qe_i qe_i + 1
+%endrep
+%endmacro
+
+; Q4E_SUB s, a: sub-block j = 2g + s (low nibbles for s = 0, high for 1),
+; accumulator a = j % 4, against the pass's tokens. In: rdi = codes of token
+; t0 at the group (x + 256 sb + 64 g), rbx = xs of token t0 at the group's
+; first sub-block ((8 sb + 2g) * 4), r10 = ACC + a * Q4E_AS, r11 = j * 64,
+; rcx = tokens. Codes in zmm16..23, fl(sc_j * d) in zmm24.
+%macro Q4E_SUB 2
+%assign qe_q 0
+%rep 8
+%assign qe_w 16 + qe_q
+%if %1
+    vpsrlw      zmm%[qe_w], [rsp + Q4E_T + 64 * qe_q], 4
+    vpandd      zmm%[qe_w], zmm%[qe_w], zmm27
+%else
+    vpandd      zmm%[qe_w], zmm27, [rsp + Q4E_T + 64 * qe_q]
+%endif
+%assign qe_q qe_q + 1
+%endrep
+    vmovaps     zmm24, [rsp + Q4E_DSC + r11]
+    push        rdi
+    push        rbx
+    push        r10
+    push        rcx
+%%tok:
+    vmulps      zmm28, zmm24, [rbx + 4 * %1]{1to16}     ; fl(fl(sc_j * d) * xs_j)
+%assign qe_q 0
+%rep 8
+%assign qe_w 16 + qe_q
+%assign qe_tt qe_q
+%assign qe_aa 8 + qe_q
+    vmovdqa32   zmm%[qe_tt], zmm31
+    vpdpbusd    zmm%[qe_tt], zmm%[qe_w], [rdi + 32 * %1 + 4 * qe_q]{1to16}
+    vsubps      zmm%[qe_tt], zmm%[qe_tt], zmm31         ; float(T), exact
+    vmovaps     zmm%[qe_aa], [r10 + Q4E_QS * qe_q]
+    vfmadd231ps zmm%[qe_aa], zmm%[qe_tt], zmm28
+    vmovaps     [r10 + Q4E_QS * qe_q], zmm%[qe_aa]
+%assign qe_q qe_q + 1
+%endrep
+    add         rdi, Q4KV_XQS
+    add         rbx, Q4KV_XSS
+    add         r10, 64
+    dec         rcx
+    jnz         %%tok
+    pop         rcx
+    pop         r10
+    pop         rbx
+    pop         rdi
+%endmacro
+
+q4ke_batch_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rax, rsp
+    sub     rsp, Q4E_FRAME
+    and     rsp, -64
+    mov     [rsp + Q4E_SP], rax
+    mov     [rsp + Q4E_W], rdi
+    mov     [rsp + Q4E_OUT], rdx
+    mov     [rsp + Q4E_K], rcx
+    mov     rax, rcx
+    shr     rax, 1
+    mov     rbx, rcx
+    shr     rbx, 4
+    add     rax, rbx
+    mov     [rsp + Q4E_STRIDE], rax     ; row stride = K/2 + K/16
+    mov     [rsp + Q4E_R1], r9
+    mov     [rsp + Q4E_ROW], r8
+    vmovdqu64   zmm25, [rel q4kf_plo]
+    vmovdqu64   zmm26, [rel q4kf_phi]
+    vpbroadcastb zmm27, [rel q4_mask0f]
+    vpbroadcastd zmm29, eax
+    vpmulld     zmm29, zmm29, [rel q4kf_iota]   ; gather index of row r: r * stride
+
+.block:
+    mov     rax, [rsp + Q4E_ROW]
+    mov     rcx, [rsp + Q4E_R1]
+    sub     rcx, rax
+    jbe     .done
+    cmp     rcx, 16
+    jbe     .rows
+    mov     ecx, 16
+.rows:
+    mov     edx, 1
+    shl     edx, cl
+    dec     edx
+    kmovw   k1, edx                     ; the block's rows
+    mov     r8, [rsp + Q4E_STRIDE]
+    xor     edx, edx
+    xor     r9d, r9d
+.off:
+    mov     [rsp + Q4E_OFF + 8 * r9], rdx
+    inc     r9
+    cmp     r9, rcx
+    jae     .off_last
+    add     rdx, r8
+.off_last:
+    cmp     r9, 16
+    jb      .off
+    imul    rax, r8
+    add     rax, [rsp + Q4E_W]
+    mov     r13, rax                    ; the block's first row
+    mov     rax, [rel q4k_tstart]
+    mov     [rsp + Q4E_T0], rax
+
+.pass:
+    mov     rax, [rsp + Q4E_T0]
+    mov     rcx, [rel q8b_n]
+    sub     rcx, rax
+    jbe     .block_next
+    cmp     rcx, Q4E_TG
+    jbe     .nt
+    mov     ecx, Q4E_TG
+.nt:
+    mov     [rsp + Q4E_NT], rcx
+    vpxord  zmm0, zmm0, zmm0
+%assign qe_t 0
+%rep (Q4E_MIN + 8 * Q4E_QS) / 64          ; ACC and MIN
+    vmovaps [rsp + Q4E_ACC + 64 * qe_t], zmm0
+%assign qe_t qe_t + 1
+%endrep
+    mov     qword [rsp + Q4E_SB], 0
+    xor     r15d, r15d                  ; super-block index
+
+.sb:
+    ; the 16 rows' header: d|dmin, sc/m low bits, high bits
+    mov     r14, [rsp + Q4E_K]
+    shr     r14, 1
+    add     r14, r13
+    mov     rax, r15
+    shl     rax, 4
+    add     r14, rax                    ; header of super-block sb, row 0
+    vpxord      zmm0, zmm0, zmm0
+    vpxord      zmm1, zmm1, zmm1
+    vpxord      zmm2, zmm2, zmm2
+    vpxord      zmm3, zmm3, zmm3
+    kmovw       k2, k1
+    vpgatherdd  zmm0{k2}, [r14 + zmm29]
+    kmovw       k2, k1
+    vpgatherdd  zmm1{k2}, [r14 + zmm29 + 4]
+    kmovw       k2, k1
+    vpgatherdd  zmm2{k2}, [r14 + zmm29 + 8]
+    kmovw       k2, k1
+    vpgatherdd  zmm3{k2}, [r14 + zmm29 + 12]
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm30, ymm4                     ; d
+    vpsrld      zmm0, zmm0, 16
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm31, ymm4                     ; dmin
+    vpbroadcastd zmm8, [rel q4kf_dw15]
+    vpbroadcastd zmm9, [rel q4k_dw3]
+%assign qe_j 0
+%rep 8
+%if qe_j < 4
+    vpsrld      zmm4, zmm1, 8 * qe_j
+%else
+    vpsrld      zmm4, zmm2, 8 * (qe_j - 4)
+%endif
+    vpsrld      zmm5, zmm4, 4
+    vpandd      zmm4, zmm4, zmm8                ; sc_lo
+    vpandd      zmm5, zmm5, zmm8                ; m_lo
+    vpsrld      zmm6, zmm3, 2 * qe_j
+    vpsrld      zmm7, zmm3, 16 + 2 * qe_j
+    vpandd      zmm6, zmm6, zmm9
+    vpandd      zmm7, zmm7, zmm9
+    vpslld      zmm6, zmm6, 4
+    vpslld      zmm7, zmm7, 4
+    vpord       zmm4, zmm4, zmm6                ; sc_j
+    vpord       zmm5, zmm5, zmm7                ; m_j
+    vcvtdq2ps   zmm4, zmm4
+    vcvtdq2ps   zmm5, zmm5
+    vmulps      zmm4, zmm4, zmm30               ; fl(sc_j * d)
+    vmulps      zmm5, zmm5, zmm31               ; fl(m_j * dmin)
+    vmovaps     [rsp + Q4E_DSC + 64 * qe_j], zmm4
+    vmovaps     [rsp + Q4E_DM + 64 * qe_j], zmm5
+%assign qe_j qe_j + 1
+%endrep
+
+    ; min[j][t] += fl(m_j * dmin) * xsum_j
+    mov     rax, [rsp + Q4E_T0]
+    imul    rbx, rax, Q4KV_XSS
+    lea     rcx, [rel q8b_xsum]
+    add     rbx, rcx
+    lea     rbx, [rbx + r15 * 8]
+    lea     rbx, [rbx + r15 * 8]
+    lea     rbx, [rbx + r15 * 8]
+    lea     rbx, [rbx + r15 * 8]        ; + sb * 32
+    lea     r10, [rsp + Q4E_MIN]
+    mov     rcx, [rsp + Q4E_NT]
+%assign qe_j 0
+%rep 8
+%assign qe_r 16 + qe_j
+    vmovaps     zmm%[qe_r], [rsp + Q4E_DM + 64 * qe_j]
+%assign qe_j qe_j + 1
+%endrep
+.min_t:
+%assign qe_j 0
+%rep 8
+%assign qe_r 16 + qe_j
+    vmovaps     zmm0, [r10 + Q4E_QS * qe_j]
+    vfmadd231ps zmm0, zmm%[qe_r], [rbx + 4 * qe_j]{1to16}
+    vmovaps     [r10 + Q4E_QS * qe_j], zmm0
+%assign qe_j qe_j + 1
+%endrep
+    add     rbx, Q4KV_XSS
+    add     r10, 64
+    dec     rcx
+    jnz     .min_t
+
+    ; the 4 groups of 64 weights. Each lane total starts at the bits of
+    ; 1.5 * 2^23 (q4e_magic), so as a float it is 1.5 * 2^23 + T exactly
+    ; (|T| <= 4 * 15 * 128 < 2^22) and one vsubps gives float(T): the
+    ; vcvtdq2ps it replaces would share port 0 with vpdpbusd.
+    vpbroadcastd zmm31, [rel q4e_magic]
+    mov     rax, [rsp + Q4E_T0]
+    imul    rdi, rax, Q4KV_XQS
+    lea     rcx, [rel q8b_xq]
+    add     rdi, rcx
+    mov     rcx, r15
+    shl     rcx, 8
+    add     rdi, rcx                    ; token t0's codes at the super-block
+    imul    rbx, rax, Q4KV_XSS
+    lea     rcx, [rel q8b_xs]
+    add     rbx, rcx
+    lea     rbx, [rbx + r15 * 8]
+    lea     rbx, [rbx + r15 * 8]
+    lea     rbx, [rbx + r15 * 8]
+    lea     rbx, [rbx + r15 * 8]        ; its xs at the super-block
+    mov     rax, [rsp + Q4E_SB]         ; packed offset of the super-block
+    mov     rcx, [rsp + Q4E_NT]
+    xor     r11d, r11d                  ; j * 64
+    xor     r12d, r12d                  ; g
+.group:
+    Q4E_LOAD
+    lea     r10, [rsp + Q4E_ACC]
+    test    r12d, 1
+    jz      .even
+    add     r10, 2 * Q4E_AS
+.even:
+    Q4E_SUB 0, 0
+    add     r10, Q4E_AS
+    add     r11, 64
+    Q4E_SUB 1, 0
+    add     r11, 64
+    add     rax, 32
+    add     rdi, 64
+    add     rbx, 8
+    inc     r12d
+    cmp     r12d, 4
+    jb      .group
+
+    add     qword [rsp + Q4E_SB], 128
+    inc     r15
+    mov     rax, r15
+    shl     rax, 8
+    cmp     rax, [rsp + Q4E_K]
+    jb      .sb
+
+    ; out = ((e0 + e1) + (e2 + e3)) + ((e4 + e5) + (e6 + e7)),
+    ; e_q = ((acc0 + acc1) + (acc2 + acc3)) - min[q]
+    mov     rax, [rsp + Q4E_T0]
+    imul    rax, [rel q8b_out_stride]
+    add     rax, [rsp + Q4E_OUT]
+    mov     rdx, [rsp + Q4E_ROW]
+    lea     rax, [rax + rdx * 4]
+    lea     r10, [rsp + Q4E_ACC]
+    mov     rcx, [rsp + Q4E_NT]
+.red:
+%assign qe_q 0
+%rep 8
+    vmovaps     zmm%[qe_q], [r10 + Q4E_QS * qe_q]
+    vaddps      zmm%[qe_q], zmm%[qe_q], [r10 + Q4E_AS + Q4E_QS * qe_q]
+    vmovaps     zmm8, [r10 + 2 * Q4E_AS + Q4E_QS * qe_q]
+    vaddps      zmm8, zmm8, [r10 + 3 * Q4E_AS + Q4E_QS * qe_q]
+    vaddps      zmm%[qe_q], zmm%[qe_q], zmm8
+    vsubps      zmm%[qe_q], zmm%[qe_q], [r10 + Q4E_MIN + Q4E_QS * qe_q]
+%assign qe_q qe_q + 1
+%endrep
+    vaddps      zmm0, zmm0, zmm1
+    vaddps      zmm2, zmm2, zmm3
+    vaddps      zmm0, zmm0, zmm2
+    vaddps      zmm4, zmm4, zmm5
+    vaddps      zmm6, zmm6, zmm7
+    vaddps      zmm4, zmm4, zmm6
+    vaddps      zmm0, zmm0, zmm4
+    vmovups     [rax]{k1}, zmm0
+    add     rax, [rel q8b_out_stride]
+    add     r10, 64
+    dec     rcx
+    jnz     .red
+    add     qword [rsp + Q4E_T0], Q4E_TG
+    jmp     .pass
+.block_next:
+    add     qword [rsp + Q4E_ROW], 16
+    jmp     .block
+.done:
+    vzeroupper
+    mov     rsp, [rsp + Q4E_SP]
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; q4kv_batch_range: the rows-in-lanes kernel on Intel CPUs (g_cpu_intel,
+; matmul_isa_init), q4kvr_batch_range elsewhere. The same bytes.
+q4kv_batch_range:
+    cmp     dword [rel g_cpu_intel], 0
+    jne     q4ke_batch_range
+    jmp     q4kvr_batch_range
+
+; ----------------------------------------------------------------------------
+; q4kvr_batch_range: the same operations with one row at a time against 4
+; tokens, the accumulators in registers (the rows-in-lanes kernel above keeps
+; them in the frame, and 512-bit stores run at half rate on Zen 4, where this
+; one is faster). Each group's codes are unpacked once for 4 tokens. Rows run
+; in blocks of Q4KV_RB, token groups of 4 inside a block (activations stay in
+; L1/L2, the block's rows in L2). A token group past q8b_n reads the next
+; batch slots (inside the buffers: PREFILL_BATCH_MAX is a multiple of 4) and
+; does not store them. One zmm holds two sub-blocks' 8 lanes: accumulator A
+; of a token is [acc0 | acc1] of the 1-token kernel and B is [acc2 | acc3].
+; The sub-block scale comes from q8v_se (the block's sx in each of its 8
+; lanes, written by q8v_quant).
+; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1.
+; ----------------------------------------------------------------------------
+%define Q4KV_SES        Q8V_STRIDE
 %define Q4KV_RB         16
 %define Q4KV_XQS        Q8B_XQ_STRIDE
 %define Q4KV_SES        Q8V_STRIDE
@@ -83,7 +483,7 @@
 %%skip:
 %endmacro
 
-q4kv_batch_range:
+q4kvr_batch_range:
     push    rbx
     push    rbp
     push    r12
