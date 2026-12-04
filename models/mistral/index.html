@@ -64,7 +64,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>A 7-billion-parameter chat model from Mistral AI, built like Llama. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>When the small models aren&#39;t good enough and you want a well-known 7B on CPU.</dd></div>
-    <div><dt>Shipped</dt><dd>No image. Download a GGUF file (8-bit, or 4-bit for faster writing) and point the server at it.</dd></div>
+    <div><dt>Shipped</dt><dd>No image. Download a GGUF file (8-bit, or 4-bit for faster writing and prompt reading) and point the server at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 only. The x86 engine doesn&#39;t support this model&#39;s tokenizer (SentencePiece).</dd></div>
   </dl>
@@ -183,7 +183,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">1.00 to 1.22x; 33.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Writing and reading vs llama.cpp on the smallest Azure Arm VM</td><td class="n">writing 1.05x (6.3 vs 6.0 tok/s), reading a prompt 0.69x (16.5 vs 24.0 tok/s)</td><td class="q">Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads, llama.cpp b12855</td></tr>
       <tr><td class="k">Reading a prompt on Graviton2 (the same Arm cores as Azure&#39;s Ampere Altra), vs llama.cpp</td><td class="n">0.98 to 0.99x (20.3 vs 20.6 tok/s at 4 threads); was 0.70x before the faster kernel for these cores</td><td class="q">m6g.xlarge (AWS Graviton2, 4 vCPU) and c6g.4xlarge (AWS Graviton2, 16 vCPU), 4, 8 and 16 threads</td></tr>
-      <tr><td class="k">4-bit file (Q4_K_M), vs llama.cpp on the same file</td><td class="n">writing 1.20 to 1.41x (46.0 tok/s at 16 threads, empty context); reading a prompt 0.52 to 0.69x</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens</td></tr>
+      <tr><td class="k">4-bit file (Q4_K_M), vs llama.cpp on the same file</td><td class="n">writing 1.20 to 1.41x (46.0 tok/s at 16 threads, empty context); reading a prompt 1.46 to 1.58x (c7g.4xlarge, AWS Graviton3: 1.28 to 1.50x)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens</td></tr>
       <tr><td class="k">Quality (perplexity on wikitext-2, lower is better), vs llama.cpp on the same file</td><td class="n">4-bit 7.62 (llama.cpp 7.65); 8-bit 7.59 (llama.cpp 7.59)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8,192 tokens</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">29 texts and 6 chat conversations</td></tr>
     </tbody>
@@ -208,7 +208,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <li>ARM64 only.</li>
     <li>The context can go up to the model&#39;s 32,768 tokens with <code>CTX_LEN</code>. The default is 2,048. A prompt can be at most 8,192 tokens.</li>
     <li>Tested on Graviton4 only, not on Graviton2, 3 or 5.</li>
-    <li>With the 4-bit file, reading a prompt is slower than llama.cpp and than the 8-bit file; a faster 4-bit prompt path for this model is next.</li>
+    <li>With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). <code>ENGINE_ARGS=--no-q4k-batch</code> gives the exact bytes of one at a time, at a little over half the prompt speed.</li>
     <li>If a user types <code>[INST]</code> in a message, it stays plain text, not a turn marker, so a user can&#39;t fake a new turn.</li>
   </ul>
 
