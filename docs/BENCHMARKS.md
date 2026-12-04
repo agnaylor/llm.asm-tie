@@ -1359,6 +1359,22 @@ c7i.4xlarge, main 5b2bf8a before / after on the same instance, interleaved, best
 
 Qwen3-1.7B now gains with every thread from 8 to 16. Left: Qwen3-0.6B at 2k context, 9 threads 3% under 8 (the attention step). On the c7a, Qwen3-0.6B with an empty context still drops from about 112 tok/s at 8 threads to about 100 at 16, and that is not the pool: each thread takes about as long per job at 16 threads as at 9 with half the rows, so the small model is limited by memory bandwidth from about 8 threads, and more threads only add contention. Also tried and dropped: the job and the counter the threads spin on in one cache line, or the counter alone in its line (no gain; the c7a was 4 to 5% slower on Qwen3-1.7B at 2k context and 16 threads); running one-token matmuls on 8 of 16 threads on the c7a (+6% on Qwen3-0.6B, -4% on Mistral-7B). Raw output: `opt-x86-decode/20261204-0842`, `-0912`, `-0924`, `-0936` and `-1024`.
 
+### x86, Intel decode at one thread per core
+
+With the exact arithmetic of one float step per block, Intel decode ran on the AVX2 rows, which lost the old VNNI kernel's two rows per pass (one activation load for both) and its prefetch; 8 threads on the c7i fell 3 to 9% below the old exact build. That kernel (`q8v_range`) now runs the same sequence: `vpdpbusd` gives each block's exact integer total, the four totals of a 128-byte group are reduced in registers, then one fused multiply-add per block, so the bytes are the AVX2 rows' (Qwen3-0.6B, Qwen3-1.7B and Qwen3-8B Q8_0 logits and text identical at 1, 8, 12 and 16 threads, c7i and c7a; `test-threads-x86`, `test-worker-x86`, `test-q8b` pass). It runs on Intel with AVX-512 VNNI when no two of the pool's threads share a core; with SMT pairs the AVX2 rows are faster (16 threads on the c7i), so those pools keep them.
+
+c7i.4xlarge, fork main c02df2b before / after on the same instance, best of 3; 2048: after a prompt of about 2,000 tokens. Decode tok/s:
+
+| model | context | 8 | 12 | 16 |
+|---|---:|---:|---:|---:|
+| Qwen3-0.6B | 0 | 109.8 / 125.7 | 121.3 / 121.3 | 138.1 / 138.0 |
+| Qwen3-0.6B | 2048 | 74.9 / 81.0 | 77.2 / 76.7 | 83.8 / 83.8 |
+| Qwen3-1.7B | 0 | 43.7 / 45.8 | 47.3 / 47.2 | 51.6 / 51.6 |
+| Qwen3-1.7B | 2048 | 36.9 / 38.5 | 38.4 / 38.4 | 41.5 / 41.8 |
+| Qwen3-8B (run d9, another c7i) | 0 | 11.8 / 12.7 | | |
+
+Raw output: `opt-x86-decode/d9-20261204-1145` and `d9b-20261204-1209`.
+
 ### x86, Q4_K_M files: Q4_K rows per layer
 
 A Q4_K_M file keeps `attn_v` and `ffn_down` at 6 bits in some layers. The x86 loader used to make each such group 8-bit in every layer, so Mistral-7B read 5.6 GB per token where the file holds 4.4. Now a group that is Q4_K in some layers only keeps 4-bit rows in those layers and is 8-bit only where the file is not 4-bit ([MODELS.md](MODELS.md#on-the-x86-64-engine)). Resident size: Mistral-7B Q4_K_M 5.55 to 4.90 GB, Qwen3-1.7B Q4_K_M 1.42 to 1.28 GB.
