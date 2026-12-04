@@ -250,10 +250,10 @@ numbers:
     value: about 129 tok/s (llama.cpp 115)
     where: Qwen3-0.6B
   - what: Reading a prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
-    value: about 1,590 tok/s at 512 tokens, 840 at 2,048 (0.3 s and 2.4 s)
+    value: about 1,610 tok/s at 512 tokens, 910 at 2,048 (0.3 s and 2.3 s)
     where: Qwen3-0.6B
   - what: Reading a prompt on Graviton2, vs llama.cpp
-    value: "0.6B: 0.87 to 0.99x. 1.7B: 0.94 to 1.01x. llama.cpp is still ahead on 2,048-token prompts"
+    value: "0.6B: 0.94 to 1.00x. 1.7B: 0.98 to 1.02x. llama.cpp is still a little ahead on 2,048-token prompts with 0.6B"
     where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Intel, vs llama.cpp, 4 and 8 threads, faster 8-bit prompt path (the images' default on AMX)
     value: "1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x (0.46 to 0.54x in exact mode). 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x"

@@ -943,6 +943,28 @@ At 8 threads the gains are similar: 1.01 to 1.21x on Graviton2, 1.06 to 1.21x on
 
 Memory: the extra prompt-chunk buffers grow with the chunk. Peak RSS with `-c 32768` and a 2,048-token prompt, 16 threads: Qwen3-0.6B 1,124 MB before, 1,158 MB now; Qwen3-1.7B 2,294 MB before, 2,330 MB now (the same on all three machines).
 
+### ARM, prompt attention in groups of 8 tokens
+
+A prompt chunk's attention now walks the cached K and V once per 8 tokens instead of once per token, as the x86 engine's `ga_block` ([aarch64/DESIGN.md](../aarch64/DESIGN.md#prompt-chunk-attention-in-groups-of-tokens)). Each token's arithmetic is unchanged: logits after prompts of about 100, 520, 1,100, 2,100 and 4,000 tokens and 16 generated tokens are identical before and after, exact and fast builds, 3 and 16 threads, for Qwen3-0.6B, Qwen3-1.7B and Llama-3.2-1B (pairs of query heads) and SmolLM2-1.7B (single heads) on c7g.4xlarge, and after a 1,100-token prompt for those and Phi-4-mini (single heads) on c6g.4xlarge and c8g.4xlarge. Writing speed is unchanged.
+
+Prompt tok/s, ARM fast build, prompts of repeated English prose, median of 3 interleaved rounds, before / now, 16 vCPU instances:
+
+| Machine | Model | Threads | 512-token prompt | 2,048-token prompt |
+|---|---|---:|---:|---:|
+| c6g.4xlarge (Graviton2) | Qwen3-0.6B | 8 | 465 / 474 | 271 / 288 |
+| c6g.4xlarge | Qwen3-0.6B | 16 | 879 / 896 | 507 / 558 |
+| c6g.4xlarge | Qwen3-1.7B | 16 | 370 / 373 | 286 / 297 |
+| c6g.4xlarge | SmolLM2-1.7B | 16 | 306 / 315 | 226 / 246 |
+| c6g.4xlarge | Phi-4-mini | 16 | 166 / 169 | 123 / 135 |
+| c8g.4xlarge (Graviton4) | Qwen3-0.6B | 16 | 1,575 / 1,606 | 839 / 909 |
+| c8g.4xlarge | Qwen3-1.7B | 16 | 713 / 718 | 511 / 534 |
+| c8g.4xlarge | SmolLM2-1.7B | 16 | 558 / 594 | 377 / 437 |
+| c8g.4xlarge | Phi-4-mini | 16 | 319 / 332 | 221 / 251 |
+
+Against llama.cpp b12855 on Graviton2 (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, an earlier run on the same instance type): Qwen3-0.6B 0.94 to 1.00x (was 0.86 to 0.99x), Qwen3-1.7B 0.98 to 1.02x, SmolLM2-1.7B 0.91 to 0.97x (was 0.84 to 0.95x). llama.cpp is still ahead on 2,048-token prompts with Qwen3-0.6B and SmolLM2.
+
+Granite 3.1 and Phi-4-mini on c8g.4xlarge against llama.cpp b12855 on the same instance, interleaved, with the chunks of 128 tokens and before this change (commit a30c074), prompt tok/s at 8 and 16 threads, 512 and 2,048-token prompts: Granite 2B 1.60 to 1.98x, Granite 8B 1.45 to 1.75x, Phi-4-mini 1.50 to 1.78x. With this change Phi-4-mini on the same instance type is 1.54 to 1.98x (llama.cpp's figures from that run).
+
 ### x86, reading the prompt with AVX-512 VNNI
 
 c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each, Qwen3 Q8_0 GGUF files, prompt tok/s: the x86 engine before the VNNI work / with it (the VNNI kernels, prompt attention blocked over tokens, 128-token chunks, chunked pool jobs) / llama.cpp b12855 (`-DGGML_NATIVE=ON`: AMX on the c7i), `scripts/load/ctxbench.sh`, median of 3. Output bytes are the same before and after.
