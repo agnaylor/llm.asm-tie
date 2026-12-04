@@ -16,6 +16,13 @@ without an .asmbin form (types that change by layer; Qwen3.5 with Q4_K
 matrices) are compared with the numpy forward pass of scripts/gguf_ref.py.
 Every bad file must end the engine with exit status 2 and its one line.
 
+Untied LM heads ("untied": no .asmbin holds one) are compared with the numpy
+forward pass; "untied_same" (the head is the embedding's bytes) must give the
+output of the same file without the head. "wide" files (rows longer than 16384
+values) also read a 70-token prompt in chunks and one token at a time (the same
+tokens and logits), and the fast build decodes with --batch 3 (il8mmla) as in
+single runs where the file runs as Q8_0 (synth-w2; --batch refuses Q4_K).
+
 --real: the same comparison on a real file (slow under emulation), with one
 kernel per build. --real-asmbin: the project's own export of the same model;
 its tokenizer section must be byte-identical with the one built from the
@@ -174,6 +181,73 @@ def main():
                             capture_output=True, timeout=3600)
                         check("%s %s %s: logits agree with the numpy reference on the weights the loader makes"
                               % (f, name, " ".join(k)), p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
+            # untied LM heads: the numpy forward pass (a wide file's random rows round more: at hidden
+            # 16384 the engine before this limit was raised was 8.3e-3 of the spread off as well)
+            for f in files.get("untied", []):
+                tol = "0.02" if f in files.get("wide", []) else "5e-3"
+                for name, binary in bins:
+                    p = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "scripts", "gguf_ref.py"),
+                                        "--gguf", os.path.join(a.dir, f), "--bin", binary, "--run", a.run,
+                                        "--threads", "2", "--act-quant", "--tol", tol],
+                                       capture_output=True, timeout=3600)
+                    check("%s %s: logits agree with the numpy reference (untied head)" % (f, name),
+                          p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
+            # the embedding's bytes as an untied head: the output of the file without it
+            for f, same in files.get("untied_same", {}).items():
+                for name, binary in bins:
+                    for k in [[], ["--kernel", "il16sdot"]] if name == "fast" else [[]]:
+                        for t in (1, 3):
+                            g = run(runner, binary, os.path.join(a.dir, f), PROMPTS[1], a.n, t, k, tmp, "u")
+                            r = run(runner, binary, os.path.join(a.dir, same), PROMPTS[1], a.n, t, k, tmp, "s")
+                            check("%s %s %s -t %d: the output of %s" % (f, name, " ".join(k), t, same),
+                                  g[0] == 0 and g == r and len(g[3]) > 0, g[2].decode(errors="replace"))
+            # rows longer than 16384 values: the prompt in chunks, and batched decode
+            for f in files.get("wide", []):
+                m = os.path.join(a.dir, f)
+                toks = ",".join(str(300 + (i * 7919) % 30000) for i in range(70))
+                for name, binary in bins:
+                    outs = []
+                    for flag in ([], ["--no-batch-prompt"]):
+                        dump = os.path.join(tmp, "wide-%d" % len(flag))
+                        p = subprocess.run(runner + [binary, "-m", m, "--tokens", toks, "-n", "4", "-t", "2",
+                                                     "--print-tokens", "--print-prompt-chunks", "--dump-logits", dump]
+                                           + flag, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+                        lg = open(dump, "rb").read() if os.path.exists(dump) else b""
+                        err = p.stderr.split(b"\n")
+                        gen = [ln for ln in err if ln.startswith(b"GEN_TOKENS:")]
+                        chunked = [ln for ln in err if ln.startswith(b"PROMPT_CHUNKED:")]
+                        outs.append((p.returncode, gen, chunked, lg))
+                    on, off = outs
+                    check("%s %s: prompt read in chunks (%s) gives the tokens and logits of one token at a time"
+                          % (f, name, b" ".join(on[2]).decode()),
+                          on[0] == 0 and off[0] == 0 and on[2] == [b"PROMPT_CHUNKED:69"] and on[1] == off[1]
+                          and len(on[1]) == 1 and on[3] == off[3] and len(on[3]) > 0)
+                    if name != "fast":
+                        continue
+                    # batched decode as batch_test.py does it: sequence s starts at prompt token s
+                    base = runner + [binary, "-m", m, "--kernel", "il8mmla", "-t", "2"]
+                    q = subprocess.run(base + ["-p", PROMPTS[0], "-n", "1", "--print-tokens"],
+                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+                    ptok = [ln.split(b":", 1)[1].strip().decode() for ln in q.stderr.split(b"\n")
+                            if ln.startswith(b"PROMPT_TOKENS:")][0].split(",")
+                    p = subprocess.run(base + ["-p", PROMPTS[0], "-n", "6", "--batch", "3"],
+                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+                    got = [ln.split(b":", 1)[1].strip() for ln in p.stderr.split(b"\n") if ln.startswith(b"GEN_TOKENS:")]
+                    if p.returncode != 0 and b"a Qwen3 Q8_0 model" in p.stderr:
+                        print("SKIP  %s %s --batch: Q4_K matrices (--batch runs Q8_0 models only)" % (f, name))
+                        continue
+                    single = []
+                    for sq in range(3):
+                        q = subprocess.run(base + ["--tokens", ",".join(ptok[sq:]), "-n", "6", "--print-tokens"],
+                                           stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+                        g1 = [ln.split(b":", 1)[1].strip() for ln in q.stderr.split(b"\n")
+                              if ln.startswith(b"GEN_TOKENS:")]
+                        single.append(g1[0] if g1 else None)
+                    check("%s %s il8mmla --batch 3: each sequence as its single run" % (f, name),
+                          p.returncode == 0 and len(got) == 3 and all(
+                              s1 is not None and got[i].split(b",")[:len(s1.split(b","))] == s1.split(b",")
+                              for i, s1 in enumerate(single)),
+                          "batch %r single %r" % (got, single))
             # other known chat templates: the file is accepted and gives what synth-g1 gives
             for f in files.get("template", []):
                 for name, binary in bins:

@@ -24,7 +24,7 @@ that the engine must refuse, each with the line it must print:
   bad-embq4.gguf        dim 256, the embedding Q4_K
   bad-missing.gguf      no blk.0.attn_v.weight
   bad-shape.gguf        blk.1.attn_q.weight with other dimensions
-  bad-untied.gguf       an output.weight tensor
+  bad-untied-q4k.gguf   an output.weight tensor of type Q4_K (dim 256)
   bad-outside.gguf      a tensor offset past the end of the file
   bad-cut-meta.gguf     the file ends inside the metadata
   bad-cut-data.gguf     the file ends inside the tensor data
@@ -54,6 +54,15 @@ bad-sm-* and bad-gr-* files the ARM64 engine must refuse ("bad_arch":
 pre-tokenizer, architecture, missing or mistyped scale, a zero scale, a llama
 key in a granite file, RoPE scaling, Granite's template with a newline after
 <|end_of_text|>; the x86 engine reads neither family).
+
+Untied LM heads (output.weight, as Qwen3-8B and larger have): synth-u1-untied.gguf
+(synth-g1 with a random Q8_0 head; "untied": against the numpy forward pass),
+synth-u2-same.gguf (the head is the embedding's bytes: "untied_same", the output of
+synth-g1), synth-u3-q6k.gguf (dim 256, the types of a Q4_K_M file, a Q6_K head).
+Matrix rows longer than 16384 values: synth-w1-wide.gguf (hidden 18944 as
+Qwen2.5-7B, n_heads * head_dim 17408; ffn_down Q4_K, attn_output Q6_K) and
+synth-w2-wide-untied.gguf (hidden 25600 as Qwen3-32B, ffn_down Q6_K, an untied
+head). bad35-untied.gguf: a Qwen3.5 file with output.weight (refused).
 
 DIR/gguf.json lists them. The container is written by this script (python3 +
 numpy), in the layout of GGUF version 3: header, key / value table, tensor
@@ -247,8 +256,10 @@ def kv(key, t, v):
 
 def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=None, retype=None,
           drop_tensor=None, reshape=None, extra_tensor=None, bad_offset=None, bad_merge=False, user_at=872,
-          vocab=None, shape=(64, 96, 2, 2, 1, 32), mtypes=None):
-    """mtypes: tensor name suffix (or whole name) -> GGUF type of that matrix; default Q8_0."""
+          vocab=None, shape=(64, 96, 2, 2, 1, 32), mtypes=None, head=None):
+    """mtypes: tensor name suffix (or whole name) -> GGUF type of that matrix; default Q8_0.
+    head: an untied LM head (output.weight) after the other tensors: a GGUF type (random rows), or
+    "copy" (the embedding's bytes and type). The other tensors are those of the file without it."""
     dim, hidden, layers, heads, kv_heads, head_dim = shape
     MAKE[T_Q6_K] = q6k_tensor
     tokens, types, merges = vocab or vocabulary(rng)
@@ -284,7 +295,10 @@ def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=
                  (b + "ffn_up.weight", T_Q8_0, [dim, hidden])]
     if extra_tensor:
         tens.append((extra_tensor, T_Q8_0, [dim, VOCAB]))
+    if head is not None:
+        tens.append(("output.weight", T_Q8_0 if head == "copy" else head, [dim, VOCAB]))
     tens = [t for t in tens if t[0] != drop_tensor]
+    emb_data = None
     data = bytearray()
     infos = b""
     for name, t, dims in tens:
@@ -293,10 +307,16 @@ def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=
         if len(dims) == 1:
             data += rng.uniform(0.5, 1.5, dims[0]).astype(np.float32).tobytes()
         else:
-            for key, ty in (mtypes or {}).items():
-                if name == key or (not key.startswith("blk.") and name.endswith("." + key)):
-                    t = ty
-            data += MAKE[t](rng, dims[1], dims[0])
+            if name == "output.weight" and head == "copy":
+                t, blob = emb_data
+            else:
+                for key, ty in (mtypes or {}).items():
+                    if name == key or (not key.startswith("blk.") and name.endswith("." + key)):
+                        t = ty
+                blob = MAKE[t](rng, dims[1], dims[0])
+            if name == "token_embd.weight":
+                emb_data = (t, blob)
+            data += blob
         if name == retype:
             t = T_Q4_K
         if name == reshape:
@@ -310,7 +330,8 @@ def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=
 
 
 def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_gate_rows=False, drop_token=None,
-            interval=2, ab=T_Q8_0, shape=(64, 96, 4, 2, 1, 32), lin_heads=2, rot=16, vocab=None, mtypes=None):
+            interval=2, ab=T_Q8_0, shape=(64, 96, 4, 2, 1, 32), lin_heads=2, rot=16, vocab=None, mtypes=None,
+            extra_tensor=None):
     """A Qwen3.5-shaped file: layer l is full attention with an output gate when l + 1 is a multiple of
     `interval`, else Gated DeltaNet (lin_heads heads of 128). ab: type of ssm_alpha / ssm_beta; mtypes as
     in build()."""
@@ -360,6 +381,8 @@ def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_g
                      (b + "ssm_beta.weight", ab, [dim, lin_heads]), (b + "ssm_conv1d.weight", T_F32, [4, conv]),
                      (b + "ssm_dt.bias", T_F32, [lin_heads]), (b + "ssm_norm.weight", T_F32, [128]),
                      (b + "ssm_out.weight", T_Q8_0, [val, dim])]
+    if extra_tensor:
+        tens.append((extra_tensor, T_Q8_0, [dim, VOCAB35]))
     tens = [t for t in tens if t[0] != drop_tensor]
     data = bytearray()
     infos = b""
@@ -556,8 +579,6 @@ def main():
         "bad-missing": (dict(drop_tensor="blk.0.attn_v.weight"), T + "blk.0.attn_v.weight is missing"),
         "bad-shape": (dict(reshape="blk.1.attn_q.weight"),
                       T + "blk.1.attn_q.weight does not have the shape the model's dimensions give"),
-        "bad-untied": (dict(extra_tensor="output.weight"),
-                       "error: model stores an untied lm_head (output.weight), which is not supported"),
         "bad-outside": (dict(bad_offset="blk.0.ffn_norm.weight"),
                         "error: a tensor in the model header lies outside the file"),
         "bad-merge": (dict(bad_merge=True),
@@ -613,6 +634,34 @@ def main():
                         "with ffn_up) have different types")
     bad["bad-embq4"] = (dict(shape=big, mtypes={"token_embd.weight": T_Q4_K}),
                         T + "token_embd.weight has type Q4_K, which is not supported for the embedding")
+    bad["bad-untied-q4k"] = (dict(shape=big, head=T_Q4_K),
+                             T + "output.weight has type Q4_K, which is not supported for the LM head")
+    # Untied LM heads (output.weight): u1 a random Q8_0 head, u3 a Q6_K head next to the types of a
+    # Q4_K_M file (numpy reference: no .asmbin holds an untied head); u2 the embedding's bytes as the
+    # head, which must give the output of synth-g1 (the same file without it)
+    files["untied"], files["untied_same"] = [], {}
+    for name, kw, seed in (
+            ("synth-u1-untied.gguf", dict(head=T_Q8_0), a.seed),
+            ("synth-u3-q6k.gguf", dict(head=T_Q6_K, shape=big, mtypes=dict({p: T_Q4_K for p in proj}, **{
+                emb: T_Q6_K, "blk.0.attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K})), a.seed + 5)):
+        blob, _ = build(np.random.default_rng(seed), template, **kw)
+        open(os.path.join(a.out, name), "wb").write(blob)
+        files["untied"].append(name)
+    blob, _ = build(np.random.default_rng(a.seed), template, head="copy")
+    open(os.path.join(a.out, "synth-u2-same.gguf"), "wb").write(blob)
+    files["untied_same"]["synth-u2-same.gguf"] = "synth-g1.gguf"
+    # Rows longer than 16384 values (dim 64, two layers): w1 hidden 18944 (Qwen2.5-7B) and 136 heads of
+    # 128 (q_dim 17408), ffn_down Q4_K (run as Q4_K) and attn_output Q6_K (converted), tied ("good": the
+    # .asmbin of it); w2 hidden 25600 (Qwen3-32B), ffn_down Q6_K, an untied head ("untied")
+    blob, _ = build(np.random.default_rng(a.seed + 6), template, shape=(64, 18944, 2, 136, 8, 128),
+                    mtypes={"ffn_down.weight": T_Q4_K, "attn_output.weight": T_Q6_K})
+    open(os.path.join(a.out, "synth-w1-wide.gguf"), "wb").write(blob)
+    files["good"].append("synth-w1-wide.gguf")
+    files["wide"] = ["synth-w1-wide.gguf", "synth-w2-wide-untied.gguf"]
+    blob, _ = build(np.random.default_rng(a.seed + 7), template, shape=(64, 25600, 2, 4, 2, 32),
+                    mtypes={"ffn_down.weight": T_Q6_K}, head=T_Q8_0)
+    open(os.path.join(a.out, "synth-w2-wide-untied.gguf"), "wb").write(blob)
+    files["untied"].append("synth-w2-wide-untied.gguf")
     for name, (kw, line) in bad.items():
         tpl = kw.pop("template", template)
         blob, _ = build(np.random.default_rng(a.seed), tpl, **kw)
@@ -675,6 +724,8 @@ def main():
                          T + "blk.1.attn_q.weight does not have the shape the model's dimensions give"),
         "bad35-token": (dict(drop_token=b"<think>"),
                         "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary"),
+        "bad35-untied": (dict(extra_tensor="output.weight"),
+                         "error: model stores an untied lm_head (output.weight), which is not supported"),
     }
     for name, (kw, line) in bad35.items():
         tpl = kw.pop("template", template35)

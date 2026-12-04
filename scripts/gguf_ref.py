@@ -4,9 +4,9 @@
   gguf_ref.py --gguf MODEL.gguf --bin build/a64/fast/asm-llm [--run "qemu-aarch64 -cpu max"]
               [-p TEXT | --tokens 1,2,3] [--threads N] [--tol 0.02] [-- ENGINE ARGS]
 
-A file whose tensor types change from layer to layer (a Q4_K_M file), and a
-Qwen3.5 file with Q4_K matrices, has no .asmbin form to compare with, so
-this is its check: the weights are taken
+A file whose tensor types change from layer to layer (a Q4_K_M file), a
+Qwen3.5 file with Q4_K matrices, and a Qwen3 file with an untied LM head
+(output.weight) have no .asmbin form to compare with, so this is their check: the weights are taken
 from the file the way the loader takes them (scripts/gguf_to_asmbin.py:
 Q8_0 and Q4_K as they are, the other types by the loader's conversion to Q8_0),
 turned into float32, and run through the reference forward pass of
@@ -101,6 +101,11 @@ class GgufRef(eval_quant.Bf16Ref):
 
     def emb(self, r0, r1):
         return self.matrix("token_embd.weight", r0, min(r1, self.emb_rows))
+
+    def head(self, r0, r1):
+        """Rows of the LM head: output.weight where the file has one (untied), else the embedding."""
+        name = "output.weight" if "output.weight" in self.g.tensors else "token_embd.weight"
+        return self.matrix(name, r0, min(r1, self.emb_rows))
 
 
 class Q35Ref(ref_asmbin.Model):

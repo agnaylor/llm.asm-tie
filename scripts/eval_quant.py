@@ -165,8 +165,9 @@ class Bf16Ref:
         hq = A(h)
         V = self.emb_rows
         out = np.empty((N, V), dtype=np.float32)
+        head = getattr(self, "head", self.emb)  # an untied LM head where the model has one
         for r in range(0, V, 16384):
-            e = self.emb(r, min(V, r + 16384))
+            e = head(r, min(V, r + 16384))
             out[:, r : r + 16384] = hq @ (_fq_q8(e) if self.fq else e).T
         return out
 

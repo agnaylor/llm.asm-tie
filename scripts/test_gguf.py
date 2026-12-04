@@ -16,6 +16,12 @@ those groups widened to Q8_0. Qwen3 files run on --bin, Qwen3.5 files on
 --bin35. Every bad file must end the engine with exit status 2 and its one
 line, the line the ARM64 engine prints.
 
+Untied LM heads ("untied": no .asmbin holds one) are compared with the numpy
+forward pass of scripts/gguf_ref.py; "untied_same" (the head is the
+embedding's bytes) must give the output of the file without the head; "wide"
+files (rows longer than 16384 values) read a 70-token prompt in chunks with
+the tokens and logits of one token at a time.
+
 --image (needs gdb and the unstripped binary next to --bin, BINARY-dbg): the
 image gguf_load builds is also compared byte for byte with the .asmbin.
 
@@ -135,6 +141,32 @@ def main():
             for f in files.get("conv", []) + files.get("mixed", []) + files.get("mixed35", []):
                 for _ in pair(os.path.join(a.dir, f), PROMPTS[1:2], (2,), a.n):
                     pass
+            # untied LM heads: the numpy forward pass (wide files: see aarch64/tests/gguf_test.py)
+            for f in files.get("untied", []):
+                tol = "0.02" if f in files.get("wide", []) else "5e-3"
+                p = subprocess.run([sys.executable, os.path.join(HERE, "gguf_ref.py"), "--gguf",
+                                    os.path.join(a.dir, f), "--bin", a.bin, "--threads", "2", "--act-quant",
+                                    "--tol", tol], capture_output=True, timeout=3600)
+                check("%s: logits agree with the numpy reference (untied head)" % f, p.returncode == 0,
+                      (p.stdout + p.stderr).decode(errors="replace"))
+            for f, same in files.get("untied_same", {}).items():
+                for t in (1, 3):
+                    g = run(a.bin, os.path.join(a.dir, f), PROMPTS[1], a.n, t, tmp, "u")
+                    r = run(a.bin, os.path.join(a.dir, same), PROMPTS[1], a.n, t, tmp, "s")
+                    check("%s -t %d: the output of %s" % (f, t, same), g[0] == 0 and g == r and len(g[3]) > 0,
+                          g[2].decode(errors="replace"))
+            for f in files.get("wide", []):
+                toks = ",".join(str(300 + (i * 7919) % 30000) for i in range(70))
+                outs = []
+                for flag in ([], ["--no-batch-prompt"]):
+                    dump = os.path.join(tmp, "wide-%d" % len(flag))
+                    p = subprocess.run([a.bin, "-m", os.path.join(a.dir, f), "--tokens", toks, "-n", "4", "-t", "2",
+                                        "--print-tokens", "--dump-logits", dump] + flag,
+                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+                    gen = [ln for ln in p.stderr.split(b"\n") if ln.startswith(b"GEN_TOKENS:")]
+                    outs.append((p.returncode, gen, open(dump, "rb").read() if os.path.exists(dump) else b""))
+                check("%s: prompt read in chunks gives the tokens and logits of one token at a time" % f,
+                      outs[0][0] == 0 and outs[0] == outs[1] and len(outs[0][2]) > 0)
             # other known chat templates: the file is accepted and gives what synth-g1 gives
             for f in files.get("template", []):
                 g = run(a.bin, os.path.join(a.dir, f), PROMPTS[0], a.n, 2, tmp, "t")
