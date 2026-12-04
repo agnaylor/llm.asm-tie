@@ -1300,9 +1300,10 @@ align 16
 %define Q8F_BG_STRIDE   (PREFILL_MAX_K * 16)          ; per 16 tokens: K/32 blocks x 512 B
 %define Q8F_SG_STRIDE   ((PREFILL_MAX_K / 32) * 64)  ; per 16 tokens: K/32 blocks x 64 B
 %define Q8V_RB          32
-%define Q8V_FRAME       (128 + 4096 + 8)   ; locals, 2 x 512 f32 row scales; 16B aligned
+%define Q8V_SCB         ((PREFILL_MAX_K / 32) * 4) ; one row's f32 block scales
+%define Q8V_FRAME       (128 + 2 * Q8V_SCB + 8) ; locals, 2 rows of f32 scales; 16B aligned
 %define Q8V_SW0         128
-%define Q8V_SW1         (128 + 2048)
+%define Q8V_SW1         (128 + Q8V_SCB)
 
 ; Q8V_SCALES wrow, dst, buf: dst = the row's fp32 block scales (in place for
 ; v1 files, else converted from fp16 into the frame buffer at rsp + buf).
