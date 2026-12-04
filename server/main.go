@@ -123,7 +123,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
-	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one worker gets the usable CPUs - 1, several get one per CPU of their group; at most 32")
+	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one worker gets one per usable CPU (one less on amd64 with SMT and no CPU quota), several get one per CPU of their group; at most 32")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")

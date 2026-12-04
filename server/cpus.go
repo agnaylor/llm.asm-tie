@@ -39,13 +39,12 @@ func usableCPUs(root fs.FS, proc string, affinity int) int {
 }
 
 // lessOne reports whether the automatic count leaves one CPU free: when the
-// cgroup CPU quota is below the affinity mask's CPU count (it sets U), or
-// when the mask's CPUs include SMT siblings (x86 only; aarch64/threads.s
-// tp_default_threads, shared/threads.asm tp_auto_threads). A variable so
-// tests can replace it.
+// mask's CPUs include SMT siblings and no cgroup CPU quota below the mask's
+// CPU count sets U (x86 only; shared/threads.asm tp_auto_threads). A
+// variable so tests can replace it.
 var lessOne = func() bool {
 	if lim := cgroupCPULimit(os.DirFS(cgroupRoot), readProcCgroup(procCgroup)); lim > 0 && lim < runtime.NumCPU() {
-		return true
+		return false
 	}
 	if runtime.GOARCH != "amd64" {
 		return false
