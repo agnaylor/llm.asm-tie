@@ -1453,6 +1453,13 @@ align 32
 %endmacro
 
 q8v_batch_range:
+    cmp     dword [rel g_cpu_intel], 0
+    jne     q8e_batch_range
+    jmp     q8vr_batch_range
+
+; q8vr_batch_range: q8v_batch_range off Intel (q8e_batch_range keeps its
+; accumulators in the frame; Zen 4 stores 512 bits at half rate).
+q8vr_batch_range:
     push    rbx
     push    rbp
     push    r12
@@ -1940,6 +1947,17 @@ q8v_quant:
     mov     rsi, r14
     mov     r8, r12
     call    q8v_prep
+    cmp     dword [rel g_cpu_intel], 0
+    je      .noe
+    imul    rdi, r13, Q8V_STRIDE
+    lea     rax, [rel q8v_xc]
+    add     rdi, rax                    ; xc row
+    imul    rsi, r13, Q8V_STRIDE
+    lea     rax, [rel q8e_c]
+    add     rsi, rax
+    mov     rdx, r12
+    call    q8e_prep                    ; q8e_batch_range's 1.5 * 2^23 - xc
+.noe:
     cmp     dword [rel g_q8f_on], 0
     je      .done
     cmp     dword [rel g_q8amx], 0
@@ -1983,6 +2001,7 @@ q8v_quant:
 %if Q8V
 %include "matmul_fast.inc"
 %include "matmul_q4kv.inc"
+%include "matmul_q8e.inc"
 %include "matmul_q4kf.inc"
 %endif
 
@@ -2557,6 +2576,8 @@ q8f_xcs:      resb Q8B_MAX_N * Q8B_XS_STRIDE    ; per token: the blocks' xc tota
 alignb 4096
               resb 1024
 q8v_xc:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
+alignb 64
+q8e_c:        resb Q8B_MAX_N * (PREFILL_MAX_K + 64) ; per token: 1.5 * 2^23 - xc as floats (q8e_batch_range)
 alignb 4096
               resb 2048
 q8v_se:       resb Q8B_MAX_N * (PREFILL_MAX_K + 64)
