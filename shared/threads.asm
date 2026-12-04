@@ -48,6 +48,7 @@ default rel
 %endif
 
 extern sys_mmap_anon
+extern g_q8v1_paired
 extern sys_detect_cpus
 extern sys_openat_ro
 extern sys_close
@@ -316,6 +317,8 @@ tp_init:
     call    tp_plan
     add     rsp, 8
     pop     rdi
+    mov     eax, [rel tp_shared]
+    mov     [rel g_q8v1_paired], eax    ; matmul_q8_0_range: AVX2 rows on SMT pairs
     mov     dword [rel tp_gen], 0
     mov     dword [rel tp_stop], 0
     mov     dword [rel tp_waiters], 0
