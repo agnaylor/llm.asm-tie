@@ -141,7 +141,7 @@
         .equ    TN_PER_LAYER,   24
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
-        .equ    TN_OUT,         TN_EMB + 2      // output.weight (llama, qwen2, granite: an untied LM head)
+        .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
         .equ    TN_ROPEF,       TN_EMB + 3      // rope_freqs.weight (Llama 3 frequency divisors)
         .equ    TN_ROPES,       TN_EMB + 4      // rope_factors_short.weight (phi3 LongRoPE, short context)
         .equ    TN_COUNT,       TN_EMB + 5
@@ -1306,7 +1306,7 @@ gg_fail_key:
 // ----------------------------------------------------------------------------
 // gg_classify(x0 name, x1 length) -> x0 = index of the tensor's record, or -1
 // for a tensor the engine does not read. "output.weight" (an untied LM head)
-// fails. Clobbers x9-x17.
+// fails in a Qwen3.5 file. Clobbers x9-x17.
 // ----------------------------------------------------------------------------
 gg_classify:
         stp     x29, x30, [sp, #-48]!
@@ -1333,11 +1333,11 @@ gg_classify:
         mov     x3, #13
         bl      gg_eq
         cbz     x0, 1f
-        mov     x9, #TN_OUT                     // an untied LM head: llama and qwen2 files only
+        mov     x9, #TN_OUT                     // an untied LM head: not in a Qwen3.5 file
         ADDR    x10, g_gg
         ldr     x10, [x10, #GG_ARCH]
-        cmp     x10, #GA_LLAMA
-        b.hs    8f
+        cmp     x10, #2
+        b.ne    8f
         FAIL    gg_e_untied
 1:
         mov     x0, x19
@@ -1906,6 +1906,8 @@ gg_plan:
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_LLAMA
         b.hs    .Lgp_family
+        cmp     x9, #1                          // qwen3: output.weight, when the file has one
+        b.eq    .Lgp_out
 .Lgp_done:
         add     sp, sp, #PL_SIZE
         b       gg_ok
@@ -2011,7 +2013,8 @@ gg_plan:
         bl      ld_add_item
         cbnz    x0, .Lgp_range
 .Lgp_head:
-        mov     x9, #TN_OUT                     // an untied LM head
+.Lgp_out:
+        mov     x9, #TN_OUT                     // an untied LM head (CTX_LM_PTR)
         mov     x10, #TN_SIZE
         ADDR    x11, gg_tens
         madd    x11, x9, x10, x11
