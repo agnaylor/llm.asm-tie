@@ -792,21 +792,37 @@ model_check:
         ldr     x9, [x15, #HDR_FILE_SIZE]
         cmp     x9, x14
         MC_FAIL hi, me_trunc
-        // Output projection: a file with off_lm_head set stores its own LM
-        // head, which this engine cannot use; with off_lm_head 0 the
-        // embedding matrix is the LM head and the tied flag must say so. (A
-        // version 3 file with Q4 tensors has the projection mask at that
-        // offset, not an LM head.)
-        ldr     w16, [x15, #HDR_VERSION]
-        cmp     w16, #ASMBIN_VERSION_V3
-        b.eq    1f
-        ldr     x16, [x15, #HDR_OFF_LM_HEAD]
-        cmp     x16, #0
-        MC_FAIL ne, me_untied
-1:
+        // Output projection. Tied: the embedding matrix is the LM head and
+        // off_lm_head must be 0. Untied: off_lm_head locates a Q8_0 [vocab,
+        // dim] lm_head with the embedding's row layout, 64-byte aligned and
+        // past the header (its extent is checked below; the loader checks
+        // it against the other matrices); a Q4_0 embedding is for a tied
+        // head only. (A version 3 file with Q4 tensors has the projection
+        // mask at that offset: tied only.)
         ldr     w16, [x15, #HDR_FLAGS]
+        ldr     w17, [x15, #HDR_VERSION]
+        cmp     w17, #ASMBIN_VERSION_V3
+        b.eq    1f
+        ldr     x17, [x15, #HDR_OFF_LM_HEAD]
+        tst     w16, #HDR_FLAG_TIED_EMB
+        b.eq    2f
+        cmp     x17, #0
+        MC_FAIL ne, me_tiedhead
+        b       3f
+2:
+        cmp     x17, #0
+        MC_FAIL eq, me_nohead
+        tst     x17, #63
+        MC_FAIL ne, me_lmhead
+        cmp     x17, #ASMBIN_HEADER_BYTES
+        MC_FAIL lo, me_lmhead
+        tst     w16, #HDR_FLAG_Q4_EMBED
+        MC_FAIL ne, me_q4embed
+        b       3f
+1:
         tst     w16, #HDR_FLAG_TIED_EMB
         MC_FAIL eq, me_nohead
+3:
         tst     w16, #HDR_FLAG_QK_NORM
         MC_FAIL eq, me_qknorm
         ldr     w9, [x15, #HDR_HT_MASK]
@@ -939,6 +955,11 @@ model_check:
         mul     x1, x1, x8                      // vocab * row_stride(dim)
         ldr     x0, [x15, #HDR_OFF_EMBED]
         MC_IN_FILE x0, x1
+        ldr     w0, [x15, #HDR_FLAGS]           // untied lm_head: the embedding's size
+        tbnz    w0, #0, 4f                      // (HDR_FLAG_TIED_EMB; untied: not version 3)
+        ldr     x0, [x15, #HDR_OFF_LM_HEAD]
+        MC_IN_FILE x0, x1
+4:
         lsl     x1, x9, #2
         ldr     x0, [x15, #HDR_OFF_FINAL_NORM]
         MC_IN_FILE x0, x1
@@ -961,7 +982,9 @@ model_check:
 // model_check messages (byte-identical in shared/transformer.asm)
 me_trunc:  .asciz "error: model file is shorter than its header says (truncated or incomplete copy)\n"
 me_short:  .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
-me_untied: .asciz "error: model stores an untied lm_head (header off_lm_head), which is not supported\n"
+me_tiedhead: .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
+me_lmhead: .asciz "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header\n"
+me_q4embed: .asciz "error: Q4 embedding / LM head flag is only valid when embeddings are tied\n"
 me_nohead: .asciz "error: model header has neither tied embeddings nor an lm_head\n"
 me_qknorm: .asciz "error: model header lacks the QK-norm flag: not a Qwen3 .asmbin\n"
 me_ht:     .asciz "error: tokenizer merge table is not 2^19 slots\n"

@@ -148,8 +148,8 @@ model_load:
         // Checks, order and messages as shared/transformer.asm.
         // Verify header magic and version: v1 fp32 scales, v2 fp16 scales,
         // v4 = v2 + Q4 tensors (HDR_FLAG_Q4_*, projection mask at 120). In
-        // these three offset 112 is the place of an untied output head and
-        // must be 0 (model_check). Version 3 is two layouts, told apart by the layer stride:
+        // these three offset 112 is the offset of an untied output head, 0
+        // when tied (model_check). Version 3 is two layouts, told apart by the layer stride:
         //   stride == 0: Qwen3.5, layers through the descriptor table
         //   stride != 0: Qwen3 with Q4 tensors as this tree wrote them before
         //                version 4 (the v4 fields, projection mask at 112)
@@ -525,12 +525,21 @@ model_load:
         add     x25, x25, #LT_STRIDE
         subs    x26, x26, #1
         b.ne    3b
-        ldr     x0, [x23, #HDR_OFF_EMBED]       // tied embedding / LM head
+        ldr     x0, [x23, #HDR_OFF_EMBED]       // embedding (the LM head when tied)
         ldr     x1, [x19, #CTX_VOCAB_SIZE]
         mov     x2, x27
         mov     w3, #0
         add     x4, x19, #CTX_EMB_PTR
         bl      ld_add_mat
+        ldr     w9, [x23, #HDR_FLAGS]           // untied: the Q8_0 lm_head at off_lm_head
+        tbnz    w9, #0, 7f                      // (HDR_FLAG_TIED_EMB; model_check: no Q4 embedding)
+        ldr     x0, [x23, #HDR_OFF_LM_HEAD]
+        ldr     x1, [x19, #CTX_VOCAB_SIZE]
+        mov     x2, x27
+        mov     w3, #0x100                      // no Q4 group's bit: Q8_0, no embedding rows
+        add     x4, x19, #CTX_LM_PTR
+        bl      ld_add_mat
+7:
         bl      ld_sort_mats
 .Lml_planned:
 
@@ -992,7 +1001,7 @@ model_load:
 
 // ----------------------------------------------------------------------------
 // ld_add_mat(x0 file offset, x1 M, x2 K, w3 Q4C_* group bit or 0 for the
-// embedding, x4 address of the engine's pointer): append to ld_mats with the
+// embedding (0x100: a Q8_0 matrix of no group), x4 address of the engine's pointer): append to ld_mats with the
 // weight type of the group, the file bytes and the kernel layout (q8_layout).
 // ----------------------------------------------------------------------------
         .type ld_add_mat, %function

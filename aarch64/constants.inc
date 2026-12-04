@@ -234,7 +234,7 @@
 .equ MF_GG_F32,             8           //   F32 -> Q8_0 rows (the exporter's rule)
 .equ MF_GG_F16,             9           //   F16 -> float32 -> Q8_0 rows
 .equ MF_GG_BF16,            10          //   BF16 -> float32 -> Q8_0 rows
-.equ LD_MAX_MATS,           4 * MODEL_MAX_LAYERS + 1
+.equ LD_MAX_MATS,           5 * MODEL_MAX_LAYERS + 2  // q|k, v, o, gate|up, down per layer; embedding, untied LM head
 
 // --- Limits ---
 .equ MAX_THREADS,           64
