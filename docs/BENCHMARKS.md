@@ -229,7 +229,24 @@ What the automatic `-t` picks, against one thread fewer (upstream's rule) and, w
 | | **15** | 133.3 | 73.1 | 814.2 |
 | | 16 | 106.0 | 64.2 | 692.6 |
 
-Bold: the automatic count. Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads lose to both 15 and 8, so with SMT the engine keeps one CPU free. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
+Bold: the automatic count. Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads lost to both 15 and 8, so with SMT the engine keeps one CPU free. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
+
+Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 threads](#x86-decode-at-16-threads) (main 7a74b1f, best of 3, 750-token prompt, decode with an empty cache and after about 2,100 tokens), 16 threads against 15: Qwen3-0.6B prompt +4%, decode +4% empty and -3% at 2,100; Qwen3-1.7B +5%, +5%, +1%; Phi-4-mini +4%, +5%, +40% (13.1 to 18.3 tok/s); Qwen3-8B +3%, +5%, +5%. The automatic count there stays 15 for now. Raw output: `threads-all/20261203-2159`.
+
+#### Under a CPU quota
+
+`docker run --cpus=N` on the same 16-vCPU hosts, the engine in the container: N threads against N - 1, best of 3, tok/s. With a light second process in the same container (a shell loop) N still wins, by less, though the cgroup then reports throttling for N and none for N - 1:
+
+| instance | cpus | Qwen3-0.6B prompt / decode | Qwen3-1.7B prompt / decode | Phi-4-mini prompt / decode | with a second process |
+|---|---:|---|---|---|---|
+| c8g.4xlarge | 4 | 306 / 107 → 409 / 137 | 142 / 39 → 189 / 49 | 64 / 18 → 84 / 22 | +13 to 24% |
+| | 8 | 627 / 191 → 718 / 226 | 298 / 74 → 337 / 84 | 133 / 35 → 150 / 39 | +6 to 11% |
+| c7a.4xlarge | 4 | 292 / 86 → 394 / 113 | 109 / 29 → 146 / 38 | 48 / 12 → 64 / 16 | +19 to 24% |
+| | 8 | 653 / 101 → 747 / 115 | 249 / 35 → 281 / 40 | 108 / 16 → 123 / 18 | +6 to 9% |
+| c7i.4xlarge | 4 | 330 / 52 → 433 / 68 | 123 / 18 → 161 / 24 | 51 / 9 → 66 / 11 | +13 to 22% |
+| | 8 | 689 / 112 → 771 / 126 | 259 / 40 → 294 / 45 | 109 / 19 → 122 / 22 | +1 to 7% |
+
+The released server image (0.5.4) with `THREADS=N - 1` and `N`, a streamed chat answer of 64 tokens, best of 3, seconds: c8g.4xlarge Qwen3-0.6B 2.93 → 2.21 (4 CPUs), 1.45 → 1.27 (8); Qwen3-1.7B 7.53 → 5.66, 3.60 → 3.18; c7a.4xlarge Qwen3-0.6B 3.31 → 2.53, 1.73 → 1.57; Qwen3-1.7B 10.11 → 7.65, 5.46 → 4.84; c7i.4xlarge Qwen3-0.6B 2.87 → 2.29, 1.60 → 1.52; Qwen3-1.7B 7.92 → 6.22, 4.08 → 4.02. So under a quota both engines use one thread per CPU of it, SMT or not.
 
 ## Graviton and Apple M5, Qwen3.5-2B
 

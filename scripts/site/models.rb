@@ -102,7 +102,7 @@ class Page
                 "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
       'gotchas' => [
         "The tag follows the latest release. To pin one, add its number: `#{img['tag']}-v<release>`. `docker buildx imagetools inspect #{img['ref']}` shows the digest.",
-        "`--cpus N` limits the engine too: it runs N-1 threads.",
+        "`--cpus N` limits the engine too: it runs N threads.",
         "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
       ] + (c['docker_gotchas'] || []),
       'teardown' => 'docker rm -f tie'
