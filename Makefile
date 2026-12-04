@@ -2569,11 +2569,18 @@ test-baremetal-sec-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 # The real engine (build/x86/bm/asmllm) against the Linux binary build/asm-llm:
 # console bytes for every model x core count, and the HTTP answers against the
 # Go front end driving the same binary
-BMX_TEST_ENG = --arch x86 --fw $(BMX_FW) --qemu $(BMX_QEMU) --efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+BMX_TEST_ENG = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
                --linux $(TARGET) --run "$(X86_RUN)"
 test-baremetal-console-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BM_TEST_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP)
+
+# The three modes through engine= in LLM.CFG: each gives the Linux binary's bytes
+# with the same flag. The fast modes need AVX-512 VNNI in the guest:
+# BMX_QEMU="qemu-system-x86_64 -accel kvm" on such a host.
+test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BM_TEST_MODELS),--model $(m)) \
+		--smp $(BM_TEST_SMP) --prompts 2 --engine-opts=--exact --engine-opts=--fast --engine-opts=--fast-prompt
 
 test-baremetal-server-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) server $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \

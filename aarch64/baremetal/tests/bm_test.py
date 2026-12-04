@@ -114,7 +114,7 @@ class Machine:
                     "-drive", "if=pflash,format=raw,file=" + vars_fd]
         else:
             boot = ["-M", machine, "-bios", firmware()]
-        q = [args.qemu] + boot + ["-cpu", "max", "-smp", str(smp), "-m", args.mem,
+        q = shlex.split(args.qemu) + boot + ["-cpu", "max", "-smp", str(smp), "-m", args.mem,
                                   "-display", "none", "-monitor", "none",
                                   "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
@@ -194,8 +194,8 @@ class Machine:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def linux_cli(args, model, prompt, n, threads):
-    cmd = shlex.split(args.run) + [args.linux, "-m", model, "-p", prompt, "-n", str(n), "-t", str(threads)]
+def linux_cli(args, model, prompt, n, threads, extra=""):
+    cmd = shlex.split(args.run) + [args.linux, "-m", model, "-p", prompt, "-n", str(n), "-t", str(threads)] + extra.split()
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("linux binary exit %d" % r.returncode)
@@ -212,13 +212,16 @@ def cmd_console(args):
         for smp in args.smp:
             for machine in args.machine:
                 for prompt, n in CONSOLE_PROMPTS[:args.prompts]:
+                  for opts in (args.engine_opts or [""]):
                     cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n)
+                    if opts:
+                        cfg += "engine=%s\n" % opts
                     m = Machine(args, cfg, smp, model, machine)
                     try:
                         s = m.wait_exit()
                     finally:
                         m.close()
-                    name = "%s smp=%d %s %r" % (os.path.basename(model), smp, machine, prompt)
+                    name = "%s smp=%d %s %r%s" % (os.path.basename(model), smp, machine, prompt, " [%s]" % opts if opts else "")
                     a = s.find(b"[generate]\r\n")
                     b = s.rfind(b"\r\n[done status=0 ")
                     if a < 0 or b < 0 or (b"threads %d\r" % smp) not in s:
@@ -226,7 +229,7 @@ def cmd_console(args):
                         fails += 1
                         continue
                     got = s[a + 12:b]
-                    want = linux_cli(args, model, prompt, n, smp)
+                    want = linux_cli(args, model, prompt, n, smp, opts)
                     if want[-1:] != b"\n" or got != want[:-1]:
                         print("FAIL %s:\n  bare metal %r\n  linux      %r" % (name, got, want))
                         fails += 1
@@ -1359,7 +1362,7 @@ def main():
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
-    ap.add_argument("--engine-opts", action="append", help="load: engine= words to run (repeatable; default: the kernel set)")
+    ap.add_argument("--engine-opts", action="append", help="load, console: engine= words to run (repeatable; load's default: the kernel set)")
     add_arch_args(ap)
     args = ap.parse_args()
     fix_arch_args(args)
