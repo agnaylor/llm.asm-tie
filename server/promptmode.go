@@ -8,39 +8,58 @@ import (
 )
 
 // Prompt reading mode on x86. The engine's default is exact: the bytes of the
-// x86 recordings. On Intel CPUs with AMX-INT8 (Sapphire Rapids and later)
-// --fast-prompt reads prompts with the fast 8-bit kernels and generates with
-// the exact ones; prompts read about twice as fast, and the output can differ
-// slightly from exact mode. The server turns it on by itself on such CPUs
-// unless the operator chose a mode: TIE_EXACT=1 (-exact), or a mode flag in
-// ENGINE_ARGS (--exact, --fast, --fast-prompt, or --kernel avx2, which the
-// fast kernels cannot use).
+// x86 recordings. --fast-prompt reads prompts with the fast 8-bit kernels and
+// generates with the exact ones; the output can differ slightly from exact
+// mode. The server turns it on by itself where those kernels are faster than
+// exact: Intel CPUs with AMX-INT8 (Sapphire Rapids and later) and AMD CPUs
+// with AVX-512 VNNI (Zen 4 and later, since the one-row-per-lane 8-bit and
+// Q4_K kernels), 1.3 to 2.9 times as fast, unless the operator chose a mode:
+// TIE_EXACT=1 (-exact), or a mode flag in ENGINE_ARGS (--exact, --fast,
+// --fast-prompt, or --kernel avx2, which the fast kernels cannot use). Intel
+// with AVX-512 VNNI but no AMX (Ice Lake and older) is not measured and stays
+// exact.
 
-// cpuFlags is the flags line of the first CPU in /proc/cpuinfo, "" if unknown.
-func cpuFlags(cpuinfo string) map[string]bool {
+// cpuField is the value of the first "name : value" line in /proc/cpuinfo,
+// "" if there is none.
+func cpuField(cpuinfo, name string) string {
 	for _, line := range strings.Split(cpuinfo, "\n") {
 		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.TrimSpace(k) == "flags" {
-			m := map[string]bool{}
-			for _, f := range strings.Fields(v) {
-				m[f] = true
-			}
-			return m
+		if ok && strings.TrimSpace(k) == name {
+			return strings.TrimSpace(v)
 		}
 	}
-	return nil
+	return ""
 }
 
-// fastPromptCPU: what the engine's --fast-prompt needs (AVX-512 F, DQ, BW,
-// VL and VNNI) plus AMX-INT8, without which the fast path is slower than
-// exact (AMD Zen 4 and Intel before Sapphire Rapids).
-func fastPromptCPU(flags map[string]bool) bool {
-	for _, f := range []string{"amx_int8", "amx_tile", "avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni"} {
+// cpuFlags is the flags line of the first CPU in /proc/cpuinfo, nil if unknown.
+func cpuFlags(cpuinfo string) map[string]bool {
+	v := cpuField(cpuinfo, "flags")
+	if v == "" {
+		return nil
+	}
+	m := map[string]bool{}
+	for _, f := range strings.Fields(v) {
+		m[f] = true
+	}
+	return m
+}
+
+// fastPromptCPU says why --fast-prompt pays on this CPU, "" if it does not.
+// The engine's --fast-prompt needs AVX-512 F, DQ, BW, VL and VNNI.
+func fastPromptCPU(cpuinfo string) string {
+	flags := cpuFlags(cpuinfo)
+	for _, f := range []string{"avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni"} {
 		if !flags[f] {
-			return false
+			return ""
 		}
 	}
-	return true
+	if flags["amx_int8"] && flags["amx_tile"] {
+		return "AMX-INT8"
+	}
+	if cpuField(cpuinfo, "vendor_id") == "AuthenticAMD" {
+		return "AMD AVX-512 VNNI"
+	}
+	return ""
 }
 
 // userMode is the mode named in ENGINE_ARGS, "" if none.
@@ -79,13 +98,14 @@ func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string)
 	if c.EngineRun != "" {
 		return c.EngineArgs, "exact", "ENGINE_RUN set"
 	}
-	if !fastPromptCPU(cpuFlags(cpuinfo)) {
-		return c.EngineArgs, "exact", "no AMX-INT8"
+	cpu := fastPromptCPU(cpuinfo)
+	if cpu == "" {
+		return c.EngineArgs, "exact", "no AMX-INT8, not AMD"
 	}
 	if qwen35Model(c.ModelPath) {
 		return c.EngineArgs, "exact", "Qwen3.5 model"
 	}
-	return strings.TrimSpace(c.EngineArgs + " --fast-prompt"), "fast-prompt", "AMX-INT8"
+	return strings.TrimSpace(c.EngineArgs + " --fast-prompt"), "fast-prompt", cpu
 }
 
 func readCPUInfo() string {

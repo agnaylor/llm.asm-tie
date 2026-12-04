@@ -14,6 +14,7 @@ const (
 	zen4 = "processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu sse2 avx2 avx512f avx512dq avx512bw avx512vl avx512_vnni\n"
 	icx  = "processor\t: 0\nvendor_id\t: GenuineIntel\nflags\t\t: fpu sse2 avx2 avx512f avx512dq avx512bw avx512vl avx512_vnni\n"
 	nova = "processor\t: 0\nflags\t\t: fpu amx_int8 amx_tile avx2\n" // AMX without AVX-512: the engine refuses --fast-prompt
+	zen3 = "processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu sse2 avx2\n"
 )
 
 func TestChoosePromptMode(t *testing.T) {
@@ -30,10 +31,13 @@ func TestChoosePromptMode(t *testing.T) {
 		{"spr --fast-prompt given", "--fast-prompt", "", "amd64", spr, true, "--fast-prompt", "fast-prompt", "ENGINE_ARGS"},
 		{"spr --kernel avx2", "--kernel avx2", "", "amd64", spr, false, "--kernel avx2", "exact", "ENGINE_ARGS"},
 		{"spr under a runner", "", "qemu-x86_64", "amd64", spr, false, "", "exact", "ENGINE_RUN set"},
-		{"zen4", "", "", "amd64", zen4, false, "", "exact", "no AMX-INT8"},
-		{"ice lake", "", "", "amd64", icx, false, "", "exact", "no AMX-INT8"},
-		{"amx without avx-512", "", "", "amd64", nova, false, "", "exact", "no AMX-INT8"},
-		{"no cpuinfo", "", "", "amd64", "", false, "", "exact", "no AMX-INT8"},
+		{"zen4", "", "", "amd64", zen4, false, "--fast-prompt", "fast-prompt", "AMD AVX-512 VNNI"},
+		{"zen4 TIE_EXACT", "", "", "amd64", zen4, true, "", "exact", "TIE_EXACT"},
+		{"zen4 --exact", "--exact", "", "amd64", zen4, false, "--exact", "exact", "ENGINE_ARGS"},
+		{"zen3", "", "", "amd64", zen3, false, "", "exact", "no AMX-INT8, not AMD"},
+		{"ice lake", "", "", "amd64", icx, false, "", "exact", "no AMX-INT8, not AMD"},
+		{"amx without avx-512", "", "", "amd64", nova, false, "", "exact", "no AMX-INT8, not AMD"},
+		{"no cpuinfo", "", "", "amd64", "", false, "", "exact", "no AMX-INT8, not AMD"},
 		{"arm64", "", "", "arm64", spr, false, "", "exact", "not x86-64"},
 	} {
 		c := Config{EngineArgs: tc.args, EngineRun: tc.run, Exact: tc.exact}
@@ -104,6 +108,12 @@ func TestPromptModeQwen35(t *testing.T) {
 		_, mode, why := choosePromptMode(Config{ModelPath: tc.path}, "amd64", spr)
 		if mode != tc.mode || why != tc.why {
 			t.Errorf("%s: got %q %q, want %q %q", tc.path, mode, why, tc.mode, tc.why)
+		}
+		if tc.why == "AMX-INT8" {
+			tc.why = "AMD AVX-512 VNNI"
+		}
+		if _, mode, why := choosePromptMode(Config{ModelPath: tc.path}, "amd64", zen4); mode != tc.mode || why != tc.why {
+			t.Errorf("zen4 %s: got %q %q, want %q %q", tc.path, mode, why, tc.mode, tc.why)
 		}
 	}
 	// a user's --fast-prompt still wins on Qwen3.5
