@@ -3756,7 +3756,20 @@ gqa_attn_range:
         .equ    GB_SLB,    (GB_OB + 8 * GB_ROWS)    // slots of head 0
         .equ    GB_OUTB,   (GB_SLB + 8 * GB_ROWS)   // buf_att_out
         .equ    GB_NCH,    (GB_OUTB + 8 * GB_ROWS)  // chunks of the row's sequence
-        .equ    GB_FRAME,  (GB_NCH + 8 * GB_ROWS)
+        // the scores step as a register-blocked kernel (head_dim <= 256): up to
+        // 4 * GB_ROWS queries (row, head), in quads; per quad their elements
+        // transposed (GB_QTB: element e = the 4 queries' values, 16 bytes)
+        .equ    GB_QMAX,   (2 * GB_ROWS)            // queries of an item
+        .equ    GB_QS,     (GB_NCH + 8 * GB_ROWS)   // per query: its scores
+        .equ    GB_QT1,    (GB_QS + 8 * GB_QMAX)    // its last position
+        .equ    GB_QQ,     (GB_QT1 + 8 * GB_QMAX)   // its q
+        .equ    GB_QO,     (GB_QQ + 8 * GB_QMAX)    // its output
+        .equ    GB_NQUAD,  (GB_QO + 8 * GB_QMAX)
+        .equ    GB_SPILL,  ((GB_NQUAD + 8 + 15) & ~15)  // 8 vectors
+        .equ    GB_PT,     (GB_SPILL + 128)         // a quad's p, transposed (GB_VBLK x 16)
+        .equ    GB_QTB,    ((GB_PT + 16 * GB_VBLK + 63) & ~63)
+        .equ    GB_QTMAXHD, 256                     // head_dim of the kernel, at most
+        .equ    GB_FRAME,  (GB_QTB + (GB_QMAX / 4) * GB_QTMAXHD * 16)
 
 // GB_DONE hreg: GA_DONE for head hreg of row x28 (chunks x22 > 1). hreg
 // must be callee-saved. Clobbers x0-x2, x9-x15, v0-v7, v16, v17, v24-v31.
@@ -3789,7 +3802,8 @@ gqa_attn_range:
 
         .type ga_block_range, %function
 ga_block_range:
-        sub     sp, sp, #GB_FRAME
+        sub     sp, sp, #(GB_FRAME & ~0xfff)
+        sub     sp, sp, #(GB_FRAME & 0xfff)
         stp     x29, x30, [sp]
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -3956,6 +3970,11 @@ ga_block_range:
         add     x10, x10, x9
         str     x10, [sp, #GB_VS]
 
+        cmp     x20, #(GB_QTMAXHD * 4)
+        b.hi    .Lgb_sold                       // head_dim > 256: one score at a time
+        bl      gb_scores_tiled
+        b       .Lgb_sdone
+.Lgb_sold:
         // Scores: per position, every row that reaches it (pair path order)
         ldr     s12, [sp, #GB_SCALE]
         movz    w10, #0x7FC0, lsl #16
@@ -4166,6 +4185,11 @@ ga_block_range:
         b       .Lgb_sm
 .Lgb_smdone:
 
+        cmp     x20, #(GB_QTMAXHD * 4)
+        b.hi    .Lgb_vold                       // head_dim > 256: one row at a time
+        bl      gb_v_tiled
+        b       .Lgb_vdone
+.Lgb_vold:
         // out_h, out_{h+1} = sum_t p_t * v_t, 32 columns at a time, t ascending:
         // V in blocks of GB_VBLK rows, each row's accumulators kept in its
         // outputs between blocks
@@ -4366,9 +4390,533 @@ ga_block_range:
         ldp     x25, x26, [sp, #64]
         ldp     x27, x28, [sp, #80]
         ldp     x29, x30, [sp]
-        add     sp, sp, #GB_FRAME
+        add     sp, sp, #(GB_FRAME & ~0xfff)
+        add     sp, sp, #(GB_FRAME & 0xfff)
         ret
         .size ga_block_range, . - ga_block_range
+
+// GBQB b, x0..x3 (key t), y0..y3 (key t + 1): lane block b (elements
+// 32i + 4b + m, m = 0..3) of the scores of the quad (x23: its transposed q)
+// against K rows x25 and x14: accumulator m of each key over i = 0, 1, ...,
+// fused multiply-adds from +0 in i order, as lane 4b + m of the 8
+// accumulators of dot_f32_avx2 and of the pair path. x27 = head_dim / 32.
+// Clobbers x9-x12, v0-v5.
+.macro  GBQB b, x0, x1, x2, x3, y0, y1, y2, y3
+        movi    \x0\().2d, #0
+        movi    \x1\().2d, #0
+        movi    \x2\().2d, #0
+        movi    \x3\().2d, #0
+        movi    \y0\().2d, #0
+        movi    \y1\().2d, #0
+        movi    \y2\().2d, #0
+        movi    \y3\().2d, #0
+        add     x9, x23, #(64 * \b)
+        add     x10, x25, #(16 * \b)
+        add     x11, x14, #(16 * \b)
+        mov     x12, x27
+.Lgbqb\@:
+        ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x9]
+        ldr     q4, [x10]
+        ldr     q5, [x11]
+        fmla    \x0\().4s, v0.4s, v4.s[0]
+        fmla    \y0\().4s, v0.4s, v5.s[0]
+        fmla    \x1\().4s, v1.4s, v4.s[1]
+        fmla    \y1\().4s, v1.4s, v5.s[1]
+        fmla    \x2\().4s, v2.4s, v4.s[2]
+        fmla    \y2\().4s, v2.4s, v5.s[2]
+        fmla    \x3\().4s, v3.4s, v4.s[3]
+        fmla    \y3\().4s, v3.4s, v5.s[3]
+        add     x9, x9, #512
+        add     x10, x10, #128
+        add     x11, x11, #128
+        subs    x12, x12, #1
+        b.ne    .Lgbqb\@
+.endm
+
+// GBQST m: lane m of the quad's scores of keys t (v8) and t + 1 (v12) into
+// query 4Q + m's scores, where t (x26) and t + 1 reach its last position
+// (and t + 1 <= x24). x15 = its last positions, x16 = its scores.
+.macro  GBQST m
+        ldr     x9, [x15, #(8 * \m)]
+        ldr     x10, [x16, #(8 * \m)]
+        add     x10, x10, x26, lsl #2
+        cmp     x26, x9
+        b.hi    .Lgbqs\@
+        st1     {v8.s}[\m], [x10]
+        add     x11, x26, #1
+        cmp     x11, x9
+        b.hi    .Lgbqs\@
+        cmp     x11, x24
+        b.hi    .Lgbqs\@
+        add     x10, x10, #4
+        st1     {v12.s}[\m], [x10]
+.Lgbqs\@:
+.endm
+
+// ----------------------------------------------------------------------------
+// gb_scores_tiled: the scores step of a ga_block_range item, register-blocked
+// like a GEMM micro-kernel: 4 queries (a quad) x 2 cached K rows per pass,
+// each K load serving the 4 queries and each load of 4 transposed query
+// elements serving both keys. Per score the multiply-adds, the additions of
+// the 8 accumulators, NaN, scale and their order are those of the pair path
+// (and of dot_f32_avx2): accumulator lane 4b + m is accumulator m of lane
+// block b here, the adds are the same adds lane by lane. Called with the
+// item's frame at sp + 16 (x29), x19 = g_ctx, x20 = head_bytes (<= 1024).
+// Keeps x19-x21 and the frame; clobbers x0-x17, x22-x28, v0-v31 (d8-d15 are
+// saved by ga_block_range).
+// ----------------------------------------------------------------------------
+        .type gb_scores_tiled, %function
+gb_scores_tiled:
+        stp     x29, x30, [sp, #-16]!
+        add     x8, sp, #16                     // the item's frame
+        // queries: per row of the group from R0, (row, h) and with pairs
+        // (row, h + 1); q, scores, last position, output
+        ldr     x0, [x8, #GB_PAIR]
+        ldr     x1, [x8, #GB_R0]
+        ldr     x2, [x8, #GB_R1]
+        ldr     x3, [x8, #GB_MS4]
+        mov     x4, #0                          // queries
+1:
+        cmp     x1, x2
+        b.hs    3f
+        and     x5, x1, #(GB_ROWS - 1)
+        add     x9, x8, #GB_Q
+        ldr     x6, [x9, x5, lsl #3]            // q of h
+        add     x9, x8, #GB_SC
+        ldr     x7, [x9, x5, lsl #3]            // scores of h
+        add     x9, x8, #GB_T1
+        ldr     x10, [x9, x5, lsl #3]
+        add     x11, x8, #GB_QQ
+        str     x6, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QS
+        str     x7, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QT1
+        str     x10, [x11, x4, lsl #3]
+        add     x9, x8, #GB_OA
+        ldr     x12, [x9, x5, lsl #3]
+        add     x11, x8, #GB_QO
+        str     x12, [x11, x4, lsl #3]
+        add     x4, x4, #1
+        cbz     x0, 2f
+        add     x6, x6, x20                     // q of h + 1
+        add     x7, x7, x3                      // scores of h + 1
+        add     x11, x8, #GB_QQ
+        str     x6, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QS
+        str     x7, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QT1
+        str     x10, [x11, x4, lsl #3]
+        add     x9, x8, #GB_OB
+        ldr     x12, [x9, x5, lsl #3]
+        add     x11, x8, #GB_QO
+        str     x12, [x11, x4, lsl #3]
+        add     x4, x4, #1
+2:
+        add     x1, x1, #1
+        b       1b
+3:
+        // pad to whole quads with copies of the last query (the same value is
+        // stored twice)
+        sub     x5, x4, #1
+4:
+        tst     x4, #3
+        b.eq    5f
+        add     x11, x8, #GB_QQ
+        ldr     x6, [x11, x5, lsl #3]
+        str     x6, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QS
+        ldr     x6, [x11, x5, lsl #3]
+        str     x6, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QT1
+        ldr     x6, [x11, x5, lsl #3]
+        str     x6, [x11, x4, lsl #3]
+        add     x11, x8, #GB_QO
+        ldr     x6, [x11, x5, lsl #3]
+        str     x6, [x11, x4, lsl #3]
+        add     x4, x4, #1
+        b       4b
+5:
+        lsr     x4, x4, #2
+        str     x4, [x8, #GB_NQUAD]
+        // transpose each quad's q: element e of the 4 queries at e * 16
+        lsr     x27, x20, #7                    // head_dim / 32
+        mov     x22, #0
+6:
+        ldr     x9, [x8, #GB_NQUAD]
+        cmp     x22, x9
+        b.hs    8f
+        add     x11, x8, #GB_QQ
+        add     x11, x11, x22, lsl #5
+        ldp     x0, x1, [x11]
+        ldp     x2, x3, [x11, #16]
+        add     x9, x8, #GB_QTB
+        mul     x10, x22, x20
+        add     x9, x9, x10, lsl #2             // Qt of the quad: Q * head_dim * 16
+        mov     x10, #0
+7:
+        ldr     q0, [x0, x10]
+        ldr     q1, [x1, x10]
+        ldr     q2, [x2, x10]
+        ldr     q3, [x3, x10]
+        trn1    v4.4s, v0.4s, v1.4s
+        trn2    v5.4s, v0.4s, v1.4s
+        trn1    v6.4s, v2.4s, v3.4s
+        trn2    v7.4s, v2.4s, v3.4s
+        trn1    v0.2d, v4.2d, v6.2d
+        trn1    v1.2d, v5.2d, v7.2d
+        trn2    v2.2d, v4.2d, v6.2d
+        trn2    v3.2d, v5.2d, v7.2d
+        st1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x9], #64
+        add     x10, x10, #16
+        cmp     x10, x20
+        b.lo    7b
+        add     x22, x22, #1
+        b       6b
+8:
+        ldr     x28, [x8, #GB_KS]
+        mov     x22, #0                         // quad
+.Lgbt_q:
+        ldr     x9, [x8, #GB_NQUAD]
+        cmp     x22, x9
+        b.hs    .Lgbt_done
+        add     x23, x8, #GB_QTB
+        mul     x10, x22, x20
+        add     x23, x23, x10, lsl #2           // Qt of the quad
+        add     x15, x8, #GB_QT1
+        add     x15, x15, x22, lsl #5           // its last positions
+        add     x16, x8, #GB_QS
+        add     x16, x16, x22, lsl #5           // its scores
+        ldr     x24, [x15, #24]                 // the quad's last position (lane 3)
+        ldr     x26, [x8, #GB_T0]
+.Lgbt_t:
+        cmp     x26, x24
+        b.hi    .Lgbt_qnext
+        madd    x25, x26, x20, x28              // K row of t
+        add     x14, x25, x20                   // of t + 1, or t again past x24
+        cmp     x26, x24
+        csel    x14, x14, x25, lo
+        // blocks 0, 2 -> a (v8-v15: key t in v8-v11, t + 1 in v12-v15)
+        GBQB    0, v16, v17, v18, v19, v20, v21, v22, v23
+        GBQB    2, v24, v25, v26, v27, v28, v29, v30, v31
+        fadd    v8.4s, v16.4s, v24.4s
+        fadd    v9.4s, v17.4s, v25.4s
+        fadd    v10.4s, v18.4s, v26.4s
+        fadd    v11.4s, v19.4s, v27.4s
+        fadd    v12.4s, v20.4s, v28.4s
+        fadd    v13.4s, v21.4s, v29.4s
+        fadd    v14.4s, v22.4s, v30.4s
+        fadd    v15.4s, v23.4s, v31.4s
+        // blocks 4, 6 -> c; e = a + c
+        GBQB    4, v16, v17, v18, v19, v20, v21, v22, v23
+        GBQB    6, v24, v25, v26, v27, v28, v29, v30, v31
+        fadd    v16.4s, v16.4s, v24.4s
+        fadd    v17.4s, v17.4s, v25.4s
+        fadd    v18.4s, v18.4s, v26.4s
+        fadd    v19.4s, v19.4s, v27.4s
+        fadd    v20.4s, v20.4s, v28.4s
+        fadd    v21.4s, v21.4s, v29.4s
+        fadd    v22.4s, v22.4s, v30.4s
+        fadd    v23.4s, v23.4s, v31.4s
+        fadd    v8.4s, v8.4s, v16.4s
+        fadd    v9.4s, v9.4s, v17.4s
+        fadd    v10.4s, v10.4s, v18.4s
+        fadd    v11.4s, v11.4s, v19.4s
+        fadd    v12.4s, v12.4s, v20.4s
+        fadd    v13.4s, v13.4s, v21.4s
+        fadd    v14.4s, v14.4s, v22.4s
+        fadd    v15.4s, v15.4s, v23.4s
+        // blocks 1, 3 -> b (kept in GB_SPILL)
+        GBQB    1, v16, v17, v18, v19, v20, v21, v22, v23
+        GBQB    3, v24, v25, v26, v27, v28, v29, v30, v31
+        fadd    v16.4s, v16.4s, v24.4s
+        fadd    v17.4s, v17.4s, v25.4s
+        fadd    v18.4s, v18.4s, v26.4s
+        fadd    v19.4s, v19.4s, v27.4s
+        fadd    v20.4s, v20.4s, v28.4s
+        fadd    v21.4s, v21.4s, v29.4s
+        fadd    v22.4s, v22.4s, v30.4s
+        fadd    v23.4s, v23.4s, v31.4s
+        add     x9, x8, #GB_SPILL
+        st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x9], #64
+        st1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
+        // blocks 5, 7 -> d; f = b + d; g = e + f
+        GBQB    5, v16, v17, v18, v19, v20, v21, v22, v23
+        GBQB    7, v24, v25, v26, v27, v28, v29, v30, v31
+        fadd    v16.4s, v16.4s, v24.4s
+        fadd    v17.4s, v17.4s, v25.4s
+        fadd    v18.4s, v18.4s, v26.4s
+        fadd    v19.4s, v19.4s, v27.4s
+        fadd    v20.4s, v20.4s, v28.4s
+        fadd    v21.4s, v21.4s, v29.4s
+        fadd    v22.4s, v22.4s, v30.4s
+        fadd    v23.4s, v23.4s, v31.4s
+        add     x9, x8, #GB_SPILL
+        ld1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x9], #64
+        ld1     {v28.4s, v29.4s, v30.4s, v31.4s}, [x9]
+        fadd    v24.4s, v24.4s, v16.4s
+        fadd    v25.4s, v25.4s, v17.4s
+        fadd    v26.4s, v26.4s, v18.4s
+        fadd    v27.4s, v27.4s, v19.4s
+        fadd    v28.4s, v28.4s, v20.4s
+        fadd    v29.4s, v29.4s, v21.4s
+        fadd    v30.4s, v30.4s, v22.4s
+        fadd    v31.4s, v31.4s, v23.4s
+        fadd    v8.4s, v8.4s, v24.4s
+        fadd    v9.4s, v9.4s, v25.4s
+        fadd    v10.4s, v10.4s, v26.4s
+        fadd    v11.4s, v11.4s, v27.4s
+        fadd    v12.4s, v12.4s, v28.4s
+        fadd    v13.4s, v13.4s, v29.4s
+        fadd    v14.4s, v14.4s, v30.4s
+        fadd    v15.4s, v15.4s, v31.4s
+        // (g0 + g1) + (g2 + g3), as the two faddp
+        fadd    v8.4s, v8.4s, v9.4s
+        fadd    v10.4s, v10.4s, v11.4s
+        fadd    v8.4s, v8.4s, v10.4s
+        fadd    v12.4s, v12.4s, v13.4s
+        fadd    v14.4s, v14.4s, v15.4s
+        fadd    v12.4s, v12.4s, v14.4s
+        // default NaN -> x86 default NaN, then * att_scale
+        movz    w9, #0x7FC0, lsl #16
+        dup     v6.4s, w9
+        movz    w9, #0xFFC0, lsl #16
+        dup     v7.4s, w9
+        cmeq    v5.4s, v8.4s, v6.4s
+        bit     v8.16b, v7.16b, v5.16b
+        cmeq    v5.4s, v12.4s, v6.4s
+        bit     v12.16b, v7.16b, v5.16b
+        ldr     s4, [x8, #GB_SCALE]
+        fmul    v8.4s, v8.4s, v4.s[0]
+        fmul    v12.4s, v12.4s, v4.s[0]
+        GBQST   0
+        GBQST   1
+        GBQST   2
+        GBQST   3
+        add     x26, x26, #2
+        b       .Lgbt_t
+.Lgbt_qnext:
+        add     x22, x22, #1
+        b       .Lgbt_q
+.Lgbt_done:
+        ldp     x29, x30, [sp], #16
+        ret
+        .size gb_scores_tiled, . - gb_scores_tiled
+
+// ----------------------------------------------------------------------------
+// gb_v_tiled: the output step of a ga_block_range item (after the softmax),
+// register-blocked: per block of GB_VBLK positions and quad of queries
+// (gb_scores_tiled's lists), over the positions all 4 reach, 16 columns of 4
+// queries per pass, each V load serving the 4 queries and each load of the
+// quad's 4 probabilities (packed into GB_PT) serving 16 columns; then the
+// positions only some of them reach, one query at a time. Every output
+// element is the fused multiply-adds of p_t * v_t from +0, t ascending, as
+// the pair path and saxpy_f32_avx2 do; the accumulators are stored to the
+// outputs between blocks (exact). A copy of the previous query (padding) is
+// skipped in the tails, and stores the same values in the common part.
+// Called as gb_scores_tiled. Clobbers x0-x17, x22-x28, v0-v31.
+// ----------------------------------------------------------------------------
+        .type gb_v_tiled, %function
+gb_v_tiled:
+        stp     x29, x30, [sp, #-16]!
+        add     x8, sp, #16
+        ldr     x28, [x8, #GB_VS]
+        ldr     x27, [x8, #GB_T0]               // block start
+.Lgbv_b:
+        ldr     x9, [x8, #GB_TL]
+        cmp     x27, x9
+        b.hi    .Lgbv_done
+        add     x26, x27, #(GB_VBLK - 1)
+        cmp     x26, x9
+        csel    x26, x26, x9, ls                // block end
+        mov     x22, #0                         // quad
+.Lgbv_q:
+        ldr     x9, [x8, #GB_NQUAD]
+        cmp     x22, x9
+        b.hs    .Lgbv_bnext
+        add     x15, x8, #GB_QT1
+        add     x15, x15, x22, lsl #5           // the quad's last positions
+        add     x16, x8, #GB_QS
+        add     x16, x16, x22, lsl #5           // its probabilities
+        add     x17, x8, #GB_QO
+        add     x17, x17, x22, lsl #5           // its outputs
+        // common part [x27, x25]: x25 = min(block end, last position of lane 0)
+        sub     x25, x27, #1
+        ldr     x9, [x15]
+        cmp     x9, x27
+        b.lo    .Lgbv_tail
+        cmp     x9, x26
+        csel    x25, x9, x26, lo
+        // pack p: GB_PT[t - x27] = (p0[t], p1[t], p2[t], p3[t])
+        ldp     x0, x1, [x16]
+        ldp     x2, x3, [x16, #16]
+        add     x4, x8, #GB_PT
+        mov     x5, x27
+1:
+        ldr     s0, [x0, x5, lsl #2]
+        add     x6, x1, x5, lsl #2
+        ld1     {v0.s}[1], [x6]
+        add     x6, x2, x5, lsl #2
+        ld1     {v0.s}[2], [x6]
+        add     x6, x3, x5, lsl #2
+        ld1     {v0.s}[3], [x6]
+        str     q0, [x4], #16
+        add     x5, x5, #1
+        cmp     x5, x25
+        b.ls    1b
+        ldp     x0, x1, [x17]
+        ldp     x2, x3, [x17, #16]
+        mov     x23, #0                         // column byte offset
+.Lgbv_c:
+        ldr     x9, [x8, #GB_T0]
+        cmp     x27, x9
+        b.ne    2f
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        movi    v24.2d, #0
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        movi    v28.2d, #0
+        movi    v29.2d, #0
+        movi    v30.2d, #0
+        movi    v31.2d, #0
+        b       3f
+2:
+        add     x9, x0, x23
+        ld1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x9]
+        add     x9, x1, x23
+        ld1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
+        add     x9, x2, x23
+        ld1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x9]
+        add     x9, x3, x23
+        ld1     {v28.4s, v29.4s, v30.4s, v31.4s}, [x9]
+3:
+        madd    x24, x27, x20, x28
+        add     x24, x24, x23                   // V of the block's first position
+        add     x13, x8, #GB_PT
+        sub     x12, x25, x27
+        add     x12, x12, #1
+4:
+        ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x24]
+        ldr     q4, [x13], #16
+        fmla    v16.4s, v0.4s, v4.s[0]
+        fmla    v17.4s, v1.4s, v4.s[0]
+        fmla    v18.4s, v2.4s, v4.s[0]
+        fmla    v19.4s, v3.4s, v4.s[0]
+        fmla    v20.4s, v0.4s, v4.s[1]
+        fmla    v21.4s, v1.4s, v4.s[1]
+        fmla    v22.4s, v2.4s, v4.s[1]
+        fmla    v23.4s, v3.4s, v4.s[1]
+        fmla    v24.4s, v0.4s, v4.s[2]
+        fmla    v25.4s, v1.4s, v4.s[2]
+        fmla    v26.4s, v2.4s, v4.s[2]
+        fmla    v27.4s, v3.4s, v4.s[2]
+        fmla    v28.4s, v0.4s, v4.s[3]
+        fmla    v29.4s, v1.4s, v4.s[3]
+        fmla    v30.4s, v2.4s, v4.s[3]
+        fmla    v31.4s, v3.4s, v4.s[3]
+        add     x24, x24, x20
+        subs    x12, x12, #1
+        b.ne    4b
+        add     x9, x0, x23
+        st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x9]
+        add     x9, x1, x23
+        st1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
+        add     x9, x2, x23
+        st1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x9]
+        add     x9, x3, x23
+        st1     {v28.4s, v29.4s, v30.4s, v31.4s}, [x9]
+        add     x23, x23, #64
+        cmp     x23, x20
+        b.lo    .Lgbv_c
+.Lgbv_tail:
+        // lanes reaching past x25 in this block: [max(x27, x25 + 1),
+        // min(block end, its last position)], one lane at a time
+        mov     x7, #0                          // lane
+.Lgbv_l:
+        cmp     x7, #4
+        b.hs    .Lgbv_qnext
+        ldr     x0, [x17, x7, lsl #3]           // output
+        cbz     x7, 5f
+        sub     x9, x7, #1
+        ldr     x9, [x17, x9, lsl #3]
+        cmp     x9, x0
+        b.eq    .Lgbv_lnext                     // a copy of the previous query
+5:
+        ldr     x1, [x16, x7, lsl #3]           // probabilities
+        add     x2, x25, #1
+        cmp     x2, x27
+        csel    x2, x2, x27, hs                 // first t
+        ldr     x3, [x15, x7, lsl #3]
+        cmp     x3, x26
+        csel    x3, x3, x26, lo                 // last t
+        cmp     x2, x3
+        b.hi    .Lgbv_lnext
+        mov     x23, #0
+.Lgbv_lc:
+        add     x4, x0, x23
+        ldr     x9, [x8, #GB_T0]
+        cmp     x2, x9
+        b.ne    6f
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        b       7f
+6:
+        ld1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x4]
+        add     x9, x4, #64
+        ld1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
+7:
+        madd    x24, x2, x20, x28
+        add     x24, x24, x23
+        mov     x5, x2
+8:
+        ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x24]
+        add     x9, x24, #64
+        ld1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x9]
+        ldr     s24, [x1, x5, lsl #2]
+        fmla    v16.4s, v0.4s, v24.s[0]
+        fmla    v17.4s, v1.4s, v24.s[0]
+        fmla    v18.4s, v2.4s, v24.s[0]
+        fmla    v19.4s, v3.4s, v24.s[0]
+        fmla    v20.4s, v4.4s, v24.s[0]
+        fmla    v21.4s, v5.4s, v24.s[0]
+        fmla    v22.4s, v6.4s, v24.s[0]
+        fmla    v23.4s, v7.4s, v24.s[0]
+        add     x24, x24, x20
+        add     x5, x5, #1
+        cmp     x5, x3
+        b.ls    8b
+        st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x4]
+        add     x9, x4, #64
+        st1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
+        add     x23, x23, #128
+        cmp     x23, x20
+        b.lo    .Lgbv_lc
+.Lgbv_lnext:
+        add     x7, x7, #1
+        b       .Lgbv_l
+.Lgbv_qnext:
+        add     x22, x22, #1
+        b       .Lgbv_q
+.Lgbv_bnext:
+        add     x27, x26, #1
+        b       .Lgbv_b
+.Lgbv_done:
+        ldp     x29, x30, [sp], #16
+        ret
+        .size gb_v_tiled, . - gb_v_tiled
 
 // ----------------------------------------------------------------------------
 // void ga_attend(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,

@@ -1950,6 +1950,24 @@ output element the operations and their order are unchanged, so the output
 bytes are the same; counts and merges are per token, as above. K and V are
 read from L2 or memory once per 8 tokens instead of once per token.
 
+With head_dim up to 256, both steps of an item are register-blocked like a
+GEMM micro-kernel. The item's queries (8 tokens, times 2 with pairs of
+heads) are taken in quads, and each quad's q is transposed once
+(`gb_scores_tiled`: element e of the 4 queries in one vector). A pass of the
+scores step computes 4 queries against 2 cached K rows: per step of 4
+elements it loads the quad's 4 transposed vectors and one vector of each K
+row, and does 8 `fmla` by element, 0.75 loads per `fmla` instead of 1.5
+(pairs) or 2 (one head). Lane block b, element m of this kernel is lane
+4b + m of the 8 accumulators of `dot_f32_avx2` and of the pair path: each
+accumulates the same products from +0 in the same order, and the additions
+that reduce them, the NaN mapping and the scale are the same operations lane
+by lane, so every score has the same bits. The output step (`gb_v_tiled`)
+packs the quad's 4 probabilities per position into one vector and, over the
+positions all 4 queries reach in a block of 32, accumulates 16 columns of
+the 4 outputs per pass (one V load per 4 queries); the positions only some
+queries reach follow one query at a time, before the next block. Each output
+element is still the fused multiply-adds of p_t * v_t from +0, t ascending.
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per
