@@ -2,10 +2,10 @@ slug: smollm2-granite
 order: 6
 name: SmolLM2 and Granite 3.x
 title: SmolLM2 and IBM Granite 3.x (GGUF)
-summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64. Faster than llama.cpp on the same files on Graviton4.
+summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64 and x86-64. Faster than llama.cpp on the same files on Graviton4.
 card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 and x86-64.
 lede: >-
-  SmolLM2 and Granite 3.x run on TIE's ARM64 engine straight from the published 8-bit GGUF files. On AWS
+  SmolLM2 and Granite 3.x run on TIE's ARM64 and x86-64 engines straight from the published 8-bit GGUF files. On AWS
   Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.1
   to 1.3 times.
 glance:
@@ -13,7 +13,7 @@ glance:
   Good for: A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).
   Shipped: No image. Download the GGUF file and point the server at it.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64, measured on Graviton4. x86-64 reads the same files; it has passed the tokenizer and reference checks, but hasn't been run on the real weights yet.
+  Engines: ARM64 (measured on Graviton4) and x86-64 (measured on c7i and c7a), both run on the real weights.
 what:
   - >-
     TIE uses each model's own chat format: ChatML with SmolLM's default system message for SmolLM2, and
@@ -24,17 +24,17 @@ variants:
     recipe: smollm2-1.7b
     status: source
     size: 1.82 GB
-    notes: "On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer."
+    notes: "On Graviton4 and on x86 (c7i, c7a): output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: "[granite-3.1-2b-instruct](https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF), Q8_0"
     recipe: granite-3.1-2b
     status: source
     size: 2.69 GB
-    notes: "The same checks, on Graviton4."
+    notes: "The same checks, on Graviton4 and x86."
   - name: "[granite-3.1-8b-instruct](https://huggingface.co/bartowski/granite-3.1-8b-instruct-GGUF), Q8_0"
     recipe: granite-3.1-8b
     status: source
     size: 8.68 GB
-    notes: "The same checks, on Graviton4."
+    notes: "The same checks, on Graviton4 and x86."
   - name: SmolLM2 135M / 360M, Granite 3.0, 3.2 and 3.3
     status: unshipped
     size: "-"
@@ -74,15 +74,14 @@ container:
   image_size: the Qwen3 0.6B server image (its own model plus a few MB); the GGUF file downloads separately
   docker_text: >-
     No image includes these models. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
-    ARM64 hosts only.
   mount:
     file: granite-3.1-2b-instruct-Q8_0.gguf
     url: https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
     model_name: granite-3.1-2b-instruct
   docker_gotchas:
     - "Needs a release newer than 0.5.4. Until then, build it yourself (above)."
-    - "ARM64 hosts only. Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
-    - "Azure Container Instances runs x86-64 only, so it can't run these models. Use the Arm VM below."
+    - "Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
+    - "Azure Container Instances: no published image reads these files until the next release (the x86-64 image will). Until then, use the Arm VM below."
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
@@ -143,17 +142,23 @@ numbers:
   - what: Writing speed at 16 threads, empty context
     value: SmolLM2-1.7B 115 tok/s, Granite 2B 82 tok/s, Granite 8B 27.6 tok/s
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
+  - what: Reading the prompt on x86, vs llama.cpp
+    value: "c7a: 0.76 to 0.99x. c7i: 0.37 to 0.51x by default, 0.58 to 1.13x with `--fast-prompt`"
+    where: c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
+  - what: Writing the answer on x86, vs llama.cpp
+    value: 0.85 to 1.11x (Granite 8B 0.97 to 1.11x)
+    where: c7a.4xlarge and c7i.4xlarge
   - what: Text split into tokens, vs llama.cpp
     value: Granite identical; SmolLM2 identical but for one case (below)
-    where: 98 texts and 7 chat conversations
+    where: 98 texts and 7 chat conversations, on Graviton4 and c7i
 how: [terms, threads, chunks, context, decide, tiers]
 licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - On x86-64 the real weight files haven't been run yet; the numbers on this page are from Graviton4.
+  - "On Intel (c7i), TIE reads prompts at about 0.4x llama.cpp unless `--fast-prompt` is on; the server images turn it on by themselves on CPUs with AMX."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
-  - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
+  - "Tested on Graviton4, c7i and c7a; not on Graviton2, 3 or 5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."
 docs:
   - label: SmolLM2 and Granite 3.x in MODELS.md

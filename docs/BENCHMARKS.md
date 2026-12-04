@@ -358,6 +358,33 @@ Stock Q8_0 GGUF files (bartowski's), c8g.4xlarge (Graviton4, 16 vCPU), fast buil
 
 SmolLM2-1.7B at 8 threads with an empty context is the one case where llama.cpp decodes faster (0.92×). Every ratio, the 512-context decode and the checks: [MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf).
 
+## x86, SmolLM2 and Granite 3.x
+
+The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, mean of 2 runs; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on. tok/s, TIE / llama.cpp:
+
+| machine | model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
+|---|---|---:|---:|---:|---:|---:|
+| c7a.4xlarge | SmolLM2-1.7B-Instruct | 8 | 246 / 267 | 190 / 238 | 38.5 / 39.7 | 28.2 / 28.3 |
+| c7a.4xlarge | SmolLM2-1.7B-Instruct | 16 | 451 / 504 | 335 / 443 | 38.1 / 40.5 | 28.1 / 29.1 |
+| c7a.4xlarge | granite-3.1-2b-instruct | 8 | 170 / 173 | 143 / 155 | 27.0 / 26.5 | 23.0 / 20.9 |
+| c7a.4xlarge | granite-3.1-2b-instruct | 16 | 313 / 319 | 264 / 287 | 26.1 / 27.2 | 18.8 / 22.2 |
+| c7a.4xlarge | granite-3.1-8b-instruct | 8 | 53.7 / 56.8 | 49.7 / 53.3 | 8.7 / 8.6 | 7.9 / 7.7 |
+| c7a.4xlarge | granite-3.1-8b-instruct | 16 | 104 / 110 | 96.1 / 102 | 8.8 / 8.8 | 7.8 / 8.0 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct | 8 | 248 / 580 | 177 / 458 | 44.2 / 46.5 | 31.8 / 31.6 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct | 16 | 254 / 679 | 204 / 544 | 42.5 / 49.3 | 31.6 / 34.2 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct, `--fast-prompt` | 8 | 452 / 580 | 265 / 458 | 46.3 / 46.5 | 31.5 / 31.6 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct, `--fast-prompt` | 16 | 464 / 679 | 316 / 544 | 44.2 / 49.3 | 31.3 / 34.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct | 8 | 168 / 360 | 143 / 279 | 31.0 / 30.4 | 25.4 / 23.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct | 16 | 167 / 405 | 150 / 329 | 29.4 / 32.1 | 24.4 / 25.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct, `--fast-prompt` | 8 | 341 / 360 | 257 / 279 | 31.0 / 30.4 | 25.3 / 23.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct, `--fast-prompt` | 16 | 329 / 405 | 254 / 329 | 29.4 / 32.1 | 24.0 / 25.2 |
+| c7i.4xlarge | granite-3.1-8b-instruct | 8 | 51.1 / 132 | 47.5 / 116 | 10.8 / 9.8 | 9.3 / 8.5 |
+| c7i.4xlarge | granite-3.1-8b-instruct | 16 | 58.8 / 148 | 54.5 / 132 | 10.6 / 10.2 | 8.8 / 8.9 |
+| c7i.4xlarge | granite-3.1-8b-instruct, `--fast-prompt` | 8 | 150 / 132 | 124 / 116 | 10.8 / 9.8 | 9.3 / 8.5 |
+| c7i.4xlarge | granite-3.1-8b-instruct, `--fast-prompt` | 16 | 139 / 148 | 118 / 132 | 10.7 / 10.2 | 8.9 / 8.9 |
+
+On c7i llama.cpp reads prompts with AMX; `--fast-prompt` (on by itself in the server images on AMX CPUs) closes most of the gap. The checks: [MODELS.md](MODELS.md#x86-on-the-real-files).
+
 ## Graviton4, Phi-4-mini
 
 bartowski's Phi-4-mini-instruct Q8_0 GGUF file, same setup as above (c8g.4xlarge, Graviton4, 16 vCPU, fast build, median of 3; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on). tok/s, TIE / llama.cpp:

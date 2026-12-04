@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build); the ARM64 engine also reads Mistral v0.3 GGUF files ([Mistral v0.3](#mistral-v03-gguf)), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build); the ARM64 engine also reads Mistral v0.3 GGUF files ([Mistral v0.3](#mistral-v03-gguf)), and both engines read SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)).
 
 ## Qwen3
 
@@ -434,7 +434,7 @@ The Q4_K_M file of the same revision (4,372,812,000 bytes) holds `attn_q`, `attn
 
 ## SmolLM2 and Granite 3.x (GGUF)
 
-Both engines, GGUF only; how the ARM64 engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#smollm2-and-granite-3x). The x86 engine reads them the same way (`shared/gguf.asm`, `shared/arch.asm`, `shared/pretok.asm`); `make test-arch-tok-x86` checks it against the same reference with the real vocabularies and synthetic weights (233 checks). The x86 engine has not yet been run on the real weight files.
+Both engines, GGUF only; how the ARM64 engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#smollm2-and-granite-3x). The x86 engine reads them the same way (`shared/gguf.asm`, `shared/arch.asm`, `shared/pretok.asm`); `make test-arch-tok-x86` checks it against the same reference with the real vocabularies and synthetic weights (233 checks). It has also run the real weight files on c7i and c7a ([below](#x86-on-the-real-files)).
 
 | | SmolLM2 (`llama`) | Granite 3.x (`granite`) |
 |---|---|---|
@@ -467,7 +467,41 @@ On the real files (Q8_0, bartowski's conversions: `SmolLM2-1.7B-Instruct`, `gran
 
 Ratios are TIE / llama.cpp. At 16 threads TIE decodes SmolLM2-1.7B at 115 tok/s, Granite 2B at 82 and Granite 8B at 27.6 (empty context); prompts of about 2048 tokens run at 284, 254 and 100 tok/s. Resident memory with `-c 4096`: 1.8 GB, 2.6 GB and 8.5 GB.
 
-Not run: the x86 engine on the real weight files, Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
+### x86 on the real files
+
+The same three files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, fork main 7a76248:
+
+- `make test-arch-x86 ARCH_TEST_FLAGS="--quick --gen-n 16"` (two tokenizer texts, the chat prompt, logits and a greedy answer against `scripts/arch_ref.py`), c7a for the 1.7B and 2B, r7i.4xlarge for the 8B: all pass. Same top token; KL 1.0e-5 (SmolLM2), 2.7e-5 (Granite 2B), 6.3e-6 (Granite 8B). Greedy answers: "The capital of France is Paris."
+- Prompt ids against llama.cpp b12855's `llama-tokenize`, c7i: Granite 2B and 8B 106 of 106; SmolLM2 105 of 106, the same leading-spaces case as on Graviton4.
+- `make test-server-arch-x86` (one slot, two slots, streaming) with each file on c7i: pass.
+- Resident memory with `-c 4096`: 1.8 GB, 2.7 GB and 8.6 GB.
+
+Speed against llama.cpp b12855 on the same file: tok/s, TIE / llama.cpp, mean of 2 runs; llama.cpp `llama-bench`, the faster of flash attention off and on. On c7i, llama.cpp reads prompts with AMX; the server images turn on `--fast-prompt` there by themselves.
+
+| machine | model | threads | prompt, 512 | prompt, 2048 | decode, empty | decode, 2048 |
+|---|---|---:|---:|---:|---:|---:|
+| c7a.4xlarge | SmolLM2-1.7B-Instruct | 8 | 246 / 267 | 190 / 238 | 38.5 / 39.7 | 28.2 / 28.3 |
+| c7a.4xlarge | SmolLM2-1.7B-Instruct | 16 | 451 / 504 | 335 / 443 | 38.1 / 40.5 | 28.1 / 29.1 |
+| c7a.4xlarge | granite-3.1-2b-instruct | 8 | 170 / 173 | 143 / 155 | 27.0 / 26.5 | 23.0 / 20.9 |
+| c7a.4xlarge | granite-3.1-2b-instruct | 16 | 313 / 319 | 264 / 287 | 26.1 / 27.2 | 18.8 / 22.2 |
+| c7a.4xlarge | granite-3.1-8b-instruct | 8 | 53.7 / 56.8 | 49.7 / 53.3 | 8.7 / 8.6 | 7.9 / 7.7 |
+| c7a.4xlarge | granite-3.1-8b-instruct | 16 | 104 / 110 | 96.1 / 102 | 8.8 / 8.8 | 7.8 / 8.0 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct | 8 | 248 / 580 | 177 / 458 | 44.2 / 46.5 | 31.8 / 31.6 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct | 16 | 254 / 679 | 204 / 544 | 42.5 / 49.3 | 31.6 / 34.2 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct, `--fast-prompt` | 8 | 452 / 580 | 265 / 458 | 46.3 / 46.5 | 31.5 / 31.6 |
+| c7i.4xlarge | SmolLM2-1.7B-Instruct, `--fast-prompt` | 16 | 464 / 679 | 316 / 544 | 44.2 / 49.3 | 31.3 / 34.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct | 8 | 168 / 360 | 143 / 279 | 31.0 / 30.4 | 25.4 / 23.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct | 16 | 167 / 405 | 150 / 329 | 29.4 / 32.1 | 24.4 / 25.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct, `--fast-prompt` | 8 | 341 / 360 | 257 / 279 | 31.0 / 30.4 | 25.3 / 23.2 |
+| c7i.4xlarge | granite-3.1-2b-instruct, `--fast-prompt` | 16 | 329 / 405 | 254 / 329 | 29.4 / 32.1 | 24.0 / 25.2 |
+| c7i.4xlarge | granite-3.1-8b-instruct | 8 | 51.1 / 132 | 47.5 / 116 | 10.8 / 9.8 | 9.3 / 8.5 |
+| c7i.4xlarge | granite-3.1-8b-instruct | 16 | 58.8 / 148 | 54.5 / 132 | 10.6 / 10.2 | 8.8 / 8.9 |
+| c7i.4xlarge | granite-3.1-8b-instruct, `--fast-prompt` | 8 | 150 / 132 | 124 / 116 | 10.8 / 9.8 | 9.3 / 8.5 |
+| c7i.4xlarge | granite-3.1-8b-instruct, `--fast-prompt` | 16 | 139 / 148 | 118 / 132 | 10.7 / 10.2 | 8.9 / 8.9 |
+
+As ratios: on c7a, prompts 0.76 to 0.99 (SmolLM2 at 2048 tokens the lowest), decode 0.85 to 1.10. On c7i, prompts 0.37 to 0.51 by default and 0.58 to 1.13 with `--fast-prompt` (Granite 8B at 8 threads ahead of llama.cpp), decode 0.86 to 1.11.
+
+Not run: Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
 
 ## Phi-4-mini (GGUF)
 
