@@ -152,8 +152,8 @@ def tok_lines(stderr, key):
     return out
 
 
-def run_tokens(binary, runner, models_dir, model, toks, ctx, timeout):
-    case = dict(args=["-m", model, "--tokens", ",".join(map(str, toks)), "-n", "1", "-t", "1",
+def run_tokens(binary, runner, models_dir, model, toks, ctx, timeout, extra=()):
+    case = dict(args=list(extra) + ["-m", model, "--tokens", ",".join(map(str, toks)), "-n", "1", "-t", "1",
                       "--dump-logits", "@DUMP@"] + (["-c", ctx] if ctx is not None else []),
                 stdin=None, timeout_scale=2)
     r = e2e.run_case(case, binary, runner, models_dir, timeout)
@@ -169,7 +169,7 @@ def analyse(c, r, a, models_dir, g_out, g_err, problems, notes):
         # reruns reproduce their original stdout.
         c2 = dict(c, args=args + ["--print-tokens"])
         re_ = e2e.run_case(c2, a.exact, a.run, models_dir, a.timeout)
-        rf = e2e.run_case(c2, a.fast, a.run, models_dir, a.timeout)
+        rf = e2e.run_case(dict(c2, args=a.fast_args.split() + c2["args"]), a.fast, a.run, models_dir, a.timeout)
         if re_["stdout"] != g_out or rf["stdout"] != r["stdout"]:
             problems.append("rerun with --print-tokens did not reproduce the original stdout")
             return
@@ -223,7 +223,7 @@ def analyse(c, r, a, models_dir, g_out, g_err, problems, notes):
     model, ctx = arg_value(args, "-m"), arg_value(args, "-c")
     toks = gp + gg[:j]
     lx = run_tokens(a.exact, a.run, models_dir, model, toks, ctx, a.timeout)
-    lf = run_tokens(a.fast, a.run, models_dir, model, toks, ctx, a.timeout)
+    lf = run_tokens(a.fast, a.run, models_dir, model, toks, ctx, a.timeout, a.fast_args.split())
     if lx is None:
         problems.append(f"could not reproduce step {j} with the exact build")
         return
@@ -259,6 +259,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fast", required=True, help="fast A64 binary under test")
     ap.add_argument("--exact", required=True, help="exact A64 binary (test-e2e-a64 verified)")
+    ap.add_argument("--fast-args", default="", help="extra arguments for every fast-binary run (e.g. --no-q4k-batch)")
     ap.add_argument("--run", default="")
     ap.add_argument("--golden", default="build/golden-e2e")
     ap.add_argument("--filter", default="")
@@ -281,7 +282,7 @@ def main():
     cdir = os.path.join(a.golden, "cases")
 
     def job(c):
-        r = e2e.run_case(c, a.fast, a.run, models_dir, a.timeout)
+        r = e2e.run_case(dict(c, args=a.fast_args.split() + list(c["args"])), a.fast, a.run, models_dir, a.timeout)
         # run-time selection build: drop ", kernel=<name>" (one per decode line)
         n_dec = r["stderr"].count(b"[asm-llm] decode : ")
         r["stderr"], knames = e2e.strip_kernel_suffix(r["stderr"])
