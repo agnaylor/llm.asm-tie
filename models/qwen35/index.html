@@ -72,7 +72,7 @@
 
   <h2 id="what">What it is</h2>
   <p>Three layers in four keep a fixed-size state instead of a growing KV cache, so their work per token doesn&#39;t grow with the context. Only the full-attention layers, one in four, read a cache that grows. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen35">Details</a></p>
-  <p>TIE loads its own <code>.asmbin</code> files and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones on ARM64. The exact ARM64 build and the x86 build give identical output.</p>
+  <p>TIE loads its own <code>.asmbin</code> files and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones, on both engines. The exact ARM64 build and the x86 build give identical output.</p>
 
   <h2 id="variants">Variants</h2>
   <div class="table-scroll wide"><table class="bench variants">
@@ -182,7 +182,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>No released container or bare-metal image yet.</li>
-    <li>TIE&#39;s own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file, on ARM64.</li>
+    <li>TIE&#39;s own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file.</li>
     <li>{&quot;Qwen3.5-4B and 9B GGUF files are refused for now&quot;=&gt;&quot;their attention layout isn&#39;t supported yet.&quot;}</li>
     <li>The context goes up to what a GGUF file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens hasn&#39;t been tested on Qwen3.5.</li>
     <li>The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.</li>
