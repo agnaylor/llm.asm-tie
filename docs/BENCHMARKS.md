@@ -369,6 +369,21 @@ bartowski's Phi-4-mini-instruct Q8_0 GGUF file, same setup as above (c8g.4xlarge
 
 At 8 threads with an empty context llama.cpp decodes slightly faster (0.99×). The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
 
+## x86, Phi-4-mini
+
+The same file on the x86 engine (default build): c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (EPYC 9R14, Zen 4, 16 cores). Median of 3; prompts of 551 and 2,151 tokens against llama.cpp's 512 and 2,048; llama.cpp b12855 `llama-bench` (`-DGGML_NATIVE=ON`: AMX on the c7i), the faster of flash attention off and on. tok/s, TIE / llama.cpp:
+
+| machine | threads | prompt 512 | prompt 2048 | decode, empty | decode, 2048 in cache |
+|---|---:|---:|---:|---:|---:|
+| c7a | 8 | 125 / 135 | 107 / 120 | 18.4 / 18.4 | 15.4 / 15.6 |
+| c7a | 16 | 240 / 262 | 204 / 232 | 18.5 / 18.5 | 14.7 / 16.7 |
+| c7i | 8 | 109 / 287 | 87.4 / 241 | 21.5 / 21.1 | 16.5 / 17.3 |
+| c7i | 16 | 112 / 320 | 102 / 268 | 21.1 / 21.9 | 14.6 / 18.3 |
+| c7i, `--fast-prompt` | 8 | 274 / 287 | 176 / 241 | 21.6 / 21.1 | 17.3 / 17.3 |
+| c7i, `--fast-prompt` | 16 | 273 / 320 | 190 / 268 | 21.3 / 21.9 | 14.9 / 18.3 |
+
+On the c7i the exact kernels read prompts at 0.35 to 0.38 of llama.cpp's AMX speed, as with Qwen3 above; `--fast-prompt` (AMX) brings that to 0.71 to 0.95, with output of its own. Decode with 2048 tokens in the cache at 16 threads is 0.79 to 0.88 of llama.cpp's. The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.

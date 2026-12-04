@@ -471,7 +471,7 @@ Not run: the x86 engine on the real weight files, Graviton2/3/5, SmolLM2 135M / 
 
 ## Phi-4-mini (GGUF)
 
-`general.architecture` = `phi3` with the gpt-4o pre-tokenizer: Phi-4-mini-instruct (3.8B: dim 3072, 32 layers, 24 query and 8 KV heads of 128, feed-forward 8192, 200,064 tokens, tied embedding). ARM64 engine only, GGUF only, the tensor types of a Qwen3 GGUF file. Phi-3 / Phi-3.5 files (SentencePiece vocabulary) are refused. How the engine reads it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#phi-4-mini-phi3).
+`general.architecture` = `phi3` with the gpt-4o pre-tokenizer: Phi-4-mini-instruct (3.8B: dim 3072, 32 layers, 24 query and 8 KV heads of 128, feed-forward 8192, 200,064 tokens, tied embedding). Both engines (the x86 engine's default build), GGUF only, the tensor types of a Qwen3 GGUF file. Phi-3 / Phi-3.5 files (SentencePiece vocabulary) are refused. How the ARM64 engine reads it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#phi-4-mini-phi3). The x86 engine reads it the same way (`shared/gguf.asm` `gg_phi3`): it splits `attn_qkv` and `ffn_up` into the q / k / v and gate / up rows of a llama file and lays them out as one.
 
 | | Phi-4-mini (`phi3`) |
 |---|---|
@@ -507,7 +507,17 @@ On the real file (`bartowski/microsoft_Phi-4-mini-instruct-GGUF`, Q8_0, revision
 | 16 | decode, empty | 60.7 | 57.4 | 1.06 |
 | 16 | decode, 2048 in the cache | 39.8 | 39.0 | 1.02 |
 
-Not run: the x86 engine (it refuses phi3), Graviton2/3/5, Phi-4-mini files of other types (Q4_K_M), contexts past 4096 (the long RoPE factors).
+On the x86 engine (default build), the same file on c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each:
+
+- `make test-arch-x86` (16 threads): READY, raw and chat ids against `scripts/arch_ref.py` and Hugging Face `tokenizers`; logits have the same top token, KL 9.65e-5 on both machines; the greedy answer begins "The capital of France is Paris." and stops at the end-of-turn token after 67 tokens. `make test-phi3-x86 PHI3_VOCAB=<the file>`: 32 checks pass.
+- Prompt ids match llama.cpp b12855's `llama-tokenize` on 99 raw texts, 12 texts with cased non-ASCII words and 8 chat renders.
+- `test-server-arch-x86`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
+- Resident size 3.9 GiB at `-c 4096`.
+- Speed against llama.cpp b12855: [BENCHMARKS.md](BENCHMARKS.md#x86-phi-4-mini). Decode with an empty context is 0.96 to 1.02 of llama.cpp's speed, with 2048 tokens in the cache 0.95 to 1.00 at 8 threads and 0.79 to 0.88 at 16; prompts are slower, 0.88 to 0.93 on the c7a and 0.35 to 0.38 on the c7i, where llama.cpp reads prompts with AMX (0.71 to 0.95 with `--fast-prompt`).
+
+On the development host (AVX2), `make test-phi3-x86` passes and the x86 engine's e2e recordings are unchanged.
+
+Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types (Q4_K_M), contexts past 4096 (the long RoPE factors).
 
 ## Format versions
 
