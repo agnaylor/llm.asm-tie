@@ -66,7 +66,7 @@
     <div><dt>Good for</dt><dd>A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).</dd></div>
     <div><dt>Shipped</dt><dd>No image. Download the GGUF file and point the server at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
-    <div><dt>Engines</dt><dd>ARM64 only. The x86 engine refuses these files.</dd></div>
+    <div><dt>Engines</dt><dd>ARM64, measured on Graviton4. x86-64 reads the same files; it has passed the tokenizer and reference checks, but hasn&#39;t been run on the real weights yet.</dd></div>
   </dl>
 
 
@@ -208,7 +208,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>ARM64 only.</li>
+    <li>On x86-64 the real weight files haven&#39;t been run yet; the numbers on this page are from Graviton4.</li>
     <li>The context goes up to what the file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.</li>
     <li>Tested on Graviton4 only, not on Graviton2, 3 or 5.</li>
     <li>SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one).</li>
