@@ -739,15 +739,14 @@ same `U`.
 
 Without `-t`, or with `-t 0`, both engines run one thread per usable CPU
 `U` ("Spin budget and usable CPUs": the affinity mask capped by the cgroup
-CPU quota), at most 32 (upstream's cap), and one less (at least 1) when:
-
-- the cgroup quota is below the mask's CPU count, i.e. the quota sets U: a
-  pool that spins on all of it is throttled as soon as anything else in the
-  cgroup (the server) runs;
-- x86 only: the mask's CPUs include SMT siblings (fewer distinct
-  `physical_package_id`/`core_id` pairs under
-  `/sys/devices/system/cpu/cpuN/topology` than CPUs; without those files,
-  CPUID leaf 0xB's threads per core above 1).
+CPU quota), at most 32 (upstream's cap). x86 only: one less (at least 1)
+when the mask's CPUs include SMT siblings (fewer distinct
+`physical_package_id`/`core_id` pairs under
+`/sys/devices/system/cpu/cpuN/topology` than CPUs; without those files,
+CPUID leaf 0xB's threads per core above 1) and the cgroup quota does not set
+U. Under a quota (`docker run --cpus=N`) N threads beat N - 1 by 10 to 35%,
+and by 1 to 24% with another process busy in the cgroup (BENCHMARKS.md,
+"Under a CPU quota"), SMT or not.
 
 Upstream's rule (66c4ed5) was min(32, max(1, A - 1)) everywhere, A = the
 affinity CPU count. Measured with `scripts/load/ctxbench.sh` (BENCHMARKS.md,
@@ -755,8 +754,8 @@ affinity CPU count. Measured with `scripts/load/ctxbench.sh` (BENCHMARKS.md,
 (decode and prompt) and on a 16-vCPU Zen 4 without SMT (prompt +4 to 10%);
 on a Sapphire Rapids c7i.4xlarge (8 cores, 16 hardware threads) 15 threads
 beat both 16 and 8. `--cpus` (test hook) counts as given. The two engines
-print the same `threads=` on hosts without SMT. `docker run --cpus=4` on a
-larger host gives 3 threads; on a 4-CPU host, 4. `-t N` (N > 0) is clamped
+print the same `threads=` on hosts without SMT and under a quota.
+`docker run --cpus=4` gives 4 threads. `-t N` (N > 0) is clamped
 to [1, 64] with signed compares on both, and `threads=` prints the pool
 size. Usage line (both): `-t <threads>  Thread count (default: auto)`. The
 server passes the same count explicitly when `THREADS` is 0. Measured

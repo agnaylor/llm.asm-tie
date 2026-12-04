@@ -4,8 +4,8 @@
   x86_threads_test.py --bin build/asm-llm --model <synth .asmbin> [--run "..."]
 
 Without -t (or with -t 0) the x86 engine runs one thread per usable CPU,
-min(32, U), one less (at least 1) when the cgroup quota sets U or the mask's
-CPUs include SMT siblings (fewer distinct package/core ids than CPUs), with
+min(32, U), one less (at least 1) when the mask's CPUs include SMT siblings
+and the cgroup quota does not set U (fewer distinct package/core ids than CPUs), with
 U = CPUs in the affinity mask capped by the cgroup CPU quota
 (shared/threads.asm, tp_init, tp_auto_threads); the decode statistics line
 reports the pool size as threads=<T>. Checked against the harness copy of
@@ -110,7 +110,7 @@ def main():
             lim = e2e.cgroup_cpu_limit(root, proc) or 0
             check(lim == want, "%s: harness limit %d, want %d" % (name, lim, want))
             u = min(aff, want) if want else aff
-            exp = e2e.auto_threads(u, bool(want and want < aff) or e2e.has_smt())
+            exp = e2e.auto_threads(u, e2e.has_smt() and not (want and want < aff))
             check(exp == e2e.x86_default_threads(root, proc), "%s: harness default differs" % name)
             out, t = llm("--cgroup-root", root, "--proc-cgroup", proc)
             check(t == exp, "%s: threads=%r want %d" % (name, t, exp))

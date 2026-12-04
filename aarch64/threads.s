@@ -11,8 +11,7 @@
 //   tp_gqa_attn        (x0 layer_kv_base, x1 pos, x2 (gqa_ratio << 32) | scale_bits,
 //                       x3 n_heads)
 //                      heads [0, n_heads) via gqa_attn_range(x0, x1, x2, h0, h1)
-//   tp_default_threads ()  -> x0 = min(32, tp_usable_cpus()), less one when
-//                      a cgroup CPU quota caps it (see below); main.s's -t
+//   tp_default_threads ()  -> x0 = min(32, tp_usable_cpus()); main.s's -t
 //                      default
 //   tp_usable_cpus     ()  -> x0 = min(affinity CPUs, cgroup CPU quota), >= 1
 //   tp_set_cpus        (x0 = n)     test hook: n > 0 overrides tp_usable_cpus
@@ -1141,27 +1140,14 @@ tp_gqa_attn:
 // ----------------------------------------------------------------------------
 // uint64 tp_default_threads(void)
 // The -t default (no -t, or -t 0) of main.s: one thread per usable CPU,
-// min(DEFAULT_MAX_THREADS, tp_usable_cpus()), or one less (at least 1) when
-// a cgroup CPU quota smaller than the affinity mask set the count: the
-// spinning pool would otherwise use the whole quota and be throttled with
-// anything else in the cgroup. --cpus counts as given. As x86 tp_init on
-// CPUs without SMT.
+// min(DEFAULT_MAX_THREADS, tp_usable_cpus()), a cgroup CPU quota included.
+// As x86 tp_auto_threads.
 // ----------------------------------------------------------------------------
         .type tp_default_threads, %function
 tp_default_threads:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
         bl      tp_usable_cpus
-        ADDR    x9, tp_cpus_ovr
-        ldr     x10, [x9]
-        cbnz    x10, 2f
-        ADDR    x9, tp_cpus_quota
-        ldr     x10, [x9]
-        cbz     x10, 2f
-        cmp     x0, #1
-        b.ls    2f
-        sub     x0, x0, #1
-2:
         cmp     x0, #DEFAULT_MAX_THREADS
         b.ls    1f
         mov     x0, #DEFAULT_MAX_THREADS
@@ -1200,17 +1186,12 @@ tp_usable_cpus:
         mov     x19, #1                         // as x86 sys_detect_cpus
 2:
         bl      tp_cgroup_cpus                  // 0 = no limit
-        mov     x20, #0
         cbz     x0, 3f
         cmp     x0, x19
-        b.hs    3f
-        mov     x19, x0
-        mov     x20, #1                         // the quota sets the count
+        csel    x19, x0, x19, lo
 3:
         ADDR    x9, tp_cpus_cache
         str     x19, [x9]
-        ADDR    x9, tp_cpus_quota
-        str     x20, [x9]
         mov     x0, x19
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
@@ -2051,8 +2032,6 @@ tp_cpus_ovr:
         .skip   8                       // tp_set_cpus value (0 = none)
 tp_cpus_cache:
         .skip   8                       // tp_usable_cpus result (0 = not yet)
-tp_cpus_quota:
-        .skip   8                       // 1: the cgroup quota set tp_cpus_cache
 tp_cg_root:
         .skip   8                       // tp_set_cgroup_root value (0 = default)
 tp_proc_cg:

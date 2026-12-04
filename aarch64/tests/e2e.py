@@ -34,8 +34,8 @@ Comparison rules (the ONLY transformations applied; see DESIGN.md):
   3. Default thread count, ONLY for cases that use the automatic -t (no
      "-t" element in argv, or the last -t value parses to 0, as parse_u64
      does): both binaries pick one thread per usable CPU U (affinity mask
-     capped by the cgroup CPU quota), at most 32, one less when the quota
-     set U or (x86 only) the CPUs include SMT siblings, so the value depends
+     capped by the cgroup CPU quota), at most 32, one less when (x86 only)
+     the CPUs include SMT siblings and no quota sets U, so the value depends
      on the machine. The recording stores the
      x86 default of the recording host in MANIFEST "x86_default_threads"
      (recordings without it are refused). In the golden stderr, each
@@ -248,9 +248,9 @@ def quota_caps(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
     return lim is not None and lim < n
 
 
-def auto_threads(u, less):
+def auto_threads(u, less=False):
     """The engines' automatic -t for u usable CPUs: min(32, u), one less (at
-    least 1) when less (a quota set u, or SMT on x86)."""
+    least 1) when less (SMT on x86)."""
     if less and u > 1:
         u -= 1
     return min(X86_MAX_DEFAULT, max(1, u))
@@ -262,14 +262,15 @@ def has_smt(cpus=None):
 
 
 def a64_default_threads(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
-    """A64 engine automatic -t: one thread per usable CPU, at most 32, one
-    less under a quota that sets U."""
-    return auto_threads(a64_usable_cpus(root, proc), quota_caps(root, proc))
+    """A64 engine automatic -t: one thread per usable CPU (a cgroup CPU quota
+    included), at most 32."""
+    return auto_threads(a64_usable_cpus(root, proc))
 
 
 def x86_default_threads(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
-    """x86 engine automatic -t: as A64, and one less as well with SMT."""
-    return auto_threads(a64_usable_cpus(root, proc), quota_caps(root, proc) or has_smt())
+    """x86 engine automatic -t: as A64, and one less with SMT when no quota
+    sets U."""
+    return auto_threads(a64_usable_cpus(root, proc), has_smt() and not quota_caps(root, proc))
 
 
 def parse_u64(s):

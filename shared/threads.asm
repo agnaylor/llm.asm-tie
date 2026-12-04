@@ -177,8 +177,8 @@ tp_init:
 
     test    r12, r12
     jnz     .chk_min
-    ; Auto default: one thread per usable CPU, less one with SMT or under a
-    ; CPU quota, at most 32
+    ; Auto default: one thread per usable CPU, less one with SMT unless a CPU
+    ; quota sets the count, at most 32
     mov     rdi, r13
     call    tp_auto_threads
     mov     rdi, rax
@@ -984,26 +984,25 @@ pl_list:
 
 ; uint64 tp_auto_threads(uint64 avail): the automatic -t: one thread per
 ; usable CPU, min(32, avail), or one less (at least 1) when some of the CPUs
-; are hardware threads of one core (SMT; tp_cores) or when a cgroup CPU
-; quota smaller than the affinity mask set avail (tp_quota_cap). Measured
+; are hardware threads of one core (SMT; tp_cores) and no cgroup CPU quota
+; smaller than the affinity mask set avail (tp_quota_cap). Measured
 ; (docs/BENCHMARKS.md, "Default thread count"): on a 16-vCPU Graviton or
 ; Zen 4 all 16 threads are fastest; on a Sapphire Rapids c7i.4xlarge (8
-; cores, 16 hardware threads) 15 threads beat 16 and 8. Under a quota the
-; spinning pool would otherwise use all of it and be throttled with anything
-; else in the cgroup. --cpus counts as given.
+; cores, 16 hardware threads) 15 threads beat 16 on Qwen3-0.6B decode with
+; 2,000 tokens in the cache (3%), 16 the rest. Under docker --cpus=N,
+; N threads beat N - 1 by 1 to 35%, with SMT too. --cpus counts as given.
 tp_auto_threads:
     push    rbx
     mov     rbx, rdi
     cmp     qword [rel tp_cpus_ovr], 0
     jne     .cap
     cmp     dword [rel tp_quota_cap], 0
-    jne     .less
+    jne     .cap
     call    tp_cores                    ; rdi = avail
     test    rax, rax
     jz      .cap
     cmp     rax, rdx                    ; cores < CPUs: SMT
     jae     .cap
-.less:
     cmp     rbx, 1
     jbe     .cap
     dec     rbx
