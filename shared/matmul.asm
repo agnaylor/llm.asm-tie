@@ -77,7 +77,7 @@ default rel
 %define Q8_PREFETCH prefetcht0
 %endif
 
-%define Q8_MAX_K 16384
+%define Q8_MAX_K 32768
 
 ; Batched prefill activations: PREFILL_BATCH_MAX tokens x K <= PREFILL_MAX_K,
 ; slot strides Q8B_XQ_STRIDE / Q8B_XS_STRIDE (constants.inc).

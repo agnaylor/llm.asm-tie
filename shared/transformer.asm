@@ -752,7 +752,7 @@ model_init:
 %endif
     ; Compute single anonymous mmap arena size for all activation buffers + KV cache
     ; No sum or product below can wrap: model_check bounds dim, hidden_dim, q_dim
-    ; and kv_dim by MODEL_MAX_K (2^14) and n_layers by 255, and vocab_size and
+    ; and kv_dim by MODEL_MAX_K (2^15) and n_layers by 255, and vocab_size and
     ; max_seq are 32-bit, so the largest term (one KV cache) is below 2^56 bytes.
     ; An arena the machine cannot provide fails in sys_mmap_anon (-4).
     ; First pass: compute exact aligned offsets (stored temporarily as relative offsets!)
@@ -1256,7 +1256,7 @@ model_check:
     mov     ecx, 4
 .mc_sh:
     ; one layer, same pointer walk as transformer_forward (every factor is at
-    ; most MODEL_MAX_K + MODEL_MAX_K/8, so the sum stays below 2^33)
+    ; most MODEL_MAX_K + MODEL_MAX_K/8, so the sum stays below 2^34)
     MC_STRIDE r8, r9, Q4C_QKV           ; r8 = row_stride(dim) of q|k|v
     lea     rax, [r9 + r11]
     shl     rax, 3                      ; 4 norms: (2*dim + 2*head_dim) * 4
@@ -5227,7 +5227,7 @@ me_layers: db "error: model has more than 255 layers", 10, 0
 me_mul32:  db "error: dim and hidden_dim must be multiples of 32", 10, 0
 me_hd:     db "error: head_dim must be a multiple of 32", 10, 0
 me_gqa:    db "error: n_heads must be a multiple of n_kv_heads", 10, 0
-me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 16384", 10, 0
+me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 32768", 10, 0
 me_vocab:  db "error: vocab_size is too small for the Qwen3 special tokens", 10, 0
 me_v3_q35: db "error: this is a Qwen3.5 model file (.asmbin v3 with a layer table); use the qwen35 build (make inference-qwen35)", 10, 0
 me_v3_q4tab: db "error: .asmbin v3 with a uniform layer stride and a 256-byte header: neither a Q4 nor a Qwen3.5 file", 10, 0
@@ -5254,7 +5254,7 @@ me_layers: db "error: model has more than 255 layers", 10, 0
 me_mul32:  db "error: dim and hidden_dim must be multiples of 32", 10, 0
 me_hd:     db "error: head_dim must be a multiple of 32", 10, 0
 me_gqa:    db "error: n_heads must be a multiple of n_kv_heads", 10, 0
-me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 16384", 10, 0
+me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 32768", 10, 0
 me_rot:    db "error: rotary dims per head must be a multiple of 16 and at most head_dim", 10, 0
 me_tokid:  db "error: a token id or the sampling limit in the model header is outside the vocabulary", 10, 0
 me_ltype:  db "error: unknown layer type in the layer table", 10, 0
@@ -5310,9 +5310,10 @@ gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
-; the pool's atomic decrements bounce no line other threads read
+; the pool's atomic decrements bounce no line other threads read (heads <=
+; MODEL_MAX_K / 32: model_check bounds q_dim, head_dim is a multiple of 32)
 alignb 64
-ga_left: resb 256 * 64
+ga_left: resb (MODEL_MAX_K / 32) * 64
 %endif
 %ifdef QWEN35
 alignb 64

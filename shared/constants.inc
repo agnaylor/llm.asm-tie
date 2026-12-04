@@ -199,7 +199,7 @@
 %define TOK_NL2             271
 
 ; --- Model shape limits (model_check in transformer.asm) ---
-%define MODEL_MAX_K         16384       ; = Q8_MAX_K in matmul.asm (q8_xq size)
+%define MODEL_MAX_K         32768       ; = Q8_MAX_K in matmul.asm (q8_xq size)
 %define MODEL_MAX_LAYERS    255         ; sanity bound; Qwen3-32B has 64 (aarch64 copy table: 4 matrices per layer + LM head <= 1024)
 %define MODEL_HT_MASK       0x7FFFF     ; 2^19 - 1 (HT_SHIFT)
 ; --- Llama 3.x and Qwen2 GGUF files (arch.asm; the default Linux build only) ---
