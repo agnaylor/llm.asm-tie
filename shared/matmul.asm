@@ -1081,6 +1081,15 @@ align 16
 ; ----------------------------------------------------------------------------
 %define Q4B_TILE 16
 q4_batch_range:
+%if Q8V
+    cmp     dword [rel g_wq4], 2
+    jne     .avx2
+    cmp     dword [rel g_q8vnni], 0
+    je      .avx2
+    test    ecx, 255
+    jz      q4kv_batch_range            ; AVX-512 VNNI, the same bytes
+.avx2:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -1940,6 +1949,7 @@ q8v_quant:
 
 %if Q8V
 %include "matmul_fast.inc"
+%include "matmul_q4kv.inc"
 %endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
@@ -2449,6 +2459,15 @@ align 32
 q4k_sh_sc:    dd 0, 2, 4, 6, 8, 10, 12, 14
 q4k_sh_m:     dd 16, 18, 20, 22, 24, 26, 28, 30
 q4k_dw3:      times 8 dd 3
+align 64
+q4kv_idx:     times 8 dd 0
+              times 8 dd 1
+              times 8 dd 2
+              times 8 dd 3
+              times 8 dd 4
+              times 8 dd 5
+              times 8 dd 6
+              times 8 dd 7
 align 8
 q8_xq_ptr:    dq q8_xq                  ; for unit tests (test_q4)
 q8_xs_ptr:    dq q8_xs

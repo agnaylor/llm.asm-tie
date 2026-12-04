@@ -218,7 +218,7 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy)
 $(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
@@ -245,12 +245,20 @@ $(BUILD)/test_q8b.o: $(P1_DIR)/test_q8b.asm $(SHARED_DIR)/constants.inc $(FAST_Q
 $(TEST_Q8B): $(TEST_Q8B_OBJS) | q4-avx-guard
 	$(LD) $(LDFLAGS) $(TEST_Q8B_OBJS) -o $@
 
-.PHONY: test-q8b bench-q8b
+.PHONY: test-q8b bench-q8b test-q4kv bench-q4kv
 test-q8b: $(TEST_Q8B)
 	$(PYTHON) scripts/test_q8b.py --bin $(TEST_Q8B) $(Q8B_FLAGS)
 
 bench-q8b: $(TEST_Q8B)
 	$(PYTHON) scripts/test_q8b.py --bin $(TEST_Q8B) --bench
+
+# Q4_K batched prefill (q4kv_batch_range, AVX-512 VNNI) against the AVX2 path
+# and the 1-token kernel, byte for byte; make bench-q4kv times them.
+test-q4kv: $(TEST_Q8B)
+	$(PYTHON) scripts/test_q4kv.py --bin $(TEST_Q8B) $(Q8B_FLAGS)
+
+bench-q4kv: $(TEST_Q8B)
+	$(PYTHON) scripts/test_q4kv.py --bin $(TEST_Q8B) --bench
 
 # Fast-mode kernels (--fast, shared/matmul_fast.inc) byte for byte: the batched
 # kernel (AMX where the CPU has AMX-INT8, and VNNI) and the 1-token kernel
