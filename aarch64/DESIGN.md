@@ -1838,7 +1838,9 @@ token, as x86's `matmul_q8_0_batch_range`, so the bytes are those of one
 token at a time (the exact build stays byte-identical to x86). `--batch`
 and `--slots` run with every kernel and in the exact build (`q8b_supported`:
 the kernels other than `il8mmla` read the vectors one at a time, as for
-prompt chunks), not in `--fast-prompt` (`ws_init`: one slot); prompt chunks
+prompt chunks), `--fast-prompt` included (slots reading prompts run the fast
+kernels, generating slots the exact ones, a SCORE or POINT in a slot its
+chunks fast and its single passes exact, as without slots); prompt chunks
 ask `q8b_pf_supported`.
 
 ### Prompt chunks with Q4 matrices
@@ -2773,7 +2775,7 @@ case it says how many it has. Without the flag nothing changes.
 
 - READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
   slots. An engine without slots (the x86 AVX1 and Qwen3.5 builds, a Q4
-  model, the ARM engine in `--fast-prompt`) reports 1. With more than one slot the ARM
+  model) reports 1. With more than one slot the ARM
   engine adds a feature word (44 or 84 bytes): bit 0 set, SCORE and POINT
   run in a slot beside the others (below); other bits 0. The x86 engine
   sends no feature word.

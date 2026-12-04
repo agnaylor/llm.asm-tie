@@ -1702,7 +1702,7 @@ test-batch-a64: $(A64_FAST_TARGET) $(A64_EXACT_TARGET) $(WORKER_DEP)
 test-slots-a64: $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
 		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),--q35-models $(GOLDEN_Q35)/models) --run "$(A64_RUN)"
-	for m in --exact --fast; do \
+	for m in --exact --fast --fast-prompt; do \
 		$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_DUAL_TARGET) --kernel "" --engine-args=$$m \
 			--group equal,cancel,unsupported,exclusive,decide --models $(WORKER_MODELS) --run "$(A64_RUN)" || exit 1; done
 

@@ -626,7 +626,8 @@ VNNI the server starts the engine with `--fast-prompt`, on arm64 with
 engine keeps its exact default. For the released images, which hold Q8_0
 weights, every mode gives the same bytes. Qwen3.5 models (Kev included) keep
 exact mode on x86-64. Both engines take the same three flags with the same
-meaning (`--exact`, the default; `--fast`; `--fast-prompt`).
+meaning (`--exact`, the default; `--fast`; `--fast-prompt`), with
+slots in every mode on both.
 
 - `TIE_EXACT=1` (or `-exact`) keeps exact mode on those CPUs too (it matters for Q4_K weights).
 - A mode flag in `ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`, or

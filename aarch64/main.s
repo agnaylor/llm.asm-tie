@@ -2341,9 +2341,6 @@ ws_init:
         LDQ     x19, opt_slots
         cmp     x19, #2
         b.lo    9f
-        LDQ     x10, opt_mode                   // --fast-prompt: one slot (a POINT in
-        cmp     x10, #2                         // a slots worker does not give the
-        b.eq    9f                              // bytes of one without them yet)
         bl      q8b_supported                   // prompt chunks alone are not
         cbz     x0, 9f                          // enough: batched decode
         ADDR    x10, g_ctx                      // needs Q8_0 weights too (a Q4
@@ -3250,8 +3247,12 @@ ws_step:
         bl      ws_place
         mov     x0, x19
         bl      ws_swap_in
-        mov     x0, x19
-        bl      wd_step
+        mov     x0, #0                          // --fast-prompt: its chunks fast
+        bl      mm_prompt                       // (tfb_prefill_fp), its single
+        mov     x0, x19                         // passes exact, as run_score and
+        bl      wd_step                         // run_point without slots
+        mov     x0, #1
+        bl      mm_prompt
 .Lws_pf_swap:
         mov     x0, #0
         bl      tfb_swap
