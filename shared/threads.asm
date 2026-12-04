@@ -74,6 +74,9 @@ global tp_set_sysfs_cpu                 ; test hooks of the thread placement
 global tp_place_report
 %if FAST_Q8
 global tp_gqa_attn
+%if FAST_Q8
+global tp_chunk_align                   ; transformer_prefill: claims in whole token groups
+%endif
 global tp_run
 %endif
 
@@ -91,7 +94,9 @@ global tp_run
 ;     [ceil(tid*M/N), ceil((tid+1)*M/N)), the same rows (and the same heads'
 ;     chunks, merged where they were computed) every token
 ;   batched matmul: ceil(M / 4N), at most TP_CHUNK_BYTES / K rows (L2)
-;   attention, tp_run items: ceil(M / 4N)
+;   attention, tp_run items: ceil(M / 4N); tp_run items rounded up to a
+;     multiple of tp_chunk_align when that is set (transformer_prefill's
+;     jobs that quantize tokens, while 16-token tables are written)
 ; Clobbers rax, rcx, rdx.
 %define TP_CHUNK_BYTES      262144
 %macro TP_SET_CHUNK 0
@@ -128,6 +133,15 @@ global tp_run
     cmp     rax, rcx
     cmova   rax, rcx
 %%set:
+    cmp     qword [rel tp_K], TP_JOB_FN
+    jne     %%store
+    mov     rcx, [rel tp_chunk_align]   ; tp_run items in whole groups of this
+    test    rcx, rcx                    ; many (a power of 2), when set
+    jz      %%store
+    lea     rax, [rax + rcx - 1]
+    neg     rcx
+    and     rax, rcx
+%%store:
     mov     [rel tp_chunk], rax
     mov     qword [rel tp_next], 0
     mov     eax, 1                      ; tp_static: a 1-token attention job,
@@ -1643,6 +1657,7 @@ alignb 64
 tp_next:      resq 1                    ; next row / item to claim (TP_SET_CHUNK)
 alignb 64
 tp_chunk:     resq 1                    ; rows / items per claim
+tp_chunk_align: resq 1                  ; 0, or tp_run claims in multiples of this
 tp_static:    resd 1                    ; 1: static slices (1-token matmul, attention)
 %endif
 alignb 64

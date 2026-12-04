@@ -121,6 +121,10 @@ extern q8v_quant
 extern matmul_q4kf_set
 extern g_q8f_on
 extern g_q4kf_off
+extern tp_chunk_align
+extern g_q8amx
+extern g_q4kf_on
+extern g_cpu_intel
 %endif
 %endif
 extern q8b_xq
@@ -3009,6 +3013,34 @@ tp_run:
 ; their order, so its bytes do not depend on which thread runs it.
 ; rbx = g_ctx, rbp = frame, r12 = item, r13 = end.
 ; ----------------------------------------------------------------------------
+; BB_RUN_Q K: tp_run (rdi = job, rsi = items) of a job that quantizes tokens
+; of K values. q8v_quant then also fills tables that hold 16 tokens per
+; cache line when q4kf is on (q4kf_quant) or AMX reads the input (AMX-INT8,
+; fast kernels on, K > Q8F_AMX_MIN_K: q8f_amx_prep); its threads then claim
+; whole groups of 16 tokens so that they never share those lines. On Intel
+; only: on Zen 4 (c7a) the shared lines cost less than the idle threads.
+%macro BB_RUN_Q 1
+%if Q8V_QUANT
+    cmp     dword [rel g_cpu_intel], 0
+    je      %%run
+    cmp     dword [rel g_q4kf_on], 0
+    jne     %%align
+    cmp     dword [rel g_q8f_on], 0
+    je      %%run
+    cmp     dword [rel g_q8amx], 0
+    je      %%run
+    cmp     qword %1, Q8F_AMX_MIN_K
+    jbe     %%run
+%%align:
+    mov     qword [rel tp_chunk_align], 16
+%%run:
+    call    tp_run
+    mov     qword [rel tp_chunk_align], 0
+%else
+    call    tp_run
+%endif
+%endmacro
+
 %macro BB_JOB_ENTER 1
     push    rbx
     push    rbp
@@ -3547,7 +3579,7 @@ transformer_forward_batch:
     mov     [rsp + 272], rax
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
-    call    tp_run
+    BB_RUN_Q [rbx + CTX_DIM]
 
     ; 2b. Fused Q|K|V for all tokens: BQKV[b] = Wqkv @ BXB[b]
     SET_WQ4 Q4C_QKV
@@ -3667,7 +3699,7 @@ transformer_forward_batch:
     ; 2d. Output projection BXB[b] = Wo @ BATT[b]
     lea     rdi, [rel bb_j_attq]
     mov     rsi, [rsp + 136]
-    call    tp_run
+    BB_RUN_Q [rbx + CTX_Q_DIM]
     SET_WQ4 Q4C_O
     mov     rdi, [rsp + 80]
     mov     rcx, [rbx + CTX_Q_DIM]
@@ -3682,7 +3714,7 @@ transformer_forward_batch:
     mov     qword [rsp + 264], 1
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
-    call    tp_run
+    BB_RUN_Q [rbx + CTX_DIM]
 
     ; 2f. Fused gate|up: BGU[b] = Wgu @ BXB[b]; SwiGLU in place per token
     SET_WQ4 Q4C_GU
@@ -3695,7 +3727,7 @@ transformer_forward_batch:
     call    bb_matmul
     lea     rdi, [rel bb_j_silu]
     mov     rsi, [rsp + 136]
-    call    tp_run
+    BB_RUN_Q [rbx + CTX_HIDDEN_DIM]
 
     ; 2g. Down projection BXB[b] = Wdown @ gate_b (BX[b] += BXB[b] in the
     ; next layer's 2a, or below)
@@ -3768,7 +3800,7 @@ transformer_forward_batch:
     mov     [rsp + 272], rax
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
-    call    tp_run
+    BB_RUN_Q [rbx + CTX_DIM]
 %if Q4_ON
     xor     edi, edi                    ; the LM head: Q8_0 here (a Q4_0 one is read per token)
     call    matmul_set_wq4

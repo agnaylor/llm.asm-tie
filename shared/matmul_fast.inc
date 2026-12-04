@@ -22,7 +22,7 @@
 ;   q8f_range   1 token (decode): rows four at a time when K is a multiple
 ;               of 128 (block totals of 4 rows reduced together), else q8f_row
 ;   q8f_batch_range  q8b_n tokens: AMX tiles of 16 rows x 16 tokens where
-;               the CPU has AMX-INT8 (Sapphire Rapids), else 16 rows x 16
+;               the CPU has AMX-INT8 (Sapphire Rapids) and K > Q8F_AMX_MIN_K, else 16 rows x 16
 ;               tokens at a time with VNNI (one row per lane); leftovers
 ;               through q8f_row
 ; ============================================================================
@@ -660,7 +660,10 @@ q8f_xcs_prep:
 ; ----------------------------------------------------------------------------
 q8f_batch_range:
     cmp     dword [rel g_q8amx], 0
-    jne     q8f_amx_range
+    je      .vnni
+    cmp     rcx, Q8F_AMX_MIN_K
+    ja      q8f_amx_range
+.vnni:
     test    ecx, 127
     jz      q8f_vnni_range
     push    rbx

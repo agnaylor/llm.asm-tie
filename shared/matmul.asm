@@ -94,6 +94,8 @@ global g_q4kf_off
 %if Q8V
 global matmul_q4kf_set
 global g_q4kf_on
+global g_q8amx
+global g_cpu_intel
 %endif
 %if !AVX1
 global dequant_row_q4_0
@@ -1941,7 +1943,10 @@ q8v_quant:
     cmp     dword [rel g_q8f_on], 0
     je      .done
     cmp     dword [rel g_q8amx], 0
-    jne     .amx
+    je      .xcs
+    cmp     r12, Q8F_AMX_MIN_K
+    ja      .amx                        ; AMX reads this input (q8f_batch_range)
+.xcs:
     imul    rdi, r13, Q8V_STRIDE
     lea     rax, [rel q8v_xc]
     add     rdi, rax                    ; xc row
@@ -2368,6 +2373,7 @@ matmul_isa_init:
     jne     .vendor
     mov     r10d, 1
 .vendor:
+    mov     [rel g_cpu_intel], r10d
     cmp     eax, 7
     jb      .set
     mov     eax, 1
@@ -2586,3 +2592,6 @@ q4kf_nf:        resq 1                  ; its tokens: 0 .. q4kf_nf - 1
 %endif
 q4k_tstart:     resq 1                  ; q4kv_batch_range's first token
 g_q4kf_off:     resd 1                  ; 1: --no-q4k-batch (no q4kf)
+%if Q8V
+g_cpu_intel:    resd 1                  ; 1: GenuineIntel (matmul_isa_init)
+%endif
