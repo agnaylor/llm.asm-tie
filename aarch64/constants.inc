@@ -155,7 +155,7 @@
 .equ TOK_NL2,               271
 
 // --- Model shape limits (model_check in transformer.s) ---
-.equ MODEL_MAX_K,           16384       // = Q8_MAX_K in matmul.s (q8_xq size)
+.equ MODEL_MAX_K,           32768       // = Q8_MAX_K in matmul.s (q8_xq size)
 .equ MODEL_MAX_LAYERS,      255         // q8il.inc copy table: 4 matrices per layer + LM head <= Q8_TAB_MAX
 .equ MODEL_HT_MASK,         0x7FFFF     // 2^19 - 1 (HT_SHIFT)
 .equ TOK_HEADER_BYTES,      64          // tokenizer section header

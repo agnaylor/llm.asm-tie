@@ -89,7 +89,7 @@
         .endm
         .endif
 
-        .equ    Q8_MAX_K, 16384
+        .equ    Q8_MAX_K, 32768
 
         .text
 
