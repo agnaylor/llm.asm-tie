@@ -676,7 +676,7 @@ def build_tokenizer_blob(tok_json_path: str, vocab_size: int, tok_cfg_path: str 
 
 
 # Engine limits
-MAX_K = 16384            # Q8_MAX_K: longest matrix row (dim, hidden_dim, n_heads*head_dim)
+MAX_K = 32768            # Q8_MAX_K: longest matrix row (dim, hidden_dim, n_heads*head_dim)
 MAX_LAYERS = 255
 TOK_THINK_END = 151668   # highest special token id the engines hardcode
 CHUNK_ELEMS = 1 << 23    # elements quantized per step (bounds peak RAM)
