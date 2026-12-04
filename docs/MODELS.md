@@ -11,9 +11,9 @@ Qwen3 dense text models. All share the vocabulary (151,936), head_dim 128, RMSNo
 | [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) | 1024 / 3072 / 28 / 16 / 8 | 643,469,504 B | 680,718,528 B | verified on hardware (Graviton2-5, Apple M5, EPYC) |
 | [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) | 2048 / 6144 / 28 / 16 / 8 | 1,838,448,832 B | 1,945,977,024 B | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
 | [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B) | 2560 / 9728 / 36 / 32 / 8 | 4,284,422,336 B | 4,535,814,336 B | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
-| [Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) | 4096 / 12288 / 36 / 32 / 8 | - | - | untied LM head; generated files only |
+| [Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) | 4096 / 12288 / 36 / 32 / 8 | - | - | untied LM head; Qwen's Q8_0 GGUF file run on Graviton4 and Sapphire Rapids: perplexity within 0.5% of llama.cpp's ([VERIFICATION.md](VERIFICATION.md#qwen3-8b-to-32b-llama-31-8b-qwen25-7b-real-files)) |
 | [Qwen3-14B](https://huggingface.co/Qwen/Qwen3-14B) | 5120 / 17408 / 40 / 40 / 8 | - | - | the same |
-| [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) | 5120 / 25600 / 64 / 64 / 8 | - | - | the same |
+| [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) | 5120 / 25600 / 64 / 64 / 8 | - | - | the same, Graviton4 only |
 
 What "verified" covers is listed in [VERIFICATION.md](VERIFICATION.md).
 
@@ -353,7 +353,7 @@ Checked under emulation (`qemu-aarch64 -cpu max`, x86-64 host) against `scripts/
 
 The tokenizer on its own, without the engine: with Llama 3's merges alone, 588 of its 126,648 NORMAL tokens that are one pre-tokenizer piece cannot be reached (Vietnamese, Turkish, Cyrillic word pieces), which is why `ignore_merges` matters; on the 345 distinct pieces of `scripts/eval_texts` it changes nothing.
 
-Not run: Llama 3.0 / 3.1 8B / 3.3 files and files with K-type tensors. The Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen files (their tokenizer and template rules come from llama.cpp's source and the published templates) ran on hardware: [on the x86-64 engine](#llama-3x-and-qwen25-on-the-x86-64-engine).
+Real Llama-3.1-8B-Instruct and Qwen2.5-7B-Instruct Q8_0 files (bartowski's) ran on Graviton4 and Sapphire Rapids against llama.cpp b12855's perplexity: Qwen2.5-7B within 0.3%, mean KL 0.0013; Llama-3.1-8B about 1% lower than llama.cpp, mean KL 0.011, the cause not found ([VERIFICATION.md](VERIFICATION.md#qwen3-8b-to-32b-llama-31-8b-qwen25-7b-real-files)); speed in [BENCHMARKS.md](BENCHMARKS.md#graviton4-and-sapphire-rapids-qwen3-8b-to-32b-llama-31-8b-qwen25-7b). Not run: Llama 3.0 / 3.2-3B / 3.3 files, Qwen2.5-14B and files with K-type tensors. The Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen files (their tokenizer and template rules come from llama.cpp's source and the published templates) ran on hardware: [on the x86-64 engine](#llama-3x-and-qwen25-on-the-x86-64-engine).
 
 ### Llama 3.x and Qwen2.5 on the x86-64 engine
 
@@ -388,7 +388,7 @@ Worker mode on both files: a chat segment gives the CLI's prompt ids and answer,
 | End of turn | `</s>` |
 | Output | U+2581 as a space, a byte token as its byte; the leading space of a chat reply dropped (CLI and server) |
 
-Limits that apply to the 7B Q8_0 file (7.7 GB): every row length is within the 16,384 of `MODEL_MAX_K` (FFN 14,336); 32 layers of at most 255; the vocabulary fits the SentencePiece tables (up to 2^18 tokens). The context goes up to the file's 32,768 with `-c` (default 2048); the KV cache, K and V together, is `2 * 32 * max_seq * 1024 * 4` bytes: 512 MiB at 2,048, 1 GiB at 4,096, 8 GiB at 32,768. Resident memory is about the file size plus the KV cache. A prompt holds at most 8,192 tokens; one tokenizer call reads at most 32 KiB of text.
+Limits that apply to the 7B Q8_0 file (7.7 GB): every row length is within the 32,768 of `MODEL_MAX_K` (FFN 14,336); 32 layers of at most 255; the vocabulary fits the SentencePiece tables (up to 2^18 tokens). The context goes up to the file's 32,768 with `-c` (default 2048); the KV cache, K and V together, is `2 * 32 * max_seq * 1024 * 4` bytes: 512 MiB at 2,048, 1 GiB at 4,096, 8 GiB at 32,768. Resident memory is about the file size plus the KV cache. A prompt holds at most 8,192 tokens; one tokenizer call reads at most 32 KiB of text.
 
 Checked under emulation (`make test-spm-a64`, `aarch64/tests/spm_test.py`), exact and fast build, on small llama files (dim 64) with a made-up SentencePiece vocabulary and with the real file's vocabulary, scores, token types, template and BOS settings (from the first 25 MB of `Mistral-7B-Instruct-v0.3-Q8_0.gguf`), against `scripts/arch_ref.py`'s own SentencePiece tokenizer (a heap as llama.cpp's, written apart from the engine): raw prompt ids for 12 hand-written texts (empty, leading / trailing / repeated spaces, newlines, tabs and CRLF, digits, CJK, emoji that need byte tokens, control-token texts, Cyrillic and accents), 24 random texts and a 6,000-byte one; chat prompt ids against the file's template rendered with jinja2; the READY frame (kind 7, `<s>` `[INST]` `[/INST]` `</s>`); logits against the numpy forward pass (KL 1.4e-4 with the real vocabulary); the bytes of a fixed answer (words, two spaces, a newline byte, CJK, the four byte tokens of an emoji, a control token, then `</s>`); five refusals. All pass.
 
@@ -689,7 +689,7 @@ The loader reads the weights into memory once, in the layout the selected kernel
 | Measured on Graviton with the file mapped, short prompt, kernel without a copy | 0.63 GB (631 MB) | 1.8 GB | 4.2 GB |
 | The same, kernel that copied the weights | 0.85 GB (849 MB) | 2.2 GB | 4.7 GB |
 
-Qwen3-8B, 14B and 32B as Q8_0 GGUF files (about 9, 16 and 35 GB): the KV cache takes 288, 320 and 512 KiB per position, 2 GiB for 32B at the GGUF default context of 4096, so 32B fits a 64 GB machine with room for the page cache. Not measured.
+Qwen3-8B, 14B and 32B as Q8_0 GGUF files (8.71, 15.70 and 34.82 GB): the KV cache takes 288, 320 and 512 KiB per position, 2 GiB for 32B at a context of 4096. Measured peak RSS of a one-token run on Graviton4: 8.73, 15.72 and 34.84 GB; on Sapphire Rapids 9.39 GB (8B) and 16.55 GB (14B). Llama-3.1-8B: 8.57 GB (ARM), 9.12 GB (x86); Qwen2.5-7B: 8.12 GB and 8.70 GB ([BENCHMARKS.md](BENCHMARKS.md#graviton4-and-sapphire-rapids-qwen3-8b-to-32b-llama-31-8b-qwen25-7b)). 32B ran on a 128 GiB r8g.4xlarge; a 64 GB machine should hold it with a few GB of KV cache, not tried.
 
 The two measured rows are from before the loader, when the file was mapped and some kernels worked on a copy that kept the embedding resident twice. With the loader every kernel should be at the first of the two; that has been measured under qemu-user on a 74 MB fixture only (peak RSS of an 8-token run: 72.4 MB before and 73.2 MB now for a kernel without a copy, 112.3 MB before and 78.2 MB now for `il16sdot`), not on hardware.
 

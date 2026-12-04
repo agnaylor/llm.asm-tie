@@ -411,6 +411,49 @@ The same file on the x86 engine (default build): c7i.4xlarge (Xeon Platinum 8488
 
 On the c7i the exact kernels read prompts at 0.35 to 0.38 of llama.cpp's AMX speed, as with Qwen3 above; `--fast-prompt` (AMX) brings that to 0.71 to 0.95, with output of its own. Decode with 2048 tokens in the cache at 16 threads is 0.79 to 0.88 of llama.cpp's. The checks: [MODELS.md](MODELS.md#phi-4-mini-gguf).
 
+## Graviton4 and Sapphire Rapids, Qwen3-8B to 32B, Llama 3.1-8B, Qwen2.5-7B
+
+Stock Q8_0 GGUF files, one AWS instance per model, run 20261203-1911 (raw output: `bigmodels-hw2/20261203-1911` in the benchmark bucket). Files: Qwen's own `Qwen3-8B-Q8_0.gguf`, `Qwen3-14B-Q8_0.gguf` and `Qwen3-32B-Q8_0.gguf`, bartowski's `Meta-Llama-3.1-8B-Instruct-Q8_0.gguf` and `Qwen2.5-7B-Instruct-Q8_0.gguf`, at the revisions and sha256 in [VERIFICATION.md](VERIFICATION.md#qwen3-8b-to-32b-llama-31-8b-qwen25-7b-real-files).
+
+- ARM: c8g.4xlarge (Graviton4, 16 vCPU, 32 GiB) for the 7B and 8B files, r8g.4xlarge (Graviton4, 16 vCPU, 128 GiB) for 14B and 32B. Fast build (`make inference-a64-fast`).
+- x86: c7i.4xlarge (Sapphire Rapids, 8 cores, 16 vCPU, 32 GiB) for the 7B and 8B files, r7i.4xlarge (the same CPU, 128 GiB) for 14B. Default build (`make inference`). Qwen3-32B was not run on x86.
+- This engine: `asm-llm -m FILE -p PROMPT --raw -n 64 -t N -c 2048`, median of 3. The prompt is 22 copies of one 23-word sentence; decode is measured after that prompt and after "Hello" (an empty context).
+- llama.cpp b12855 (commit 9a278b0), built on the machine: `llama-bench -m FILE -p 512 -n 64 -t N -fa 0,1 -r 3`, the faster of flash attention off and on.
+
+ARM, tok/s, TIE / llama.cpp (ratio):
+
+| model | instance | threads | prompt | decode, empty | decode after the prompt (TIE) |
+|---|---|---:|---:|---:|---:|
+| Qwen3-8B | c8g.4xlarge | 8 | 86.4 / 63.8 (1.35×) | 20.0 / 19.5 (1.03×) | 18.8 |
+| Qwen3-8B | c8g.4xlarge | 16 | 151.6 / 115.4 (1.31×) | 33.4 / 31.8 (1.05×) | 31.1 |
+| Qwen2.5-7B-Instruct | c8g.4xlarge | 8 | 90.1 / 73.1 (1.23×) | 20.6 / 19.0 (1.08×) | 19.3 |
+| Qwen2.5-7B-Instruct | c8g.4xlarge | 16 | 157.4 / 136.0 (1.16×) | 32.7 / 31.4 (1.04×) | 30.8 |
+| Llama-3.1-8B-Instruct | c8g.4xlarge | 8 | 87.3 / 65.9 (1.33×) | 19.9 / 19.4 (1.03×) | 17.6 |
+| Llama-3.1-8B-Instruct | c8g.4xlarge | 16 | 152.6 / 120.2 (1.27×) | 31.1 / 30.1 (1.03×) | 29.1 |
+| Qwen3-14B | r8g.4xlarge | 8 | 45.9 / 35.6 (1.29×) | 9.9 / 11.0 (0.90×) | 9.7 |
+| Qwen3-14B | r8g.4xlarge | 16 | 80.2 / 67.0 (1.20×) | 17.1 / 16.6 (1.02×) | 15.8 |
+| Qwen3-32B | r8g.4xlarge | 8 | 19.7 / 13.6 (1.45×) | 4.95 / 4.58 (1.08×) | 4.17 |
+| Qwen3-32B | r8g.4xlarge | 16 | 35.4 / 26.6 (1.33×) | 7.78 / 7.55 (1.03×) | 7.40 |
+
+x86, tok/s. The prompt with the default exact path and with `--fast-prompt` (the 8-bit AMX path the images use on these CPUs); decode is the same either way:
+
+| model | instance | threads | prompt, exact / `--fast-prompt` / llama.cpp | decode, empty, TIE / llama.cpp |
+|---|---|---:|---:|---:|
+| Qwen3-8B | c7i.4xlarge | 8 | 51.3 / 151.4 / 122.4 (0.42×, 1.24×) | 11.3 / 10.6 (1.06×) |
+| Qwen3-8B | c7i.4xlarge | 16 | 56.0 / 132.0 / 157.0 (0.36×, 0.84×) | 11.4 / 11.2 (1.02×) |
+| Qwen2.5-7B-Instruct | c7i.4xlarge | 8 | 64.3 / 191.2 / 180.8 (0.36×, 1.06×) | 12.6 / 12.0 (1.05×) |
+| Qwen2.5-7B-Instruct | c7i.4xlarge | 16 | 73.4 / 190.5 / 207.7 (0.35×, 0.92×) | 12.2 / 11.8 (1.03×) |
+| Llama-3.1-8B-Instruct | c7i.4xlarge | 8 | 48.9 / 141.9 / 120.4 (0.41×, 1.18×) | 11.4 / 10.7 (1.07×) |
+| Llama-3.1-8B-Instruct | c7i.4xlarge | 16 | 54.7 / 128.7 / 132.5 (0.41×, 0.97×) | 11.3 / 11.1 (1.01×) |
+| Qwen3-14B | r7i.4xlarge | 8 | 26.0 / 80.8 / 83.0 (0.31×, 0.97×) | 6.56 / 6.05 (1.09×) |
+| Qwen3-14B | r7i.4xlarge | 16 | 35.9 / 76.5 / 74.9 (0.48×, 1.02×) | 6.21 / 6.17 (1.01×) |
+
+- llama.cpp decodes faster in one case: Qwen3-14B on Graviton4 at 8 threads (0.90×).
+- On x86 the exact prompt path is 0.31 to 0.48× llama.cpp; `--fast-prompt` is 0.84 to 1.24×, behind at 16 threads on three of the four files. Decode on x86 is level (1.01 to 1.09×).
+- Loading, `-p hi -n 1` with the page cache dropped first ("cold") and again ("warm"): cold 61 to 67 s for the 7B and 8B files, 119 to 120 s for 14B, 265 s for 32B (about 130 MB/s from the instance's disk on every one); warm 1.9 to 2.0 s (ARM) and 3.5 to 4.2 s (x86) for 7B and 8B, 3.3 s and 6.6 s for 14B, 7.4 s for 32B.
+- Peak resident memory of that run: on ARM the file size within 0.03 GB (8.73 GB for Qwen3-8B, 15.72 GB for 14B, 34.84 GB for 32B); on x86 0.58 to 0.85 GB more (9.39 GB for Qwen3-8B, 16.55 GB for 14B). The KV cache grows on top as the context fills ([MODELS.md](MODELS.md#memory)).
+- One instance per type and one run; repeatability across instances is not tested.
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.

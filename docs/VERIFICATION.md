@@ -144,6 +144,39 @@ Graviton3 (c7g.4xlarge), llama.cpp b12855 (commit 9a278b0), `scripts/quality/` (
 - llama.cpp's own `--kl-divergence` comparison, run on the first 8 chunks of each file against the fast build's logits written in its format, gives the script's numbers.
 - The rig itself (`make test-quality`) checks its reader and writer against the numpy reference and llama.cpp's own comparison on generated files.
 
+## Qwen3-8B to 32B, Llama 3.1-8B, Qwen2.5-7B: real files
+
+Run 20261203-1911, one AWS instance per model and engine: c8g.4xlarge (Graviton4) for the 7B and 8B files and r8g.4xlarge (Graviton4) for 14B and 32B on ARM; c7i.4xlarge (Sapphire Rapids) for 7B and 8B and r7i.4xlarge for 14B on x86. The tree was main 1b70913 with the commits that added the untied LM head and rows of up to 32,768 values; the commit after them changes test files only. Each file was downloaded at the revision Hugging Face reported at launch and checked against its LFS sha256:
+
+| File | Repository, revision | sha256 | Bytes |
+|---|---|---|---:|
+| `Qwen3-8B-Q8_0.gguf` | Qwen/Qwen3-8B-GGUF, 7c41481 | `408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6` | 8,709,518,112 |
+| `Qwen3-14B-Q8_0.gguf` | Qwen/Qwen3-14B-GGUF, 530227a | `a0dfe649137410b7d82f06a209240508e218f32f5b6fd81b69d6932160cfcd9d` | 15,698,533,728 |
+| `Qwen3-32B-Q8_0.gguf` | Qwen/Qwen3-32B-GGUF, 938a743 | `2c50eb8aad05047dbf24fa014eb621adf552e14176cabe0c5db4ef38c91e2169` | 34,817,718,912 |
+| `Meta-Llama-3.1-8B-Instruct-Q8_0.gguf` | bartowski/Meta-Llama-3.1-8B-Instruct-GGUF, bf5b95e | `9da71c45c90a821809821244d4971e5e5dfad7eb091f0b8ff0546392393b6283` | 8,540,775,840 |
+| `Qwen2.5-7B-Instruct-Q8_0.gguf` | bartowski/Qwen2.5-7B-Instruct-GGUF, 8911e8a | `9c6a6e61664446321d9c0dd7ee28a0d03914277609e21bc0e1fce4abe780ce1b` | 8,098,525,888 |
+
+Every file loaded on its instances and answered `-p "What is the capital of France?" -n 32` with "The capital of France is Paris." (the Qwen3 files bold the city). Quality against llama.cpp b12855 with `scripts/quality/quality.py` ([TESTING.md](TESTING.md#quality-against-llamacpp)): wikitext-2 test, 4,096 tokens in chunks of 512, llama.cpp's token ids given to both programs; the exact build ran the first 2 chunks.
+
+| File | Engine | Perplexity, fast / llama.cpp (8 chunks) | exact / llama.cpp (2 chunks) | Top-1 same as llama.cpp (fast) | Mean KL from llama.cpp (fast) |
+|---|---|---:|---:|---:|---:|
+| Qwen3-8B | ARM | 10.2187 / 10.2242 | 9.7192 / 9.7261 | 98.38% | 0.0008 |
+| Qwen3-8B | x86 | 10.2089 / 10.2333 | 9.7192 / 9.7596 | 98.38% | 0.0008 |
+| Qwen3-14B | ARM | 9.1721 / 9.1877 | 9.1562 / 9.1299 | 98.82% | 0.0006 |
+| Qwen3-14B | x86 | 9.1697 / 9.1691 | 9.1562 / 9.1443 | 98.77% | 0.0006 |
+| Qwen3-32B | ARM | 8.1417 / 8.1424 | 7.4076 / 7.4021 | 98.28% | 0.0016 |
+| Qwen2.5-7B-Instruct | ARM | 6.5601 / 6.5586 | 7.6878 / 7.6981 | 98.68% | 0.0013 |
+| Qwen2.5-7B-Instruct | x86 | 6.5611 / 6.5521 | 7.6878 / 7.7045 | 98.43% | 0.0011 |
+| Llama-3.1-8B-Instruct | ARM | 7.7601 / 7.8449 | 5.2671 / 5.3457 | 96.32% | 0.0112 |
+| Llama-3.1-8B-Instruct | x86 | 7.7695 / 7.8478 | 5.2671 / 5.3434 | 96.52% | 0.0112 |
+
+- The exact perplexities of the ARM and x86 engines are the same to four places on all four files run on both. Only perplexity was compared; the logits and answers were not diffed byte for byte. llama.cpp's own numbers differ a little between the two machines.
+- On the Qwen3 and Qwen2.5 files perplexity is within 0.5% of llama.cpp's and the mean KL is 0.0016 or less, about llama.cpp's own Q8_0 against FP16 (0.0014 for Llama 3 8B, [TESTING.md](TESTING.md#quality-against-llamacpp)).
+- Llama-3.1-8B is the exception: perplexity about 1% lower than llama.cpp's on both engines and in both modes, a mean KL of 0.011 (largest 0.9 at one position), top-1 agreement 96%. That is about the step from Q8_0 to Q5_K_M in llama.cpp's table. The cause has not been found.
+- The accuracy step ran in 4.5 to 4.6 minutes for the 7B and 8B files on ARM, 8.3 for 14B and 18.2 for 32B; on x86 8.4 to 9.7 minutes for 7B and 8B, 16.6 for 14B.
+- Gate on the same tree: `make test-a64-native` on c7g.4xlarge passes 25 of 26 suites; the GGUF suite failed two checks that main's Q4_K prompt chunks (q4kb) broke for these files (q4kb_ref.py read the embedding where an untied file has `output.weight`; the wide file was compared byte for byte with q4kb on). Both are fixed in the test files, after which `test-gguf-a64` alone passes (0 failures) on c7g.4xlarge. The full native run was not repeated after that fix. On c7i.4xlarge `test-q8b`, `test-gguf-x86`, `test-worker-x86`, `test-slots-x86`, `test-threads-x86`, `test-long-prompt-x86` and the Go tests pass; `test-q8f` could not build there (no aarch64 cross-assembler on Amazon Linux 2023) and passes on the development host.
+- Not run: the server with these files, Qwen3-32B on x86, 4-bit files of these models, contexts past 2,048, Llama 3.0, 3.2-3B and 3.3, Qwen2.5-14B.
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |
@@ -285,6 +318,7 @@ Engines:
 - The Linux binary with the loader: start-up time, resident size and NUMA placement on Graviton5.
 - The x86 engine with the pre-tokenizer on real weights; `verify_qwen35_real.sh` with the pre-tokenizer as default.
 - Format version 4 files with real weights; real Q3_K, Q2_K and F16 GGUF files.
+- Qwen3-8B to 32B, Llama-3.1-8B and Qwen2.5-7B files through the server; Qwen3-32B on x86; 4-bit files of these models; contexts past 2,048; Qwen2.5-14B. Why Llama-3.1-8B sits further from llama.cpp (mean KL 0.011) than the Qwen files ([above](#qwen3-8b-to-32b-llama-31-8b-qwen25-7b-real-files)).
 - cgroup v1 hosts, and machines with more than two NUMA nodes: tests with fake directory trees only.
 - The actual page placement of the NUMA copy (Q8 or Q4): only the `set_mempolicy` calls were observed.
 - Kernel choice above 32 threads with the shipped table: the automatic choice was confirmed at up to 32 threads; 64 threads rest on the forced-kernel sweeps. The Q4 Graviton5 threshold (`q4il` up to 8 threads) has run under qemu only, and forced Q4 kernels were measured at 1, 8 and 32 threads, nothing between.

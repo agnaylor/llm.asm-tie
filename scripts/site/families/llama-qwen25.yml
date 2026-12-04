@@ -13,7 +13,7 @@ glance:
   Good for: Using a model you already know, or a coder or reasoning model, with TIE's server.
   Shipped: No images. GGUF files from Hugging Face, loaded as they are.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 and x86-64; both give identical output on the files below in exact mode. On Intel with AMX the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
+  Engines: ARM64 and x86-64; both give identical output on the 0.5B to 1.5B files below in exact mode (the 7B and 8B files give the same perplexity, not compared byte for byte). On Intel with AMX the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
 what:
   - >-
     TIE recognizes each file's chat format, and refuses with a one-line error any file whose chat format or
@@ -39,10 +39,20 @@ variants:
     status: source
     size: "-"
     notes: "Matches the reference on c7a (AMD) and c7i (Intel). It reasons out loud before it answers."
-  - name: Llama 3.2 3B, Llama 3.1 8B, Qwen2.5 7B
+  - name: Qwen2.5-7B-Instruct, Q8_0
+    recipe: qwen2.5-7b
+    status: source
+    size: 8.10 GB
+    notes: "Verified on AWS Graviton4 and Intel Sapphire Rapids: perplexity within 0.3% of llama.cpp's."
+  - name: Llama-3.1-8B-Instruct, Q8_0
+    recipe: llama-3.1-8b
+    status: source
+    size: 8.54 GB
+    notes: "Runs and answers correctly on Graviton4 and Sapphire Rapids. Its perplexity is 1% lower than llama.cpp's and its logits sit further from llama.cpp's than the Qwen files' do; we haven't found why."
+  - name: Llama 3.2 3B, Llama 3.0 and 3.3, Qwen2.5-14B
     status: unshipped
     size: "-"
-    notes: Being tested. Llama 3.0, 3.1 8B and 3.3 files, and files in K formats (such as Q4_K_M), haven't been run.
+    notes: Not run. Neither are files in K formats (such as Q4_K_M).
 source:
   text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (`build-essential` on Ubuntu), and Go 1.22 or newer for the server (`golang-go`). On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
@@ -81,6 +91,22 @@ source:
         curl -L --create-dirs -o models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf \
           https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/9cc28b17e86fa2415fcb070f8ee5ec27c965aa61/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf
         build/server/server -engine build/a64/asm-llm -model models/DeepSeek-R1-Distill-Qwen-1.5B-Q8_0.gguf
+    - id: qwen2.5-7b
+      title: "Qwen2.5-7B-Instruct"
+      status: tested
+      text: "bartowski's Q8_0 file, at the revision we ran. We ran the engine on its own, as below, on Graviton4 and on Intel; the server line is the same as for the smaller files but hasn't been run with this one."
+      code: |-
+        curl -L --create-dirs -o models/Qwen2.5-7B-Instruct-Q8_0.gguf \
+          https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/8911e8a47f92bac19d6f5c64a2e2095bd2f7d031/Qwen2.5-7B-Instruct-Q8_0.gguf
+        build/a64/asm-llm -m models/Qwen2.5-7B-Instruct-Q8_0.gguf -p "What is the capital of France?" -n 32
+    - id: llama-3.1-8b
+      title: "Llama-3.1-8B-Instruct"
+      status: tested
+      text: "bartowski's Q8_0 file, as for Qwen2.5-7B. Run the same way, engine only."
+      code: |-
+        curl -L --create-dirs -o models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf \
+          https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/bf5b95e96dac0462e2a09145ec66cae9a3f12067/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf
+        build/a64/asm-llm -m models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf -p "What is the capital of France?" -n 32
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the Qwen3 0.6B server image (its own model plus a few MB)
@@ -125,18 +151,45 @@ sizing:
     memory: 1 to 2 GB
     cpus: 4 to 16
     notes: About the file size in memory, plus room for the context.
+  - model: Qwen2.5-7B
+    memory: 12 GB
+    cpus: 16
+    notes: "8.1 GB in memory after loading on Graviton4, 8.7 GB on Intel. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB)."
+  - model: Llama-3.1-8B
+    memory: 12 GB
+    cpus: 16
+    notes: "8.6 GB in memory after loading on Graviton4, 9.1 GB on Intel. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB)."
 speed:
   - model: DeepSeek-R1-Distill-Qwen-1.5B
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
     vcpu: 16
     tok_s: 41.8
+  - model: Qwen2.5-7B
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 32.7
+  - model: Qwen2.5-7B
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 12.6
+  - model: Llama-3.1-8B
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 31.1
+  - model: Llama-3.1-8B
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 11.4
 numbers:
   - what: Writing speed, DeepSeek-R1-Distill-Qwen-1.5B
     value: about 41.8 tok/s
     where: c7a.4xlarge (AMD EPYC, 16 vCPU), 16 threads
-  - what: Vs llama.cpp
-    value: not measured yet for these families
-    where: "-"
+  - what: Qwen2.5-7B / Llama-3.1-8B vs llama.cpp, 16 threads
+    value: "reading a prompt 1.16 / 1.27x, writing 1.04 / 1.03x (32.7 and 31.1 tok/s)"
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
+  - what: The same on Intel, 8 and 16 threads
+    value: "writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x with the faster 8-bit path, 0.35 to 0.41x in exact mode"
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)
 how: [terms, q8, threads, chunks, context, decide, tiers]
 licence:
   - >-
@@ -146,7 +199,7 @@ licence:
 limits:
   - GGUF files only; TIE's own `.asmbin` format isn't available for these.
   - "Files that use rope scaling (`rope.scaling.type` other than `none`, a way to stretch the context) are refused, and so are chat formats TIE doesn't recognize."
-  - Larger files are being checked; see the variants table.
+  - "Qwen2.5-7B and Llama-3.1-8B ran with the engine only, not yet through the server."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
 docs:
   - label: Llama 3.x and Qwen2.5 in MODELS.md
