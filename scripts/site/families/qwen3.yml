@@ -43,7 +43,7 @@ variants:
     recipe: qwen3-q4
     status: source
     size: 423 MB (0.6B), 1.13 GB (1.7B)
-    notes: Tested on Graviton2 to 5 and an Apple M5; not on x86.
+    notes: Tested on Graviton2 to 5 and an Apple M5; prompt reading measured on c7i and c7a.
   - name: "[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)"
     recipe: qwen3-embedding
     status: next
@@ -84,7 +84,7 @@ source:
     - id: qwen3-q4
       title: "Qwen3, 4-bit weights"
       status: tested
-      text: "ARM64 only. Unsloth's Q4_K_M file of 1.7B; ggml-org's `Qwen3-0.6B-Q4_0.gguf` works the same way."
+      text: "Unsloth's Q4_K_M file of 1.7B; ggml-org's `Qwen3-0.6B-Q4_0.gguf` works the same way."
       code: |-
         curl -L --create-dirs -o models/Qwen3-1.7B-Q4_K_M.gguf \
           https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf
@@ -192,6 +192,9 @@ numbers:
   - what: AMD, vs llama.cpp, 4 to 16 threads
     value: "1.7B: writing 0.92 to 1.08x, reading 0.96 to 1.03x. The images keep exact mode here: the 8-bit path reads prompts slower on AMD"
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU)
+  - what: 4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file
+    value: "1.7B: 1.63 to 1.84x on Graviton4, 1.49 to 1.83x on Graviton3; writing unchanged at 1.26 to 1.61x. x86 still behind: 0.33 to 0.39x on c7i, 0.60 to 0.67x on c7a"
+    where: c8g.4xlarge and c7g.4xlarge (AWS Graviton4 and 3, 16 vCPU), c7i.4xlarge and c7a.4xlarge, 4 to 16 threads, prompts of 512 and 2,048 tokens
   - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)
     where: Graviton3, Qwen3-0.6B

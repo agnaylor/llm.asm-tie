@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: A 7-billion-parameter chat model from Mistral AI, built like Llama. Apache-2.0.
   Good for: When the small models aren't good enough and you want a well-known 7B on CPU.
-  Shipped: No image. Download a GGUF file (8-bit, or 4-bit for faster writing) and point the server at it.
+  Shipped: No image. Download a GGUF file (8-bit, or 4-bit for faster writing and prompt reading) and point the server at it.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 only. The x86 engine doesn't support this model's tokenizer (SentencePiece).
 what:
@@ -115,7 +115,7 @@ numbers:
     value: "0.98 to 0.99x (20.3 vs 20.6 tok/s at 4 threads); was 0.70x before the faster kernel for these cores"
     where: m6g.xlarge (AWS Graviton2, 4 vCPU) and c6g.4xlarge (AWS Graviton2, 16 vCPU), 4, 8 and 16 threads
   - what: 4-bit file (Q4_K_M), vs llama.cpp on the same file
-    value: "writing 1.20 to 1.41x (46.0 tok/s at 16 threads, empty context); reading a prompt 0.52 to 0.69x"
+    value: "writing 1.20 to 1.41x (46.0 tok/s at 16 threads, empty context); reading a prompt 1.46 to 1.58x (c7g.4xlarge, AWS Graviton3: 1.28 to 1.50x)"
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens
   - what: Quality (perplexity on wikitext-2, lower is better), vs llama.cpp on the same file
     value: "4-bit 7.62 (llama.cpp 7.65); 8-bit 7.59 (llama.cpp 7.59)"
@@ -131,7 +131,7 @@ limits:
   - ARM64 only.
   - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
   - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
-  - "With the 4-bit file, reading a prompt is slower than llama.cpp and than the 8-bit file; a faster 4-bit prompt path for this model is next."
+  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). `ENGINE_ARGS=--no-q4k-batch` gives the exact bytes of one at a time, at a little over half the prompt speed."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."
 docs:
   - label: Mistral v0.3 in MODELS.md
