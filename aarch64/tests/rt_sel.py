@@ -259,7 +259,7 @@ def cmd_sel(a):
     # errors
     rc, out, err = run(a.run, a.rt, ["-m", model, "-n", "1", "--kernel", "nope"])
     check("unknown --kernel name: exit 1, names listed, no stdout",
-          rc == 1 and not out and b"error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot\n" == err, err)
+          rc == 1 and not out and b"error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)\n" == err, err)
     if a.run_noi8mm is None:
         print("SKIP  no-i8mm runner checks (need e.g. 'qemu-aarch64 -cpu neoverse-n1'; RT_RUN_NOI8MM)")
     else:

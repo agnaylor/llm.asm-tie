@@ -532,8 +532,8 @@ _start:
 .chk_kernel:
     ; --kernel avx2: the AVX2 matmul kernels even where AVX-512 VNNI is
     ; there; --kernel vnni: both VNNI kernels wherever the CPU has them (the
-    ; 1-token one is otherwise Intel only, matmul_isa_init); any other name
-    ; (the ARM engine's kernel names) keeps the automatic choice
+    ; 1-token one is otherwise Intel only, matmul_isa_init); the ARM engine's
+    ; kernel names keep the automatic choice; any other name is refused
     mov     rdi, r14
     lea     rsi, [rel flg_kernel]
     call    str_eq
@@ -555,7 +555,20 @@ _start:
     test    eax, eax
     jnz     .arg_next
     mov     dword [rel opt_isa_mode], 0
-    jmp     .arg_next
+    lea     r14, [rel kn_arm]               ; the ARM engine's names: the automatic choice
+.kn_arm_lp:
+    cmp     byte [r14], 0
+    je      .err_kname                      ; any other name: refused, as the ARM engine does
+    mov     rdi, [r13 + rbx*8]
+    mov     rsi, r14
+    call    str_eq
+    test    eax, eax
+    jnz     .arg_next
+.kn_arm_skip:
+    inc     r14
+    cmp     byte [r14 - 1], 0
+    jne     .kn_arm_skip
+    jmp     .kn_arm_lp
 
 .chk_worker:
     mov     rdi, r14
@@ -974,6 +987,13 @@ _start:
     lea     rsi, [rel msg_err_fast]
     call    write_cstr
     mov     edi, EXIT_CPU
+    call    sys_exit_group
+
+.err_kname:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_kname]
+    call    write_cstr
+    mov     edi, 1
     call    sys_exit_group
 
 ; ============================================================================
@@ -3897,6 +3917,8 @@ flg_nobatch:    db "--no-batch", 0
 flg_kernel:     db "--kernel", 0
 kn_avx2:        db "avx2", 0
 kn_vnni:        db "vnni", 0
+kn_arm:         db "r1legacy", 0, "r1none", 0, "r2pf512", 0, "il16sdot", 0, "il8mmla", 0, "il4sdot", 0, 0
+msg_err_kname:  db "error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)", 10, 0
 flg_fast:       db "--fast", 0
 flg_fastp:      db "--fast-prompt", 0
 flg_exact:      db "--exact", 0

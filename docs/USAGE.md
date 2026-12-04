@@ -120,6 +120,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 | any other / unreadable | - | `r2pf512` | `q4r1` |
 
 - `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`.
+- Each engine takes the other one's kernel names (x86: `avx2`, `vnni`) and keeps its own automatic choice, so one `ENGINE_ARGS` works on both; any other name exits with status 1 and the same error line on both.
 - `il8mmla` needs i8mm. Without it `--kernel il8mmla` exits with status 4, and a table row that picks it gets `il16sdot`.
 - Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks; turning the chunks off ([below](#prompts-in-chunks-batched-decode)) or `--kernel il16sdot` keeps the table's choice.
 - `il16sdot` and `il8mmla` work on an interleaved layout of the weights, written as the model is loaded (the only copy in memory).

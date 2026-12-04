@@ -879,21 +879,7 @@ _start:
         bl      sys_exit_group
 
 .Lerr_kernel_name:
-        PUTS    2, msg_err_kname
-        mov     x19, #0
-1:
-        mov     x0, x19
-        bl      q8_kernel_name_of
-        cbz     x0, 2f
-        mov     x20, x0
-        PUTS    2, msg_space
-        mov     x0, #2
-        mov     x1, x20
-        bl      write_cstr
-        add     x19, x19, #1
-        b       1b
-2:
-        PUTS    2, msg_nl_z
+        PUTS    2, msg_err_kname                // the same line as the x86 engine's
         mov     x0, #1
         bl      sys_exit_group
 
@@ -4607,7 +4593,7 @@ msg_nl_z:       .asciz "\n"
 msg_err_mode:   .asciz "error: this build has one mode (A64_EXACT=0 or 1): --exact, --fast and --fast-prompt need the default build\n"
 msg_err_kbuild: .asciz "error: --kernel needs the default fast build (run-time kernel selection)\n"
 msg_err_nbuild: .asciz "error: --numa-interleave needs the default fast build (run-time kernel selection)\n"
-msg_err_kname:  .asciz "error: unknown --kernel name; one of:"
+msg_err_kname:  .asciz "error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)\n"
 msg_err_kcpu:   .asciz "error: --kernel il8mmla needs the i8mm extension (HWCAP2_I8MM), which this CPU lacks\n"
 msg_err_cpu:    .asciz "error: this CPU lacks AArch64 dotprod (asimddp) and/or LSE atomics, required by asm-llm\n"
 msg_usage:

@@ -67,6 +67,7 @@ def main():
     m = os.path.join(md, "synth-s1-v2.asmbin")
     bad.append(["-m", m, "-p", "word " * 9000])
     bad.append(["-m", m, "--tokens", ",".join(["1"] * 9000)])
+    bad.append(["-m", m, "-p", "x", "--kernel", "nosuch"])
     for args in bad:
         rx, ra = run(X + args, T), run(A + args, T)
         if any("use the qwen35 build" in l for l in err_lines(rx[2])):
