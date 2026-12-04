@@ -6,7 +6,9 @@
 ;
 ; A Llama 3 / Qwen2 GGUF file (arch.asm, default Linux build): llama-bpe's
 ; ignore_merges (tok_whole) and the file's chat template (tok_tpl_chat,
-; tok_tpl_close: g_tpl_seq) in place of the built-in Qwen3 one.
+; tok_tpl_close: g_tpl_seq) in place of the built-in Qwen3 one. A Mistral
+; v0.3 file (tokenizer.ggml.model llama): SentencePiece (tok_spm, g_spm), as
+; aarch64/tokenizer.s.
 ; ============================================================================
 
 bits 64
@@ -34,6 +36,7 @@ extern g_tok_tpl
 extern g_tpl_seq
 extern g_tpl_force
 extern g_chat_pos
+extern g_spm
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -43,9 +46,17 @@ extern g_chat_pos
 ; (pretok.asm), each encoded by itself: merges do not cross a piece. With
 ; --no-pretok (g_tok_pretok = 0), and in the bare-metal kernel, the text is
 ; one piece. All of the text or nothing: rax = TOK_TOO_LONG (-1) when its
-; tokens do not fit in max_toks.
+; tokens do not fit in max_toks. SentencePiece: the text as one piece, no
+; space in front.
 ; ----------------------------------------------------------------------------
 tok_encode_bpe:
+%if ARCH_GG
+    cmp     qword [rel g_spm + SPM_ON], 0
+    je      .not_spm
+    xor     r8d, r8d
+    jmp     tok_spm_frag
+.not_spm:
+%endif
 %ifndef BARE_METAL
     cmp     qword [rel g_tok_pretok], 0
     je      tok_bpe_piece
@@ -301,6 +312,18 @@ tok_build_chat_prompt:
     jz      .chat_mode
 
     ; Raw mode: encode prompt directly without chat tags
+%if ARCH_GG
+    mov     qword [rel g_spm + SPM_STRIP], 0 ; SentencePiece: BOS, a space in front,
+    cmp     qword [rel g_spm + SPM_ON], 0   ; the reply keeps its first space
+    je      .raw_bpe
+    mov     rdi, r12
+    mov     rsi, rax
+    mov     rdx, r13
+    mov     rcx, r14
+    call    tok_spm_raw
+    jmp     .done
+.raw_bpe:
+%endif
     mov     rdi, r12
     mov     rsi, rax
     mov     rdx, r13
@@ -317,6 +340,8 @@ tok_build_chat_prompt:
     mov     rdx, r13
     mov     rcx, r14
     call    tok_tpl_chat
+    mov     rcx, [rel g_spm + SPM_ON]   ; SentencePiece: the reply's first piece
+    mov     [rel g_spm + SPM_STRIP], rcx ; loses its leading space (llama.cpp's detokenizer)
     jmp     .done
 .qwen_tpl:
 %endif
@@ -477,29 +502,43 @@ tok_whole:
 ; The template of a llama / qwen2 GGUF file (arch.asm, compiled into
 ; g_tpl_seq by gguf.asm gg_tpl_compile).
 ;   tok_tpl_seq(rdi sequence 0..3, rsi out, rdx room) -> rax n: its token
-;     ids as they are, its texts through tok_encode_bpe (TOK_TOO_LONG when
-;     a text does not fit)
+;     ids as they are, its texts through tok_encode_bpe (SentencePiece: each
+;     a piece with the space prefix); TOK_TOO_LONG when a text does not fit.
+;     tok_tpl_items(rdi item, rsi out, rdx room, rcx items at most) -> rax n:
+;     the same from any item on
 ;   tok_tpl_chat(rdi text, rsi length, rdx out, rcx max_toks) -> rax n: the
 ;     start of the conversation (when it starts at position 0, or
 ;     g_tpl_force says so), the user prefix, the text, the generation
 ;     prompt. The text gets the room left after 32 tokens for the
 ;     generation prompt. TOK_TOO_LONG when the text, or a sequence, does
-;     not fit.
+;     not fit. SentencePiece: a text item that ends the user prefix and one
+;     that starts the generation prompt are one piece with the text, as
+;     llama.cpp tokenizes the rendered template (Mistral: "[INST]",
+;     " text ", "[/INST]").
 ;   tok_tpl_close(rdi out, rsi room) -> rax n: the end of an assistant turn
 ; ----------------------------------------------------------------------------
 tok_tpl_seq:
+    imul    rdi, rdi, TPL_ITEMS * 16
+    lea     rax, [rel g_tpl_seq]
+    add     rdi, rax
+    mov     ecx, TPL_ITEMS              ; (on into tok_tpl_items)
+tok_tpl_items:
     push    rbx
+    push    rbp
     push    r12
     push    r13
     push    r14
     push    r15
-    imul    rbx, rdi, TPL_ITEMS * 16
-    lea     rax, [rel g_tpl_seq]
-    add     rbx, rax                    ; item
+    sub     rsp, 8
+    mov     rbx, rdi                    ; item
     mov     r12, rsi                    ; out
     mov     r13, rdx                    ; room
+    mov     rbp, rcx                    ; items left
     xor     r14d, r14d                  ; n
 .item:
+    test    rbp, rbp
+    jz      .done
+    dec     rbp
     mov     rax, [rbx]
     mov     r15, [rbx + 8]
     add     rbx, 16
@@ -518,7 +557,14 @@ tok_tpl_seq:
     lea     rdx, [r12 + r14*4]
     mov     rcx, r13
     sub     rcx, r14
+    cmp     qword [rel g_spm + SPM_ON], 0
+    je      .bpe
+    mov     r8, [rel g_spm + SPM_PFX]   ; SentencePiece: a piece with the space prefix
+    call    tok_spm_frag
+    jmp     .text_done
+.bpe:
     call    tok_encode_bpe
+.text_done:
     test    rax, rax
     js      .long
     add     r14, rax
@@ -527,10 +573,12 @@ tok_tpl_seq:
     mov     r14, rax                    ; TOK_TOO_LONG
 .done:
     mov     rax, r14
+    add     rsp, 8
     pop     r15
     pop     r14
     pop     r13
     pop     r12
+    pop     rbp
     pop     rbx
     ret
 
@@ -562,6 +610,8 @@ tok_tpl_chat:
     js      .chat_ret
     add     r15, rax
 .prefix:
+    cmp     qword [rel g_spm + SPM_ON], 0
+    jne     .spm
     mov     edi, 1                      ; user prefix
     lea     rsi, [r13 + r15*4]
     mov     rdx, r14
@@ -598,12 +648,508 @@ tok_tpl_chat:
     pop     r12
     pop     rbx
     ret
+.spm:                                   ; parts: prefix text, the text, suffix text
+    sub     rsp, 64
+    xor     eax, eax
+    mov     [rsp], rax
+    mov     [rsp + 8], rax
+    mov     [rsp + 16], rbx
+    mov     [rsp + 24], r12
+    mov     [rsp + 32], rax
+    mov     [rsp + 40], rax
+    lea     r10, [rel g_tpl_seq + TPL_ITEMS * 16] ; the user prefix
+    xor     ecx, ecx
+.spm_cnt:
+    mov     rax, rcx
+    shl     rax, 4
+    cmp     qword [r10 + rax], 0
+    je      .spm_cnted
+    inc     rcx
+    jmp     .spm_cnt
+.spm_cnted:
+    test    rcx, rcx
+    jz      .spm_pre
+    lea     rax, [rcx - 1]
+    shl     rax, 4
+    cmp     qword [r10 + rax], 2
+    jne     .spm_pre
+    mov     rdx, [r10 + rax + 8]        ; its last item is text: into the piece
+    movzx   esi, byte [rdx]
+    inc     rdx
+    mov     [rsp], rdx
+    mov     [rsp + 8], rsi
+    dec     rcx
+.spm_pre:
+    mov     rdi, r10
+    lea     rsi, [r13 + r15*4]
+    mov     rdx, r14
+    sub     rdx, r15
+    call    tok_tpl_items
+    test    rax, rax
+    js      .spm_ret
+    add     r15, rax
+    lea     r10, [rel g_tpl_seq + 2 * TPL_ITEMS * 16] ; the generation prompt
+    cmp     qword [r10], 2
+    jne     .spm_gen
+    mov     rdx, [r10 + 8]              ; its first item is text: into the piece
+    movzx   esi, byte [rdx]
+    inc     rdx
+    mov     [rsp + 32], rdx
+    mov     [rsp + 40], rsi
+    add     r10, 16
+.spm_gen:
+    mov     [rsp + 48], r10
+    mov     rdi, rsp
+    lea     rsi, [r13 + r15*4]
+    mov     rdx, r14                    ; room - 32, or nothing
+    sub     rdx, r15
+    sub     rdx, 32
+    ja      .spm_room
+    xor     edx, edx
+.spm_room:
+    mov     rcx, [rel g_spm + SPM_PFX]
+    call    tok_spm
+    test    rax, rax
+    js      .spm_ret
+    add     r15, rax
+    mov     rdi, [rsp + 48]
+    lea     rsi, [r13 + r15*4]
+    mov     rdx, r14
+    sub     rdx, r15
+    mov     ecx, TPL_ITEMS
+    call    tok_tpl_items
+    test    rax, rax
+    js      .spm_ret
+    add     rax, r15
+.spm_ret:
+    add     rsp, 64
+    jmp     .chat_ret
 
 tok_tpl_close:
     mov     rdx, rsi
     mov     rsi, rdi
     mov     edi, 3
     jmp     tok_tpl_seq
+
+; ----------------------------------------------------------------------------
+; SentencePiece (a GGUF file whose tokenizer.ggml.model is llama; tables:
+; gguf.asm gg_spm_post, state: g_spm), as llama.cpp's llm_tokenizer_spm and
+; aarch64/tokenizer.s tok_spm.
+;
+; tok_spm(rdi parts, rsi out, rdx max_toks, rcx prefix) -> rax n. parts:
+; three {u64 bytes, u64 length} (length 0: none), taken one after the other
+; as one piece of text: U+2581 in front of it when rcx != 0
+; (add_space_prefix: a piece that follows a special token or starts the
+; text) and in place of every space, at most SPM_MAX_IN bytes of the parts.
+; The piece is cut into UTF-8 characters (the length its lead byte gives);
+; then, as long as two neighbours make a token, the pair whose token has the
+; highest score is joined (equal scores: the leftmost pair). The pairs wait
+; in a binary heap keyed score << 32 | ~left; a pair whose sides have changed
+; since it was pushed is dropped when it comes up. A piece that is no token
+; goes out as the byte tokens of its bytes (CTX_B2T_PTR). All of it or
+; nothing: TOK_TOO_LONG when the parts have more than SPM_MAX_IN bytes or
+; the tokens do not fit in max_toks.
+; rbx = text, rbp = symbols, r12 = heap, r13 = pairs in it (then n),
+; r14 = out, r15 = max_toks; [rsp] counter, [rsp + 8] symbols / the symbol
+; being written, [rsp + 16] the joined symbol
+; ----------------------------------------------------------------------------
+tok_spm:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24
+    lea     r8, [rel g_spm]
+    mov     rbx, [r8 + SPM_BUF]
+    mov     rbp, [r8 + SPM_SYM]
+    mov     r12, [r8 + SPM_HEAP]
+    mov     r14, rsi
+    mov     r15, rdx
+    ; ---- the text: U+2581 (E2 96 81) for the prefix and each space ----
+    mov     r9, [rdi + 8]               ; no text: nothing, not even the prefix
+    or      r9, [rdi + 24]
+    or      r9, [rdi + 40]
+    jz      .zero
+    xor     r9d, r9d                    ; bytes of it
+    test    rcx, rcx
+    jz      .text
+    mov     word [rbx], 0x96E2
+    mov     byte [rbx + 2], 0x81
+    mov     r9d, 3
+.text:
+    mov     r10d, SPM_MAX_IN            ; bytes of the parts left to read
+    mov     r11d, 3
+    mov     r8, rdi
+.part:
+    mov     rsi, [r8]
+    mov     rcx, [r8 + 8]
+    add     r8, 16
+.byte:
+    test    rcx, rcx
+    jz      .part_end
+    test    r10, r10
+    jz      .long                       ; more than SPM_MAX_IN bytes
+    movzx   eax, byte [rsi]
+    inc     rsi
+    dec     rcx
+    dec     r10
+    cmp     al, ' '
+    jne     .lit
+    mov     word [rbx + r9], 0x96E2
+    mov     byte [rbx + r9 + 2], 0x81
+    add     r9, 3
+    jmp     .byte
+.lit:
+    mov     [rbx + r9], al
+    inc     r9
+    jmp     .byte
+.part_end:
+    dec     r11d
+    jnz     .part
+    test    r9, r9
+    jz      .zero
+    ; ---- symbols {off, n, prev, next}: one per character ----
+    xor     r10d, r10d                  ; offset
+    xor     r11d, r11d                  ; symbols
+    lea     rdx, [rel tok_u8len]
+.sym:
+    movzx   eax, byte [rbx + r10]
+    shr     eax, 4
+    movzx   eax, byte [rdx + rax]
+    mov     rcx, r9
+    sub     rcx, r10
+    cmp     rax, rcx
+    cmova   rax, rcx
+    mov     rsi, r11
+    shl     rsi, 4
+    mov     [rbp + rsi], r10d
+    mov     [rbp + rsi + 4], eax
+    lea     ecx, [r11 - 1]
+    mov     [rbp + rsi + 8], ecx
+    add     r10, rax
+    lea     ecx, [r11 + 1]
+    cmp     r10, r9
+    jb      .sym_next
+    mov     ecx, -1                     ; the last one: -1
+.sym_next:
+    mov     [rbp + rsi + 12], ecx
+    inc     r11
+    cmp     r10, r9
+    jb      .sym
+    mov     [rsp + 8], r11
+    ; ---- every neighbour pair that is a token ----
+    xor     r13d, r13d
+    mov     qword [rsp], 1
+.pairs:
+    mov     rsi, [rsp]
+    cmp     rsi, [rsp + 8]
+    jae     .loop
+    lea     rdi, [rsi - 1]
+    call    tok_spm_pair
+    inc     qword [rsp]
+    jmp     .pairs
+    ; ---- join the best pair until none is left ----
+.loop:
+    test    r13, r13
+    jz      .out
+    mov     rax, [r12]                  ; the top: key, right | size << 32
+    mov     rdx, [r12 + 8]
+    dec     r13
+    mov     rsi, r13
+    shl     rsi, 4
+    mov     r8, [r12 + rsi]             ; the last pair sinks from the top
+    mov     r9, [r12 + rsi + 8]
+    xor     ecx, ecx
+.sift:
+    lea     r10, [rcx*2 + 1]
+    cmp     r10, r13
+    jae     .sift_end
+    mov     rsi, r10
+    shl     rsi, 4
+    mov     r11, [r12 + rsi]
+    lea     rdi, [r10 + 1]
+    cmp     rdi, r13
+    jae     .sift_c
+    cmp     [r12 + rsi + 16], r11
+    jbe     .sift_c
+    mov     r10, rdi
+    add     rsi, 16
+    mov     r11, [r12 + rsi]
+.sift_c:
+    cmp     r11, r8
+    jbe     .sift_end
+    mov     rdi, rcx
+    shl     rdi, 4
+    mov     [r12 + rdi], r11
+    mov     r11, [r12 + rsi + 8]
+    mov     [r12 + rdi + 8], r11
+    mov     rcx, r10
+    jmp     .sift
+.sift_end:
+    mov     rdi, rcx
+    shl     rdi, 4
+    mov     [r12 + rdi], r8
+    mov     [r12 + rdi + 8], r9
+    mov     edi, eax                    ; left
+    not     edi
+    mov     esi, edx                    ; right
+    shr     rdx, 32                     ; size when it was pushed
+    mov     r8, rdi
+    shl     r8, 4
+    mov     r9, rsi
+    shl     r9, 4
+    mov     r10d, [rbp + r8 + 4]
+    mov     r11d, [rbp + r9 + 4]
+    test    r10d, r10d
+    jz      .loop
+    test    r11d, r11d
+    jz      .loop
+    lea     ecx, [r10 + r11]
+    cmp     ecx, edx
+    jne     .loop
+    mov     [rbp + r8 + 4], ecx         ; right into left
+    mov     dword [rbp + r9 + 4], 0
+    mov     ecx, [rbp + r9 + 12]
+    mov     [rbp + r8 + 12], ecx
+    test    ecx, ecx
+    js      .joined
+    shl     rcx, 4
+    mov     [rbp + rcx + 8], edi
+.joined:
+    mov     [rsp + 16], rdi
+    movsxd  rax, dword [rbp + r8 + 8]   ; (prev, left), (left, next)
+    mov     rsi, rdi
+    mov     rdi, rax
+    call    tok_spm_pair
+    mov     rdi, [rsp + 16]
+    mov     r8, rdi
+    shl     r8, 4
+    movsxd  rsi, dword [rbp + r8 + 12]
+    call    tok_spm_pair
+    jmp     .loop
+    ; ---- each symbol: its token, or its bytes' tokens ----
+.out:
+    xor     r13d, r13d
+    mov     qword [rsp + 8], 0
+.o:
+    cmp     r13, r15
+    jae     .long
+    mov     rax, [rsp + 8]
+    shl     rax, 4
+    mov     edi, [rbp + rax]
+    mov     esi, [rbp + rax + 4]
+    add     rdi, rbx
+    call    tok_spm_find
+    test    rax, rax
+    js      .o_bytes
+    mov     [r14 + r13*4], eax
+    inc     r13
+    jmp     .o_next
+.o_bytes:
+    mov     rax, [rsp + 8]
+    shl     rax, 4
+    mov     ecx, [rbp + rax]
+    mov     edx, [rbp + rax + 4]
+    lea     r8, [rel g_ctx]
+    mov     r8, [r8 + CTX_B2T_PTR]
+.ob:
+    test    edx, edx
+    jz      .o_next
+    cmp     r13, r15
+    jae     .long
+    movzx   eax, byte [rbx + rcx]
+    mov     eax, [r8 + rax*4]
+    mov     [r14 + r13*4], eax
+    inc     r13
+    inc     ecx
+    dec     edx
+    jmp     .ob
+.o_next:
+    mov     rax, [rsp + 8]
+    shl     rax, 4
+    movsxd  rax, dword [rbp + rax + 12]
+    mov     [rsp + 8], rax
+    test    rax, rax
+    jns     .o
+    mov     rax, r13
+    jmp     .ret
+.zero:
+    xor     eax, eax
+    jmp     .ret
+.long:
+    mov     rax, TOK_TOO_LONG           ; all of it or nothing
+.ret:
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; tok_spm_pair(rdi left, rsi right): push the pair when the two symbols'
+; text is a token (either index -1: nothing). tok_spm's rbx, rbp, r12, r13;
+; clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
+tok_spm_pair:
+    test    rdi, rdi
+    js      .ret
+    test    rsi, rsi
+    js      .ret
+    push    rdi
+    push    rsi
+    mov     r8, rdi
+    shl     r8, 4
+    mov     r9, rsi
+    shl     r9, 4
+    mov     eax, [rbp + r8]
+    mov     ecx, [rbp + r8 + 4]
+    add     ecx, [rbp + r9 + 4]
+    lea     rdi, [rbx + rax]
+    mov     esi, ecx
+    call    tok_spm_find
+    pop     rsi
+    pop     rdi
+    test    rax, rax
+    js      .ret
+    mov     rcx, [rel g_spm + SPM_KEY]
+    mov     ecx, [rcx + rax*4]          ; score key
+    mov     r8, rdi
+    shl     r8, 4
+    mov     r9, rsi
+    shl     r9, 4
+    mov     edx, [rbp + r8 + 4]
+    add     edx, [rbp + r9 + 4]         ; size
+    mov     eax, edi
+    not     eax
+    shl     rcx, 32
+    or      rax, rcx                    ; key
+    shl     rdx, 32
+    mov     esi, esi
+    or      rdx, rsi                    ; right | size << 32
+    mov     rcx, r13                    ; a new leaf rises
+    inc     r13
+.up:
+    test    rcx, rcx
+    jz      .put
+    lea     r8, [rcx - 1]
+    shr     r8, 1
+    mov     r9, r8
+    shl     r9, 4
+    cmp     rax, [r12 + r9]
+    jbe     .put
+    mov     r10, [r12 + r9]
+    mov     r11, [r12 + r9 + 8]
+    mov     rdi, rcx
+    shl     rdi, 4
+    mov     [r12 + rdi], r10
+    mov     [r12 + rdi + 8], r11
+    mov     rcx, r8
+    jmp     .up
+.put:
+    shl     rcx, 4
+    mov     [r12 + rcx], rax
+    mov     [r12 + rcx + 8], rdx
+.ret:
+    ret
+
+; tok_spm_find(rdi bytes, rsi length) -> rax = the token with this text, or
+; -1. Clobbers rcx, rdx, r8-r11.
+tok_spm_find:
+    test    rsi, rsi
+    jz      .none
+    mov     r9, [rel g_spm + SPM_HASH]
+    mov     r10, [rel g_spm + SPM_TOFF]
+    mov     r11, [rel g_spm + SPM_TXT]
+    mov     rax, 0xcbf29ce484222325
+    mov     r8, 0x100000001b3
+    xor     ecx, ecx
+.h:
+    movzx   edx, byte [rdi + rcx]
+    xor     rax, rdx
+    imul    rax, r8
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .h
+    mov     rdx, rax
+    shr     rdx, 32
+    xor     rax, rdx
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+.probe:
+    mov     ecx, [r9 + rax*4]
+    test    ecx, ecx
+    jz      .none
+    dec     ecx
+    mov     edx, [r10 + rcx*4]
+    mov     r8d, [r10 + rcx*4 + 4]
+    sub     r8d, edx
+    cmp     r8, rsi
+    jne     .next
+    add     rdx, r11
+    push    rbx
+    xor     r8d, r8d
+.cmp:
+    movzx   ebx, byte [rdx + r8]
+    cmp     bl, [rdi + r8]
+    jne     .ne
+    inc     r8
+    cmp     r8, rsi
+    jb      .cmp
+    pop     rbx
+    mov     eax, ecx
+    ret
+.ne:
+    pop     rbx
+.next:
+    inc     eax
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    jmp     .probe
+.none:
+    mov     rax, -1
+    ret
+
+; tok_spm_frag(rdi text, rsi length, rdx out, rcx max_toks, r8 prefix) ->
+; rax n: one piece of text (tok_spm). tok_spm_raw(rdi text, rsi length, rdx
+; out, rcx max_toks) -> rax n: --raw, BOS (add_bos_token) and the text as a
+; piece that starts the text.
+tok_spm_frag:
+    sub     rsp, 56
+    mov     [rsp], rdi
+    mov     [rsp + 8], rsi
+    xor     eax, eax
+    mov     [rsp + 16], rax
+    mov     [rsp + 24], rax
+    mov     [rsp + 32], rax
+    mov     [rsp + 40], rax
+    mov     rdi, rsp
+    mov     rsi, rdx
+    mov     rdx, rcx
+    mov     rcx, r8
+    call    tok_spm
+    add     rsp, 56
+    ret
+
+tok_spm_raw:
+    mov     r8, [rel g_spm + SPM_PFX]
+    mov     rax, [rel g_spm + SPM_BOS]
+    test    rax, rax
+    jz      tok_spm_frag
+    test    rcx, rcx
+    jz      tok_spm_frag
+    dec     eax
+    mov     [rdx], eax
+    add     rdx, 4
+    dec     rcx
+    sub     rsp, 8
+    call    tok_spm_frag
+    add     rsp, 8
+    test    rax, rax
+    js      .ret
+    inc     rax
+.ret:
+    ret
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -621,6 +1167,17 @@ tok_write_stdout:
     jz      .ret
     mov     rsi, [rax + CTX_TOK_BYTES_PTR]
     add     rsi, rdx                    ; buf ptr
+%if ARCH_GG
+    cmp     qword [rel g_spm + SPM_STRIP], 0 ; SentencePiece: the first piece of a
+    je      .write                      ; reply loses its leading space
+    mov     qword [rel g_spm + SPM_STRIP], 0
+    cmp     byte [rsi], ' '
+    jne     .write
+    inc     rsi
+    dec     r8
+    jz      .ret
+.write:
+%endif
     mov     edi, 1                      ; stdout
     mov     rdx, r8                     ; len
     jmp     sys_write_all               ; tail call!
@@ -632,6 +1189,12 @@ section .data
 align 8
 ; 1 = pre-tokenize as the reference does (the default; --no-pretok / --pretok)
 g_tok_pretok:   dq 1
+
+%if ARCH_GG
+section .rodata
+tok_u8len:                              ; UTF-8 length by the lead byte's top 4 bits
+    db      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4
+%endif
 
 section .bss
 alignb 64

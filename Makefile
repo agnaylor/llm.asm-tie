@@ -2136,6 +2136,11 @@ test-spm-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/spm_test.py --run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) \
 		--bin fast=$(A64_FAST_TARGET) $(if $(SPM_VOCAB),--vocab-from $(SPM_VOCAB)) $(SPM_TEST_FLAGS)
 
+.PHONY: test-spm-x86
+test-spm-x86: $(TARGET)
+	$(PYTHON) $(A64_DIR)/tests/spm_test.py --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		$(if $(SPM_VOCAB),--vocab-from $(SPM_VOCAB)) $(SPM_TEST_FLAGS)
+
 # SmolLM2 and Granite (tokenizer.ggml.pre smollm / refact) without their weights: a small
 # random model with a real file's vocabulary, merges, chat template and scales (only the
 # file's key / value table is read, so its first megabytes will do), through arch_test.py

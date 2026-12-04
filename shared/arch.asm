@@ -1,7 +1,7 @@
 ; ============================================================================
 ; arch.asm -- what the model families after Qwen3 change, for GGUF files:
-; Llama 3.x and SmolLM2 (general.architecture llama), Qwen2 / Qwen2.5 and
-; the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
+; Llama 3.x, Mistral v0.3 and SmolLM2 (general.architecture llama), Qwen2 /
+; Qwen2.5 and the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
 ; DeepSeek-R1-Distill-Qwen), IBM Granite 3.x (granite: llama's layout with
 ; four scales, which gg_granite turns into g_arch_emb, g_arch_attsc,
 ; g_arch_logit and the RMSNorm epsilon), Phi-4-mini (phi3: NeoX RoPE on the
@@ -78,6 +78,7 @@ global g_tok_whole
 global g_tok_tpl
 global g_tpl_seq
 global g_tpl_force
+global g_spm
 
 section .text
 
@@ -96,6 +97,8 @@ arch_reset:
     mov     [rel g_arch_logit], rax
     mov     [rel g_arch_rot], rax
     mov     [rel g_arch_af], eax
+    mov     [rel g_spm + SPM_ON], rax
+    mov     [rel g_spm + SPM_STRIP], rax
     ret
 
 ; ----------------------------------------------------------------------------
@@ -452,9 +455,9 @@ arch_tpls:
     dq      tq25_start, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
     ; 6 ChatML without a system message
     dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
-    ; 7 Mistral v0.3 on the ARM64 engine (aarch64/arch.s); never picked here
-    ; (gg_tpl_rules has no rule 7: the x86 engine reads no SentencePiece file)
-    dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
+    ; 7 Mistral v0.3: <s>[INST] user [/INST]answer</s>; the text around the
+    ; user's is one SentencePiece piece with it (tok_tpl_chat)
+    dq      tm_start, tm_pre, tm_suf, tm_close, tq_none, tm_eos, tm_eos
     ; 8 SmolLM2: ChatML with SmolLM's default system message
     dq      ts_start, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
     ; 9 Granite 3.x: its default system message (no tools, no documents);
@@ -536,6 +539,21 @@ tq_close:
     db      0
 tq_imend: TX "<|im_end|>"
 tq_eot: TX  "<|endoftext|>"
+tm_start:
+    TS      "<s>"
+    db      0
+tm_pre:
+    TS      "[INST]"
+    TT      " "
+    db      0
+tm_suf:
+    TT      " "
+    TS      "[/INST]"
+    db      0
+tm_close:
+    TS      "</s>"
+    db      0
+tm_eos: TX  "</s>"
 
 ts_start:
     TS      "<|im_start|>"
@@ -603,7 +621,9 @@ g_arch_logit:   resd 1                  ; Granite: f32 bits, logits times this (
 g_arch_af:      resd 1                  ; phi3: f32 bits, RoPE cos / sin times this (attn_factor), 0: none
 g_arch_rot:     resq 1                  ; phi3: RoPE on the first this many dims of a head, 0: head_dim
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; the kind (1..10, arch_tpls; 7 not here) of the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..10, arch_tpls) of the file's template
                                         ; in g_tpl_seq; 0: none (Qwen3)
 g_tpl_seq:      resb TPL_SEQS * TPL_ITEMS * 16 ; TPL_SEQS sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends
+g_spm:          resb SPM_SIZE           ; a SentencePiece vocabulary (SPM_*, constants.inc):
+                                        ; gguf.asm gg_spm_post fills it, tokenizer.asm reads it

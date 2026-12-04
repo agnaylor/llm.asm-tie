@@ -63,6 +63,7 @@ extern g_arch_lm
 extern g_tok_whole
 extern g_tok_tpl
 extern g_tpl_seq
+extern g_spm
 extern g_tok_num3
 extern g_tok_gpt2
 extern g_tok_gpt4o
@@ -83,6 +84,7 @@ global gguf_load
 %define GG_MAX_MERGES   ((MODEL_HT_MASK + 1) / 4 * 3) ; Llama 3: 280,147 merges, 53%
 %define GG_TOK_NORMAL   1
 %define GG_TOK_UNUSED   5
+%define GG_TOK_BYTE     6
 %define GT_F32          0
 %define GT_F16          1
 %define GT_Q8_0         8
@@ -143,7 +145,10 @@ global gguf_load
 %define KEY_QWEN2       40              ; key 40 + i is key i (1..9) under the qwen2 prefix
 %define KEY_PRE         50              ; tokenizer.ggml.pre (llama, qwen2, granite, phi3: required)
 %define KEY_SCALE       51              ; 51, 52 (57, 71): llama / qwen2 (granite, phi3) .rope.scaling.type (refused unless none)
-%define KEY_SCORES      53              ; 53..56: not read here (aarch64/gguf.s: a SentencePiece vocabulary)
+%define KEY_SCORES      53              ; 53..56: a SentencePiece vocabulary (gg_spm_post)
+%define KEY_BOS         54
+%define KEY_ADDBOS      55
+%define KEY_ADDSP       56
 %define KEY_GROPE       57              ; granite.rope.scaling.type (refused unless none)
 %define KEY_GSCALE      58              ; 58..61: the four granite scales (granite only, required)
 %define KEY_GRANITE     61              ; key 61 + i is key i (1..9) under the granite prefix
@@ -711,6 +716,10 @@ gg_parse:
     je      .kv_ext
     cmp     ebp, KEY_GSCALE
     jae     .kv_gscale
+    cmp     ebp, KEY_GROPE              ; (granite.rope.scaling.type)
+    jae     .kv_ext
+    cmp     ebp, KEY_SCORES
+    jae     .kv_spm
     cmp     ebp, KEY_PRE
     jae     .kv_ext
     cmp     ebp, 15
@@ -779,6 +788,8 @@ gg_parse:
     call    gg_str
     test    ebp, ebp
     jz      .arch
+    mov     r13, rax
+    mov     r14, rdx
     mov     rdi, rax
     mov     rsi, rdx
     lea     rdx, [rel gg_s_gpt2]
@@ -786,6 +797,16 @@ gg_parse:
     call    gg_eq
     test    eax, eax
     jnz     .kv
+    mov     rdi, r13                    ; llama: SentencePiece (llama files only)
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_llama]
+    mov     ecx, 5
+    call    gg_eq
+    test    eax, eax
+    jz      .tokmodel_bad
+    mov     qword [rel gg_spm], 1
+    jmp     .kv
+.tokmodel_bad:
     FAIL    gg_e_tokmodel
 .arch:
     mov     r13, rax
@@ -876,6 +897,7 @@ gg_parse:
     cmp     ebp, 13
     je      .kv_merges
     call    gg_walk_tokens
+    mov     [rel gg_tok_txt], rax
     mov     [rel gg_tok_off], r14
     mov     [rel gg_tok_n], r13
     jmp     .kv
@@ -972,6 +994,46 @@ gg_parse:
     test    eax, eax
     jnz     .kv
     FAIL    gg_e_ropescale
+.kv_spm:                                ; scores, bos_token_id, add_bos_token, add_space_prefix
+    cmp     ebp, KEY_SCORES
+    jne     .spm_bos
+    cmp     r15d, 9                     ; an array of FLOAT32, at most 2^24 of them
+    jne     .kv_type
+    call    gg_u32
+    cmp     eax, 6
+    jne     .kv_type
+    call    gg_u64
+    mov     rcx, rax
+    shr     rcx, 24
+    jnz     .kv_type
+    mov     rcx, [rel gg_pos]
+    mov     [rel gg_sc_off], rcx
+    mov     [rel gg_sc_n], rax
+    lea     rdi, [rax*4]
+    call    gg_adv
+    jmp     .kv
+.spm_bos:
+    cmp     ebp, KEY_BOS
+    jne     .spm_bool
+    cmp     r15d, 4                     ; UINT32
+    jne     .kv_type
+    call    gg_u32
+    mov     [rel gg_bos], rax
+    jmp     .kv
+.spm_bool:
+    cmp     r15d, 7                     ; add_bos_token, add_space_prefix: BOOL
+    jne     .kv_type
+    mov     edi, 1
+    call    gg_adv
+    movzx   eax, byte [rax]
+    test    eax, eax
+    setnz   al
+    lea     rcx, [rel gg_addbos]
+    lea     rdx, [rel gg_addsp]
+    cmp     ebp, KEY_ADDBOS
+    cmovne  rcx, rdx
+    mov     [rcx], rax
+    jmp     .kv
 .kv_type:
     mov     rax, [rel gg_kidx]
     jmp     gg_fail_key
@@ -989,9 +1051,15 @@ gg_parse:
     and     ecx, ~(1 << 7)              ; pre-tokenizer must be named
     bts     rcx, KEY_PRE
     cmp     ebx, GA_GRANITE             ; granite: and its four scales
-    jne     .req
+    jne     .req_spm
     mov     rdx, 0xF << KEY_GSCALE
     or      rcx, rdx
+.req_spm:
+    cmp     qword [rel gg_spm], 0       ; SentencePiece: scores, no merges, any
+    je      .req                        ; pre-tokenizer (llama.cpp reads none)
+    btr     rcx, 13
+    btr     rcx, KEY_PRE
+    bts     rcx, KEY_SCORES
 .req:
     mov     rdx, rcx
     not     rax
@@ -1027,6 +1095,12 @@ gg_parse:
     not     rdx
     test    rax, rdx
     jnz     gg_fail_meta
+    cmp     qword [rel gg_spm], 0       ; SentencePiece: llama files only
+    je      .not_spm
+    cmp     ebx, GA_LLAMA
+    je      .pre_known
+    FAIL    gg_e_spmarch
+.not_spm:
     cmp     ebx, GA_LLAMA
     jb      .tpl_hash
     cmp     qword [rel gg_pre], 3       ; llama, qwen2, granite, phi3: a pre-tokenizer it has,
@@ -1880,7 +1954,10 @@ gg_count_tok:
     cmp     eax, GG_TOK_UNUSED
     je      .lp
     cmp     eax, GG_TOK_NORMAL
+    jne     .text
+    cmp     qword [rel gg_spm], 0       ; SentencePiece: at most the text's bytes
     je      .chars
+.text:
     add     r9, rdx
     jmp     .lp
 .chars:
@@ -2295,8 +2372,10 @@ gg_walk35:
     WPOS_TO [rbx + GH_SIZE]
     jmp     gg_walk_ret
 
-; gg_check_emb: the embedding, checked once the layers are (pass 1); a Qwen3
-; file with a Q4_K one is refused (no Q4_K embedding kernel)
+; gg_check_emb: the embedding, checked once the layers are (pass 1); a Q4_K
+; one becomes Q8_0 rows in a llama-family file whose untied output.weight is
+; the LM head (the embedding is then a lookup only), and is refused otherwise
+; (no Q4_K kernel for the LM head)
 gg_check_emb:
     cmp     byte [rel gg_dry], 0
     je      .ret
@@ -2316,6 +2395,12 @@ gg_check_emb:
 .ret:
     ret
 .q4:
+    cmp     qword [rel gg_arch], GA_LLAMA ; llama, qwen2, granite, phi3
+    jb      .refuse
+    lea     rax, [rel gg_tens]
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
+    jne     .ret
+.refuse:
     FAIL    gg_e_embq4
 
 ; gg_same(edi, esi = records): pass 1, both Q4_K or neither (aarch64/gguf.s: one matrix, one type)
@@ -3435,6 +3520,23 @@ gg_f2h:
     mov     eax, edx
     ret
 
+; gg_hexd(eax = a hex digit's character) -> eax = its value; anything else
+; fails. Leaf; clobbers edx.
+gg_hexd:
+    lea     edx, [rax - '0']
+    cmp     edx, 9
+    jbe     .ok
+    or      eax, 0x20                   ; a-f, A-F
+    lea     edx, [rax - 'a']
+    cmp     edx, 5
+    ja      .bad
+    add     edx, 10
+.ok:
+    mov     eax, edx
+    ret
+.bad:
+    FAIL    gg_e_bytetok
+
 ; ----------------------------------------------------------------------------
 ; gg_e_tok: the tokenizer section of an .asmbin (export_weights.py's layout):
 ; 64-byte header {off byte table, off token offsets, off token bytes, off
@@ -3492,8 +3594,11 @@ gg_e_tok:
     mov     eax, [rax + r14*4]
     cmp     eax, GG_TOK_UNUSED
     je      .tk_hash
+    cmp     qword [rel gg_spm], 0
+    jne     .tk_spm
     cmp     eax, GG_TOK_NORMAL
     je      .tk_bpe
+.tk_text:
     mov     rdi, r13                    ; control, user-defined: the text as it is
     mov     rcx, r15
     rep     movsb
@@ -3543,6 +3648,49 @@ gg_e_tok:
     mov     [r13], dl
     inc     r13
     jmp     .bpe
+.tk_spm:                                ; SentencePiece: a NORMAL token's U+2581 is a
+    cmp     eax, GG_TOK_BYTE            ; space, a BYTE token <0xNN> is that byte, any
+    je      .tk_byte                    ; other its text
+    cmp     eax, GG_TOK_NORMAL
+    jne     .tk_text
+    lea     rdi, [rsi + r15]            ; end
+.spm_c:
+    cmp     rsi, rdi
+    jae     .tk_hash
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     eax, 0xE2
+    jne     .spm_put
+    mov     rcx, rdi
+    sub     rcx, rsi
+    cmp     rcx, 2
+    jb      .spm_put
+    cmp     word [rsi], 0x8196          ; E2 96 81: U+2581
+    jne     .spm_put
+    add     rsi, 2
+    mov     eax, ' '
+.spm_put:
+    mov     [r13], al
+    inc     r13
+    jmp     .spm_c
+.tk_byte:
+    cmp     r15, 6
+    jne     .badbyte
+    cmp     word [rsi], '<0'
+    jne     .badbyte
+    cmp     byte [rsi + 2], 'x'
+    jne     .badbyte
+    cmp     byte [rsi + 5], '>'
+    jne     .badbyte
+    movzx   eax, byte [rsi + 3]
+    call    gg_hexd
+    shl     eax, 4
+    mov     ecx, eax
+    movzx   eax, byte [rsi + 4]
+    call    gg_hexd
+    or      eax, ecx
+    mov     [r13], al
+    inc     r13
 .tk_hash:
     lea     rdi, [r12 + 8]
     mov     rsi, r15
@@ -3562,6 +3710,8 @@ gg_e_tok:
     sub     rax, rbx
     sub     rax, [rsp]
     mov     [rbx + 1088 + rbp*4], eax
+    cmp     qword [rel gg_spm], 0       ; SentencePiece: its byte table (gg_spm_post)
+    jne     .b2t_done
 
     ; ---- byte table: the token whose text is the character of byte b ----
     xor     r14d, r14d
@@ -3611,6 +3761,7 @@ gg_e_tok:
     inc     r14d
     cmp     r14d, 256
     jb      .b2t
+.b2t_done:
 
     ; ---- merge table ----
     mov     rdi, rbx
@@ -3738,6 +3889,8 @@ gg_e_tok:
     ret
 .nobyte:
     FAIL    gg_e_nobyte
+.badbyte:
+    FAIL    gg_e_bytetok
 .merges:
     FAIL    gg_e_merges
 .mg_bad:
@@ -3902,9 +4055,9 @@ gg_walk_ext:
     call    gg_walk_lm
 .whole:
     cmp     qword [rel gg_pre], 1       ; llama-bpe: ignore_merges
-    jne     .tpl
+    jne     .spm
     cmp     dword [rbx + GH_VOCAB], 1 << (TOK_WHOLE_BITS - 1) ; the hash at most half full
-    jae     .tpl                        ; (a vocabulary this large: merges only)
+    jae     .spm                        ; (a vocabulary this large: merges only)
     PAD64
     WPOS_TO [rel gg_x_whole]
     cmp     byte [rel gg_dry], 0
@@ -3912,9 +4065,21 @@ gg_walk_ext:
     call    gg_whole
 .whole_adv:
     add     qword [rel gg_wpos], 4 << TOK_WHOLE_BITS
+.spm:
+    cmp     qword [rel gg_spm], 0       ; SentencePiece: its tables (gg_spm_post)
+    je      .tpl
+    PAD64
+    WPOS_TO [rel gg_x_spm]
+    xor     eax, eax
+    call    gg_spm_addrs                ; -> rax = their size
+    add     [rel gg_wpos], rax
 .tpl:
     cmp     byte [rel gg_dry], 0
     jne     .ret
+    cmp     qword [rel gg_spm], 0
+    je      .tpl_c
+    call    gg_spm_post
+.tpl_c:
     call    gg_tpl_compile
 .ret:
     pop     r14
@@ -4044,6 +4209,255 @@ gg_whole:
     pop     rbp
     pop     rbx
     ret
+
+; ----------------------------------------------------------------------------
+; SentencePiece (tokenizer.ggml.model llama), as aarch64/gguf.s. Its tables
+; sit past the image's other gg_walk_ext items (gg_x_spm):
+;   text offsets  u32[vocab + 1]   the token texts as the file has them
+;   texts                          (U+2581 for a space; every token type)
+;   score keys    u32[vocab]       tokenizer.ggml.scores as unsigned keys
+;   text hash     u32[2^TOK_WHOLE_BITS]  text -> 1 + id, the later id wins
+;   tok_spm's scratch: symbols, candidate pairs, the escaped text
+; The token bytes of the tokenizer section are what the engine writes for a
+; token: a NORMAL token's text with U+2581 as a space, a BYTE token's byte,
+; any other token its text (gg_e_tok .tk_spm). The merge table stays empty.
+;
+; gg_spm_addrs(rax = address of the tables, or 0) -> rax = past their end;
+; their addresses go to g_spm (SPM_TOFF .. SPM_BUF). Clobbers rcx, rdx.
+; ----------------------------------------------------------------------------
+gg_spm_addrs:
+    mov     edx, [rel gg_hdr + GH_VOCAB]
+    mov     [rel g_spm + SPM_TOFF], rax
+    lea     rcx, [rdx*4 + 4 + 63]
+    and     rcx, -64
+    add     rax, rcx
+    mov     [rel g_spm + SPM_TXT], rax
+    mov     rcx, [rel gg_tok_txt]
+    add     rcx, 63
+    and     rcx, -64
+    add     rax, rcx
+    mov     [rel g_spm + SPM_KEY], rax
+    lea     rcx, [rdx*4 + 63]
+    and     rcx, -64
+    add     rax, rcx
+    mov     [rel g_spm + SPM_HASH], rax
+    add     rax, 4 << TOK_WHOLE_BITS
+    mov     [rel g_spm + SPM_SYM], rax
+    add     rax, SPM_MAX_SYM * 16
+    mov     [rel g_spm + SPM_HEAP], rax
+    add     rax, SPM_MAX_SYM * 48
+    mov     [rel g_spm + SPM_BUF], rax
+    add     rax, SPM_MAX_SYM * 3 + 64
+    ret
+
+; ----------------------------------------------------------------------------
+; gg_spm_post (pass 2, after gg_e_tok): the SentencePiece tables from the
+; file's tokens (gg_ptrs) and scores; the byte table (the token <0xNN> of
+; each byte, or the token whose text is the byte, as llama.cpp's
+; byte_to_token); BOS and the space prefix from tokenizer.ggml.bos_token_id
+; / add_bos_token / add_space_prefix, with llama.cpp's defaults (1, yes,
+; yes) where the file has none. g_spm then says SentencePiece.
+; ----------------------------------------------------------------------------
+gg_spm_post:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24
+    mov     ebp, [rel gg_hdr + GH_VOCAB]
+    cmp     rbp, [rel gg_sc_n]
+    jne     .scores
+    mov     rax, [rel gg_img]
+    add     rax, [rel gg_x_spm]
+    call    gg_spm_addrs
+    lea     r12, [rel g_spm]
+    ; ---- texts ----
+    mov     r13, [r12 + SPM_TOFF]
+    mov     r14, [r12 + SPM_TXT]
+    mov     r15, [rel gg_ptrs]
+    xor     r8d, r8d                    ; bytes so far
+    xor     ebx, ebx                    ; id
+.t:
+    cmp     ebx, ebp
+    jae     .t_done
+    mov     [r13 + rbx*4], r8d
+    mov     rsi, [r15 + rbx*8]          ; {u64 length, bytes} in the file
+    mov     rcx, [rsi]
+    add     rsi, 8
+    lea     rdi, [r14 + r8]
+    add     r8, rcx
+    rep     movsb
+    inc     ebx
+    jmp     .t
+.t_done:
+    mov     [r13 + rbp*4], r8d
+    ; ---- scores -> keys: x ^ 0x80000000 if x >= 0, else ~x (-0 is 0) ----
+    mov     rsi, [rel gg_sc_off]
+    mov     rdi, [r12 + SPM_KEY]
+    xor     ecx, ecx
+.k:
+    cmp     ecx, ebp
+    jae     .k_done
+    mov     eax, [rsi + rcx*4]
+    cmp     eax, 0x80000000
+    jne     .k_sign
+    xor     eax, eax
+.k_sign:
+    test    eax, eax
+    js      .k_neg
+    xor     eax, 0x80000000
+    jmp     .k_put
+.k_neg:
+    not     eax
+.k_put:
+    mov     [rdi + rcx*4], eax
+    inc     ecx
+    jmp     .k
+.k_done:
+    ; ---- the text hash ----
+    cmp     ebp, 1 << (TOK_WHOLE_BITS - 1)  ; at most half full
+    jae     .big
+    mov     rdi, [r12 + SPM_HASH]
+    mov     ecx, 1 << TOK_WHOLE_BITS
+    xor     eax, eax
+    rep     stosd
+    mov     r15, [r12 + SPM_HASH]
+    xor     ebx, ebx                    ; id
+.h:
+    cmp     ebx, ebp
+    jae     .h_done
+    mov     ecx, [r13 + rbx*4]
+    mov     esi, [r13 + rbx*4 + 4]
+    sub     esi, ecx                    ; length
+    jz      .h_next
+    lea     rdi, [r14 + rcx]            ; bytes
+    mov     rax, 0xcbf29ce484222325
+    mov     r8, 0x100000001b3
+    xor     ecx, ecx
+.hc:
+    movzx   edx, byte [rdi + rcx]
+    xor     rax, rdx
+    imul    rax, r8
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .hc
+    mov     rdx, rax
+    shr     rdx, 32
+    xor     rax, rdx
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+.hp:
+    mov     ecx, [r15 + rax*4]
+    test    ecx, ecx
+    jz      .h_put
+    dec     ecx                         ; a token with this text already?
+    mov     edx, [r13 + rcx*4]
+    mov     r8d, [r13 + rcx*4 + 4]
+    sub     r8d, edx
+    cmp     r8, rsi
+    jne     .h_step
+    add     rdx, r14
+    xor     r9d, r9d
+.hcmp:
+    movzx   r10d, byte [rdx + r9]
+    cmp     r10b, [rdi + r9]
+    jne     .h_step
+    inc     r9
+    cmp     r9, rsi
+    jb      .hcmp
+    jmp     .h_put                      ; yes: the later id takes the slot
+.h_step:
+    inc     eax
+    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    jmp     .hp
+.h_put:
+    lea     ecx, [rbx + 1]
+    mov     [r15 + rax*4], ecx
+.h_next:
+    inc     ebx
+    jmp     .h
+.h_done:
+    ; ---- byte table: "<0xNN>", else the byte itself ----
+    mov     r15, [rel gg_img]
+    add     r15, [rel gg_hdr + GH_OFF_TOK]
+    add     r15, 64                     ; u32 byte_to_tok[256]
+    xor     ebx, ebx
+.b:
+    mov     dword [rsp], '<0x'
+    mov     eax, ebx
+    shr     eax, 4
+    lea     rcx, [rel gg_hexdig]
+    movzx   eax, byte [rcx + rax]
+    mov     [rsp + 3], al
+    mov     eax, ebx
+    and     eax, 15
+    movzx   eax, byte [rcx + rax]
+    mov     [rsp + 4], al
+    mov     byte [rsp + 5], '>'
+    mov     rdi, rsp
+    mov     esi, 6
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    jns     .b_put
+    mov     [rsp], bl
+    mov     rdi, rsp
+    mov     esi, 1
+    xor     edx, edx
+    xor     ecx, ecx
+    call    gg_lookup
+    test    rax, rax
+    js      .nobyte
+.b_put:
+    mov     [r15 + rbx*4], eax
+    inc     ebx
+    cmp     ebx, 256
+    jb      .b
+    ; ---- BOS, space prefix ----
+    mov     rdx, [rel gg_have]
+    mov     eax, 1                      ; add_bos_token: yes unless the file says no
+    bt      rdx, KEY_ADDBOS
+    jnc     .bos_id
+    mov     rax, [rel gg_addbos]
+.bos_id:
+    mov     ecx, 1                      ; bos_token_id: 1 unless the file names another
+    bt      rdx, KEY_BOS
+    jnc     .bos_set
+    mov     rcx, [rel gg_bos]
+.bos_set:
+    test    rax, rax
+    jz      .bos_store
+    cmp     rcx, rbp
+    jae     .badbos
+    lea     rax, [rcx + 1]
+.bos_store:
+    mov     [r12 + SPM_BOS], rax
+    mov     eax, 1                      ; add_space_prefix: yes unless the file says no
+    bt      rdx, KEY_ADDSP
+    jnc     .pfx_set
+    mov     rax, [rel gg_addsp]
+.pfx_set:
+    mov     [r12 + SPM_PFX], rax
+    mov     qword [r12 + SPM_STRIP], 0
+    mov     qword [r12 + SPM_ON], 1
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.scores:
+    FAIL    gg_e_scores
+.big:
+    FAIL    gg_e_spmbig
+.nobyte:
+    FAIL    gg_e_nobyte
+.badbos:
+    FAIL    gg_e_spmbos
 
 ; ----------------------------------------------------------------------------
 ; gg_tpl_compile (pass 2, after gg_e_tok): the template of gg_tplk
@@ -4362,6 +4776,7 @@ gg_fmt:
     db 0xFF, 0, 0, 0
 gg_s_qwen35:    db "qwen35"
 gg_s_gpt2:      db "gpt2"
+gg_hexdig:      db "0123456789ABCDEF"
 gg_n_emb:       db "token_embd.weight"
 gg_n_emb_e:
 gg_n_onorm:     db "output_norm.weight"
@@ -4442,10 +4857,10 @@ KS gk49, "qwen2.rope.freq_base"
 KS gk50, "tokenizer.ggml.pre"
 KS gk51, "llama.rope.scaling.type"
 KS gk52, "qwen2.rope.scaling.type"
-KS gk53, "(53)"                         ; 53..56: the SentencePiece keys of aarch64/gguf.s, not read here
-KS gk54, "(54)"
-KS gk55, "(55)"
-KS gk56, "(56)"
+KS gk53, "tokenizer.ggml.scores"
+KS gk54, "tokenizer.ggml.bos_token_id"
+KS gk55, "tokenizer.ggml.add_bos_token"
+KS gk56, "tokenizer.ggml.add_space_prefix"
 KS gk57, "granite.rope.scaling.type"
 KS gk58, "granite.embedding_scale"      ; keys 58..61: granite only
 KS gk59, "granite.residual_scale"
@@ -4604,6 +5019,9 @@ gg_tpl_rules:
     db      10                          ; Phi-4-mini
     NEEDLE  "<|assistant|>"
     NEEDLE  "|>' + message['content'] + '<|end|>'"
+    db      7
+    NEEDLE  "[INST]"
+    NEEDLE  "[/INST]"
     db      0
 ; GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
 gg_type_names:
@@ -4633,7 +5051,12 @@ gg_e_mem:       db "error: not enough memory for the model", 10, 0
 gg_e_range:     db "error: a tensor in the model header lies outside the file", 10, 0
 gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
 gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
-gg_e_tokmodel:  db "error: GGUF tokenizer is not byte-level BPE (tokenizer.ggml.model is not gpt2)", 10, 0
+gg_e_tokmodel:  db "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)", 10, 0
+gg_e_spmarch:   db "error: GGUF file with a SentencePiece tokenizer (tokenizer.ggml.model llama) that is not a llama file", 10, 0
+gg_e_scores:    db "error: GGUF tokenizer: scores and tokens differ in number", 10, 0
+gg_e_bytetok:   db "error: GGUF tokenizer: a byte token is not <0xNN>", 10, 0
+gg_e_spmbig:    db "error: GGUF tokenizer: more tokens than the SentencePiece tables hold", 10, 0
+gg_e_spmbos:    db "error: GGUF tokenizer: tokenizer.ggml.bos_token_id is not a token", 10, 0
 gg_e_template:  db "error: the chat template in the GGUF file is not a known Qwen template", 10, 0
 gg_e_toktypes:  db "error: GGUF tokenizer: token types and tokens differ in number", 10, 0
 gg_e_mixed:     db "error: GGUF tensors that the engine runs as one matrix (attn_q with attn_k, ffn_gate with ffn_up) have different types", 10, 0
@@ -4648,7 +5071,7 @@ gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at th
 gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
 gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)", 10, 0
-gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Granite, Phi-4-mini)", 10, 0
+gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini)", 10, 0
 gg_e_gscale:    db "error: GGUF granite scales must be positive numbers", 10, 0
 gg_e_ropescale: db "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported", 10, 0
 gg_e_tplspecial: db "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary", 10, 0
@@ -4696,6 +5119,14 @@ gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items
 gg_x_ropeff:    resq 1
 gg_x_lm:        resq 1
 gg_x_whole:     resq 1
+gg_x_spm:       resq 1                  ; the SentencePiece tables (gg_spm_post)
+gg_spm:         resq 1                  ; 1: tokenizer.ggml.model llama (SentencePiece), 0: gpt2
+gg_sc_off:      resq 1                  ; SentencePiece scores: address of the first, count
+gg_sc_n:        resq 1
+gg_bos:         resq 1                  ; tokenizer.ggml.bos_token_id, add_bos_token,
+gg_addbos:      resq 1                  ; add_space_prefix (as read; gg_have says which were)
+gg_addsp:       resq 1
+gg_tok_txt:     resq 1                  ; bytes of the token texts in the file
 gg_tplh:        resq 1                  ; FNV-1a of the chat template
 gg_val:         resq 10                 ; values of keys 1..9 (u32, or float bits)
 gg_q35:         resq 7                  ; values of keys 16..22

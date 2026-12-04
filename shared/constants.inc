@@ -218,6 +218,22 @@
 %define TPL_ITEMS           12          ; items per chat template sequence (g_tpl_seq)
 %define TPL_SEQS            5           ; sequences per template: start, user prefix, generation
                                         ; prompt, end of an assistant turn, more tokens (READY)
+; SentencePiece vocabulary (GGUF tokenizer.ggml.model llama): arch.asm g_spm,
+; filled by gguf.asm gg_spm_post (the layout of aarch64/constants.inc SPM_*)
+%define SPM_ON              0           ; 1: the loaded file's vocabulary is SentencePiece
+%define SPM_TOFF            8           ; u32[vocab + 1] offsets of the token texts as the file has them
+%define SPM_TXT             16          ;   and the texts
+%define SPM_KEY             24          ; u32[vocab] scores as unsigned keys: a higher score, a larger key
+%define SPM_HASH            32          ; u32[2^TOK_WHOLE_BITS] token text -> 1 + id (FNV-1a, the later id wins)
+%define SPM_SYM             40          ; scratch (tok_spm): SPM_MAX_SYM symbols {u32 off, n; i32 prev, next}
+%define SPM_HEAP            48          ;   3 * SPM_MAX_SYM pairs {u64 key, u32 right, u32 size}
+%define SPM_BUF             56          ;   the text, U+2581 for each space: 3 * SPM_MAX_SYM bytes
+%define SPM_BOS             64          ; 1 + BOS id when add_bos_token (default yes), 0: none
+%define SPM_PFX             72          ; add_space_prefix (default yes)
+%define SPM_STRIP           80          ; tok_write_stdout drops a leading space of the next piece
+%define SPM_SIZE            96
+%define SPM_MAX_IN          32768       ; bytes of text tok_spm reads in one call (the rest is refused)
+%define SPM_MAX_SYM         (SPM_MAX_IN + 8)
 
 %define TOK_HEADER_BYTES    64          ; tokenizer section header
 %define TOK_B2T_BYTES       1024        ; uint32 byte_to_tok[256]
