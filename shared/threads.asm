@@ -254,9 +254,14 @@ tp_init:
 .set_spin:
     xor     edi, edi
     call    tp_pin_self                 ; the calling thread is tid 0
+    ; One thread per usable CPU (the default) still spins: the pool is not
+    ; oversubscribed, and a worker woken by futex for every job costs about
+    ; a microsecond per job each way. More threads than CPUs start in the
+    ; contended mode; the latch in .yield_tid moves a fast pool there when
+    ; workers keep missing their spin (another process on the CPUs).
     mov     rax, [rel tp_n_threads]
     cmp     rax, r13
-    jb      .spin_fast
+    jbe     .spin_fast
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     mov     dword [rel tp_wait_spin], WAIT_SPIN_CONTEND
     jmp     .done
