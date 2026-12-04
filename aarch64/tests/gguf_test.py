@@ -112,7 +112,9 @@ def main():
                           p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
             # the same files read in prompt chunks (v_proj of its own weight type in layer 0): with
             # --no-q4k-batch the logits of one at a time, byte for byte; with q4kb (i8mm) equal at 2 and
-            # 3 threads and within 0.1 of the largest logit of one at a time
+            # 3 threads and within 0.02 of the largest logit of q4kb_ref.py, the same arithmetic in numpy
+            # (one activation scale per 256 values rounds differently from one at a time: on these small
+            # random files by up to 0.18 of the largest logit, so that is reported, not bounded)
             long_p = " ".join(PROMPTS) * 3
             for f in files.get("mixed", []):
                 for name, binary in bins:
@@ -122,8 +124,9 @@ def main():
                     k = ["--kernel", "il16sdot", "--q4-kernel", "q4il"]
                     if subprocess.run(runner + [binary, "-m", m, "-n", "1"] + k, capture_output=True).returncode:
                         continue
-                    out = {}
-                    for tag, extra in (("one", ["-t", "2", "--no-batch-prompt"]), ("plain", ["-t", "2", "--no-q4k-batch"]),
+                    out, pt = {}, []
+                    for tag, extra in (("one", ["-t", "2", "--no-batch-prompt", "--print-tokens"]),
+                                       ("plain", ["-t", "2", "--no-q4k-batch"]),
                                        ("q2", ["-t", "2"]), ("q3", ["-t", "3"])):
                         d = os.path.join(tmp, "pc-" + tag)
                         p = subprocess.run(runner + [binary, "-m", m, "-p", long_p, "-n", "1", "--print-prompt-chunks",
@@ -132,17 +135,27 @@ def main():
                         c = [l.split(b":")[1] for l in p.stderr.splitlines() if l.startswith(b"PROMPT_CHUNKED:")]
                         out[tag] = (p.returncode, int(c[0]) if c else -1,
                                     open(d, "rb").read() if os.path.exists(d) else b"")
+                        if tag == "one":
+                            pt = [l.split(b":")[1].decode() for l in p.stderr.splitlines()
+                                  if l.startswith(b"PROMPT_TOKENS:")]
                     ok = all(v[0] == 0 and v[2] for v in out.values()) and out["one"][1] == 0 and \
                         all(out[t][1] > 0 for t in ("plain", "q2", "q3"))
                     check("%s fast: prompt chunks (%d tokens) with --no-q4k-batch give the logits of one at a time"
                           % (f, out["plain"][1]), ok and out["plain"][2] == out["one"][2], repr({t: v[:2] for t, v in out.items()}))
-                    dev = -1.0
-                    if ok:
+                    dev, dref = -1.0, -1.0
+                    if ok and pt:
+                        rf = os.path.join(tmp, "pc-ref")
+                        subprocess.run([sys.executable, os.path.join(HERE, "q4kb_ref.py"), "--gguf", m,
+                                        "--tokens", pt[0], "--out", rf], check=True, timeout=3600)
                         q = struct.unpack("<%df" % (len(out["q2"][2]) // 4), out["q2"][2])
                         o = struct.unpack("<%df" % (len(out["one"][2]) // 4), out["one"][2])
+                        r = struct.unpack("<%df" % (os.path.getsize(rf) // 4), open(rf, "rb").read())
                         dev = max(abs(x - y) for x, y in zip(q, o)) / max(abs(v) for v in o)
-                    check("%s fast: q4kb prompt chunks equal at 2 and 3 threads, %.4f of the largest logit from one "
-                          "at a time" % (f, dev), ok and out["q2"][2] == out["q3"][2] and 0 <= dev <= 0.1)
+                        dref = max(abs(x - y) for x, y in zip(q, r)) / max(abs(v) for v in r)
+                    check("%s fast: q4kb prompt chunks equal at 2 and 3 threads, %.4f of the largest logit from "
+                          "q4kb_ref.py (%.4f from one at a time)" % (f, dref, dev),
+                          ok and bool(pt) and out["q2"][1] == len(pt[0].split(",")) - 1
+                          and out["q2"][2] == out["q3"][2] and 0 <= dref <= 0.02)
             # Qwen3.5 files with Q4_K matrices (no .asmbin either): five prompts of 1 to 8 tokens against the
             # numpy forward pass, all within 5% of the spread and three within 1e-5 (gguf_ref.py says why
             # two bounds); the fast build also with the interleaved kernels

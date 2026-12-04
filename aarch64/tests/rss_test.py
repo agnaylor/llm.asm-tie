@@ -163,6 +163,10 @@ def main():
     out_cases = copy_cases + [[e for e in c if e != "--no-batch-prompt"] for c in [nocopy] + copy_cases
                               if "--no-batch-prompt" in c]
     for extra in out_cases:
+        if a.q4 and "--no-batch-prompt" not in extra:
+            # prompt chunks on a Q4_K model run q4kb (one activation scale per 256 values), which
+            # rounds differently from one vector at a time; this compares the kernels, not q4kb
+            extra = extra + ["--no-q4k-batch"]
         r = masked(single(run, a.bin, a.model, extra))
         check(f"{' '.join(extra)}: same output as the plain kernel (rc {r[0]})", r[0] == 0 and r == ref)
     print(f"rss_test: {len(fails)} failure(s)")
