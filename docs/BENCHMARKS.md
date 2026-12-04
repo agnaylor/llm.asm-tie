@@ -887,7 +887,28 @@ c7i.4xlarge and c7a.4xlarge, `Qwen3-1.7B-Q4_K_M.gguf`, prompt tok/s against llam
 | c7a | 8 | 512 | 58.8 | 218.0 | 358.5 | 0.61 |
 | c7a | 8 | 2,048 | 51.3 | 197.3 | 295.6 | 0.67 |
 
-Still behind llama.cpp: the x86 engine has no int8 batched Q4_K kernel yet (llama.cpp repacks Q4_K for AVX-512 and AMX). Writing: c7i 1.06 to 1.15x llama.cpp, c7a 0.84 to 0.86x.
+Writing: c7i 1.06 to 1.15x llama.cpp, c7a 0.84 to 0.86x.
+
+### x86, Q4_K prompt chunks on AVX-512 VNNI
+
+The Q4_K prompt kernel now runs on AVX-512 VNNI (`vpdpbusd`, 16 rows per tile) and keeps the same arithmetic order as the 1-token kernel, so the output bytes are unchanged: logits and tokens identical to the previous build at `-t 1, 8, 16` on real Qwen3-0.6B and 1.7B Q4_K_M files, c7i and c7a; `make test-q4kv` checks the kernel byte for byte. AVX2-only CPUs keep the previous kernel.
+
+c7i.4xlarge and c7a.4xlarge, Qwen3 Q4_K_M, prompt tok/s, median of 3, against llama.cpp b12855 (`-DGGML_NATIVE=ON`):
+
+| machine | model | threads | prompt | before | after | llama.cpp | after / llama.cpp |
+|---|---|---:|---:|---:|---:|---:|---:|
+| c7i | 1.7B | 8 | 512 | 201.9 | 276.4 | 609.7 | 0.45 |
+| c7i | 1.7B | 8 | 2,048 | 187.4 | 250.5 | 494.3 | 0.51 |
+| c7i | 1.7B | 16 | 512 | 203.3 | 283.0 | 692.0 | 0.41 |
+| c7i | 1.7B | 16 | 2,048 | 191.9 | 259.1 | 556.7 | 0.47 |
+| c7i | 0.6B | 16 | 512 | 520.1 | 715.3 | 1,642.0 | 0.44 |
+| c7a | 1.7B | 8 | 512 | 218.0 | 287.2 | 355.8 | 0.81 |
+| c7a | 1.7B | 8 | 2,048 | 197.6 | 253.5 | 295.6 | 0.86 |
+| c7a | 1.7B | 16 | 512 | 422.8 | 553.3 | 692.8 | 0.80 |
+| c7a | 1.7B | 16 | 2,048 | 385.1 | 491.3 | 592.2 | 0.83 |
+| c7a | 0.6B | 16 | 512 | 1,084.1 | 1,361.0 | 1,543.6 | 0.88 |
+
+Writing speed is unchanged. Still behind llama.cpp: this kernel keeps exact-mode bytes, so activations stay float per 32 values; llama.cpp rounds them to 8 bits per 256 values (q8_K) and on c7i uses AMX. A `--fast-prompt` Q4_K kernel with that rounding is next.
 
 ### x86, where the threads run
 
