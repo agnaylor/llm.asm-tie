@@ -30,7 +30,7 @@ variants:
     recipe: mistral-7b-q4
     status: source
     size: 4.37 GB
-    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.24x llama.cpp on c7i and 0.92x on c7a; reads prompts at 0.4 to 0.7x."
+    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.24x llama.cpp on c7i and 0.92x on c7a; reads prompts at 0.4 to 0.7x by default, and with `--fast-prompt` (the images' default on Intel) at 0.98 to 1.17x on c7i and 0.75 to 0.83x on c7a."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
