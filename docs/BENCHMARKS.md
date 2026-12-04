@@ -1165,6 +1165,23 @@ Prompt tok/s on c7i.4xlarge, 434-token prompt, best of 3, same instance per row:
 
 On c7a.4xlarge the same runs are unchanged within noise. An AMX version of the exact Q4_K kernel was tried in a microbenchmark and dropped: each tile multiply's result has to be stored and read back for its per-lane float step, about 22 timer ticks per 16 x 16 tile, so it would be at most about 1.3 times as fast.
 
+### x86, exact 8-bit prompts with one row per lane
+
+The exact-mode 8-bit (Q8_0) prompt kernel on Intel now works the same way as the exact Q4_K one above: 16 rows against 8 tokens, each block's bytes transposed once per pass, each 4-product lane total started at the bits of 1.5 x 2^23 so that one subtraction gives its float. Output bytes are the previous build's on Qwen3-0.6B Q8_0, Qwen3-1.7B Q8_0 and Mistral-7B Q4_K_M at `-t 1, 8, 16`, default and `--fast-prompt`, on c7i and c7a; `make test-q8b`, `test-gguf-x86`, `test-long-prompt-x86`, `test-threads-x86` and `test-worker-x86` pass on both.
+
+Exact prompt tok/s on c7i.4xlarge, 434-token prompt, best of 3, same instance:
+
+| model | threads | before | after |
+|---|---:|---:|---:|
+| Qwen3-0.6B Q8_0 | 1 | 107.3 | 116.0 |
+| Qwen3-0.6B Q8_0 | 8 | 699.5 | 795.9 |
+| Qwen3-0.6B Q8_0 | 16 | 717.9 | 781.3 |
+| Qwen3-1.7B Q8_0 | 1 | 36.8 | 41.1 |
+| Qwen3-1.7B Q8_0 | 8 | 250.6 | 287.4 |
+| Qwen3-1.7B Q8_0 | 16 | 262.4 | 287.4 |
+
+AMD keeps the previous kernel (unchanged within noise on c7a). Exact mode stays at about half of llama.cpp's prompt speed on c7i: its arithmetic converts and adds every 4-product lane separately (8 conversions and 8 fused multiply-adds per 32 weights per row and token), where llama.cpp does one float step per 32 weights.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
