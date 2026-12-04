@@ -12,8 +12,8 @@
 ;   - Hybrid spin-then-futex wakeup with Dekker fence: zero kernel syscalls
 ;     during active generation, zero idle CPU burn when paused.
 ;   - FAST_Q8=1: rows / items claimed in chunks from a shared counter
-;     (TP_SET_CHUNK), except 1-token matmuls and attention (static
-;     ceiling-balanced slices);
+;     (TP_SET_CHUNK); a 1-token matmul gives each thread a static share of
+;     most of its rows first and hands out only the rest in claims;
 ;     FAST_Q8=0: deterministic 4-row-aligned static slices.
 ;     Rows are independent, so outputs are BIT-FOR-BIT identical across
 ;     1T..64T either way.
@@ -81,38 +81,101 @@ global tp_run
 %endif
 
 %define TP_JOB_FN           1           ; tp_K of a tp_run job (a matmul has K >= 32)
+%ifdef TP_PROF
+; TP_PROF builds: per job, the time each thread spends from the publish to
+; its done store, which thread is last, and the caller's wait (tp_prof_report)
+%macro PROF_TSC 1                       ; %1 (64-bit, not rax/rdx) = rdtsc
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     %1, rax
+%endmacro
+%endif
 
 %if FAST_Q8
 ; TP_SET_CHUNK (rbx = threads; tp_M, tp_K set): before a job is published,
-; tp_next = 0 and tp_chunk = the rows / items each claim takes. Every thread
-; (the caller too) claims [r0, r0 + chunk) from tp_next until it passes M, so
-; a thread slowed down by an SMT sibling, another process or an interrupt
-; takes fewer chunks instead of holding up the job. Rows and items are
-; independent, so the output does not depend on who runs what.
-;   1-token matmul (q8b_n = 0) and 1-token attention (tp_gqa_attn): no
-;     claims (tp_static = 1): every thread takes its static slice
-;     [ceil(tid*M/N), ceil((tid+1)*M/N)), the same rows (and the same heads'
-;     chunks, merged where they were computed) every token
-;   batched matmul: ceil(M / 4N), at most TP_CHUNK_BYTES / K rows (L2)
-;   attention, tp_run items: ceil(M / 4N); tp_run items rounded up to a
-;     multiple of tp_chunk_align when that is set (transformer_prefill's
-;     jobs that quantize tokens, while 16-token tables are written)
-; Clobbers rax, rcx, rdx.
+; how the rows / items [0, M) are handed out (tp_static):
+;   1  1-token matmuls, and 1-token attention on a pool whose threads do not
+;      share cores: static shares by weight (tp_S = M). Thread t takes
+;      [ceil(P[t]*S/W), ceil(P[t+1]*S/W)), P the prefix sums of the threads'
+;      weights and W their total (tp_wpre, set by tp_plan). Decode is
+;      memory-bound: a thread that shares its core with another of the
+;      pool's threads gets 3 parts to a lone thread's 5 (it runs at about
+;      0.6 of its speed), and each L3 domain (an AMD CCD, with its own link
+;      to memory) gets an equal part of the rows whatever number of the
+;      pool's threads it holds. Equal shares made every thread wait on the
+;      slowest: 9 threads on 8 cores ran at 0.7 of 8.
+;   2  1-token attention on a pool whose threads share cores (tp_shared): the
+;      same shares of the first tp_S = M - M / 2^TP_ATAIL items, then claims
+;      of ceil(T / N) of the rest (T = M - S), which the threads that finish
+;      first take: an item's cost is not the weights' guess on a shared core.
+;      (TP_TAIL > 0 builds: 1-token matmuls the same, with M / 2^TP_TAIL.)
+;   0  claims: every thread (the caller too) claims [r0, r0 + tp_chunk) from
+;      tp_next until it passes M, so a thread slowed down by an SMT sibling,
+;      another process or an interrupt takes fewer chunks instead of holding
+;      up the job. tp_run items: ceil(M / 4N), rounded up to a multiple of
+;      tp_chunk_align when that is set (transformer_prefill's jobs that
+;      quantize tokens, while 16-token tables are written); batched matmuls:
+;      ceil(M / 4N), at most TP_CHUNK_BYTES / K rows (L2).
+; Rows and items are independent and an attention head's chunks are merged
+; in a fixed order (ga_combine), so the output does not depend on who runs
+; what. Clobbers rax, rcx, rdx.
 %define TP_CHUNK_BYTES      262144
+%ifndef TP_TAIL
+%define TP_TAIL             0
+%endif
+%ifndef TP_ATAIL
+%define TP_ATAIL            2
+%endif
+%define TP_W_ALONE          5           ; share weights (tp_plan)
+%define TP_W_PAIRED         3
+%define TP_W_DOM            720720      ; divisible by 1 .. 16: per L3 domain
 %macro TP_SET_CHUNK 0
-    mov     rcx, rbx
-    mov     rax, [rel tp_K]
-    cmp     rax, TP_JOB_FN
-    jbe     %%quarter                   ; attention (0) or tp_run (1)
-    cmp     qword [rel q8b_n], 0
-    je      %%div
-%%quarter:
-    shl     rcx, 2
-%%div:
     mov     rax, [rel tp_M]
+    mov     [rel tp_S], rax
+    mov     qword [rel tp_next], 0
+    mov     rcx, [rel tp_K]
+    test    rcx, rcx
+    jz      %%attn
+    cmp     rcx, TP_JOB_FN
+    jbe     %%items                     ; tp_run (1)
+    cmp     qword [rel q8b_n], 0
+    jne     %%items
+%if TP_TAIL
+    mov     rdx, rax
+    shr     rdx, TP_TAIL
+    jmp     %%share
+%else
+    mov     dword [rel tp_static], 1
+    jmp     %%done
+%endif
+%%attn:
+    cmp     dword [rel tp_shared], 0
+    jne     %%atail
+    mov     dword [rel tp_static], 1
+    jmp     %%done
+%%atail:
+    mov     rdx, rax
+    shr     rdx, TP_ATAIL               ; T
+%%share:
+    sub     rax, rdx
+    mov     [rel tp_S], rax
+    mov     [rel tp_next], rax
+    lea     rax, [rdx + rbx - 1]
+    xor     edx, edx
+    div     rbx                         ; ceil(T / N)
+    test    rax, rax
+    jnz     %%tail
+    mov     eax, 1
+%%tail:
+    mov     [rel tp_chunk], rax
+    mov     dword [rel tp_static], 2
+    jmp     %%done
+%%items:
+    lea     rcx, [rbx * 4]
     lea     rax, [rax + rcx - 1]
     xor     edx, edx
-    div     rcx
+    div     rcx                         ; ceil(M / 4N)
     test    rax, rax
     jnz     %%cap
     mov     eax, 1
@@ -120,8 +183,6 @@ global tp_run
     mov     rcx, [rel tp_K]
     cmp     rcx, TP_JOB_FN
     jbe     %%set
-    cmp     qword [rel q8b_n], 0
-    je      %%set
     push    rax
     mov     eax, TP_CHUNK_BYTES
     xor     edx, edx
@@ -143,18 +204,8 @@ global tp_run
     and     rax, rcx
 %%store:
     mov     [rel tp_chunk], rax
-    mov     qword [rel tp_next], 0
-    mov     eax, 1                      ; tp_static: a 1-token attention job,
-    mov     rcx, [rel tp_K]
-    test    rcx, rcx
-    jz      %%stat
-    xor     eax, eax
-    cmp     rcx, TP_JOB_FN
-    jbe     %%stat
-    cmp     qword [rel q8b_n], 0
-    sete    al                          ; or a 1-token matmul
-%%stat:
-    mov     [rel tp_static], eax
+    mov     dword [rel tp_static], 0
+%%done:
 %endmacro
 %endif
 
@@ -331,38 +382,52 @@ tp_init:
     cmp     dword [rel tp_stop], 0
     jne     .worker_exit
     mov     r13d, eax                   ; latch new generation
+%ifdef TP_PROF
+    PROF_TSC rcx
+    mov     rdx, r12
+    shl     rdx, 6
+    lea     rax, [rel tp_prof_st]
+    mov     [rax + rdx], rcx
+    mov     eax, r13d
+%endif
     lea     rcx, [rel tp_done_arr]      ; started: next to its done slot
     mov     rdx, r12
     shl     rdx, 6
     mov     [rcx + rdx + 4], eax
 
 %if FAST_Q8
-    xor     ebx, ebx                    ; static slice not taken yet
+    xor     ebx, ebx                    ; static share not taken yet
 .claim:
-    cmp     dword [rel tp_static], 0
-    je      .dyn
+    mov     eax, [rel tp_static]
+    test    eax, eax
+    jz      .dyn
     test    ebx, ebx
-    jnz     .job_done
+    jz      .share
+    cmp     eax, 2                      ; share done: the tail, or nothing
+    je      .dyn
+    jmp     .job_done
+.share:
     mov     ebx, 1
-    ; this thread's static slice, ceiling-balanced:
-    ; r0 = ceil(tid * M / N), r1 = ceil((tid + 1) * M / N)
-    mov     rcx, [rel tp_M]
-    mov     r8, [rel tp_n_threads]
+    ; this thread's static share of [0, S), by weight:
+    ; r0 = ceil(P[tid] * S / W), r1 = ceil(P[tid + 1] * S / W)
+    mov     rcx, [rel tp_S]
+    mov     r8, [rel tp_wsum]
     lea     r9, [r8 - 1]
-    mov     rax, rcx
-    imul    rax, r12
+    lea     r10, [rel tp_wpre]
+    mov     rax, [r10 + r12 * 8]
+    imul    rax, rcx
     add     rax, r9
     xor     edx, edx
     div     r8
     mov     r14, rax                    ; r0
-    lea     rax, [r12 + 1]
+    mov     rax, [r10 + r12 * 8 + 8]
     imul    rax, rcx
     add     rax, r9
     xor     edx, edx
     div     r8
     mov     r15, rax                    ; r1
     cmp     r15, r14
-    jbe     .job_done
+    jbe     .claim                      ; empty share
     jmp     .run_slice
 .dyn:
     mov     rax, [rel tp_chunk]
@@ -436,6 +501,13 @@ tp_init:
 %endif
 
 .job_done:
+%ifdef TP_PROF
+    PROF_TSC rcx
+    mov     rdx, r12
+    shl     rdx, 6
+    lea     rax, [rel tp_prof_fin]
+    mov     [rax + rdx], rcx
+%endif
     ; Lock-free TSO release store to worker's private 64B cache line!
     lea     rax, [rel tp_done_arr]
     mov     rcx, r12
@@ -449,10 +521,147 @@ tp_init:
     syscall
     hlt
 
+%ifdef TP_PROF
+; tp_prof_job: after a job (caller, rbx = threads): per kind (0 attention,
+; 1 tp_run, 2 matmul) count, wall (publish -> last done), caller's own work,
+; sum over threads of (last done - own done) = time threads wait on the last
+; one; per thread its work and how often it was last.
+tp_prof_job:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    PROF_TSC r14                        ; all done
+    mov     rax, [rel tp_K]
+    mov     r12d, 2
+    cmp     rax, TP_JOB_FN
+    ja      .k
+    mov     r12d, eax                   ; 0 attention, 1 tp_run
+.k:
+    shl     r12, 6                      ; kind * 64
+    lea     r13, [rel tp_prof_kind]
+    add     r13, r12
+    inc     qword [r13]
+    mov     rax, r14
+    sub     rax, [rel tp_prof_pub]
+    add     [r13 + 8], rax              ; wall
+    mov     rax, [rel tp_prof_fin]
+    sub     rax, [rel tp_prof_pub]
+    add     [r13 + 16], rax             ; caller's work
+    ; last finisher
+    xor     ecx, ecx
+    xor     r8d, r8d                    ; max fin
+    xor     r9d, r9d                    ; its tid
+    lea     r10, [rel tp_prof_fin]
+.mx:
+    cmp     rcx, rbx
+    jae     .mx_done
+    mov     rdx, rcx
+    shl     rdx, 6
+    mov     rax, [r10 + rdx]
+    cmp     rax, r8
+    jbe     .mx_n
+    mov     r8, rax
+    mov     r9, rcx
+.mx_n:
+    inc     rcx
+    jmp     .mx
+.mx_done:
+    lea     r11, [rel tp_prof_thr]
+    mov     rdx, r9
+    shl     rdx, 6
+    inc     qword [r11 + rdx + 8]       ; times last
+    xor     ecx, ecx
+.th:
+    cmp     rcx, rbx
+    jae     .th_done
+    mov     rdx, rcx
+    shl     rdx, 6
+    mov     rax, r8
+    sub     rax, [r10 + rdx]
+    add     [r13 + 24], rax             ; waiting on the last
+    mov     rax, [r10 + rdx]
+    sub     rax, [rel tp_prof_pub]
+    add     [r11 + rdx], rax            ; thread's publish -> done
+    test    rcx, rcx
+    jz      .th_n
+    lea     rax, [rel tp_prof_st]
+    mov     rax, [rax + rdx]
+    sub     rax, [rel tp_prof_pub]
+    add     [r11 + rdx + 16], rax       ; start latency
+.th_n:
+    inc     rcx
+    jmp     .th
+.th_done:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+%macro PROF_PUT 2                       ; label string, value
+    mov     edi, 2
+    lea     rsi, [rel %1]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, %2
+    call    write_u64
+%endmacro
+tp_prof_report:
+    push    rbx
+    push    r12
+    push    r13
+    PROF_TSC rax
+    xor     r12d, r12d
+.kind:
+    cmp     r12d, 3
+    jae     .thr
+    mov     r13, r12
+    shl     r13, 6
+    lea     rax, [rel tp_prof_kind]
+    add     r13, rax
+    PROF_PUT pr_kind, r12
+    PROF_PUT pr_n, [r13]
+    PROF_PUT pr_wall, [r13 + 8]
+    PROF_PUT pr_main, [r13 + 16]
+    PROF_PUT pr_wait, [r13 + 24]
+    mov     edi, 2
+    lea     rsi, [rel pr_nl]
+    call    write_cstr
+    inc     r12d
+    jmp     .kind
+.thr:
+    xor     r12d, r12d
+.t:
+    cmp     r12, [rel tp_n_threads]
+    jae     .done
+    mov     r13, r12
+    shl     r13, 6
+    lea     rax, [rel tp_prof_thr]
+    add     r13, rax
+    PROF_PUT pr_tid, r12
+    PROF_PUT pr_busy, [r13]
+    PROF_PUT pr_last, [r13 + 8]
+    PROF_PUT pr_lat, [r13 + 16]
+    mov     edi, 2
+    lea     rsi, [rel pr_nl]
+    call    write_cstr
+    inc     r12
+    jmp     .t
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
+
 ; ----------------------------------------------------------------------------
 ; void tp_shutdown(void)
 ; ----------------------------------------------------------------------------
 tp_shutdown:
+%ifdef TP_PROF
+    call    tp_prof_report
+%endif
     cmp     qword [rel tp_n_threads], 1
     jle     .ret
     mov     dword [rel tp_stop], 1
@@ -511,6 +720,9 @@ tp_matmul_q8_0:
 %if FAST_Q8
     TP_SET_CHUNK
 %endif
+%ifdef TP_PROF
+    PROF_TSC [rel tp_prof_pub]
+%endif
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
     inc     r12d                        ; r12d = new_gen
@@ -537,19 +749,26 @@ tp_matmul_q8_0:
     sub     rsp, 8
     xor     r13d, r13d
 .main_claim:
-    cmp     dword [rel tp_static], 0
-    je      .main_dyn
+    mov     eax, [rel tp_static]
+    test    eax, eax
+    jz      .main_dyn
     test    r13d, r13d
-    jnz     .main_done
+    jz      .main_share
+    cmp     eax, 2                      ; share done: the tail, or nothing
+    je      .main_dyn
+    jmp     .main_done
+.main_share:
     mov     r13d, 1
     xor     r14d, r14d
-    mov     rax, [rel tp_M]
-    lea     rax, [rax + rbx - 1]
+    mov     rax, [rel tp_S]
+    imul    rax, [rel tp_wpre + 8]
+    mov     rcx, [rel tp_wsum]
+    lea     rax, [rax + rcx - 1]
     xor     edx, edx
-    div     rbx
+    div     rcx                         ; ceil(P[1] * S / W)
     mov     r15, rax
     test    r15, r15
-    jz      .main_done
+    jz      .main_claim
     jmp     .main_run
 .main_dyn:
     mov     rax, [rel tp_chunk]
@@ -585,6 +804,9 @@ tp_matmul_q8_0:
     call    [rel tp_W]
     jmp     .main_claim
 .main_done:
+%ifdef TP_PROF
+    PROF_TSC [rel tp_prof_fin]          ; tid 0
+%endif
     add     rsp, 8
     pop     r15
     pop     r14
@@ -656,6 +878,9 @@ tp_matmul_q8_0:
 
 .all_done:
     lfence
+%ifdef TP_PROF
+    call    tp_prof_job
+%endif
     add     rsp, 8
     pop     r12
     pop     rbx
@@ -691,6 +916,9 @@ tp_gqa_attn:
 
 %if FAST_Q8
     TP_SET_CHUNK
+%endif
+%ifdef TP_PROF
+    PROF_TSC [rel tp_prof_pub]
 %endif
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
@@ -734,6 +962,9 @@ tp_run:
 
 %if FAST_Q8
     TP_SET_CHUNK
+%endif
+%ifdef TP_PROF
+    PROF_TSC [rel tp_prof_pub]
 %endif
     mov     r12d, 1
     lock xadd dword [rel tp_gen], r12d
@@ -782,6 +1013,20 @@ tp_plan:
     sub     rsp, 8
     mov     r12, rdi
     mov     dword [rel tp_pin], 0
+    ; share weights: all equal (tp_wpre[i] = i) unless the plan pins threads
+    ; on SMT or on several L3 domains (.placed)
+    xor     eax, eax
+    lea     rbx, [rel tp_wpre]
+.w_eq:
+    mov     [rbx + rax * 8], rax
+    cmp     rax, r12
+    jae     .w_eq_done
+    inc     rax
+    jmp     .w_eq
+.w_eq_done:
+    mov     [rel tp_wsum], r12
+    mov     dword [rel tp_shared], 0
+    mov     qword [rsp], 0              ; 1: as many threads as CPUs (no pinning)
     cmp     qword [rel tp_place_test], 0
     jne     .list
     cmp     qword [rel tp_cpus_ovr], 0
@@ -792,7 +1037,9 @@ tp_plan:
     jz      .out
     mov     r13, rax
     cmp     r13, r12
-    jbe     .out                        ; no fewer threads than CPUs: nothing to choose
+    ja      .topo                       ; no fewer threads than CPUs: nothing to
+    mov     qword [rsp], 1              ; choose, only whether they share cores
+.topo:
     ; per CPU: L3 id and core key (package << 20 | core)
     xor     r15d, r15d
 .topo_lp:
@@ -872,6 +1119,11 @@ tp_plan:
     inc     r15
     jmp     .prim_lp
 .prim_done:
+    cmp     qword [rsp], 0
+    je      .choose
+    mov     [rel tp_shared], r14d       ; every CPU: threads share cores on SMT
+    jmp     .out
+.choose:
     cmp     rbp, 1
     ja      .order
     test    r14d, r14d
@@ -911,6 +1163,12 @@ tp_plan:
     mov     edx, [rbx + rcx * 4]
     lea     rbx, [rel tp_place]
     mov     [rbx + r15 * 4], edx
+    lea     rbx, [rel pl_core]
+    mov     edx, [rbx + rcx * 4]
+    lea     rbx, [rel pl_tcore]
+    mov     [rbx + r15 * 4], edx        ; core key of thread r15
+    lea     rbx, [rel pl_tdom]
+    mov     [rbx + r15 * 4], eax        ; and its L3 domain
     inc     r15
     mov     r9d, 1
     cmp     r15, r12
@@ -931,6 +1189,49 @@ tp_plan:
     jmp     .out                        ; (not reached: fewer threads than CPUs)
 .placed:
     mov     dword [rel tp_pin], 1
+    ; weights: TP_W_PAIRED for a thread whose core has another of the
+    ; pool's threads, TP_W_ALONE for one alone, times TP_W_DOM / the pool's
+    ; threads in its L3 domain; tp_wpre = prefix sums, tp_shared = any pair
+    xor     ecx, ecx                    ; tid
+    xor     r8d, r8d                    ; prefix
+    lea     r9, [rel pl_tcore]
+    lea     r10, [rel tp_wpre]
+    lea     rbp, [rel pl_tdom]
+.w_lp:
+    mov     [r10 + rcx * 8], r8
+    cmp     rcx, r12
+    jae     .w_done
+    mov     eax, [r9 + rcx * 4]
+    mov     esi, [rbp + rcx * 4]
+    mov     edi, TP_W_ALONE
+    xor     r13d, r13d                  ; threads in its domain
+    xor     r11d, r11d
+.w_scan:
+    cmp     r11, r12
+    jae     .w_add
+    cmp     [rbp + r11 * 4], esi
+    jne     .w_core
+    inc     r13d
+.w_core:
+    cmp     r11, rcx
+    je      .w_scan_next
+    cmp     [r9 + r11 * 4], eax
+    jne     .w_scan_next
+    mov     edi, TP_W_PAIRED
+    mov     dword [rel tp_shared], 1
+.w_scan_next:
+    inc     r11
+    jmp     .w_scan
+.w_add:
+    mov     eax, TP_W_DOM
+    xor     edx, edx
+    div     r13                         ; TP_W_DOM / threads in the domain
+    imul    rax, rdi
+    add     r8, rax
+    inc     rcx
+    jmp     .w_lp
+.w_done:
+    mov     [rel tp_wsum], r8
 .out:
     add     rsp, 8
     pop     r15
@@ -1620,6 +1921,18 @@ cg_read:
     ret
 
 section .rodata
+%ifdef TP_PROF
+pr_kind: db "prof kind ", 0
+pr_n:    db " jobs ", 0
+pr_wall: db " wall ", 0
+pr_main: db " caller ", 0
+pr_wait: db " wait_on_last ", 0
+pr_tid:  db "prof tid ", 0
+pr_busy: db " pub_to_done ", 0
+pr_last: db " last ", 0
+pr_lat:  db " start_lat ", 0
+pr_nl:   db 10, 0
+%endif
 s_pl_cpu:   db "/sys/devices/system/cpu/cpu", 0
 s_pl_l3:    db "/cache/index3/id", 0
 s_pl_core:  db "/topology/core_id", 0
@@ -1658,6 +1971,7 @@ tp_next:      resq 1                    ; next row / item to claim (TP_SET_CHUNK
 alignb 64
 tp_chunk:     resq 1                    ; rows / items per claim
 tp_chunk_align: resq 1                  ; 0, or tp_run claims in multiples of this
+tp_S:         resq 1                    ; static shares cover [0, tp_S) (tp_static 1, 2)
 tp_static:    resd 1                    ; 1: static slices (1-token matmul, attention)
 %endif
 alignb 64
@@ -1667,6 +1981,14 @@ resb 60
 alignb 64
 ; 64-byte isolated completion slot per worker (MAX_THREADS * 64 = 4096 bytes in .bss)
 tp_done_arr:  resb MAX_THREADS * 64
+%ifdef TP_PROF
+alignb 64
+tp_prof_st:   resb MAX_THREADS * 64     ; per thread: tsc it saw the job
+tp_prof_fin:  resb MAX_THREADS * 64     ; per thread: tsc of its done store
+tp_prof_thr:  resb MAX_THREADS * 64     ; per thread: work, times last, start latency
+tp_prof_kind: resb 3 * 64               ; per kind: jobs, wall, caller, waiting on the last
+tp_prof_pub:  resq 1
+%endif
 
 alignb 8
 tp_cpus_ovr:  resq 1                    ; tp_set_cpus value (0 = none)
@@ -1674,6 +1996,12 @@ tp_pin:       resd 1                    ; 1: threads pinned to tp_place (tp_plan
 tp_sysfs_cpu: resq 1                    ; tp_set_sysfs_cpu value (0 = /sys/devices/system/cpu/cpu)
 tp_place_test: resq 1                   ; tp_place_report: fake CPU count (0 = real)
 tp_place:     resd MAX_THREADS          ; CPU of each thread id
+pl_tcore:     resd MAX_THREADS          ; core key of each thread id (tp_plan)
+pl_tdom:      resd MAX_THREADS          ; L3 domain of each thread id
+tp_shared:    resd 1                    ; 1: some of the pool's threads share a core
+alignb 8
+tp_wpre:      resq MAX_THREADS + 1      ; prefix sums of the share weights (tp_plan)
+tp_wsum:      resq 1                    ; their total
 pl_cpu:       resd PL_MAX_CPUS          ; tp_plan scratch, per allowed CPU
 pl_l3:        resd PL_MAX_CPUS
 pl_core:      resd PL_MAX_CPUS
