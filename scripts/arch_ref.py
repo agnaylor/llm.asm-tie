@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""arch_ref.py -- numpy reference for the llama, qwen2, granite and phi3 GGUF
-families (Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x,
-Phi-4-mini).
+"""arch_ref.py -- numpy reference for the llama, qwen2, qwen3, granite and phi3
+GGUF families (Llama 3.x, Mistral v0.3, SmolLM2, Qwen2 / Qwen2.5, Qwen3,
+Granite 3.x, Phi-4-mini).
 
   arch_ref.py --gguf MODEL.gguf -p TEXT [--raw] [--tokens 1,2,3] [--act-quant]
-              [--engine-logits FILE --engine-tokens 1,2,3] [--out logits.f32]
+              [--think] [--today] [--engine-logits FILE --engine-tokens 1,2,3] [--out logits.f32]
 
 Written apart from the engine, from the Hugging Face definitions of the
-architectures (LlamaForCausalLM, Qwen2ForCausalLM, GraniteForCausalLM,
-Phi3ForCausalLM), so that it checks the engine's reading of the GGUF file
-too:
+architectures (LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM,
+GraniteForCausalLM, Phi3ForCausalLM), so that it checks the engine's reading of
+the GGUF file too:
 
 - Tokenizer: the file's vocabulary and merges, special tokens split off
   first (CONTROL and USER_DEFINED token texts), then the pre-tokenizer
@@ -24,14 +24,22 @@ too:
   (tokenizer.ggml.model llama: Mistral v0.3) is tokenized as llama.cpp's
   SPM tokenizer does (SPMTokenizer), with BOS in front of a raw prompt.
 - Chat prompt: the file's own tokenizer.chat_template rendered with jinja2
-  (one user message, add_generation_prompt), then tokenized as above.
+  (one user message, add_generation_prompt), then tokenized as above. The
+  environment is the one Hugging Face renders chat templates in: sandboxed,
+  trim_blocks and lstrip_blocks, loop controls, the tojson filter and the
+  raise_exception global; the items filter where the installed jinja2 lacks
+  it (before 3.1, e.g. Amazon Linux 2023's). strftime_now (today's date)
+  only with --today: the engine writes the template's own default date, what
+  a renderer without strftime_now gets. A Qwen3 file renders with
+  enable_thinking false, the engine's chat without --think (--think: true).
 - Forward pass in float64 from the dequantized Q8_0 / F32 tensors, per
   layer over all positions. Llama: llama.cpp writes attn_q / attn_k rows in
   the order of its pairwise RoPE; this script puts them back in the Hugging
   Face order and applies rotate_half RoPE with the llama3 frequency rule
   computed from its parameters (factor 32, 1, 4, 8192 for Llama 3.1 / 3.2),
   not from rope_freqs.weight, and checks that the two agree. Qwen2: q / k /
-  v biases, NeoX RoPE. Granite: llama with the input embedding times
+  v biases, NeoX RoPE. Qwen3: per-head RMSNorm of q and k (attn_q_norm,
+  attn_k_norm) before NeoX RoPE, no biases. Granite: llama with the input embedding times
   embedding_scale, each attention and MLP output times residual_scale before
   it is added, attention scores times attention.scale (not 1 / sqrt(head
   dim)), logits divided by logit_scale. Untied output.weight when the file
@@ -494,20 +502,56 @@ def tokenizer(g):
     raise SystemExit("arch_ref.py: tokenizer model %r not implemented" % model)
 
 
-def chat_prompt(g, prompt):
+def template_env(today=False, drop_items=False):
+    """The jinja2 environment Hugging Face renders chat templates in (transformers'
+    chat_template_utils), on any jinja2 from 2.10 on. drop_items: remove a built-in items filter
+    first (a test of the stand-in that an older jinja2 gets)."""
+    import datetime
+    import json
     import jinja2
+    import jinja2.ext
+    import jinja2.sandbox
+
+    def raise_exception(message):
+        raise jinja2.exceptions.TemplateError(message)
+
+    def tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
+        return json.dumps(x, ensure_ascii=ensure_ascii, indent=indent, separators=separators, sort_keys=sort_keys)
+
+    def items(value):                                # jinja2 3.1's filter
+        if isinstance(value, jinja2.Undefined):
+            return iter(())
+        if not hasattr(value, "items"):
+            raise TypeError("can only get item pairs from a mapping")
+        return iter(value.items())
+
+    env = jinja2.sandbox.ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
+                                                       extensions=[jinja2.ext.loopcontrols])
+    if drop_items:
+        env.filters.pop("items", None)
+    env.filters["tojson"] = tojson
+    env.filters.setdefault("items", items)
+    env.globals["raise_exception"] = raise_exception
+    if today:
+        env.globals["strftime_now"] = lambda fmt: datetime.datetime.now().strftime(fmt)
+    return env
+
+
+def chat_prompt(g, prompt, think=None, today=False, drop_items=False):
+    """The file's chat template for one user message and the generation prompt. think: None for the
+    engine's default (a Qwen3 file: enable_thinking false; other files get no enable_thinking)."""
     kv = g.kv
     toks = kv["tokenizer.ggml.tokens"]
     bos = toks[kv["tokenizer.ggml.bos_token_id"]].decode() if "tokenizer.ggml.bos_token_id" in kv else ""
     eos = toks[kv["tokenizer.ggml.eos_token_id"]].decode() if "tokenizer.ggml.eos_token_id" in kv else ""
-
-    def raise_exception(msg):
-        raise RuntimeError(msg)
-    env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True)
-    env.globals["raise_exception"] = raise_exception
-    t = env.from_string(kv["tokenizer.chat_template"].decode())
+    t = template_env(today, drop_items).from_string(kv["tokenizer.chat_template"].decode())
+    extra = {}
+    if think is None and kv["general.architecture"] == b"qwen3":
+        think = False
+    if think is not None:
+        extra["enable_thinking"] = think
     return t.render(messages=[{"role": "user", "content": prompt}], add_generation_prompt=True,
-                    bos_token=bos, eos_token=eos)
+                    bos_token=bos, eos_token=eos, **extra)
 
 
 # ---------------------------------------------------------------- weights
@@ -664,8 +708,10 @@ def forward(g, ids, aq=False, verbose=True):
         if b + "attn_q.bias" in g.tensors:
             bq, bk = W.get(b + "attn_q.bias"), W.get(b + "attn_k.bias")
             q, k, v = q + bq, k + bk, v + W.get(b + "attn_v.bias")
-        q = rope(q.reshape(T, nh, hd))
-        k = rope(k.reshape(T, nkv, hd))
+        q, k = q.reshape(T, nh, hd), k.reshape(T, nkv, hd)
+        if arch == "qwen3":                          # Qwen3Attention: q_norm / k_norm over head_dim
+            q, k = norm(q, W.get(b + "attn_q_norm.weight")), norm(k, W.get(b + "attn_k_norm.weight"))
+        q, k = rope(q), rope(k)
         v = v.reshape(T, nkv, hd)
         rep = nh // nkv
         k, v = np.repeat(k, rep, axis=1), np.repeat(v, rep, axis=1)
@@ -706,6 +752,8 @@ def main():
     ap.add_argument("--raw", action="store_true", help="no chat template")
     ap.add_argument("--tokens", help="token ids instead of a prompt")
     ap.add_argument("--act-quant", action="store_true")
+    ap.add_argument("--think", action="store_true", help="enable_thinking true (the engine's --think)")
+    ap.add_argument("--today", action="store_true", help="define strftime_now (today's date) as Hugging Face does")
     ap.add_argument("--engine-logits")
     ap.add_argument("--engine-tokens", help="the engine's PROMPT_TOKENS, to compare")
     ap.add_argument("--max-kl", type=float, default=1e-3)
@@ -718,7 +766,7 @@ def main():
     if a.tokens:
         ids = [int(t) for t in a.tokens.split(",")]
     else:
-        text = a.prompt if a.raw else chat_prompt(g, a.prompt)
+        text = a.prompt if a.raw else chat_prompt(g, a.prompt, True if a.think else None, a.today)
         ids = tok.raw(text) if a.raw else tok.encode(text)
         print("prompt text: %r" % text)
     print("prompt ids (%d): %s" % (len(ids), ",".join(map(str, ids))))
