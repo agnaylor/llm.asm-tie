@@ -130,6 +130,60 @@ global tp_run
 %ifndef TP_ATAIL
 %define TP_ATAIL            2
 %endif
+; Adaptive shares, on pools whose threads share cores: tp_plan's weights are
+; the start, and every TP_ADAPT_JOBS 1-token matmuls each thread's measured
+; rows per cycle of its share sets its weight (moving 1/2^TP_ADAPT_SHIFT of
+; the way, within [TP_WS / 8, TP_WS * 8]), so the threads finish together
+; however much an SMT sibling slows a thread: 3:5 is a guess, and 9 threads on
+; 8 cores ran below 8. Attention keeps tp_plan's weights (few items, so a
+; share is a coarse step and its rate noisy); without SMT the plan's weights
+; stand (c7a: adapting gained nothing, decode there is bandwidth-bound).
+%define TP_WS_BITS          20
+%define TP_WS               (1 << TP_WS_BITS)
+%ifndef TP_ADAPT_JOBS
+%define TP_ADAPT_JOBS       16
+%endif
+%ifndef TP_ADAPT_SHIFT
+%define TP_ADAPT_SHIFT      2
+%endif
+; TP_SHARE_START tid / TP_SHARE_END tid: a thread's share [r14, r15) rows and
+; its cycles, in its done slot (+16 rows, +8 cycles, +24 start). Clobber rax,
+; rcx, rdx, r8.
+%macro TP_SHARE_START 1
+    mov     rcx, %1
+    shl     rcx, 6
+    lea     r8, [rel tp_done_arr]
+    add     r8, rcx
+    mov     rcx, r15
+    sub     rcx, r14
+    mov     [r8 + 16], rcx
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     [r8 + 24], rax
+%endmacro
+%macro TP_SHARE_END 1
+    mov     rcx, %1
+    shl     rcx, 6
+    lea     r8, [rel tp_done_arr]
+    add     r8, rcx
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    sub     rax, [r8 + 24]
+    mov     [r8 + 8], rax
+%endmacro
+; TP_SHARE_BASE: r10 = the job kind's prefix sums, r8 = their total (rax)
+%macro TP_SHARE_BASE 0
+    xor     eax, eax
+    cmp     qword [rel tp_K], 0
+    sete    al
+    lea     r10, [rel tp_wsum2]
+    mov     r8, [r10 + rax * 8]
+    imul    rax, rax, (MAX_THREADS + 1) * 8
+    lea     r10, [rel tp_wpre2]
+    add     r10, rax
+%endmacro
 %macro TP_SET_CHUNK 0
     mov     rax, [rel tp_M]
     mov     [rel tp_S], rax
@@ -396,13 +450,18 @@ tp_init:
     mov     [rcx + rdx + 4], eax
 
 %if FAST_Q8
-    xor     ebx, ebx                    ; static share not taken yet
+    xor     ebx, ebx                    ; 0 share not taken, 1 running, 2 done
 .claim:
     mov     eax, [rel tp_static]
     test    eax, eax
     jz      .dyn
-    test    ebx, ebx
-    jz      .share
+    cmp     ebx, 1
+    jb      .share
+    ja      .after_share
+    TP_SHARE_END r12
+    mov     ebx, 2
+    mov     eax, [rel tp_static]
+.after_share:
     cmp     eax, 2                      ; share done: the tail, or nothing
     je      .dyn
     jmp     .job_done
@@ -410,10 +469,9 @@ tp_init:
     mov     ebx, 1
     ; this thread's static share of [0, S), by weight:
     ; r0 = ceil(P[tid] * S / W), r1 = ceil(P[tid + 1] * S / W)
+    TP_SHARE_BASE
     mov     rcx, [rel tp_S]
-    mov     r8, [rel tp_wsum]
     lea     r9, [r8 - 1]
-    lea     r10, [rel tp_wpre]
     mov     rax, [r10 + r12 * 8]
     imul    rax, rcx
     add     rax, r9
@@ -426,6 +484,7 @@ tp_init:
     xor     edx, edx
     div     r8
     mov     r15, rax                    ; r1
+    TP_SHARE_START r12
     cmp     r15, r14
     jbe     .claim                      ; empty share
     jmp     .run_slice
@@ -752,21 +811,27 @@ tp_matmul_q8_0:
     mov     eax, [rel tp_static]
     test    eax, eax
     jz      .main_dyn
-    test    r13d, r13d
-    jz      .main_share
+    cmp     r13d, 1
+    jb      .main_share
+    ja      .main_after
+    TP_SHARE_END 0
+    mov     r13d, 2
+    mov     eax, [rel tp_static]
+.main_after:
     cmp     eax, 2                      ; share done: the tail, or nothing
     je      .main_dyn
     jmp     .main_done
 .main_share:
     mov     r13d, 1
     xor     r14d, r14d
+    TP_SHARE_BASE
     mov     rax, [rel tp_S]
-    imul    rax, [rel tp_wpre + 8]
-    mov     rcx, [rel tp_wsum]
-    lea     rax, [rax + rcx - 1]
+    imul    rax, [r10 + 8]
+    lea     rax, [rax + r8 - 1]
     xor     edx, edx
-    div     rcx                         ; ceil(P[1] * S / W)
+    div     r8                          ; ceil(P[1] * S / W)
     mov     r15, rax
+    TP_SHARE_START 0
     test    r15, r15
     jz      .main_claim
     jmp     .main_run
@@ -881,6 +946,17 @@ tp_matmul_q8_0:
 %ifdef TP_PROF
     call    tp_prof_job
 %endif
+%if FAST_Q8
+    cmp     dword [rel tp_shared], 0      ; pools with SMT pairs only: where
+    je      .no_adapt                     ; the plan's 3:5 guess is off
+    cmp     dword [rel tp_static], 0      ; 1-token matmuls only: attention
+    je      .no_adapt                     ; items are few, so a share is a
+    cmp     qword [rel tp_K], 0           ; coarse step and its rate noisy
+    je      .no_adapt
+    mov     rdi, rbx
+    call    tp_adapt
+.no_adapt:
+%endif
     add     rsp, 8
     pop     r12
     pop     rbx
@@ -989,6 +1065,189 @@ tp_run:
     xor     edi, edi                    ; i0 = 0, i1 = n
     jmp     rax
 .run_none:
+    ret
+%endif
+
+%if FAST_Q8
+; ----------------------------------------------------------------------------
+; tp_adapt(rdi = threads): after a static job, add each thread's share rows and
+; cycles to its kind's totals; every TP_ADAPT_JOBS jobs of the kind, move each
+; weight toward the thread's measured rate (rows per cycle), scaled so the
+; weights keep their total, and redo the prefix sums. Only the split moves:
+; rows and attention items are independent, so the output bytes do not.
+; ----------------------------------------------------------------------------
+tp_adapt:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12, rdi                    ; threads
+    xor     eax, eax
+    cmp     qword [rel tp_K], 0
+    sete    al
+    mov     r13, rax                    ; kind: 0 matmul, 1 attention
+    imul    rax, rax, MAX_THREADS * 16
+    lea     rbx, [rel tp_acc]
+    add     rbx, rax                    ; per thread: cycles, rows
+    lea     r8, [rel tp_done_arr]
+    xor     ecx, ecx
+.acc:
+    cmp     rcx, r12
+    jae     .acc_done
+    mov     rdx, rcx
+    shl     rdx, 6
+    mov     rax, [r8 + rdx + 16]        ; rows
+    test    rax, rax
+    jz      .acc_n
+    mov     r9, rcx
+    shl     r9, 4
+    add     [rbx + r9 + 8], rax
+    mov     rax, [r8 + rdx + 8]         ; cycles
+    add     [rbx + r9], rax
+.acc_n:
+    inc     rcx
+    jmp     .acc
+.acc_done:
+    lea     rax, [rel tp_acnt]
+    inc     dword [rax + r13 * 4]
+    cmp     dword [rax + r13 * 4], TP_ADAPT_JOBS
+    jb      .ret
+    mov     dword [rax + r13 * 4], 0
+    mov     rax, r13
+    imul    rax, rax, MAX_THREADS * 8
+    lea     r14, [rel tp_wt]
+    add     r14, rax                    ; weights of the kind
+    lea     r15, [rel tp_rate]
+    xor     r9d, r9d                    ; sum of rates
+    xor     r10d, r10d                  ; sum of their threads' weights
+    xor     ecx, ecx
+.rate:
+    cmp     rcx, r12
+    jae     .rate_done
+    mov     qword [r15 + rcx * 8], 0
+    mov     rdx, rcx
+    shl     rdx, 4
+    mov     r11, [rbx + rdx]            ; cycles
+    mov     rax, [rbx + rdx + 8]        ; rows
+    mov     qword [rbx + rdx], 0
+    mov     qword [rbx + rdx + 8], 0
+    test    r11, r11
+    jz      .rate_n
+    test    rax, rax
+    jz      .rate_n
+    shl     rax, 24
+    xor     edx, edx
+    div     r11
+    test    rax, rax
+    jz      .rate_n
+    mov     [r15 + rcx * 8], rax
+    add     r9, rax
+    add     r10, [r14 + rcx * 8]
+.rate_n:
+    inc     rcx
+    jmp     .rate
+.rate_done:
+    test    r9, r9
+    jz      .ret
+    xor     ecx, ecx
+.upd:
+    cmp     rcx, r12
+    jae     .upd_done
+    mov     rax, [r15 + rcx * 8]
+    test    rax, rax
+    jz      .upd_n
+    mul     r10                         ; rate * weights' sum
+    div     r9                          ; / rates' sum: the target weight
+    mov     r11, [r14 + rcx * 8]
+    sub     rax, r11
+    sar     rax, TP_ADAPT_SHIFT
+    add     rax, r11
+    cmp     rax, TP_WS / 8
+    jge     .lo_ok
+    mov     rax, TP_WS / 8
+.lo_ok:
+    cmp     rax, TP_WS * 8
+    jle     .hi_ok
+    mov     rax, TP_WS * 8
+.hi_ok:
+    mov     [r14 + rcx * 8], rax
+.upd_n:
+    inc     rcx
+    jmp     .upd
+.upd_done:
+    mov     rdi, r13
+    mov     rsi, r12
+    call    tp_wt_prefix
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; tp_wt_prefix(rdi = kind, rsi = threads): tp_wpre2[kind], tp_wsum2[kind]
+tp_wt_prefix:
+    imul    rax, rdi, MAX_THREADS * 8
+    lea     r8, [rel tp_wt]
+    add     r8, rax
+    imul    rax, rdi, (MAX_THREADS + 1) * 8
+    lea     r9, [rel tp_wpre2]
+    add     r9, rax
+    xor     ecx, ecx
+    xor     edx, edx
+.l:
+    mov     [r9 + rcx * 8], rdx
+    cmp     rcx, rsi
+    jae     .d
+    add     rdx, [r8 + rcx * 8]
+    inc     rcx
+    jmp     .l
+.d:
+    lea     rax, [rel tp_wsum2]
+    mov     [rax + rdi * 8], rdx
+    ret
+
+; tp_wt_init(rdi = threads): both kinds' weights from tp_plan's (tp_wpre),
+; scaled to an average of TP_WS; totals cleared
+tp_wt_init:
+    push    rbx
+    mov     rbx, rdi
+    lea     r8, [rel tp_wpre]
+    mov     r9, [rel tp_wsum]
+    lea     r10, [rel tp_wt]
+    xor     ecx, ecx
+.l:
+    cmp     rcx, rbx
+    jae     .d
+    mov     rax, [r8 + rcx * 8 + 8]
+    sub     rax, [r8 + rcx * 8]
+    imul    rax, rbx
+    shl     rax, TP_WS_BITS
+    xor     edx, edx
+    div     r9
+    test    rax, rax
+    jnz     .s
+    mov     eax, 1
+.s:
+    mov     [r10 + rcx * 8], rax
+    mov     [r10 + rcx * 8 + MAX_THREADS * 8], rax
+    inc     rcx
+    jmp     .l
+.d:
+    lea     rdi, [rel tp_acc]
+    xor     eax, eax
+    mov     ecx, 2 * MAX_THREADS * 2
+    rep stosq
+    mov     qword [rel tp_acnt], 0
+    xor     edi, edi
+    mov     rsi, rbx
+    call    tp_wt_prefix
+    mov     edi, 1
+    mov     rsi, rbx
+    call    tp_wt_prefix
+    pop     rbx
     ret
 %endif
 
@@ -1233,6 +1492,10 @@ tp_plan:
 .w_done:
     mov     [rel tp_wsum], r8
 .out:
+%if FAST_Q8
+    mov     rdi, r12
+    call    tp_wt_init
+%endif
     add     rsp, 8
     pop     r15
     pop     r14
@@ -2002,6 +2265,14 @@ tp_shared:    resd 1                    ; 1: some of the pool's threads share a 
 alignb 8
 tp_wpre:      resq MAX_THREADS + 1      ; prefix sums of the share weights (tp_plan)
 tp_wsum:      resq 1                    ; their total
+%if FAST_Q8
+tp_wt:        resq 2 * MAX_THREADS      ; adaptive weights per kind (tp_adapt)
+tp_wpre2:     resq 2 * (MAX_THREADS + 1) ; their prefix sums per kind
+tp_wsum2:     resq 2                    ; their totals
+tp_acc:       resq 2 * MAX_THREADS * 2  ; per kind and thread: cycles, rows
+tp_rate:      resq MAX_THREADS          ; tp_adapt scratch
+tp_acnt:      resd 2                    ; jobs counted per kind
+%endif
 pl_cpu:       resd PL_MAX_CPUS          ; tp_plan scratch, per allowed CPU
 pl_l3:        resd PL_MAX_CPUS
 pl_core:      resd PL_MAX_CPUS
