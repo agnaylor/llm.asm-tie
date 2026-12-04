@@ -116,6 +116,7 @@ global q8b_xsum
 global dequant_row_q8_0
 global matmul_q8_0_range
 global matmul_q8_0_range_any
+global matmul_q8_0_range_any_lone          ; a pool thread alone on its core (tp_alone)
 global q8b_n
 global q8b_out_stride
 global dot_f32_avx2
@@ -704,8 +705,9 @@ matmul_q8_0_range:
     ; 1 token: on Intel with AVX-512 VNNI (g_q8vnni1) q8v_range, two rows per
     ; pass sharing each activation load, unless the pool runs threads on both
     ; halves of a core (g_q8v1_paired: there the AVX2 rows below are faster,
-    ; c7i 16 threads); elsewhere the AVX2 rows (as fast as VNNI on c7a). The
-    ; same bytes either way.
+    ; c7i 16 threads; a pool thread alone on its core still takes q8v_range
+    ; through matmul_q8_0_range_any_lone); elsewhere the AVX2 rows (as fast as
+    ; VNNI on c7a). The same bytes either way.
     cmp     dword [rel g_q8vnni1], 0
     je      .a5rows
     cmp     dword [rel g_q8v1_paired], 0
@@ -2132,8 +2134,24 @@ matmul_q8_0_range_any:
     cmp     qword [rel q8b_n], 0
     jne     matmul_q8_0_batch_range
     jmp     matmul_q8_0_range
+; The same for a pool thread alone on its core: on Intel with AVX-512 VNNI
+; its 1-token rows take q8v_range even when other threads of the pool share
+; cores (g_q8v1_paired). The same bytes either way.
+matmul_q8_0_range_any_lone:
+    cmp     qword [rel q8b_n], 0
+    jne     matmul_q8_0_batch_range
+%if Q8V
+    cmp     dword [rel g_wq4], 0
+    jne     matmul_q8_0_range
+    cmp     dword [rel g_q8vnni1], 0
+    je      matmul_q8_0_range
+    test    ecx, 127
+    jz      q8v_range
+%endif
+    jmp     matmul_q8_0_range
 %else
 matmul_q8_0_range_any:
+matmul_q8_0_range_any_lone:
     jmp     matmul_q8_0_range
 %endif
 
@@ -2409,6 +2427,7 @@ matmul_q8_0_range:
 
 %if FAST_Q8 == 0
 matmul_q8_0_range_any:
+matmul_q8_0_range_any_lone:
     jmp     matmul_q8_0_range
 %endif
 

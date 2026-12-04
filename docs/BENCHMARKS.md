@@ -1375,6 +1375,19 @@ c7i.4xlarge, fork main c02df2b before / after on the same instance, best of 3; 2
 
 Raw output: `opt-x86-decode/d9-20261204-1145` and `d9b-20261204-1209`.
 
+Between 9 and 15 threads some of the c7i's cores ran two of the pool's threads and the rest one, and the whole pool fell back to the AVX2 rows: 9 threads ran at 0.88 of 8. The kernel is now chosen per thread: a thread alone on its core takes `q8v_range`, a thread that shares its core the AVX2 rows. Same bytes (Qwen3-0.6B and Qwen3-1.7B Q8_0 logits and text identical at 1, 8, 9, 12 and 16 threads on c7i and c7a; `make all`, `test-threads-x86`, `test-worker-x86`, `test-q8b` pass).
+
+c7i.4xlarge, fork main 3e8b0ab before / after on the same instance, best of 3. Decode tok/s:
+
+| model | context | 8 | 9 | 10 | 12 | 14 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3-0.6B | 0 | 125.2 / 125.4 | 110.7 / 125.8 | 114.1 / 127.1 | 121.5 / 130.1 | 128.9 / 134.2 | 137.3 / 137.4 |
+| Qwen3-0.6B | 2048 | 81.5 / 81.4 | 73.1 / 79.0 | 74.0 / 78.8 | 76.9 / 80.3 | 80.0 / 82.0 | 83.6 / 83.2 |
+| Qwen3-1.7B | 0 | 45.5 / 45.5 | 44.2 / 45.8 | 45.0 / 46.3 | 47.0 / 47.6 | 48.9 / 49.1 | 50.8 / 50.8 |
+| Qwen3-1.7B | 2048 | 38.1 / 38.0 | 36.5 / 37.6 | 37.0 / 37.8 | 38.3 / 38.8 | 39.7 / 39.8 | 40.8 / 41.0 |
+
+The c7a (no SMT) is unchanged. Still below 8 threads: Qwen3-0.6B at 2048 tokens, 9 to 12 threads (attention; handing its tail out in smaller claims did not help). Raw output: `opt-x86-decode/ln1-20261204-1249`.
+
 ### x86, Q4_K_M files: Q4_K rows per layer
 
 A Q4_K_M file keeps `attn_v` and `ffn_down` at 6 bits in some layers. The x86 loader used to make each such group 8-bit in every layer, so Mistral-7B read 5.6 GB per token where the file holds 4.4. Now a group that is Q4_K in some layers only keeps 4-bit rows in those layers and is 8-bit only where the file is not 4-bit ([MODELS.md](MODELS.md#on-the-x86-64-engine)). Resident size: Mistral-7B Q4_K_M 5.55 to 4.90 GB, Qwen3-1.7B Q4_K_M 1.42 to 1.28 GB.

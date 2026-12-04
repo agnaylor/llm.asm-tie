@@ -56,6 +56,7 @@ extern parse_u64
 extern write_cstr
 extern write_u64
 extern matmul_q8_0_range_any
+extern matmul_q8_0_range_any_lone
 extern q8b_n
 %define TP_W_ALONE          5           ; share weights (tp_plan)
 %define TP_W_PAIRED         3
@@ -545,7 +546,17 @@ tp_init:
 %endif
     mov     r8,  r14                    ; r0
     mov     r9,  r15                    ; r1
+%if FAST_Q8
+    lea     rax, [rel tp_alone]
+    cmp     dword [rax + r12 * 4], 0
+    jne     .wmm_lone
     call    matmul_q8_0_range_any
+    jmp     .claim
+.wmm_lone:
+    call    matmul_q8_0_range_any_lone
+%else
+    call    matmul_q8_0_range_any
+%endif
 %if FAST_Q8
     jmp     .claim
 .run_attn:
@@ -859,7 +870,12 @@ tp_matmul_q8_0:
     je      .main_fn
     mov     r8,  r14
     mov     r9,  r15
+    cmp     dword [rel tp_alone], 0
+    jne     .mmm_lone
     call    matmul_q8_0_range_any
+    jmp     .main_claim
+.mmm_lone:
+    call    matmul_q8_0_range_any_lone
     jmp     .main_claim
 .main_attn:
     mov     rcx, r14                    ; h0
@@ -1485,6 +1501,11 @@ tp_plan:
     inc     r11
     jmp     .w_scan
 .w_add:
+    lea     rax, [rel tp_alone]
+    xor     edx, edx
+    cmp     edi, TP_W_ALONE
+    sete    dl
+    mov     [rax + rcx * 4], edx        ; 1: alone on its core
     mov     eax, TP_W_DOM
     xor     edx, edx
     div     r13                         ; TP_W_DOM / threads in the domain
@@ -2263,6 +2284,7 @@ tp_sysfs_cpu: resq 1                    ; tp_set_sysfs_cpu value (0 = /sys/devic
 tp_place_test: resq 1                   ; tp_place_report: fake CPU count (0 = real)
 tp_place:     resd MAX_THREADS          ; CPU of each thread id
 pl_tcore:     resd MAX_THREADS          ; core key of each thread id (tp_plan)
+tp_alone:     resd MAX_THREADS          ; 1: no other pool thread on this thread's core (tp_plan)
 pl_tdom:      resd MAX_THREADS          ; L3 domain of each thread id
 tp_shared:    resd 1                    ; 1: some of the pool's threads share a core
 alignb 8
