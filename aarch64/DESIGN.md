@@ -1261,13 +1261,13 @@ has.
 | weights | Q4_0 / Q4_K layer matrices, Q8_0 or Q4_0 embedding | Q8_0 |
 
 Version 4 (upstream PR #64, head cecd4bf) is the Q4 column
-with two changes: version 4, and bytes 112..127 are a u64 0 (the place of an
-untied output head, `HDR_OFF_LM_HEAD`), the u32 Q4 mask at 120 and 4 reserved
-bytes. Both engines read it through the same code as a version 3 Q4 file
-(the mask's offset is the only difference: `HDR_Q4_MASK`,
-`HDR_Q4_MASK_V3`), and in v1, v2 and v4 refuse a non-zero value at 112 with
-the untied `lm_head` line, at upstream's place among the checks (after the
-file size). The
+with two changes: version 4, and bytes 112..127 are a u64 (the offset of an
+untied output head, `HDR_OFF_LM_HEAD`, 0 when tied), the u32 Q4 mask at 120
+and 4 reserved bytes. Both engines read it through the same code as a version
+3 Q4 file (the mask's offset is the only difference: `HDR_Q4_MASK`,
+`HDR_Q4_MASK_V3`). In v1, v2 and v4 an untied head is read from offset 112
+(x86 `CTX_LMHEAD_PTR`, ARM a Q8_0 matrix of its own at `CTX_LM_PTR`), with
+upstream's checks at upstream's place (after the file size). The
 exporter writes version 4 (`--q4-version 3` for the earlier header, which
 is read for a transition only); `make test-compat` holds it
 to upstream's bytes and runs each side's files in the other side's engine,
@@ -2051,8 +2051,24 @@ q_dim 4096 > dim), both engines:
   32-value tail, the fast kernels likewise; K = 2048 / 2560 / 4096 / 6144 /
   9728 are all multiples of 128, the synthetic shapes use K = 160 and 608
   to keep the tail paths covered. The activation buffer `q8_xq` holds
-  Q8_MAX_K = 16384 values on both engines: enough for every Qwen3 up to 4B
-  (largest K 9728); larger K is refused at load time.
+  Q8_MAX_K = 32768 values on both engines (`MODEL_MAX_K`): Qwen3-32B's
+  largest K is 25600, Qwen2.5-7B's 18944; larger K is refused at load time.
+  Every buffer sized by it is static: `q8_xq` and its scales and block sums,
+  `q8_row_tmp`, the prompt chunks' and batched decode's quantized inputs
+  (`q8b_px`, `q8b_ps`, `q8b_pxsum`, `q8b_pxi8`; x86 `q8b_xq`, `q8b_xs`), the
+  x86 GGUF loader's row buffers, the VNNI kernel's `q8v_xc` / `q8v_se` and
+  the x86 per-head attention counters (`ga_left`, MODEL_MAX_K / 32 heads).
+  .bss at 32768 against 16384 (ARM also with `ld_mats` for five matrices
+  per layer and the untied head, +65 KB): ARM exact 3.35 MB (2.54), fast
+  3.40 MB (2.58), bare-metal image 3.65 MB (2.82), x86 default build
+  14.83 MB (8.05; its 128-token prompt chunks hold three K-wide tables per
+  token), x86 Qwen3.5 build 1.50 MB (1.30). The pages
+  a model's K does not reach are never touched: peak RSS of an 8-token
+  Qwen3-0.6B run before and after, within run-to-run noise: x86 native
+  635.6 / 635.8 MB, ARM fast under qemu 646.2 / 646.2 MB. They stay static rather than sized at load because the
+  kernels address them PC-relative.
+  The accumulators are not affected: products are summed per block of 32
+  in int32 and then in float.
 - Thread pool: rows (x86 static ceil(M/N), A64 claim word with M < 2^23)
   and heads (32 for 4B) are 64-bit counts; M up to 151,936.
 - Copy table (`q8il.inc`, 1024 entries): 4 matrices per layer plus the LM
@@ -2065,8 +2081,9 @@ q_dim 4096 > dim), both engines:
 - Exporter: reads shards via each shard's own header (index file
   optional and cross-checked); streams row blocks (peak RSS 148 MB for a
   full-size 4B checkpoint) instead of holding whole tensors and float32
-  temporaries in memory (several GB for the 4B embedding); refuses untied,
-  non-Qwen3, rope-scaled, sliding-window and out-of-limit configs. Output
+  temporaries in memory (several GB for the 4B embedding); writes an untied
+  lm_head after the final norm (offset at 112); refuses non-Qwen3,
+  rope-scaled, sliding-window and out-of-limit configs. Output
   for 0.6B is byte-identical to upstream's exporter, which reads only
   `model.safetensors` and writes an untied model as if tied.
 
@@ -2081,8 +2098,10 @@ engines:
 |---|---|
 | file of 128 bytes or more (before the magic / version check) | `error: model file is shorter than the 128-byte .asmbin header` |
 | header file size <= actual size | `error: model file is shorter than its header says (truncated or incomplete copy)` |
-| v1, v2, v4: 0 at header offset 112 (`HDR_OFF_LM_HEAD`) | `error: model stores an untied lm_head (header off_lm_head), which is not supported` |
-| `HDR_FLAG_TIED_EMB` set | `error: model header has neither tied embeddings nor an lm_head` |
+| v1, v2, v4, tied: 0 at header offset 112 (`HDR_OFF_LM_HEAD`) | `error: model header sets both tied embeddings and an lm_head offset` |
+| untied (v1, v2, v4): an offset at 112; Q4 v3: tied | `error: model header has neither tied embeddings nor an lm_head` |
+| untied: the offset 64-byte aligned, 128 or more | `error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header` |
+| untied: no Q4_0 embedding | `error: Q4 embedding / LM head flag is only valid when embeddings are tied` |
 | `HDR_FLAG_QK_NORM` set | `error: model header lacks the QK-norm flag: not a Qwen3 .asmbin` |
 | hash mask = 2^19 - 1 | `error: tokenizer merge table is not 2^19 slots` |
 | no zero dimension, vocab or max_seq | `error: model header has a zero dimension` |
@@ -2090,7 +2109,7 @@ engines:
 | dim, hidden_dim % 32 = 0 | `error: dim and hidden_dim must be multiples of 32` |
 | head_dim % 32 = 0 (saxpy / rope / rmsnorm steps) | `error: head_dim must be a multiple of 32` |
 | n_heads % n_kv_heads = 0 | `error: n_heads must be a multiple of n_kv_heads` |
-| dim, hidden_dim, q_dim <= 16384 | `error: dim, hidden_dim and n_heads*head_dim must be at most 16384` |
+| dim, hidden_dim, q_dim <= 32768 | `error: dim, hidden_dim and n_heads*head_dim must be at most 32768` |
 | vocab > 151668, EOS ids < vocab | `error: vocab_size is too small for the Qwen3 special tokens` |
 | layer_stride >= one layer's tensors | `error: layer_stride is smaller than one layer's tensors` |
 | embedding, layers, final norm inside the file | `error: a tensor in the model header lies outside the file` |
@@ -2287,7 +2306,7 @@ same order and text; `gen_synth_model.py` `Q35_ERRORS` has one broken file
 per check): file not shorter than its header says; tied embeddings and the
 QK-norm flag; merge table of 2^19 slots; no zero dimension; at most 255
 layers; `dim`, `hidden_dim`, `head_dim` multiples of 32; `n_heads` a multiple
-of `n_kv_heads`; `dim`, `hidden_dim`, `n_heads * head_dim` at most 16,384;
+of `n_kv_heads`; `dim`, `hidden_dim`, `n_heads * head_dim` at most 32,768;
 rotary dims a multiple of 16 and at most `head_dim`; EOS ids, template ids
 and the sampling limit inside the vocabulary; the layer table inside the
 file; layer types 0 or 1 only; with DeltaNet layers: equal key and value
@@ -2305,7 +2324,7 @@ Qwen3.5-4B: not examined (no config or weights here). Nothing is sized for
 token ids come from the header, and the synthetic shapes use other values
 for each. It would load if it stays inside the limits above; if its
 DeltaNet head dim is not 128, its key and value head counts differ, or a
-row is longer than 16,384, the kernels on both architectures need work
+row is longer than 32,768, the kernels on both architectures need work
 first. A v3 file over 4 GiB was not tested (`test-bigfile` covers v2).
 
 Tokenizer: byte-level BPE behind the regex pre-tokenizer ("Pre-tokenizer"
@@ -2989,7 +3008,7 @@ own code.
   checked against the list of the file's architecture once all keys are
   read. Tensor table: a name is `token_embd.weight`, `output_norm.weight` or
   `blk.N.<one of 21 suffixes>`, anything else is ignored; `output.weight`
-  is the untied-head refusal. Then the header copy is rewritten as the
+  is an untied LM head (`CTX_LM_PTR`), refused in a Qwen3.5 file. Then the header copy is rewritten as the
   `.asmbin` header of the model: v2 for Qwen3; for Qwen3.5 the v3 header
   with layer stride 0, the template ids and the sampling limit found in
   the vocabulary, the Gated DeltaNet dimensions, and the layer types
@@ -3119,7 +3138,8 @@ runs the code it ran before (Qwen3 output byte-identical, docs/MODELS.md).
   every layer's q, k, v biases are F32 items in layer slots 6, 7, 9
   (`LT_BQ_SLOT`..). `rope_freqs.weight` (Llama 3.1+) is an item at
   `CTX_ROPE_FF`; `output.weight`, when the file has one, a matrix at
-  `CTX_LM_PTR` (an untied head; a Qwen3 file with one is still refused).
+  `CTX_LM_PTR` (an untied head; a Qwen3 file's `output.weight` goes there too,
+  with nothing else of this section).
   Then `CTX_ARCH` and `CTX_AFLAGS`: `AF_NO_QKNORM`, `AF_QKV_BIAS`,
   `AF_ROPE_PAIRS` (llama only).
 - Forward pass: where Qwen3 does QK-Norm and RoPE (transformer_forward and

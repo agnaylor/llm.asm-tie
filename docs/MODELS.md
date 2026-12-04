@@ -4,14 +4,16 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 
 ## Qwen3
 
-Qwen3 dense text models with tied embeddings. All share the vocabulary (151,936), head_dim 128, RMSNorm eps 1e-6, RoPE theta 1e6 and SiLU.
+Qwen3 dense text models. All share the vocabulary (151,936), head_dim 128, RMSNorm eps 1e-6, RoPE theta 1e6 and SiLU. Up to 4B the embedding is the LM head; 8B and larger store their own (`lm_head.weight`, GGUF `output.weight`), which an `.asmbin` carries after the final norm, its offset at header offset 112 (upstream's layout).
 
 | Model | Shape (dim / hidden / layers / heads / KV heads) | `.asmbin` v2 (default) | v1 (`--scale-dtype fp32`) | Status |
 |---|---|---:|---:|---|
 | [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) | 1024 / 3072 / 28 / 16 / 8 | 643,469,504 B | 680,718,528 B | verified on hardware (Graviton2-5, Apple M5, EPYC) |
 | [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B) | 2048 / 6144 / 28 / 16 / 8 | 1,838,448,832 B | 1,945,977,024 B | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
 | [Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B) | 2560 / 9728 / 36 / 32 / 8 | 4,284,422,336 B | 4,535,814,336 B | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
-| Qwen3-8B and larger | untied LM head | - | - | not supported: the exporter and the engines refuse them |
+| [Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) | 4096 / 12288 / 36 / 32 / 8 | - | - | untied LM head; generated files only |
+| [Qwen3-14B](https://huggingface.co/Qwen/Qwen3-14B) | 5120 / 17408 / 40 / 40 / 8 | - | - | the same |
+| [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) | 5120 / 25600 / 64 / 64 / 8 | - | - | the same |
 
 What "verified" covers is listed in [VERIFICATION.md](VERIFICATION.md).
 
@@ -149,6 +151,7 @@ The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is 
 |---|---|
 | Container | GGUF version 3: header, key / value table, tensor table. Another version is refused as any file that is no model (`error: failed to load .asmbin model`) |
 | Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`, `granite`: [below](#llama-3x-and-qwen25-gguf); `phi3`: [Phi-4-mini](#phi-4-mini-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
+| LM head | the embedding, or `output.weight` where the file has one (Qwen3-8B and larger; Q4_K refused, other types become Q8_0). A Qwen3.5 file with `output.weight` is refused |
 | Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_0, Q5_0, the IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
 | Tokenizer | built at load from `tokenizer.ggml.tokens`, `token_type` and `merges` (`tokenizer.ggml.model` must be `gpt2`): the same tables an export has. Qwen3: the nine tokens of the chat template must be at the ids the engine has built in. Qwen3.5: their ids are taken from the vocabulary (the first token with each text) |
 | Chat template | not interpreted. The engine's built-in Qwen template is used, and a file whose `tokenizer.chat_template` is not a known Qwen template (by its hash) is refused. Known: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes) and the one in Qwen's Qwen3-Embedding-0.6B-GGUF files (4116 bytes: tool responses found with `startswith` / `endswith` in the reversed loop, nothing the built-in template renders); for `qwen35`, the template in Unsloth's Qwen3.5-2B file. A template known for one architecture is refused in a file of the other |
@@ -563,7 +566,7 @@ Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types (Q4_K_M)
 | v3, Q4 layout | the same with `--q4-version 3`; what this tree wrote for Q4 before version 4 | Qwen3 | as v4, with the projection mask at offset 112. Read for a transition only |
 | v3, Qwen3.5 layout | a Qwen3.5 checkpoint | Qwen3.5 | a 256-byte header and a per-layer descriptor table, see [scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md) |
 
-Header offset 112 (u64) in v1, v2 and v4 is upstream's place for the file offset of an untied output head; 0 means the head is the embedding. Both engines refuse a file with another value there, with upstream's line for a stored untied `lm_head`. The exporter writes 0.
+Header offset 112 (u64) in v1, v2 and v4 is the file offset of an untied output head (Q8_0 `[vocab, dim]`, the embedding's row layout, after the final norm, 64-byte aligned; the tied flag clear); 0 with the tied flag means the head is the embedding. Upstream's layout and load checks: the tied flag with an offset, neither, an offset inside the header or not aligned, a head that does not fit the file, and a Q4_0 embedding with an untied head are refused with upstream's lines. The exporter writes an untied head for a checkpoint with `tie_word_embeddings` false (version 4 when it has Q4 layers; `--q4-version 3` and `--embed-quant q4_0` are refused then).
 
 Version 4 is upstream's number for Q4 files: its pull request #64 (open) moves Q4 from version 3 to version 4 with the mask at 120, and keeps version 3 for Qwen3.5. The exporter here writes version 4, byte-identical with the files of that pull request's exporter at cecd4bf (`make test-compat`, `make test-export`). Version 3 Q4 files, which this tree wrote before, still load in both engines here for a transition, and will stop loading; upstream's engine refuses them. Such a file becomes a version 4 file by its header alone: version 4, 0 at 112, the mask at 120. Should the pull request change its layout before it is merged, the exporter follows it.
 
@@ -573,7 +576,8 @@ Version 3 names two layouts: two contributors chose the number independently, an
 |---|---|---|---|
 | v1, v2 | runs | refused | runs |
 | v4 | runs | refused as a bad header | runs |
-| v1, v2, v4 with a value at offset 112 | refused: untied `lm_head` | refused | refused: untied `lm_head` |
+| v1, v2, v4 with an untied head at offset 112 | runs | refused | runs |
+| v1, v2, v4, tied flag and a value at offset 112 | refused | refused | refused |
 | v3, Q4 layout | runs | refused, one line that names the default build | runs |
 | v3, Qwen3.5 layout | refused, one line that names the qwen35 build | runs | runs |
 | layer stride 0 with a Q4 flag | refused | refused | refused |
@@ -611,7 +615,7 @@ The prebuilt images carry exported weights: `qwen3-0.6b`, `qwen3-1.7b` (1.8 GB o
 - It reads sharded checkpoints (`model-0000N-of-0000M.safetensors`, with or without the index file).
 - It quantizes a block of rows at a time: peak RSS 148 MB on a full-size random-weight 4B checkpoint. Qwen's real tokenizer adds some tens of MB.
 - It needs the output's size in free disk.
-- It refuses models the format cannot hold, such as the untied LM head of Qwen3-8B and larger.
+- It writes the untied LM head of Qwen3-8B and larger after the final norm (upstream's layout); `make qwen3-8b-check`, part of `make export-check`, holds Qwen3-8B's shapes and file size to upstream's contract.
 - Its output for Qwen3-0.6B is byte-identical to upstream's exporter (`make test-export`).
 - It writes `.asmbin` v3 for Qwen3.5, with the same shard and streaming support.
 - It writes Q4_0 and Q4_K files for Qwen3 with the quantizers of upstream pull request #64; every option gives the same bytes as that exporter (`make test-export`).
@@ -630,7 +634,7 @@ Qwen3 files (v1, v2):
 - tied embeddings and the QK-norm flag present;
 - `dim` and `hidden_dim` multiples of 32; head_dim a multiple of 32;
 - `n_heads` a multiple of `n_kv_heads`;
-- no matrix row longer than 16,384 values (`dim`, `hidden_dim`, `n_heads * head_dim`);
+- no matrix row longer than 32,768 values (`dim`, `hidden_dim`, `n_heads * head_dim`): Qwen3-32B's 25,600 and Qwen2.5-7B's 18,944 fit;
 - at most 255 layers;
 - a vocabulary that holds the Qwen3 special tokens;
 - every tensor inside the file;
@@ -684,6 +688,8 @@ The loader reads the weights into memory once, in the layout the selected kernel
 | Estimate, full context of 2048 | 1.1 GB | 2.3 GB | 4.9 GB |
 | Measured on Graviton with the file mapped, short prompt, kernel without a copy | 0.63 GB (631 MB) | 1.8 GB | 4.2 GB |
 | The same, kernel that copied the weights | 0.85 GB (849 MB) | 2.2 GB | 4.7 GB |
+
+Qwen3-8B, 14B and 32B as Q8_0 GGUF files (about 9, 16 and 35 GB): the KV cache takes 288, 320 and 512 KiB per position, 2 GiB for 32B at the GGUF default context of 4096, so 32B fits a 64 GB machine with room for the page cache. Not measured.
 
 The two measured rows are from before the loader, when the file was mapped and some kernels worked on a copy that kept the embedding resident twice. With the loader every kernel should be at the first of the two; that has been measured under qemu-user on a 74 MB fixture only (peak RSS of an 8-token run: 72.4 MB before and 73.2 MB now for a kernel without a copy, 112.3 MB before and 78.2 MB now for `il16sdot`), not on hardware.
 

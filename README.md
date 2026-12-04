@@ -107,7 +107,7 @@ Instance size matters on Graviton5: on a 16-vCPU c9g.4xlarge one request's decod
 | Qwen3-4B | `.asmbin` v2 (default), v1 | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
 | Qwen3, 4-bit weights | `.asmbin` v4 with Q4_K or Q4_0 layer matrices (`--quant q4_k`, `--quant q4_0`) | real weights run on Graviton2-5 and an Apple M5; not on x86 hardware |
 | Qwen3.5-2B | `.asmbin` v3 | real weights run on Graviton2-5, an Apple M5 and an EPYC; test suites on synthetic models only |
-| Qwen3-8B and larger | - | not supported: untied LM head |
+| Qwen3-8B, 14B, 32B | GGUF, `.asmbin` v2 / v1 with an untied LM head (both engines) | rows up to 32,768 values; checked on generated files only |
 | Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); not run as a chat model |
 | Llama 3.2-1B Instruct | GGUF (both engines) | stock Q8_0 file: prompt ids and logits match a numpy reference, coherent answers; on Graviton4 and on EPYC Genoa and Sapphire Rapids, also through the server |
 | Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (both engines) | stock Qwen2.5-0.5B-Instruct, Qwen2.5-Coder-1.5B-Instruct and DeepSeek-R1-Distill-Qwen-1.5B Q8_0 files, as above |
@@ -115,6 +115,7 @@ Instance size matters on Graviton5: on a 16-vCPU c9g.4xlarge one request's decod
 | SmolLM2 | GGUF (ARM64 engine) | SmolLM2-1.7B-Instruct Q8_0 on Graviton4: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer but for one case; prompts 1.1–1.3× and decode 0.9–1.2× llama.cpp's speed |
 | Granite 3.0 / 3.1 | GGUF (ARM64 engine) | granite-3.1-2b- and 8b-instruct Q8_0 on Graviton4: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; prompts 1.3–1.7× and decode 1.05–1.3× llama.cpp's speed |
 | Phi-4-mini-instruct | GGUF (both engines) | Phi-4-mini-instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.4× and decode 0.99–1.08× llama.cpp's speed, on x86 decode about level and prompts slower |
+| Llama 3.1-8B, Qwen2.5-7B and 14B | GGUF (both engines) | inside the limits; the Llama 3.1-8B Q8_0 file answers correctly on Graviton4; not yet checked against the numpy reference |
 
 Both engines also load a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Qwen3.5 files with Q8_0 weights, Qwen3 and Qwen3.5 Q4_K_M files (Q4_K tensors run as they are), and files of other K types or float weights (Q6_K, Q5_K, Q3_K, Q2_K, F32, F16, BF16: turned into Q8_0 at load; Q5_K, Q6_K and BF16 were run on real files). The x86 engine runs a tensor group whose type changes from layer to layer (Q4_K_M, Q4_K_S) and the Q4_K matrices of a Qwen3.5 file as Q8_0. Both engines also run Llama 3.x and Qwen2 / Qwen2.5 GGUF files, the ARM64 engine SmolLM2 and Granite 3.x GGUF files too ([docs/MODELS.md](docs/MODELS.md#llama-3x-and-qwen25-gguf)), and both run Phi-4-mini ([Phi-4-mini](docs/MODELS.md#phi-4-mini-gguf)). Shapes, file sizes, format versions, export commands, GGUF support, load-time limits and memory use: [docs/MODELS.md](docs/MODELS.md).
 

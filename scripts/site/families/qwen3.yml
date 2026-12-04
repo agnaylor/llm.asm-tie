@@ -54,10 +54,10 @@ variants:
     status: next
     size: about 640 MB
     notes: "Ranks documents by how well they answer a query, through `/v1/rerank`. On main; images come with the next release."
-  - name: Qwen3-8B and larger
-    status: unshipped
-    size: "-"
-    notes: They have a separate output table, which TIE doesn't support yet. In progress.
+  - name: Qwen3-8B, 14B and 32B
+    status: source
+    size: about 9, 16 and 35 GB (Q8_0)
+    notes: "They have a separate output table, which TIE reads from their GGUF files or an `.asmbin`. On main; checked on generated files so far, not yet on the real ones."
 images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0]
 baremetal:
   rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
@@ -240,7 +240,7 @@ limits:
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
   - "The released bare-metal images are ARM64 only. An x86-64 one, on main, boots AWS c7i.large (Intel) and c7a.large (AMD) into the same server; no release image of it yet, and it doesn't run on Azure or Google Cloud yet."
-  - Qwen3-8B and larger are not supported yet.
+  - Qwen3-8B and larger are on main but not yet checked on the real files.
   - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:
   - label: Qwen3 in MODELS.md
