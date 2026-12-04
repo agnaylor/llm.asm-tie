@@ -36,7 +36,12 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     a = ap.parse_args()
     man = json.load(open(os.path.join(a.golden, e2e.MANIFEST)))
-    e2e.X86_DEFAULT_THREADS = int(man["x86_default_threads"])
+    # The recordings are the ARM fast build's and the runs are x86's, the reverse of e2e.py
+    # compare: rewrite a recorded automatic -t (the ARM default, made on this host by
+    # test-fast-e2e-x86) to the x86 engine's, which is one less on a host with SMT siblings.
+    e2e.X86_DEFAULT_THREADS = e2e.a64_default_threads()
+    x86_t = e2e.x86_default_threads()
+    e2e.a64_default_threads = lambda *_a, **_k: x86_t
     e2e.usage_to_a64 = lambda g: e2e.strip_kernel_suffix(g)[0]
     cases = man["cases"]
     if a.filter:
