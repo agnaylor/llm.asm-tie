@@ -391,8 +391,9 @@ def convert(g, out_path, widen=False):
     n_heads, n_kv = kv["qwen3.attention.head_count"], kv["qwen3.attention.head_count_kv"]
     head_dim = kv["qwen3.attention.key_length"]
     vocab = len(kv["tokenizer.ggml.tokens"])
-    if "output.weight" in g.tensors:
-        raise SystemExit("untied lm_head")
+    untied = "output.weight" in g.tensors      # Qwen3-8B and larger: Q8_0 rows after the final norm
+    if untied and g.tensors["output.weight"][1] == T_Q4_K:
+        raise SystemExit("output.weight is Q4_K: not supported for the LM head")
     mats = (("attn_q", n_heads * head_dim, dim), ("attn_k", n_kv * head_dim, dim), ("attn_v", n_kv * head_dim, dim),
             ("attn_output", dim, n_heads * head_dim), ("ffn_gate", hidden, dim), ("ffn_up", hidden, dim),
             ("ffn_down", dim, hidden))
@@ -451,13 +452,24 @@ def convert(g, out_path, widen=False):
         off_norm = pad64()
         f.write(f32_vec(g, "output_norm.weight", dim))
         size = pad64()
+        off_lm = 0
+        if untied:
+            off_lm = size
+            matrix(f, "output.weight", vocab, dim)
+            size = pad64()
         f.seek(0)
-        flags = 1 | 2 | 4 | ((8 | 32) if q4_mask else 0)        # tied, QK-norm, fp16 scales, Q4 layers, Q4_K
-        f.write(struct.pack("<4sIIIIIIIIIffIIIIQQQQQQI12s", MAGIC, 3 if q4_mask else 2, dim, hidden, n_layers,
+        # tied (untied: no), QK-norm, fp16 scales, Q4 layers, Q4_K
+        flags = (0 if untied else 1) | 2 | 4 | ((8 | 32) if q4_mask else 0)
+        # 112..127: the Q4 mask at 112 (version 3); with an untied head its offset at 112 and the mask
+        # at 120 (version 4)
+        tail = (struct.pack("<QI4s", off_lm, q4_mask, b"\0" * 4) if untied
+                else struct.pack("<I12s", q4_mask, b"\0" * 12))
+        version = (4 if untied else 3) if q4_mask else 2
+        f.write(struct.pack("<4sIIIIIIIIIffIIIIQQQQQQ", MAGIC, version, dim, hidden, n_layers,
                             n_heads, n_kv, head_dim, vocab, min(MAX_SEQ_LEN, kv["qwen3.context_length"]),
                             kv["qwen3.attention.layer_norm_rms_epsilon"], kv["qwen3.rope.freq_base"],
                             151645, 151643, HT_MASK, flags, off_tok, off_embed, off_layers, stride, off_norm,
-                            size, q4_mask, b"\0" * 12))
+                            size) + tail)
     print("wrote %s (%d bytes)" % (out_path, size))
 
 

@@ -404,13 +404,12 @@ train-check: $(TRAIN_TARGET)
 check-all: check os-check train-check
 
 # Upstream's Qwen3-8B shape/stride/untied-head contract; no large weights needed.
-# Fails until the exporter takes an untied LM head (it refuses one today).
 qwen3-8b-check:
 	python3 scripts/test_qwen3_8b_geometry.py
 
 # Exporter on fabricated checkpoints (no real weights): single file vs shards,
-# tied lm_head.weight, untied lm_head refused, engine loads the result.
-export-check: $(TARGET)
+# tied lm_head.weight, an untied lm_head, engine loads the result.
+export-check: qwen3-8b-check $(TARGET)
 	python3 scripts/test_export.py --work $(BUILD)/export-test --engine $(TARGET)
 
 else
@@ -1676,8 +1675,8 @@ test-threads-x86: $(TARGET) $(WORKER_DEP)
 		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --run "$(X86_RUN)"
 
 # Exporter (scripts/test_export.py): fabricated checkpoints (scripts/make_synth_hf.py),
-# single file vs shards vs the exporter at EXPORT_REF (byte-identical), untied
-# lm_head refused; on an x86_64 host also x86 vs A64 exact on the exported files.
+# single file vs shards vs the exporter at EXPORT_REF (byte-identical), an untied
+# lm_head; on an x86_64 host also x86 vs A64 exact on the exported files.
 EXPORT_REF ?= 47808f6
 # The exporter of the upstream change that defined .asmbin v3 (Qwen3.5), for
 # the byte comparison; skipped with a SKIP line when the commit is not in this
