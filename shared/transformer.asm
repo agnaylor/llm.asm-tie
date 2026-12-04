@@ -427,8 +427,8 @@ model_init:
     ; Verify header magic and version:
     ;   v1 = Q8_0 + fp32 scales, v2 = Q8_0 + fp16 scales,
     ;   v4 = v2 + Q4 tensors (HDR_FLAG_Q4_LAYERS / HDR_FLAG_Q4_EMBED, projection
-    ;        mask at 120; FAST_Q8=1 only). In these three offset 112 is the place
-    ;        of an untied output head and must be 0 (model_check).
+    ;        mask at 120; FAST_Q8=1 only). In these three offset 112 is the
+    ;        offset of an untied output head, 0 when tied (model_check).
     ;   v3 with a layer stride = the Q4 files this tree wrote before version 4:
     ;        the v4 fields with the projection mask at 112.
     cmp     dword [r15 + HDR_MAGIC], ASMBIN_MAGIC
@@ -672,7 +672,15 @@ model_init:
     mov     rax, [r15 + HDR_OFF_EMBED]
     add     rax, r15
     mov     [rbx + CTX_EMB_PTR], rax
-    mov     [rbx + CTX_LMHEAD_PTR], rax ; tied: the embedding is the LM head (model_check refuses an untied one)
+    mov     [rbx + CTX_LMHEAD_PTR], rax ; tied: the embedding is the LM head
+%ifndef QWEN35
+    test    dword [r15 + HDR_FLAGS], HDR_FLAG_TIED_EMB
+    jnz     .lm_hdr_tied
+    mov     rcx, [r15 + HDR_OFF_LM_HEAD] ; untied: Q8_0 rows at off_lm_head (model_check)
+    add     rcx, r15
+    mov     [rbx + CTX_LMHEAD_PTR], rcx
+.lm_hdr_tied:
+%endif
 %if ARCH_GG
     mov     rcx, [rel g_arch_lm]        ; a GGUF file's output.weight (qwen3, llama, qwen2)
     test    rcx, rcx
@@ -1141,19 +1149,40 @@ model_check:
     cmp     [rdi + HDR_FILE_SIZE], r14
     ja      .mc_ret
     mov     edx, [rdi + HDR_FLAGS]
-    ; Output projection: a file with off_lm_head set stores its own LM head,
-    ; which this engine cannot use; with off_lm_head 0 the embedding matrix is
-    ; the LM head and the tied flag must say so. (A version 3 file with Q4
-    ; tensors has the projection mask at that offset, not an LM head.)
+    ; Output projection. Tied: the embedding matrix is the LM head and
+    ; off_lm_head must be 0. Untied: off_lm_head locates a Q8_0 [vocab, dim]
+    ; lm_head with the embedding's row layout, 64-byte aligned and past the
+    ; header (its extent is checked with the other tensors below); a Q4_0
+    ; embedding is for a tied head only. Upstream's rules and lines. (A
+    ; version 3 file with Q4 tensors has the projection mask at that offset:
+    ; tied only.)
     cmp     dword [rdi + HDR_VERSION], ASMBIN_VERSION_V3
     je      .mc_tied
-    lea     rax, [rel me_untied]
-    cmp     qword [rdi + HDR_OFF_LM_HEAD], 0
-    jne     .mc_ret
+    mov     rcx, [rdi + HDR_OFF_LM_HEAD]
+    test    edx, HDR_FLAG_TIED_EMB
+    jz      .mc_untied
+    lea     rax, [rel me_tiedhead]
+    test    rcx, rcx
+    jnz     .mc_ret
+    jmp     .mc_head
+.mc_untied:
+    lea     rax, [rel me_nohead]
+    test    rcx, rcx
+    jz      .mc_ret
+    lea     rax, [rel me_lmhead]
+    test    ecx, 63
+    jnz     .mc_ret
+    cmp     rcx, ASMBIN_HEADER_BYTES
+    jb      .mc_ret
+    lea     rax, [rel me_q4embed]
+    test    edx, HDR_FLAG_Q4_EMBED
+    jnz     .mc_ret
+    jmp     .mc_head
 .mc_tied:
     lea     rax, [rel me_nohead]
     test    edx, HDR_FLAG_TIED_EMB
     jz      .mc_ret
+.mc_head:
     lea     rax, [rel me_qknorm]
     test    edx, HDR_FLAG_QK_NORM
     jz      .mc_ret
@@ -1305,9 +1334,14 @@ model_check:
     lea     rax, [rel me_range]
     ja      .mc_ret
     mov     esi, [rdi + HDR_VOCAB_SIZE]
-    imul    rsi, r8                     ; vocab * row_stride(dim) < 2^32 * 2^15
+    imul    rsi, r8                     ; vocab * row_stride(dim) < 2^32 * 2^16
     mov     rdx, [rdi + HDR_OFF_EMBED]
     call    .mc_in
+    test    dword [rdi + HDR_FLAGS], HDR_FLAG_TIED_EMB
+    jnz     .mc_no_lmh                  ; (untied implies not version 3)
+    mov     rdx, [rdi + HDR_OFF_LM_HEAD] ; untied lm_head: the embedding's size
+    call    .mc_in                      ; (rsi unchanged by .mc_in)
+.mc_no_lmh:
     lea     rsi, [r9 * 4]
     mov     rdx, [rdi + HDR_OFF_FINAL_NORM]
     call    .mc_in
@@ -2704,11 +2738,7 @@ transformer_forward:
     mov     edi, [rbx + CTX_Q4_EMBED]   ; LM head uses the embedding weight type
     call    matmul_set_wq4
 %endif
-%if ARCH_GG
-    mov     rdi, [rbx + CTX_LMHEAD_PTR] ; the embedding, or a GGUF file's output.weight
-%else
-    mov     rdi, [rbx + CTX_EMB_PTR]    ; tied embeddings!
-%endif
+    mov     rdi, [rbx + CTX_LMHEAD_PTR] ; the embedding, an untied lm_head or a GGUF file's output.weight
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
@@ -5218,8 +5248,10 @@ t_one: dd 1.0
 ; model_check messages
 me_trunc:  db "error: model file is shorter than its header says (truncated or incomplete copy)", 10, 0
 me_short:  db "error: model file is shorter than the 128-byte .asmbin header", 10, 0
-me_untied: db "error: model stores an untied lm_head (header off_lm_head), which is not supported", 10, 0
+me_tiedhead: db "error: model header sets both tied embeddings and an lm_head offset", 10, 0
+me_lmhead: db "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header", 10, 0
 me_nohead: db "error: model header has neither tied embeddings nor an lm_head", 10, 0
+me_q4embed: db "error: Q4 embedding / LM head flag is only valid when embeddings are tied", 10, 0
 me_qknorm: db "error: model header lacks the QK-norm flag: not a Qwen3 .asmbin", 10, 0
 me_ht:     db "error: tokenizer merge table is not 2^19 slots", 10, 0
 me_zero:   db "error: model header has a zero dimension", 10, 0
