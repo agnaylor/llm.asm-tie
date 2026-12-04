@@ -29,6 +29,7 @@
 // row and block and an addp tree took 72 and 84.
 // ============================================================================
 
+        .global q4_repack_rows_k                // kt_q4kb
         .equ    Q4I_PAIR, 144
         .equ    Q4I_SBK, 592                    // Q4_K super-block: 16 + 4 * 144
 

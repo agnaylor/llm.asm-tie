@@ -1525,6 +1525,7 @@ q8k_r2pf512_x:
 
         .include "q8il.inc"                     // (d) il16sdot, (e) il8mmla, repack, table
         .include "q4il.inc"                     // Q4 interleaved copies and kernels
+        .include "q4kb.inc"                     // prompt chunks x Q4_K with i8mm
         .include "q8sel.inc"                    // selection table, dispatcher
         .endif  // Q8_RTSEL
 
@@ -1945,3 +1946,7 @@ q8_xi8:
         .balign 64
 q8_wtype:                                       // 0 Q8_0, 1 Q4_0, 2 Q4_K (matmul_set_wq4)
         .skip   4
+        .balign 8
+        .global q4kb_off
+q4kb_off:                                       // --no-q4k-batch (q4kb.inc)
+        .skip   8

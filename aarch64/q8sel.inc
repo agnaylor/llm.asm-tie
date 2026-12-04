@@ -248,11 +248,16 @@ matmul_q8_0_range:
         adrp    x16, q8b_n                      // batched decode (q8b_quant inputs)
         ldr     x16, [x16, :lo12:q8b_n]
         cbz     x16, 94f
-        cbnz    w9, 96f                         // Q8_0 copies: a whole-chunk kernel?
+        cbnz    w9, 95f                         // Q8_0 copies: a whole-chunk kernel?
         adrp    x16, q8_hit_bfn
         ldr     x16, [x16, :lo12:q8_hit_bfn]
         cbz     x16, 96f
         br      x16
+95:     cmp     w9, #2                          // Q4_K, prompt chunks with i8mm
+        b.ne    96f
+        adrp    x16, q4kb_on
+        ldr     x16, [x16, :lo12:q4kb_on]
+        cbnz    x16, q4kb_range
 96:
         adrp    x16, q8_hit_xfn
         add     x16, x16, :lo12:q8_hit_xfn
@@ -291,7 +296,7 @@ q8b_pf_supported:
         ret
         .size q8b_pf_supported, . - q8b_pf_supported
 
-// q8b_pf_q4() -> x0 = 1: prompt chunks of a model with Q4 matrices. The Q4
+// q8b_pf_q4(w0 = CTX_Q4_TYPE) -> x0 = 1: prompt chunks of a model with Q4 matrices. The Q4
 // kernels read each vector of a chunk on its own (q8b_plain), so the inputs
 // are quantized one vector at a time (q8b_quant_plain) whatever the Q8
 // kernel: il8mmla's Q8_0 matrices then take its one-vector entry through
@@ -309,6 +314,24 @@ q8b_pf_q4:
         adr     x10, q8k_r2pf512_x
         str     x10, [x9, :lo12:q8_miss_xfn]
 1:
+        // q4kb (q4kb.inc): i8mm, the q4il copies, Q4_K projections, and no
+        // --no-q4k-batch. Its inputs are written next to the plain ones.
+        mov     x10, #0
+        adrp    x9, q4kb_off
+        ldr     x9, [x9, :lo12:q4kb_off]
+        cbnz    x9, 2f
+        adrp    x9, q8_hwcap2
+        ldr     x9, [x9, :lo12:q8_hwcap2]
+        tbz     x9, #Q8_HWCAP2_I8MM_BIT, 2f
+        adrp    x9, q4_sel_id
+        ldr     x9, [x9, :lo12:q4_sel_id]
+        cmp     x9, #Q4K_IL
+        b.ne    2f
+        cmp     w0, #2                          // the model's Q4 type (tfb_setup)
+        cset    x10, eq
+2:
+        adrp    x9, q4kb_on
+        str     x10, [x9, :lo12:q4kb_on]
         mov     x0, #1
         ret
         .size q8b_pf_q4, . - q8b_pf_q4

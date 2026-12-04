@@ -19,6 +19,8 @@
 //     ", q4=<name>" when the model holds Q4 tensors; other
 //     builds reject --kernel and print no kernel name. --midr <hex> replaces
 //     the MIDR_EL1 value read from sysfs (test hook for the selection table).
+//     --no-q4k-batch: prompt chunks read Q4_K matrices with the one-vector
+//     Q4 kernel (the bytes of one token at a time) instead of q4kb.
 //     --print-prompt-chunks also prints at startup how prompt chunks run
 //     the matmuls ("PROMPT_MATMUL: batched|plain|off", test hook).
 //     --numa-interleave=0|1 turns the interleaved placement of the weights
@@ -392,6 +394,11 @@ _start:
         STQ     w10, opt_nopfb
         b       .Larg_next
 .Lchk_pfcount:
+        FLAG    flg_noq4kb, .Lchk_pfcount2
+        mov     x10, #1
+        STQ     x10, q4kb_off
+        b       .Larg_next
+.Lchk_pfcount2:
         FLAG    flg_pfcount, .Lchk_kernel3
         mov     x10, #1
         STQ     x10, opt_pfcount
@@ -4428,6 +4435,7 @@ flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
 flg_batch:      .asciz "--batch"
 flg_nopfb:      .asciz "--no-batch-prompt"
+flg_noq4kb:     .asciz "--no-q4k-batch"
 flg_nobatch:    .asciz "--no-batch"
 flg_pfcount:    .asciz "--print-prompt-chunks"
 flg_slots:      .asciz "--slots"

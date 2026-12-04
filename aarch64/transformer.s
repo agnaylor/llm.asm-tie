@@ -1561,6 +1561,7 @@ tfb_setup:
         ldr     w10, [x19, #CTX_Q4_EMBED]       // with the Q4 kernels
         orr     w9, w9, w10
         cbz     w9, 14f
+        ldr     w0, [x19, #CTX_Q4_TYPE]         // q4kb: Q4_K projections
         bl      q8b_pf_q4
         cbz     x0, 8f
 14:

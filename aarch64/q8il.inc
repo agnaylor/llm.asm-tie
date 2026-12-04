@@ -1482,7 +1482,7 @@ q8b_out: .skip   Q8B_MAX * 8
 q8b_quant:
         adrp    x4, q8_hit_xfn                  // 0: il8mmla (q8b_range), else
         ldr     x4, [x4, :lo12:q8_hit_xfn]      // q8b_plain: one vector after
-        cbnz    x4, q8b_quant_plain             // the other
+        cbnz    x4, q8b_quant_q4                // the other
         lsr     x10, x1, #5                     // nb
         lsr     x4, x2, #1                      // pair
         lsl     x11, x10, #6
@@ -1596,4 +1596,22 @@ q8b_quant:
 4:
         ret
         .size q8b_quant, . - q8b_quant
+
+// One vector at a time (q8b_quant_plain), and with q4kb_on also into the
+// q4kb inputs (q4kb_quant). Clobbers as q8b_quant.
+        .type q8b_quant_q4, %function
+q8b_quant_q4:
+        adrp    x9, q4kb_on
+        ldr     x9, [x9, :lo12:q4kb_on]
+        cbz     x9, q8b_quant_plain
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        stp     x2, x3, [sp, #32]
+        bl      q8b_quant_plain
+        ldp     x0, x1, [sp, #16]
+        ldp     x2, x3, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        b       q4kb_quant
+        .size q8b_quant_q4, . - q8b_quant_q4
         .endif
