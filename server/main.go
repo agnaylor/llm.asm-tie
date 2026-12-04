@@ -123,7 +123,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
-	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one worker gets one per usable CPU (one less on amd64 with SMT and no CPU quota), several get one per CPU of their group; at most 32")
+	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 32")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
@@ -230,10 +230,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 func engineArgv(c Config) []string {
 	n := c.Threads
 	if n == 0 {
-		// The engines' automatic rule: one thread per physical core of the
-		// usable CPUs (affinity mask and cgroup CPU quota), at least 1, at
-		// most 32. Passed explicitly so the count is logged and fixed.
-		n = defaultThreads(cpuCount(), lessOne())
+		// The engines' automatic rule: one thread per usable CPU (affinity
+		// mask and cgroup CPU quota), at least 1, at most 32. Passed
+		// explicitly so the count is logged and fixed.
+		n = defaultThreads(cpuCount())
 	}
 	return engineArgvThreads(c, n)
 }
@@ -269,7 +269,7 @@ func planWorkers(n int, cpus []int, usable, threads int) []workerPlan {
 	if n <= 1 {
 		t := threads
 		if t == 0 {
-			t = defaultThreads(usable, lessOne())
+			t = defaultThreads(usable)
 		}
 		return []workerPlan{{Threads: t}}
 	}

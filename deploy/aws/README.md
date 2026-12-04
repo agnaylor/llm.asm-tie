@@ -42,7 +42,7 @@ Left as a parameter. Measured decode throughput per generation (1 thread,
 one task per instance was not measured.
 
 Set `<TASK_CPU_UNITS>` and `THREADS` together: with `THREADS=0` the server
-passes its usable CPUs as `-t` (at most 32, one less on x86 with SMT and no quota; affinity mask capped by a cgroup CPU quota,
+passes its usable CPUs as `-t` (at most 32; affinity mask capped by a cgroup CPU quota,
 if the container has one), and CPU units that are only shares do not
 restrict either, so set `THREADS` explicitly to the vCPUs the task is meant
 to use (and reserve that many: 1024 units per vCPU).

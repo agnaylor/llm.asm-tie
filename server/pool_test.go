@@ -193,9 +193,6 @@ func TestServerWithPoolRunsInParallel(t *testing.T) {
 }
 
 func TestPlanWorkers(t *testing.T) {
-	old := lessOne
-	defer func() { lessOne = old }()
-	lessOne = func() bool { return false }
 	seq := func(a, b int) []int {
 		var s []int
 		for i := a; i < b; i++ {

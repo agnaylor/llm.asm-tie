@@ -685,7 +685,7 @@ Every flag has an environment variable; the flag wins.
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode on Intel CPUs with AMX, where the server otherwise adds `--fast-prompt` |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
-| `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, one less on amd64 with SMT and no CPU quota, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
+| `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length) |
@@ -748,10 +748,8 @@ curl --cacert ca.pem https://HOST:8443/v1/models
 ### Thread count
 
 With `THREADS=0` the server passes `-t min(32, U)`, U = min(CPUs in its
-affinity mask (`runtime.NumCPU`), cgroup CPU quota), one less (at least 1)
-on amd64 when the mask's CPUs include SMT siblings
-(`/sys/devices/system/cpu/cpuN/topology`) and no quota sets U: the rule both
-engines apply themselves without `-t`. The quota is read
+affinity mask (`runtime.NumCPU`), cgroup CPU quota): the rule both engines
+apply themselves without `-t`. The quota is read
 from the process's own cgroup as listed in `/proc/self/cgroup`, and from its
 parent cgroups: cgroup v2 `cpu.max` (`max <period>` = no limit, `<quota>
 <period>` -> ceil(quota / period)), cgroup v1 `cpu.cfs_quota_us` and

@@ -6,7 +6,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -38,54 +37,9 @@ func usableCPUs(root fs.FS, proc string, affinity int) int {
 	return n
 }
 
-// lessOne reports whether the automatic count leaves one CPU free: when the
-// mask's CPUs include SMT siblings and no cgroup CPU quota below the mask's
-// CPU count sets U (x86 only; shared/threads.asm tp_auto_threads). A
-// variable so tests can replace it.
-var lessOne = func() bool {
-	if lim := cgroupCPULimit(os.DirFS(cgroupRoot), readProcCgroup(procCgroup)); lim > 0 && lim < runtime.NumCPU() {
-		return false
-	}
-	if runtime.GOARCH != "amd64" {
-		return false
-	}
-	cpus := affinityCPUs()
-	c := physicalCores(os.DirFS(sysfsCPU), cpus)
-	return c > 0 && c < len(cpus)
-}
-
-// sysfsCPU holds cpuN/topology/{physical_package_id,core_id}.
-const sysfsCPU = "/sys/devices/system/cpu"
-
-// physicalCores counts the distinct physical_package_id / core_id pairs of
-// cpus under sys (shared/threads.asm tp_cores), 0 if cpus is empty or a file
-// cannot be read.
-func physicalCores(sys fs.FS, cpus []int) int {
-	seen := map[[2]int]bool{}
-	for _, c := range cpus {
-		var key [2]int
-		for i, f := range []string{"physical_package_id", "core_id"} {
-			b, err := fs.ReadFile(sys, "cpu"+strconv.Itoa(c)+"/topology/"+f)
-			if err != nil {
-				return 0
-			}
-			n, err := strconv.Atoi(strings.TrimSpace(string(b)))
-			if err != nil {
-				return 0
-			}
-			key[i] = n
-		}
-		seen[key] = true
-	}
-	return len(seen)
-}
-
 // defaultThreads is the engines' automatic -t for u usable CPUs: one thread
-// per CPU, at most 32, one less (at least 1) when less (lessOne).
-func defaultThreads(u int, less bool) int {
-	if less {
-		u--
-	}
+// per CPU, at least 1, at most 32.
+func defaultThreads(u int) int {
 	return min(32, max(1, u))
 }
 
