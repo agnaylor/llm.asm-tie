@@ -73,6 +73,20 @@ default rel
 %endif
 %endif
 
+; Q4KF35: the Qwen3.5 build reads a prompt one token at a time; with fast mode
+; on, the tokens that the ARM engine reads in a prompt chunk get its Q4_K
+; chunk arithmetic here too (q4kf for one token, q35_kf_prep), for the same
+; bytes. Linux, AVX2 builds; taken at run time on AVX-512 VNNI.
+%define Q4KF35 0
+%ifdef QWEN35
+%if FAST_Q8 && AVX1 == 0
+%ifndef BARE_METAL
+%undef Q4KF35
+%define Q4KF35 1
+%endif
+%endif
+%endif
+
 %ifndef Q8_PREFETCH
 %define Q8_PREFETCH prefetcht0
 %endif
@@ -88,6 +102,10 @@ section .text
 
 global matmul_set_fp16
 global g_q4kf_off
+%if Q4KF35
+global q35_kf_prep
+global g_q35_kftok
+%endif
 %if FAST_Q8
 global quantize_x_q8_0
 global matmul_set_wq4
@@ -2150,9 +2168,49 @@ matmul_q8_0_range_any_lone:
 %endif
     jmp     matmul_q8_0_range
 %else
+%if Q4KF35
+%include "matmul_q4kf.inc"
+%endif
 matmul_q8_0_range_any:
 matmul_q8_0_range_any_lone:
+%if Q4KF35
+    cmp     dword [rel q35_kf_on], 0
+    jne     q4kf_batch_range            ; a chunk token's Q4_K rows (q35_kf_prep)
+%endif
     jmp     matmul_q8_0_range
+
+%if Q4KF35
+; ----------------------------------------------------------------------------
+; void q35_kf_prep(const float *x, uint64 K): tp_matmul_q8_0, main thread,
+; before the job. q35_kf_on = 1 and x quantized as q4kf's token 0 when the
+; token is one the ARM engine reads in a prompt chunk (g_q35_kftok, set by
+; transformer_prefill), fast mode reads the prompt (g_q35f_on), the CPU has
+; AVX-512 VNNI, the matrix is Q4_K and no --no-q4k-batch; else 0 (exact).
+; ----------------------------------------------------------------------------
+q35_kf_prep:
+    xor     eax, eax
+    cmp     dword [rel g_q35_kftok], 0
+    je      .set
+    cmp     dword [rel g_q35f_on], 0
+    je      .set
+    cmp     dword [rel g_q35vnni], 0
+    je      .set
+    cmp     dword [rel g_q4kf_off], 0
+    jne     .set
+    cmp     dword [rel g_wq4], 2
+    jne     .set
+    test    esi, 255
+    jnz     .set
+    cmp     rsi, PREFILL_MAX_K
+    ja      .set
+    mov     qword [rel q4kf_nf], 1
+    xor     edx, edx                    ; token 0
+    call    q4kf_quant
+    mov     eax, 1
+.set:
+    mov     [rel q35_kf_on], eax
+    ret
+%endif
 %endif
 
 %else
@@ -2609,6 +2667,43 @@ matmul_isa_init:
     mov     eax, -1
     jmp     .ret
 %endif
+%if Q4KF35
+    ; the Qwen3.5 build: AVX-512 VNNI (F, DQ, BW, VL, VNNI, ZMM state) for
+    ; q4kf; rsi = fast as above (1 --fast, 2 --fast-prompt). Without it every
+    ; mode reads Q4_K matrices with the exact kernels.
+    mov     r11d, esi
+    cmp     edi, 1
+    je      .q35n                       ; --kernel avx2
+    xor     eax, eax
+    cpuid
+    cmp     eax, 7
+    jb      .q35n
+    mov     eax, 1
+    cpuid
+    test    ecx, 1 << 27                ; OSXSAVE
+    jz      .q35n
+    mov     eax, 7
+    xor     ecx, ecx
+    cpuid
+    mov     eax, ebx
+    and     eax, 0xC0030000
+    cmp     eax, 0xC0030000
+    jne     .q35n
+    test    ecx, 1 << 11
+    jz      .q35n
+    xor     ecx, ecx
+    xgetbv
+    and     eax, 0xE6
+    cmp     eax, 0xE6
+    jne     .q35n
+    mov     dword [rel g_q35vnni], 1
+    mov     [rel g_q35fast], r11d
+    xor     ecx, ecx
+    cmp     r11d, 1
+    sete    cl
+    mov     [rel g_q35f_on], ecx        ; --fast: on; --fast-prompt: q8_prompt
+.q35n:
+%endif
     mov     eax, r8d
 .ret:
     pop     rbx
@@ -2628,6 +2723,13 @@ q8_prompt:
     mov     eax, [rel g_q4f_on]
     mov     [rel g_q4f_on], edi
 .ret:
+%endif
+%if Q4KF35
+    cmp     dword [rel g_q35fast], 2
+    jne     .ret35
+    mov     eax, [rel g_q35f_on]
+    mov     [rel g_q35f_on], edi
+.ret35:
 %endif
     ret
 
@@ -2671,7 +2773,7 @@ q4kv_idx:     times 8 dd 0
               times 8 dd 5
               times 8 dd 6
               times 8 dd 7
-%if Q8V
+%if Q8V || Q4KF35
 q4kf_iota:    dd 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 q4kf_abs:     dd 0x7FFFFFFF
 q4kf_m127:    dd -127
@@ -2764,6 +2866,21 @@ q4kf_nf:        resq 1                  ; its tokens: 0 .. q4kf_nf - 1
 %endif
 q4k_tstart:     resq 1                  ; q4kv_batch_range's first token
 g_q4kf_off:     resd 1                  ; 1: --no-q4k-batch (no q4kf)
+%if Q4KF35
+alignb 4096
+q4kf_xq:      resb 16 * Q8B_XQ_STRIDE   ; q4kf reads 16 tokens' codes: token 0 here
+alignb 64
+q4kf_s:       resb PREFILL_MAX_K
+alignb 64
+q4kf_xs:      resb (PREFILL_MAX_K / 256) * 64
+alignb 8
+q4kf_nf:      resq 1
+g_q35_kftok:  resd 1                    ; 1: the token is one ARM reads in a chunk
+q35_kf_on:    resd 1                    ; 1: this matmul through q4kf (q35_kf_prep)
+g_q35vnni:    resd 1
+g_q35fast:    resd 1                    ; 1 --fast, 2 --fast-prompt (with g_q35vnni)
+g_q35f_on:    resd 1                    ; 1: fast Q4_K prompt arithmetic now
+%endif
 %if Q8V
 g_cpu_intel:    resd 1                  ; 1: GenuineIntel (matmul_isa_init)
 %endif

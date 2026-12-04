@@ -2920,6 +2920,12 @@ transformer_q4kf_ok:
 ; Q8_0-only) or its buffers are missing. Every K fits: PREFILL_MAX_K =
 ; MODEL_MAX_K, which model_init enforces (me_maxk).
 ; ----------------------------------------------------------------------------
+%ifdef QWEN35
+%ifndef BARE_METAL
+extern g_q35_kftok
+%define Q35_PF_CHUNK 128                ; = the ARM engine's TFB_PF_MAX
+%endif
+%endif
 transformer_prefill:
     push    rbx
     push    r12
@@ -2973,9 +2979,33 @@ transformer_prefill:
     jmp     .chunk_lp
 %endif
 
+%ifdef QWEN35
+%ifndef BARE_METAL
+    lea     r15, [r13 - 1]
+    and     r15, Q35_PF_CHUNK - 1       ; (n - 1) mod the ARM engine's chunk
+%endif
+%endif
 .per_token:
     test    r13, r13
     jz      .done
+%ifdef QWEN35
+%ifndef BARE_METAL
+    ; The ARM engine reads all but the last prompt token in chunks of up to
+    ; Q35_PF_CHUNK, a lone remainder on its own; the tokens it reads in a
+    ; chunk get its fast Q4_K chunk arithmetic here too (q35_kf_prep), one
+    ; token at a time, so the bytes match
+    xor     eax, eax
+    cmp     r13, 2
+    jb      .kf
+    ja      .kf1
+    cmp     r15, 1
+    je      .kf
+.kf1:
+    mov     eax, 1
+.kf:
+    mov     [rel g_q35_kftok], eax
+%endif
+%endif
     mov     edi, [r12]
     mov     rsi, r14
     xor     edx, edx
@@ -2988,6 +3018,11 @@ transformer_prefill:
     jmp     .per_token
 
 .done:
+%ifdef QWEN35
+%ifndef BARE_METAL
+    mov     dword [rel g_q35_kftok], 0
+%endif
+%endif
 %ifndef BARE_METAL
     mov     edi, [rel pf_q8prev]
     call    q8_prompt

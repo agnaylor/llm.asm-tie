@@ -63,6 +63,11 @@ extern q8b_n
 %define TP_W_DOM            720720      ; divisible by 1 .. 16: per L3 domain
 %if FAST_Q8
 extern quantize_x_q8_0
+%ifdef QWEN35
+%ifndef BARE_METAL
+extern q35_kf_prep
+%endif
+%endif
 extern gqa_attn_range
 %endif
 
@@ -773,6 +778,23 @@ tp_matmul_q8_0:
     pop     rsi
     pop     rdi
 .quant_done:
+%ifdef QWEN35
+%ifndef BARE_METAL
+    push    rdi                         ; a prompt-chunk token: q4kf (matmul.asm)
+    push    rsi
+    push    rdx
+    push    rcx
+    push    r8
+    mov     rdi, rsi
+    mov     rsi, r8
+    call    q35_kf_prep
+    pop     r8
+    pop     rcx
+    pop     rdx
+    pop     rsi
+    pop     rdi
+%endif
+%endif
 %endif
     mov     rax, [rel tp_n_threads]
     cmp     rax, 1
