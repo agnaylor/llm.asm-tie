@@ -1389,7 +1389,19 @@ test-q4-v4-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/q4_v4.py --models $(GOLDEN_E2E)/models --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
 
-test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64
+# q4kb (prompt chunks x Q4_K with i8mm, aarch64/q4kb.inc) byte for byte against
+# the Python reference of its arithmetic (kt_q4kb driver on the fast build's
+# matmul.o; needs i8mm: qemu -cpu max or Graviton3 and later).
+A64_KTQ4KB := $(A64_BUILD)/kt_q4kb
+$(A64_BUILD)/kt_q4kb.o: $(A64_DIR)/tests/kt_q4kb.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) $< -o $@
+$(A64_KTQ4KB): $(A64_BUILD)/kt_q4kb.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_FDIR)/matmul.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+.PHONY: test-q4kb-a64
+test-q4kb-a64: $(A64_KTQ4KB)
+	$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --bin $(A64_KTQ4KB) --run "$(A64_RUN)"
+
+test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 test-q4kb-a64
 
 # Planted bugs, each in a copy of the sources (build/a64/q4plant/<name>):
 #   exact-q4k   exact Q4_K kernel subtracts the wrong half of the min term:

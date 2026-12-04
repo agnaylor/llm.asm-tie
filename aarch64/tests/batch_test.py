@@ -20,6 +20,12 @@ some groups next to Q8_0 ones; Q8_0 or Q4_0 embedding), with each Q4 kernel
 of the fast build (--q4-kernel, next to the default and other Q8 kernels)
 and with the exact build.
 
+Q4KB: Q4_K models with q4il on a CPU with i8mm read chunks through q4kb
+(aarch64/q4kb.inc: one activation scale per 256 values): the chunks must be
+used, the logits must be the same bytes at 1 and 3 threads, and within
+Q4KB_TOL (relative to the largest logit) of reading one token at a time, with
+the same top token unless that run's top two are closer than the tolerance.
+
 Q35 (with --models35, the Qwen3.5 fixtures of gen_synth_model.py --arch
 qwen35): the same for Qwen3.5 models (DeltaNet layers, output gate, partial
 RoPE, fewer key than value heads), with KERNELS35 and the exact build.
@@ -27,7 +33,7 @@ RoPE, fewer key than value heads), with KERNELS35 and the exact build.
   batch_test.py --bin FAST_BIN [--exact EXACT_BIN] --models DIR [--models35 DIR]
                 [--run "qemu-aarch64 -cpu max"]
 """
-import argparse, os, shlex, shutil, subprocess, sys, tempfile
+import argparse, os, shlex, shutil, struct, subprocess, sys, tempfile
 
 PROMPT = "Hello there, how are you today my friend"
 CASES = [  # model, B, threads
@@ -43,9 +49,11 @@ KERNELS = ["exact", "il16sdot", "r2pf512", "r1legacy", "r1none", "il8mmla"]
 KLONG = [  # model, prompt tokens, threads: fp16 (v2) and fp32 (v1) scales
     ("synth-s3-v2.asmbin", 700, 4), ("synth-s2-v1.asmbin", 100, 3),
 ]
-Q4KERNELS = [  # name, fast-build arguments (None: the exact build)
-    ("exact", None), ("q4r1", ["--q4-kernel", "q4r1"]), ("q4il", ["--q4-kernel", "q4il"]),
-    ("q4il/il16sdot", ["--q4-kernel", "q4il", "--kernel", "il16sdot"]),
+Q4KERNELS = [  # name, fast-build arguments (None: the exact build); q4il with
+    # --no-q4k-batch: the one-vector Q4 kernel for Q4_K matrices too (Q4KB below)
+    ("exact", None), ("q4r1", ["--q4-kernel", "q4r1"]),
+    ("q4il", ["--q4-kernel", "q4il", "--no-q4k-batch"]),
+    ("q4il/il16sdot", ["--q4-kernel", "q4il", "--kernel", "il16sdot", "--no-q4k-batch"]),
     ("q4r1/r1none", ["--q4-kernel", "q4r1", "--kernel", "r1none"]),
 ]
 Q35KERNELS = ["exact", "il8mmla", "il16sdot", "r1none"]
@@ -54,6 +62,11 @@ Q35LONG = [  # model, prompt tokens, threads, ids below (the "small" vocabulary:
     ("synth-q5-v3.asmbin", 200, 4, 7000), ("synth-q6-v3.asmbin", 250, 2, 7000),
     ("synth-q4-v3.asmbin", 170, 4, 7000),
 ]
+Q4KB = [  # Q4_K models with q4il and i8mm: chunks through q4kb (one activation scale
+    # per 256 values), so not the bytes of one token at a time
+    ("synth-q1-q4k.asmbin", 200), ("synth-q1-q4ke.asmbin", 131), ("synth-q1-mixk.asmbin", 200),
+]
+Q4KB_TOL = 0.1
 Q4LONG = [  # model, prompt tokens, threads (gen_synth_model.py Q4_MODELS; max_seq 512);
     # (n - 1) % 32 != 1, since a lone last chunk token is read on its own
     ("synth-q0-q40e.asmbin", 300, 1), ("synth-q1-q4k.asmbin", 200, 4),
@@ -170,6 +183,39 @@ def main():
               f"logits ({len(on[3])} bytes) and tokens = one at a time")
         return 0
 
+    def q4kb_case(model, n, seed):
+        m = os.path.join(a.models, model)
+        base = pre + [a.bin, "--q4-kernel", "q4il", "-m", m, "--tokens", long_tokens(n, seed),
+                      "-n", "1", "--print-prompt-chunks"]
+        res = {}
+        for tag, extra in (("t1", ["-t", "1"]), ("t3", ["-t", "3"]), ("one", ["-t", "2", "--no-batch-prompt"])):
+            dump = os.path.join(tmp, f"q4kb-{seed}-{tag}.bin")
+            rc, err = run(base + extra + ["--dump-logits", dump])
+            c = lines(err, "PROMPT_CHUNKED")
+            res[tag] = (rc, c[0] if c else None, open(dump, "rb").read() if os.path.exists(dump) else b"")
+        why = [f"rc {k} {v[0]}" for k, v in res.items() if v[0]]
+        if res["t1"][1] != str(n - 1) or res["t3"][1] != str(n - 1):
+            why.append(f"chunks {res['t1'][1]} / {res['t3'][1]} of {n} (want {n - 1})")
+        if not res["t1"][2] or res["t1"][2] != res["t3"][2]:
+            why.append("logits at 1 and 3 threads differ")
+        if not why:
+            q = struct.unpack(f"<{len(res['t1'][2]) // 4}f", res["t1"][2])
+            o = struct.unpack(f"<{len(res['one'][2]) // 4}f", res["one"][2])
+            big = max(abs(v) for v in o)
+            dev = max(abs(x - y) for x, y in zip(q, o)) / big
+            top = sorted(range(len(o)), key=lambda i: -o[i])[:2]
+            tie = (o[top[0]] - o[top[1]]) / big < Q4KB_TOL
+            if dev > Q4KB_TOL:
+                why.append(f"logits {dev:.4f} of the largest from one at a time (> {Q4KB_TOL})")
+            elif q.index(max(q)) != top[0] and not tie:
+                why.append("top token differs from one at a time")
+        if why:
+            print(f"FAIL q4kb {model} {n} prompt tokens: " + "; ".join(why))
+            return 1
+        print(f"ok   q4kb {model} {n} prompt tokens: {n - 1} read in chunks, logits equal at 1 and 3 "
+              f"threads, {dev:.4f} of the largest from one at a time")
+        return 0
+
     nk = 0
     for kern in KERNELS:
         if kern == "exact" and not a.exact:
@@ -186,6 +232,9 @@ def main():
         for i, (model, n, t) in enumerate(Q4LONG):
             nk += 1
             fails += chunk_case(kern, [a.exact] if kargs is None else [a.bin] + kargs, model, n, t, 21 + i)
+    for i, (model, n) in enumerate(Q4KB):
+        nk += 1
+        fails += q4kb_case(model, n, 61 + i)
     if a.models35:
         for kern in Q35KERNELS:
             if kern == "exact" and not a.exact:
