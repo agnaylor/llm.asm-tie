@@ -1810,7 +1810,7 @@ called by `tfb_setup`). The bytes are again those of one token at a time.
 
 ### Prompt chunks (`tfb_prefill`)
 
-A prompt is read up to `TFB_PF_MAX` (32, as x86's `PREFILL_BATCH_MAX`)
+A prompt is read up to `TFB_PF_MAX` (128, as x86's `PREFILL_BATCH_MAX`)
 tokens at a time through the same path: the
 tokens of one sequence occupy the slots, every slot's KV pointers are set to
 the sequence's own cache, and slot s takes position `pos + s`. The QK phase
@@ -1818,10 +1818,10 @@ writes all the chunk's K and V before the attention job reads any, and
 token s reads positions up to its own only, so the causal result is the
 one-token-at-a-time result. `tfb_nolm` skips the final norm and the LM head:
 the prompt's last token always goes through `transformer_forward` for its
-logits. `tfb_prefill_init(32)` runs at startup (not with `--batch`, not with
+logits. `tfb_prefill_init(128)` runs at startup (not with `--batch`, not with
 the chunks off: [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode)). Slots 1 to 15 get a KV cache, because a worker's
 `--slots` may own them; it stays unmapped pages until then, so it costs
-address space, not memory. Slots 16 to 31 are only ever lent to
+address space, not memory. Slots 16 to 127 are only ever lent to
 `tfb_prefill` and get no KV cache (`ca_nokv`). `--batch` and `--slots` stay
 at `TFB_MAX` (16). If the arenas cannot be mapped, the engine says so on
 stderr and reads prompts one token at a time. `tfb_prefill` saves the slots
@@ -2713,7 +2713,8 @@ case it says how many it has. Without the flag nothing changes.
   truncated frame is fatal.
 
 Scheduling (`ws_step`, run whenever no frame is waiting): each slot reading
-its prompt reads one piece of it, 32 tokens through `tfb_prefill` (all but
+its prompt reads one piece of it, up to 128 tokens through `tfb_prefill`
+(32 while another slot is busy, `ws_pf_cap`; all but
 the last two tokens, as `run_tokens` does) or its last tokens one at a time,
 after which it picks its first token. Then every slot that is generating
 advances one token: alone through `transformer_forward`, or all of them in
@@ -2741,7 +2742,8 @@ group of a SCORE its own tokens from the end of the prefix, logits at the
 last; per candidate of several tokens one pass per token but the last,
 from the end of its group, each with logits; per MARK of a POINT the tokens
 since the marker before, the final-norm vector at the last. In a run, the
-tokens but the last go through `tfb_prefill` 32 at a time while there are
+tokens but the last go through `tfb_prefill` up to 128 at a time (32 while
+another slot is busy) while there are
 two or more of them, one chunk per step (`wd_feed`), and the rest one pass
 each through `transformer_forward` with `compute_logits` 0, then 1 or 2 at
 the last. The output is read at once in the same step (`rs_prep`, `rs_lp`,
@@ -2785,7 +2787,8 @@ cache and the sampler.
   straight into its slot's prompt buffer.
 - Single-sequence code runs for slot s with s's block table written into
   `g_ctx` (`ws_kv_in`); slot 0's is written back afterwards.
-- `ws_step`: each slot reading its prompt reads up to 32 tokens of it, a
+- `ws_step`: each slot reading its prompt reads up to 128 tokens of it (32
+  while another slot is busy), a
   `transformer_forward_batch` chunk of all but its last token (one token at
   a time with `--no-batch`); its last token goes through
   `transformer_forward` for logits and the first token is picked. Then one

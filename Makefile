@@ -512,7 +512,7 @@ GO          ?= $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
 DOCKER      ?= docker
 A64_DIR     := aarch64
 A64_BUILD   := $(BUILD)/a64
-A64_ASFLAGS := $(A64_MARCH) $(A64_PORTABLE_DEFSYM) -I$(A64_DIR)
+A64_ASFLAGS := $(A64_MARCH) $(A64_PORTABLE_DEFSYM) $(if $(TFB_PF),--defsym TFB_PF_MAX=$(TFB_PF)) -I$(A64_DIR)
 A64_LDFLAGS := -static -z noexecstack
 A64_P1_LDFLAGS := -static $(LDFLAGS)
 

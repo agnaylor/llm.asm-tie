@@ -195,9 +195,11 @@ Containers: [docker/README.md](../docker/README.md#threads-and---cpus). Server: 
 ## Prompts in chunks, batched decode
 
 Both engines read a prompt in chunks through a batched matmul, with the same
-output as one token at a time: up to 32 tokens on ARM and in the x86
-bare-metal kernel, up to 128 in the x86 Linux engine (each weight matrix is
-then streamed from memory once per 128 prompt tokens). The x86 engine does it
+output as one token at a time: up to 128 tokens on ARM and in the x86 Linux
+engine (each weight matrix is then streamed from memory once per 128 prompt
+tokens), up to 32 in the x86 bare-metal kernel. With `--slots` an ARM slot
+reads 32 at a time while another slot is busy, so the other slots' next
+tokens wait no longer than before. The x86 engine does it
 for Qwen3 models with Q8_0 weights (upstream pull request #80); `FAST_Q8=0`,
 Qwen3.5 and Q4 weights read one token at a time. On a CPU with AVX-512 VNNI
 the x86 engine's batched matmul is `q8v_batch_range` (`shared/matmul.asm`)

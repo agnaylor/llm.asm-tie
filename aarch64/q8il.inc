@@ -872,7 +872,7 @@ q8_row_tmp:                                     // one row in the file layout (q
 // (64 bytes); scales [xs_b0, xs_b1] (8 bytes). An odd B pairs its last
 // vector with itself and stores only the first half.
 // ============================================================================
-        .equ    Q8B_MAX, 32                     // = TFB_PF_MAX in constants.inc
+        .equ    Q8B_MAX, TFB_PF_MAX
         .global q8b_n
         .global q8b_out
 

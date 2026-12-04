@@ -163,7 +163,10 @@
 .equ TOK_B2T_BYTES,         1024        // u32 byte_to_tok[256]
 
 // --- Prompt chunks (tfb_prefill in transformer.s) ---
-.equ TFB_PF_MAX,            32          // tokens per chunk = Q8B_MAX in q8il.inc (x86: PREFILL_BATCH_MAX)
+.ifndef TFB_PF_MAX
+.equ TFB_PF_MAX,            128         // tokens per chunk = Q8B_MAX
+.endif
+.equ WS_PF_SHARED,          32          // --slots: chunk while another slot is busy
 
 // --- Streaming loader (loader.s). The platform's side is three functions:
 // read a byte range of the model file, allocate memory, give it back ---

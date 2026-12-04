@@ -2251,7 +2251,8 @@ tfb_copy:
         .equ    TP_POS, 48                      // u64[TFB_PF_MAX] positions
         .equ    TP_FRAME, (TP_POS + 8 * TFB_PF_MAX)
 tfb_prefill:
-        stp     x29, x30, [sp, #-TP_FRAME]!
+        sub     sp, sp, #TP_FRAME
+        stp     x29, x30, [sp]
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -2333,7 +2334,8 @@ tfb_prefill:
         bl      tfb_copy
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #TP_FRAME
+        ldp     x29, x30, [sp]
+        add     sp, sp, #TP_FRAME
         ret
         .size tfb_prefill, . - tfb_prefill
 
@@ -3307,12 +3309,17 @@ gqa_attn_range:
         adrp    x10, tfb_mode
         ldr     x10, [x10, :lo12:tfb_mode]
         cbz     x10, 7f
-        // batch: unit = sequence * units per sequence + unit; that sequence's buffers
-        ldr     x10, [x19, #CTX_N_HEADS]
-        lsr     x10, x10, x9                    // units per sequence
-        udiv    x11, x13, x10                   // sequence
-        msub    x26, x11, x10, x13
-        lsl     x26, x26, x9                    // head
+        // batch: item = (unit * G + chunk) * sequences + sequence, so the items
+        // the threads hold at once read the same KV rows; that sequence's buffers
+        ADDR    x10, tfb_n
+        ldr     x10, [x10]
+        udiv    x13, x21, x10                   // unit * G + chunk
+        msub    x11, x13, x10, x21              // sequence
+        ldr     x10, [sp, #GA_G]
+        udiv    x14, x13, x10                   // unit
+        msub    x12, x14, x10, x13              // chunk
+        str     x12, [sp, #GA_CH]
+        lsl     x26, x14, x9                    // head
         ADDR    x12, tfb_slots
         mov     x13, #TFB_SZ
         madd    x12, x11, x13, x12

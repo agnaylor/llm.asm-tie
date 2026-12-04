@@ -90,6 +90,9 @@
         .endif
 
         .equ    Q8_MAX_K, 32768
+        .ifndef TFB_PF_MAX
+        .equ    TFB_PF_MAX, 128                 // prompt chunk, = constants.inc
+        .endif
 
         .text
 
@@ -1640,7 +1643,7 @@ q8b_quant_plain:
 // chunks run (q8b_pf_supported), also with Q4 matrices (q8b_pf_q4), --batch /
 // --slots do not (q8b_supported 0, in the stubs below). Buffers as in
 // q8il.inc (Q8B_MAX = TFB_PF_MAX vectors).
-        .equ    Q8B_MAX, 32
+        .equ    Q8B_MAX, TFB_PF_MAX
         .global q8b_quant
         .global q8b_pf_supported
         .global q8b_pf_q4
@@ -1804,7 +1807,7 @@ q8b_quant:
         .bss
         .balign 8
 q8b_n:   .skip   8
-q8b_out: .skip   32 * 8                  // = Q8B_MAX in q8il.inc
+q8b_out: .skip   TFB_PF_MAX * 8          // = Q8B_MAX in q8il.inc
         .text
         .endif
         .bss
