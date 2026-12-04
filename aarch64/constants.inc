@@ -55,6 +55,7 @@
 .equ HDR_FLAG_Q4_LAYERS,    8           // v4, Q4 v3: per-layer projections are Q4 (HDR_Q4_MASK)
 .equ HDR_FLAG_Q4_EMBED,     16          // v4, Q4 v3: tied embedding / LM head is Q4_0
 .equ HDR_FLAG_Q4K,          32          // v4, Q4 v3: the Q4 projections use the Q4_K layout
+.equ HDR_FLAG_Q4_PL,        128         // x86 widened .asmbin: groups Q4_K in some layers only (refused)
 .equ HDR_FLAG_GG_ARCH,      64          // set by gg_parse only (the loader clears it in an .asmbin):
                                         // not a Qwen3 vocabulary, the template ids come from gg_tokenizer
 

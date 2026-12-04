@@ -36,8 +36,11 @@ the two.
 An .asmbin has one weight type per projection group for all layers, so a
 file that mixes types from layer to layer (a Q4_K_M file) has no .asmbin
 form: the script says so. With --widen it writes what the x86 engine's
-loader (shared/gguf.asm) makes of such a file: a group that is not Q4_K in
-every layer becomes Q8_0 in every layer, and a Qwen3.5 file is all Q8_0. Neither has a Qwen3.5 file with Q4_K matrices
+loader (shared/gguf.asm) makes of such a file: a group that is Q4_K in
+some layers only gets the Q8_0 slot in every layer, with Q4_K rows from the
+slot's start in the layers where all its tensors are Q4_K and Q8_0 in the
+others; a word at the start of each layer's last 64 bytes says which
+(header flag 128). A Qwen3.5 file is all Q8_0. Neither has a Qwen3.5 file with Q4_K matrices
 (the version 3 layout of Qwen3.5 holds Q8_0 only; the engine runs such a
 file from the GGUF). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
@@ -404,11 +407,22 @@ def convert(g, out_path, widen=False):
         for l in range(n_layers):
             if is_q4(l, "attn_q") != is_q4(l, "attn_k") or is_q4(l, "ffn_gate") != is_q4(l, "ffn_up"):
                 raise SystemExit("attn_q / attn_k or ffn_gate / ffn_up differ in type in layer %d" % l)
+        groups = ((0, 1, 2), (3,), (4, 5), (6,))
+        lq = [sum(1 << j for j, grp in enumerate(groups) if all(is_q4(l, mats[i][0]) for i in grp))
+              for l in range(n_layers)]
+        q4_all = q4_any = 0
+        if lq:
+            q4_all = lq[0]
+            for m in lq:
+                q4_all &= m
+                q4_any |= m
+        pl = q4_any & ~q4_all
         q4 = []
-        for group in ((0, 1, 2), (3,), (4, 5), (6,)):
-            q = all(is_q4(l, mats[i][0]) for i in group for l in range(n_layers))
-            q4 += [q] * len(group)
+        for j, grp in enumerate(groups):
+            q4 += [bool(q4_all >> j & 1)] * len(grp)
+        group_of = [j for j, grp in enumerate(groups) for _ in grp]
     else:
+        pl, lq, group_of = 0, [], []
         # one engine type per projection for all layers, and per fused group, or there is no .asmbin
         q4 = []
         for name, _, _ in mats:
@@ -445,9 +459,22 @@ def convert(g, out_path, widen=False):
             f.write(f32_vec(g, b + "attn_q_norm.weight", head_dim))
             f.write(f32_vec(g, b + "attn_k_norm.weight", head_dim))
             f.write(f32_vec(g, b + "ffn_norm.weight", dim))
+            rest = 0
             for i, (name, M, K) in enumerate(mats):
                 pad64()
-                matrix(f, b + name + ".weight", M, K, not q4[i])
+                if pl and pl >> group_of[i] & 1 and lq[l] >> group_of[i] & 1:
+                    # the group's Q4_K rows one after another from the start of its Q8_0 slots
+                    # (q|k|v and gate|up are one matmul), the rest of the slots after them
+                    matrix(f, b + name + ".weight", M, K)
+                    rest += M * (K // 2)
+                else:
+                    matrix(f, b + name + ".weight", M, K, not q4[i])
+                if i in (2, 3, 5, 6):
+                    f.write(b"\0" * rest)
+                    rest = 0
+            if pl:
+                pad64()
+                f.write(struct.pack("<I60s", lq[l] & pl, b"\0" * 60))
             stride = pad64() - start
         off_norm = pad64()
         f.write(f32_vec(g, "output_norm.weight", dim))
@@ -459,12 +486,12 @@ def convert(g, out_path, widen=False):
             size = pad64()
         f.seek(0)
         # tied (untied: no), QK-norm, fp16 scales, Q4 layers, Q4_K
-        flags = (0 if untied else 1) | 2 | 4 | ((8 | 32) if q4_mask else 0)
+        flags = (0 if untied else 1) | 2 | 4 | ((8 | 32) if q4_mask or pl else 0) | (128 if pl else 0)
         # 112..127: the Q4 mask at 112 (version 3); with an untied head its offset at 112 and the mask
         # at 120 (version 4)
         tail = (struct.pack("<QI4s", off_lm, q4_mask, b"\0" * 4) if untied
                 else struct.pack("<I12s", q4_mask, b"\0" * 12))
-        version = (4 if untied else 3) if q4_mask else 2
+        version = (4 if untied else 3) if q4_mask or pl else 2
         f.write(struct.pack("<4sIIIIIIIIIffIIIIQQQQQQ", MAGIC, version, dim, hidden, n_layers,
                             n_heads, n_kv, head_dim, vocab, min(MAX_SEQ_LEN, kv["qwen3.context_length"]),
                             kv["qwen3.attention.layer_norm_rms_epsilon"], kv["qwen3.rope.freq_base"],

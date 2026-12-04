@@ -87,6 +87,11 @@
 %define HDR_FLAG_Q4_LAYERS  8           ; v3/v4: the 7 per-layer projections are Q4_0 / Q4_K
 %define HDR_FLAG_Q4_EMBED   16          ; v3/v4: tied embedding / LM head is Q4_0
 %define HDR_FLAG_Q4K        32          ; v3/v4: the Q4 layer projections use the Q4_K layout
+%define HDR_FLAG_Q4_PL      128         ; v3/v4: a group may be Q4_K in some layers only: it has the
+                                        ; Q8_0 slot in every layer, Q4_K rows from the slot's start
+                                        ; where the layer's u32 (Q4C_* of its Q4_K groups) says so;
+                                        ; that u32 starts the last Q4_PL_TAIL bytes of the layer
+%define Q4_PL_TAIL          64
 
 %define HDR_MAGIC           0
 %define HDR_VERSION         4
@@ -356,8 +361,10 @@
 %define Q4C_GU              4           ;   fused gate|up
 %define Q4C_DOWN            8           ;   down_proj
 %define Q4C_ALL             15
+%define Q4C_PL              32          ;   HDR_FLAG_Q4_PL: per-layer Q4_K groups (layer tail word)
 %define CTX_Q4_EMBED        388         ; uint32: 1 = tied embedding / LM head is Q4_0
 %define CTX_Q4_TYPE         392         ; uint32: weight type of the Q4 projections (1 Q4_0, 2 Q4_K)
+%define CTX_Q4_CUR          396         ; uint32: Q4C_* of the layer LAYER_PTRS computed last
 ; Batched-prefill activation buffers (PREFILL_BATCH_MAX tokens each)
 %define CTX_BB_X            400         ; [B][dim]           residual stream
 %define CTX_BB_XB           408         ; [B][dim]           normed input / matmul out

@@ -33,11 +33,13 @@
 ; keys, checks and lines of aarch64/gguf.s.
 ;
 ; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
-; Q2_K, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. An
-; .asmbin has one weight type per projection group for all layers, so a
-; group (q|k|v, o, gate|up, down) that is not Q4_K in every layer becomes
-; Q8_0 in every layer, its Q4_K tensors through float32 as Q5_K does (the
-; ARM64 engine keeps them as Q4_K per layer); in a Qwen3.5 file every matrix
+; Q2_K, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
+; projection group (q|k|v, o, gate|up, down) that is Q4_K in some layers
+; only (a Q4_K_M file's attn_v and ffn_down) gets the Q8_0 slot in every
+; layer: Q4_K rows from its start in the layers where all the group's
+; tensors are Q4_K, Q8_0 in the others (their Q4_K tensors through float32
+; as Q5_K does), and a word at the end of each layer says which
+; (HDR_FLAG_Q4_PL; the ARM64 engine keeps every tensor's type per layer); in a Qwen3.5 file every matrix
 ; is Q8_0 (the x86 Qwen3.5 build has no Q4 kernels). Integer steps and single
 ; correctly rounded float operations only, no FMA, software fp16: the bytes
 ; of the Python reference on any x86-64 CPU.
@@ -1891,43 +1893,61 @@ gg_part:
 
 ; ----------------------------------------------------------------------------
 ; gg_prescan: the engine's weight type of each projection group (Qwen3): Q4_K
-; where every tensor of the group is Q4_K in every layer, else Q8_0. Types
-; only; gg_walk checks the tensors.
+; where every tensor of the group is Q4_K in every layer (gg_q4); a group
+; that is Q4_K in some layers only (gg_q4pl, a Q4_K_M file's attn_v and
+; ffn_down) keeps the Q8_0 slot in every layer and Q4_K rows in those layers
+; (HDR_FLAG_Q4_PL). Types only; gg_walk checks the tensors.
 ; ----------------------------------------------------------------------------
 gg_prescan:
     xor     eax, eax
+    xor     r11d, r11d                  ; groups Q4_K in some layer
     cmp     qword [rel gg_arch], 2      ; qwen3, llama, qwen2
     je      .done
-    mov     eax, GQ_ALL
+    mov     eax, GQ_ALL                 ; groups Q4_K in every layer
     mov     r8d, [rel gg_hdr + GH_LAYERS]
     xor     r9d, r9d                    ; layer
-    lea     r10, [rel gg_group_of]      ; group bit of kinds 4..10
 .layer:
     cmp     r9d, r8d
     jae     .done
+    mov     edi, r9d
+    call    gg_layer_q4
+    and     eax, edx
+    or      r11d, edx
+    inc     r9d
+    jmp     .layer
+.done:
+    mov     [rel gg_q4], eax
+    not     eax
+    and     r11d, eax
+    mov     [rel gg_q4pl], r11d
+    ret
+
+; gg_layer_q4(edi = layer) -> edx = GQ_* groups whose tensors are all Q4_K in
+; that layer. Keeps eax, r8, r9, r11.
+gg_layer_q4:
+    mov     edx, GQ_ALL
+    lea     r10, [rel gg_group_of]      ; group bit of kinds 4..10
     mov     ecx, K_Q
 .kind:
-    imul    edx, r9d, TN_PER_LAYER
-    add     edx, ecx
-    imul    edx, edx, TN_SIZE
+    imul    esi, edi, TN_PER_LAYER
+    add     esi, ecx
+    imul    esi, esi, TN_SIZE
+    push    rdi
     lea     rdi, [rel gg_tens]
-    add     rdi, rdx
-    movzx   edx, byte [r10 + rcx - K_Q]
+    add     rdi, rsi
+    movzx   esi, byte [r10 + rcx - K_Q]
     cmp     qword [rdi + TN_SEEN], 0
     je      .not_q4
     cmp     qword [rdi + TN_TYPE], GT_Q4_K
     je      .next
 .not_q4:
-    not     edx
-    and     eax, edx
+    not     esi
+    and     edx, esi
 .next:
+    pop     rdi
     inc     ecx
     cmp     ecx, K_DOWN
     jbe     .kind
-    inc     r9d
-    jmp     .layer
-.done:
-    mov     [rel gg_q4], eax
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1991,6 +2011,12 @@ gg_count_tok:
 %macro WPOS_TO 1                        ; %1 (memory, 8 bytes) = gg_wpos
     mov     rax, [rel gg_wpos]
     mov     %1, rax
+%endmacro
+; the rest of a gg_q4pl group's Q8_0 slots after its Q4_K rows (gg_e_lmat)
+%macro PLFLUSH 0
+    mov     rax, [rel gg_pldef]
+    add     [rel gg_wpos], rax
+    mov     qword [rel gg_pldef], 0
 %endmacro
 ; layer record + kind -> edi
 %macro REC 1
@@ -2078,12 +2104,14 @@ gg_walk:
     mov     edx, r14d
     mov     ecx, GQ_QKV
     call    gg_e_lmat
+    PLFLUSH
     PAD64
     REC     K_O
     mov     esi, r14d
     mov     edx, [rsp]
     mov     ecx, GQ_O
     call    gg_e_lmat
+    PLFLUSH
     PAD64
     REC     K_GATE
     mov     esi, r15d
@@ -2099,13 +2127,28 @@ gg_walk:
     REC     K_GATE
     lea     esi, [r12 + K_UP]
     call    gg_same
+    PLFLUSH
     PAD64
     REC     K_DOWN
     mov     esi, r14d
     mov     edx, r15d
     mov     ecx, GQ_DOWN
     call    gg_e_lmat
+    PLFLUSH
     PAD64
+    cmp     dword [rel gg_q4pl], 0      ; HDR_FLAG_Q4_PL: the layer's tail word,
+    je      .no_tail                    ; its groups of gg_q4pl that are Q4_K
+    cmp     byte [rel gg_dry], 0
+    jne     .tail_adv
+    mov     edi, ebp
+    call    gg_layer_q4
+    and     edx, [rel gg_q4pl]
+    mov     rax, [rel gg_img]
+    add     rax, [rel gg_wpos]
+    mov     [rax], edx
+.tail_adv:
+    add     qword [rel gg_wpos], Q4_PL_TAIL
+.no_tail:
     mov     rax, [rel gg_wpos]
     sub     rax, r13
     mov     [rbx + GH_STRIDE], rax
@@ -2156,20 +2199,25 @@ gg_walk:
     jz      .m4
     or      ecx, 0x40
 .m4:
+    mov     edx, ecx
+    or      edx, [rel gg_q4pl]
     test    dword [rbx + GH_FLAGS], HDR_FLAG_TIED_EMB
     jz      .m_v4
     mov     [rbx + GH_MASK_V3], ecx
-    test    ecx, ecx
+    test    edx, edx
     jz      gg_walk_ret
     mov     dword [rbx + GH_VERSION], 3
     jmp     .m_q4
 .m_v4:
     mov     [rbx + GH_MASK_V4], ecx
-    test    ecx, ecx
+    test    edx, edx
     jz      gg_walk_ret
     mov     dword [rbx + GH_VERSION], 4
 .m_q4:
     or      dword [rbx + GH_FLAGS], HDR_FLAG_Q4_LAYERS | HDR_FLAG_Q4K
+    cmp     dword [rel gg_q4pl], 0
+    je      gg_walk_ret
+    or      dword [rbx + GH_FLAGS], HDR_FLAG_Q4_PL
 gg_walk_ret:
     add     rsp, 8
     pop     r15
@@ -2423,15 +2471,47 @@ gg_same:
 .mixed:
     FAIL    gg_e_mixed
 
-; gg_e_lmat(edi = record, esi = rows, edx = K, ecx = GQ_* group): a Qwen3 layer
-; matrix in its group's engine type, checked in pass 1
+; gg_e_lmat(edi = record, esi = rows, edx = K, ecx = GQ_* group; ebp = layer):
+; a Qwen3 layer matrix in its group's engine type, checked in pass 1. A
+; group of gg_q4pl: where it is Q4_K in this layer, its matrices' Q4_K rows
+; one after another from the start of the group's Q8_0 slots (q|k|v and
+; gate|up are one matmul), the rest of the slots after them (gg_pldef, added
+; by PLFLUSH after the group's last matrix); else Q8_0.
 gg_e_lmat:
     xor     eax, eax
     test    [rel gg_q4], ecx
     setnz   al
+    jnz     .q4
+    test    [rel gg_q4pl], ecx
+    jnz     .pl
+.q4:
     lea     ecx, [rax + rax]            ; ET_Q4K = 2
     mov     r8d, 1
     jmp     gg_e_mat
+.pl:
+    push    rsi
+    push    rdx
+    push    rcx
+    push    rdi
+    mov     edi, ebp
+    call    gg_layer_q4
+    pop     rdi
+    pop     rcx
+    and     ecx, edx                    ; Q4_K in this layer?
+    pop     rdx
+    pop     rsi
+    jz      .q4                         ; (eax = 0: Q8_0)
+    push    rsi
+    push    rdx
+    mov     ecx, 2
+    mov     r8d, 1
+    call    gg_e_mat
+    pop     rdx
+    pop     rsi
+    shr     edx, 1                      ; the rest of the Q8_0 slot: rows * K / 2
+    imul    rdx, rsi
+    add     [rel gg_pldef], rdx
+    ret
 
 ; gg_e_vec(edi = record, esi = floats): an F32 vector, as it is
 gg_e_vec:
@@ -5141,6 +5221,8 @@ gg_spec:        resq 9                  ; 1 + id of the first token with each te
 gg_limit:       resq 1                  ; 1 + id of the last token that is not an UNUSED entry
 gg_tokbytes:    resq 1                  ; bytes of the token texts in the image
 gg_q4:          resq 1                  ; GQ_* groups kept as Q4_K
+gg_q4pl:        resq 1                  ; GQ_* groups Q4_K in some layers only (HDR_FLAG_Q4_PL)
+gg_pldef:       resq 1                  ; bytes of a gg_q4pl group's slots still to skip (PLFLUSH)
 gg_wpos:        resq 1                  ; layout position
 gg_img:         resq 1
 gg_imgsz:       resq 1

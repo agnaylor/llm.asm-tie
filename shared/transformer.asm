@@ -166,11 +166,12 @@ global g_kv_free_blocks
 global gqa_attn_range
 %endif
 
-; Select the weight type (Q4_0 / Q8_0) of the next layer matmul from CTX_Q4_LAYERS
+; Select the weight type (Q4_0 / Q8_0) of the next layer matmul from CTX_Q4_CUR
+; (the groups of the layer LAYER_PTRS computed last)
 %macro SET_WQ4 1
 %if Q4_ON
     xor     edi, edi                    ; 0 = Q8_0
-    test    dword [rbx + CTX_Q4_LAYERS], %1
+    test    dword [rbx + CTX_Q4_CUR], %1
     jz      %%set
     mov     edi, [rbx + CTX_Q4_TYPE]    ; 1 = Q4_0, 2 = Q4_K
 %%set:
@@ -314,6 +315,20 @@ global gqa_attn_range
 
     ALIGN64 rax
     mov     [rsp + 104], rax            ; down_proj [dim, hidden_dim]
+%if Q4_ON
+    ; this layer's Q4 groups: the file's, and with HDR_FLAG_Q4_PL the groups
+    ; of the layer's tail word (Q4_K rows from the start of a Q8_0 slot)
+    mov     eax, [rbx + CTX_Q4_LAYERS]
+    test    eax, Q4C_PL
+    jz      %%q4cur
+    mov     rcx, [rsp + 24]
+    add     rcx, [rbx + CTX_LAYER_STRIDE]
+    mov     edx, [rcx - Q4_PL_TAIL]
+    and     edx, Q4C_ALL
+    or      eax, edx
+%%q4cur:
+    mov     [rbx + CTX_Q4_CUR], eax
+%endif
 %endmacro
 %endif
 
@@ -482,8 +497,16 @@ model_init:
     mov     ecx, [r15 + r10]            ; per-projection Q4 mask (q,k,v,o,gate,up,down)
     and     ecx, 0x7F
     jnz     .q4_mask_ok
-    mov     ecx, 0x7F                   ; 0 = all seven
+    test    edx, HDR_FLAG_Q4_PL         ; 0 = all seven, unless groups are Q4_K per layer
+    jnz     .q4_mask_ok
+    mov     ecx, 0x7F
 .q4_mask_ok:
+    test    edx, HDR_FLAG_Q4_PL
+    jz      .q4_pl_no
+    test    edx, HDR_FLAG_Q4K           ; per-layer groups are Q4_K
+    jz      .err_bad_hdr
+    or      r8d, Q4C_PL
+.q4_pl_no:
     mov     r10d, ecx
     and     r10d, 0x07                  ; q|k|v run as one fused matmul: all or none
     jz      .q4_o
@@ -1258,17 +1281,22 @@ model_check:
     jne     .mc_q4m
     mov     edx, 255
 .mc_q4m:
-    test    ebp, Q4C_QKV | Q4C_GU
+    mov     r15d, ebp
+    test    ebp, Q4C_PL                 ; any group may be Q4_K in a layer
+    jz      .mc_q4g
+    or      r15d, Q4C_ALL
+.mc_q4g:
+    test    r15d, Q4C_QKV | Q4C_GU
     jz      .mc_q4o
     test    r9d, edx
     jnz     .mc_ret
 .mc_q4o:
-    test    ebp, Q4C_O
+    test    r15d, Q4C_O
     jz      .mc_q4d
     test    ebx, edx
     jnz     .mc_ret
 .mc_q4d:
-    test    ebp, Q4C_DOWN
+    test    r15d, Q4C_DOWN
     jz      .mc_q4e
     test    r10d, edx
     jnz     .mc_ret
@@ -1320,6 +1348,11 @@ model_check:
     mov     rdx, r8
     imul    rdx, r9
     add     rax, rdx                    ; down_proj [dim, hidden_dim]
+    test    ebp, Q4C_PL
+    jz      .mc_nopl
+    ALIGN64 rax
+    add     rax, Q4_PL_TAIL             ; the layer's tail word
+.mc_nopl:
     MC_STRIDE r8, r9, 16                ; r8 = row_stride(dim) of the embedding
     cmp     rax, [rdi + HDR_LAYER_STRIDE]
     lea     rax, [rel me_stride]

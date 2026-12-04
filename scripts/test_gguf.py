@@ -11,8 +11,9 @@ same stdout (text, prompt and generated token ids), the same stderr (timing
 masked) and write the same logits file (--dump-all-logits) for the GGUF as
 for that .asmbin, over several prompts and thread counts. That covers the
 files the ARM64 test compares with the numpy reference (types that change by
-layer, Qwen3.5 with Q4_K matrices): on x86 they have an .asmbin form, with
-those groups widened to Q8_0. Qwen3 files run on --bin, Qwen3.5 files on
+layer, Qwen3.5 with Q4_K matrices): on x86 they have an .asmbin form (a
+group Q4_K in some layers only holds Q4_K rows in those layers; Qwen3.5's
+Q4_K matrices widened to Q8_0). Qwen3 files run on --bin, Qwen3.5 files on
 --bin35. Every bad file must end the engine with exit status 2 and its one
 line, the line the ARM64 engine prints.
 
