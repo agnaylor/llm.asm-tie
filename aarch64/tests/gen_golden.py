@@ -560,8 +560,8 @@ def k_quantize_x_q8_0(rng):
     recs = []
     for i in range(600):
         K = int(rng.choice([32, 64, 96, 128, 160, 1024, 2048, 3072, 32 * int(rng.integers(1, 64))]))
-        if i == 0:
-            K = 16384
+        if i < 2:
+            K = (16384, 32768)[i]                                   # (Q8_MAX_K: 32768)
         mode = i % 5
         if mode == 0:
             x = anybits32(rng, K)
@@ -665,8 +665,8 @@ def k_matmul_q8_0_range(rng):
             r.out_new(M * 4, fill=b"\xA5\xA5\xA5\x7F")
             recs.append(r)
             i += 1
-    for fp16 in (0, 1):                                             # Q8_MAX_K
-        K, M = 16384, 3
+    for fp16, K in ((0, 16384), (1, 16384), (0, 32768), (1, 32768)):  # up to Q8_MAX_K
+        M = 3
         x = (rng.standard_normal(K) * 1.5).astype(np.float32)
         W = make_weights(rng, M, K, fp16, True)
         r = Rec(OP["matmul"], f"matmul K={K} M={M} rows=[0,{M}) fp16={fp16}")
@@ -685,8 +685,8 @@ def k_quantize_x_q4(rng):
     recs = []
     for i in range(300):
         K = int(rng.choice([64, 128, 192, 256, 1024, 2048, 3072, 64 * int(rng.integers(1, 32))]))
-        if i == 0:
-            K = 16384
+        if i < 2:
+            K = (16384, 32768)[i]                                   # (Q8_MAX_K: 32768)
         mode = i % 5
         if mode == 0:
             x = anybits32(rng, K)
@@ -810,12 +810,13 @@ def q4_matmul_cases(rng, wtype, Ks, make):
             r.out_new(M * 4, fill=b"\xA5\xA5\xA5\x7F")
             recs.append(r)
             i += 1
-    K, M = 16384, 3                                                 # Q8_MAX_K
-    x = (rng.standard_normal(K) * 1.5).astype(np.float32)
-    r = Rec(OP["matmul4"], f"matmul {name} K={K} M={M} rows=[0,{M})")
-    r.args[:6] = [wtype, r.add(make(rng, M, K, False)), r.add(x.tobytes()), K, 0, M]
-    r.out_new(M * 4, fill=b"\xA5\xA5\xA5\x7F")
-    recs.append(r)
+    for K in (16384, 32768):                                        # up to Q8_MAX_K
+        M = 3
+        x = (rng.standard_normal(K) * 1.5).astype(np.float32)
+        r = Rec(OP["matmul4"], f"matmul {name} K={K} M={M} rows=[0,{M})")
+        r.args[:6] = [wtype, r.add(make(rng, M, K, False)), r.add(x.tobytes()), K, 0, M]
+        r.out_new(M * 4, fill=b"\xA5\xA5\xA5\x7F")
+        recs.append(r)
     return recs
 
 

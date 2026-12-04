@@ -364,7 +364,7 @@ BIG_MODELS = [f"synth-{s}-v{v}.asmbin" for s in ("s4", "s5") for v in (1, 2)]
 TOK_ERRORS = ("tok_header_outside", "tok_b2t_outside", "tok_merges_outside", "tok_offsets_outside",
               "tok_bytes_outside", "tok_offsets_descend", "tok_bytes_long")
 SHAPE_ERRORS = ("truncated", "untied", "no_qknorm", "ht_mask", "zero_layers", "layers_256", "dim_not_32",
-                "head_dim_48", "gqa_3_2", "row_16416", "q_dim_16448", "vocab_small", "eos_past_vocab",
+                "head_dim_48", "gqa_3_2", "row_32800", "q_dim_32832", "vocab_small", "eos_past_vocab",
                 "stride_small", "norm_outside", "layers_outside", "short_header", "lm_head_offset") + TOK_ERRORS
 # .asmbin v3 with 4-bit weights (gen_synth_model.py Q4_MODELS): Q4_0 / Q4_K
 # projections, all or some groups, Q8_0 or Q4_0 embedding. Case names start
@@ -694,7 +694,7 @@ Q35_BIG = ["synth-q4-v3-fp32.asmbin", "synth-q4-v3.asmbin"]
 # fewer DeltaNet key heads than value heads (Qwen3.5-4B and 9B): q5 two value heads per key head, q6 three
 Q35_GROUPED = [f"synth-{s}-v3{f}.asmbin" for s in ("q5", "q6") for f in ("-fp32", "")]
 Q35_ERRORS = ("truncated", "untied", "no_qknorm", "ht_mask", "zero_layers", "layers_256", "dim_not_32",
-              "head_dim_48", "gqa_3_2", "row_16416", "q_dim_16448", "rot_24", "rot_over_head_dim",
+              "head_dim_48", "gqa_3_2", "row_32800", "q_dim_32832", "rot_24", "rot_over_head_dim",
               "eos_past_vocab", "limit_past_vocab", "tok_past_vocab", "table_outside", "layer_type_2",
               "lin_heads_differ", "lin_heads_3_2", "lin_heads_33", "lin_dim_64", "conv_k_3", "slot_missing", "slot_outside",
               "embed_outside", "norm_outside", "version_9", "q4_flags", "short_header") + TOK_ERRORS
