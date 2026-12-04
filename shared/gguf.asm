@@ -19,6 +19,11 @@
 ;               tokenizer.ggml.tokens / token_type / merges, the matrices in
 ;               the engine's row layouts, the norm vectors
 ;
+; A Qwen3 file with output.weight (an untied LM head, Qwen3-8B and larger),
+; default build only: past the image's end, output.weight as Q8_0 rows
+; (gg_walk_lm); gg_publish hands its address to arch.asm (g_arch_lm), the
+; flags stay 0.
+;
 ; A Llama 3.x (llama) or Qwen2 / Qwen2.5 (qwen2) file, default build only:
 ; the Qwen3 image of the model (no QK-norm vectors: zeros in their places),
 ; then past its end what the .asmbin format has no place for: q / k / v
@@ -102,7 +107,7 @@ global gguf_load
 %define TN_PER_LAYER    24
 %define TN_EMB          (MODEL_MAX_LAYERS * TN_PER_LAYER)
 %define TN_ONORM        (TN_EMB + 1)
-%define TN_OUT          (TN_EMB + 2)    ; output.weight (llama, qwen2: an untied LM head)
+%define TN_OUT          (TN_EMB + 2)    ; output.weight (qwen3, llama, qwen2: an untied LM head)
 %define TN_ROPEF        (TN_EMB + 3)    ; rope_freqs.weight (Llama 3 frequency divisors)
 %define TN_ROPES        (TN_EMB + 4)    ; rope_factors_short.weight (phi3 LongRoPE, short context)
 %define TN_COUNT        (TN_EMB + 5)
@@ -1134,7 +1139,8 @@ gg_fail_key:
 
 ; ----------------------------------------------------------------------------
 ; gg_classify(rdi = name, rsi = length) -> rax = index of the tensor's record,
-; or -1 for a tensor the engine does not read. "output.weight" fails.
+; or -1 for a tensor the engine does not read. "output.weight" fails in a
+; Qwen3.5 file.
 ; ----------------------------------------------------------------------------
 gg_classify:
     push    rbx
@@ -1165,9 +1171,9 @@ gg_classify:
     call    gg_eq
     test    eax, eax
     jz      .ropef
-    mov     r12d, TN_OUT                ; an untied LM head: llama and qwen2 files only
-    cmp     qword [rel gg_arch], GA_LLAMA
-    jae     .ret
+    mov     r12d, TN_OUT                ; an untied LM head: not in a Qwen3.5 file
+    cmp     qword [rel gg_arch], 2
+    jne     .ret
     FAIL    gg_e_untied
 .ropef:
     mov     rdi, rbx
@@ -2039,7 +2045,10 @@ gg_walk:
     cmp     qword [rel gg_arch], GA_LLAMA
     jb      .no_ext
     call    gg_walk_ext                 ; past the Qwen3 image: what it has no place for
+    jmp     .ext_done
 .no_ext:
+    call    gg_walk_lm                  ; qwen3: an untied LM head
+.ext_done:
 %endif
     ; Q4_K groups: version 3 with the projection mask at 112 (the script's choice)
     mov     eax, [rel gg_q4]
@@ -3871,23 +3880,7 @@ gg_walk_ext:
     shr     esi, 1
     call    gg_e_vec
 .out:
-    lea     rax, [rel gg_tens]
-    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
-    je      .whole
-    cmp     byte [rel gg_dry], 0
-    je      .out_mat
-    cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q4_K
-    jne     .out_mat
-    FAIL    gg_e_outq4
-.out_mat:
-    PAD64
-    WPOS_TO [rel gg_x_lm]
-    mov     edi, TN_OUT
-    mov     esi, [rbx + GH_VOCAB]
-    mov     edx, [rbx + GH_DIM]
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_walk_lm
 .whole:
     cmp     qword [rel gg_pre], 1       ; llama-bpe: ignore_merges
     jne     .tpl
@@ -3913,6 +3906,35 @@ gg_walk_ext:
     ret
 .phi3freqs:
     FAIL    gg_e_phi3freqs
+
+; ----------------------------------------------------------------------------
+; gg_walk_lm: output.weight, when the file has one (an untied LM head: llama,
+; qwen2, qwen3), as Q8_0 rows at gg_wpos (gg_x_lm); Q4_K is refused, as the
+; ARM64 engine refuses it. Both passes of gg_walk.
+; ----------------------------------------------------------------------------
+gg_walk_lm:
+    push    rbx
+    lea     rbx, [rel gg_hdr]
+    lea     rax, [rel gg_tens]
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
+    je      .ret
+    cmp     byte [rel gg_dry], 0
+    je      .mat
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q4_K
+    jne     .mat
+    FAIL    gg_e_outq4
+.mat:
+    PAD64
+    WPOS_TO [rel gg_x_lm]
+    mov     edi, TN_OUT
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, [rbx + GH_DIM]
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+.ret:
+    pop     rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; gg_whole: llama-bpe's ignore_merges. The whole-token hash at gg_x_whole
@@ -4094,8 +4116,18 @@ gg_tpl_compile:
     FAIL    gg_e_meta
 
 ; gg_publish: a llama / qwen2 image is built; its flags and the addresses
-; of the gg_walk_ext items go to arch.asm (model_init cleared them before)
+; of the gg_walk_ext items go to arch.asm (model_init cleared them before).
+; A qwen3 image: the untied LM head's address alone (flags 0).
 gg_publish:
+    cmp     qword [rel gg_arch], 1
+    jne     .family
+    mov     rdx, [rel gg_x_lm]
+    test    rdx, rdx
+    jz      .done
+    add     rdx, [rel gg_img]
+    mov     [rel g_arch_lm], rdx
+    ret
+.family:
     cmp     qword [rel gg_arch], GA_LLAMA
     jb      .done
     mov     rcx, [rel gg_img]

@@ -674,7 +674,7 @@ model_init:
     mov     [rbx + CTX_EMB_PTR], rax
     mov     [rbx + CTX_LMHEAD_PTR], rax ; tied: the embedding is the LM head (model_check refuses an untied one)
 %if ARCH_GG
-    mov     rcx, [rel g_arch_lm]        ; a GGUF file's output.weight (llama, qwen2)
+    mov     rcx, [rel g_arch_lm]        ; a GGUF file's output.weight (qwen3, llama, qwen2)
     test    rcx, rcx
     jz      .lm_tied
     mov     [rbx + CTX_LMHEAD_PTR], rcx
