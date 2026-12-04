@@ -158,10 +158,10 @@ extern transformer_forward
 extern transformer_prefill
 extern g_prefill_batch
 extern matmul_isa_init
+extern g_q4kf_off
 %if WS_ON
 extern transformer_forward_batch
 extern transformer_q4kf_ok
-extern g_q4kf_off
 extern transformer_decode_batch
 extern kv_reserve
 extern kv_discard
