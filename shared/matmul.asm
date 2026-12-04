@@ -103,6 +103,7 @@ global quantize_x_q8_0_to
 global matmul_q8_0_batch_range
 global q8b_xq
 global q8b_xs
+global q8b_xsum
 %endif
 %endif
 global dequant_row_q8_0
@@ -222,9 +223,12 @@ quantize_x_q8_0:
 %endif
     lea     rdx, [rel q8_xq]
     lea     rcx, [rel q8_xs]
+    lea     r8, [rel q8_xsum]
     ; fall through
-; void quantize_x_q8_0_to(const float *x, uint64 K, int8 *dst_q, float *dst_s)
-; Same as quantize_x_q8_0 but into caller-provided buffers (dst_q 32B aligned).
+; void quantize_x_q8_0_to(const float *x, uint64 K, int8 *dst_q, float *dst_s,
+;                         float *dst_xsum)
+; Same as quantize_x_q8_0 but into caller-provided buffers (dst_q 32B aligned);
+; dst_xsum gets the Q4_K kernels' block sums (not in the AVX1 build).
 quantize_x_q8_0_to:
     mov     r9, rdx
     mov     r10, rcx
@@ -246,8 +250,8 @@ quantize_x_q8_0_to:
     vpbroadcastb ymm10, [rel q8_min_i8]
     vpbroadcastb ymm9, [rel q8_one8]
     vpbroadcastw ymm8, [rel q8_one16]
-    lea     r11, [rel q8_xsum]          ; 1-token buffer: only Q4_K reads it, and
-%endif                                  ; Q4 models prefill token by token
+    mov     r11, r8                     ; block sums: only the Q4_K kernels read them
+%endif
 
     xor     eax, eax                    ; b = 0
     xor     r8d, r8d                    ; x byte offset (b * 128)
@@ -797,7 +801,26 @@ matmul_q4_0_range:
     push    r13
     push    r14
     push    r15
-
+    lea     r11, [rel q8_xq]
+    lea     rbp, [rel q8_xs]
+    jmp     q4_0_range_body
+%ifndef QWEN35
+; matmul_q4_0_range_b: the same on batch slot rsi's activations (q4_batch_range)
+matmul_q4_0_range_b:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    imul    rbp, rsi, Q8B_XS_STRIDE
+    imul    r11, rsi, Q8B_XQ_STRIDE
+    lea     rax, [rel q8b_xq]
+    add     r11, rax
+    lea     rax, [rel q8b_xs]
+    add     rbp, rax
+%endif
+q4_0_range_body:
     mov     rsi, r9
     sub     rsi, r8                     ; rows_left = r1 - r0
     jle     .exit
@@ -806,8 +829,6 @@ matmul_q4_0_range:
     vpbroadcastw ymm15, [rel q8_one16]
     vpbroadcastb ymm14, [rel q4_mask0f]
     vpbroadcastb ymm13, [rel q4_eight]
-    lea     r11, [rel q8_xq]
-    lea     rbp, [rel q8_xs]
     mov     r15, rcx                    ; K
     mov     r13, rcx
     and     r13, -128                   ; K_128
@@ -929,7 +950,29 @@ matmul_q4k_range:
     push    r13
     push    r14
     push    r15
-
+    lea     r11, [rel q8_xq]
+    lea     rbp, [rel q8_xs]
+    lea     r13, [rel q8_xsum]
+    jmp     q4k_range_body
+%ifndef QWEN35
+; matmul_q4k_range_b: the same on batch slot rsi's activations (q4_batch_range)
+matmul_q4k_range_b:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    imul    r13, rsi, Q8B_XS_STRIDE
+    imul    r11, rsi, Q8B_XQ_STRIDE
+    lea     rax, [rel q8b_xq]
+    add     r11, rax
+    lea     rbp, [rel q8b_xs]
+    add     rbp, r13
+    lea     rax, [rel q8b_xsum]
+    add     r13, rax
+%endif
+q4k_range_body:
     mov     rsi, r9
     sub     rsi, r8                     ; rows_left
     jle     .exit
@@ -937,9 +980,6 @@ matmul_q4k_range:
     lea     rdx, [rdx + r8 * 4]         ; out_ptr
     vpbroadcastw ymm15, [rel q8_one16]
     vpbroadcastb ymm14, [rel q4_mask0f]
-    lea     r11, [rel q8_xq]
-    lea     rbp, [rel q8_xs]
-    lea     r13, [rel q8_xsum]
     mov     r15, rcx                    ; K
     mov     r14, rcx
     shr     r14, 4
@@ -1030,6 +1070,70 @@ align 16
     pop     rbx
     ret
 
+%ifndef QWEN35
+; ----------------------------------------------------------------------------
+; q4_batch_range(W rdi, (unused), out rdx, K rcx, r0 r8, r1 r9): batched
+; prefill against a Q4_0 / Q4_K matrix (g_wq4). Rows in tiles of Q4B_TILE;
+; for each tile the 1-token kernel runs once per token b < q8b_n on slot b's
+; activations (matmul_q4*_range_b), out + b * q8b_out_stride. The tile comes
+; from memory once and from cache for the other tokens; every row result is
+; the 1-token kernel's, so the bytes are those of one token at a time.
+; ----------------------------------------------------------------------------
+%define Q4B_TILE 16
+q4_batch_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     rbx, rdi                    ; W
+    mov     rbp, rdx                    ; out (token 0)
+    mov     r12, rcx                    ; K
+    mov     r13, r8                     ; tile start
+    mov     r14, r9                     ; r1
+.tile:
+    cmp     r13, r14
+    jae     .done
+    lea     r15, [r13 + Q4B_TILE]
+    cmp     r15, r14
+    cmova   r15, r14                    ; tile end
+    mov     qword [rsp], 0              ; token
+.tok:
+    mov     rsi, [rsp]
+    cmp     rsi, [rel q8b_n]
+    jae     .next
+    mov     rdx, rsi
+    imul    rdx, [rel q8b_out_stride]
+    add     rdx, rbp
+    mov     rdi, rbx
+    mov     rcx, r12
+    mov     r8, r13
+    mov     r9, r15
+    cmp     dword [rel g_wq4], 2
+    je      .k
+    call    matmul_q4_0_range_b
+    jmp     .tok_next
+.k:
+    call    matmul_q4k_range_b
+.tok_next:
+    inc     qword [rsp]
+    jmp     .tok
+.next:
+    mov     r13, r15
+    jmp     .tile
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
+
 ; Dispatch for matmul_q8_0_range when g_wq4 != 0: 1 = Q4_0, 2 = Q4_K
 matmul_q4_dispatch:
     cmp     dword [rel g_wq4], 2
@@ -1051,6 +1155,10 @@ matmul_q4_dispatch:
 ; q8b_xq + b * Q8B_XQ_STRIDE, q8b_xs + b * Q8B_XS_STRIDE.
 ; ----------------------------------------------------------------------------
 matmul_q8_0_batch_range:
+%if !AVX1
+    cmp     dword [rel g_wq4], 0
+    jne     q4_batch_range
+%endif
 %if Q8V
     cmp     dword [rel g_q8f_on], 0
     jne     q8f_batch_range
@@ -1555,6 +1663,7 @@ q8v_quant1:
     mov     rbx, rsi                    ; K
     lea     rdx, [rel q8_xq]
     lea     rcx, [rel q8_xs]
+    lea     r8, [rel q8_xsum]
     call    quantize_x_q8_0_to
     lea     rdi, [rel q8_xq]
     lea     rsi, [rel q8_xs]
@@ -1796,6 +1905,9 @@ q8v_quant:
     add     rcx, rax
     mov     rbx, rdx                    ; codes
     mov     r14, rcx                    ; scales
+    imul    r8, r13, Q8B_XS_STRIDE
+    lea     rax, [rel q8b_xsum]
+    add     r8, rax                     ; block sums (Q4_K)
     call    quantize_x_q8_0_to
     cmp     dword [rel g_q8vnni], 0
     je      .done
@@ -2366,6 +2478,8 @@ alignb 4096
 q8b_xq:       resb Q8B_MAX_N * Q8B_XQ_STRIDE
 alignb 64
 q8b_xs:       resb Q8B_MAX_N * Q8B_XS_STRIDE
+alignb 64
+q8b_xsum:     resb Q8B_MAX_N * Q8B_XS_STRIDE    ; per token: the Q4_K kernels' block sums
 %endif
 %if Q8V
 ; xq, xc and se of a token are read at the same offsets: the three tables

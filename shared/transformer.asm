@@ -116,6 +116,7 @@ extern q8v_quant
 %endif
 extern q8b_xq
 extern q8b_xs
+extern q8b_xsum
 extern q8b_n
 extern q8b_out_stride
 %endif
@@ -2769,8 +2770,6 @@ transformer_prefill:
     jb      .per_token
     cmp     qword [rbx + CTX_BB_X], 0
     je      .per_token
-    cmp     dword [rbx + CTX_Q4_LAYERS], 0  ; Q4_0 / Q4_K projections (.asmbin v4)
-    jne     .per_token
     cmp     dword [rbx + CTX_Q4_EMBED], 0   ; Q4_0 embedding / LM head
     jne     .per_token
 
@@ -2854,6 +2853,8 @@ bb_quant:
     imul    rdx, rdx, Q8B_XQ_STRIDE
     lea     rax, [rel q8b_xq]
     add     rdx, rax
+    lea     r8, [rel q8b_xsum]          ; block sums (Q4_K)
+    add     r8, rcx
     lea     rax, [rel q8b_xs]
     add     rcx, rax
     jmp     quantize_x_q8_0_to
@@ -3383,6 +3384,7 @@ transformer_forward_batch:
     call    tp_run
 
     ; 2b. Fused Q|K|V for all tokens: BQKV[b] = Wqkv @ BXB[b]
+    SET_WQ4 Q4C_QKV
     mov     rdi, [rsp + 56]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_BB_QKV]
@@ -3500,6 +3502,7 @@ transformer_forward_batch:
     lea     rdi, [rel bb_j_attq]
     mov     rsi, [rsp + 136]
     call    tp_run
+    SET_WQ4 Q4C_O
     mov     rdi, [rsp + 80]
     mov     rcx, [rbx + CTX_Q_DIM]
     mov     r8,  [rbx + CTX_BB_XB]
@@ -3516,6 +3519,7 @@ transformer_forward_batch:
     call    tp_run
 
     ; 2f. Fused gate|up: BGU[b] = Wgu @ BXB[b]; SwiGLU in place per token
+    SET_WQ4 Q4C_GU
     mov     rdi, [rsp + 88]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_BB_GU]
@@ -3529,6 +3533,7 @@ transformer_forward_batch:
 
     ; 2g. Down projection BXB[b] = Wdown @ gate_b (BX[b] += BXB[b] in the
     ; next layer's 2a, or below)
+    SET_WQ4 Q4C_DOWN
     mov     rdi, [rsp + 104]
     mov     rcx, [rbx + CTX_HIDDEN_DIM]
     mov     r8,  [rbx + CTX_BB_XB]
@@ -3570,6 +3575,10 @@ transformer_forward_batch:
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
 
+%if Q4_ON
+    xor     edi, edi                    ; the LM head: Q8_0 here (a Q4_0 one is read per token)
+    call    matmul_set_wq4
+%endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; lm_head (== embed when tied)
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]
@@ -3590,6 +3599,10 @@ transformer_forward_batch:
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
     call    tp_run
+%if Q4_ON
+    xor     edi, edi                    ; the LM head: Q8_0 here (a Q4_0 one is read per token)
+    call    matmul_set_wq4
+%endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rsp + 224]
