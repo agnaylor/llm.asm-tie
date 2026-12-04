@@ -73,6 +73,7 @@ step_build() {
 		say "model=MODEL.BIN"
 		say "port=$HTTP_PORT"
 		say "name=$R_MODEL"
+		say "engine=--fast"	# as the server picks on arm64; engine=--exact for exact output
 		for _kv in $EXTRA_CFG; do say "$_kv"; done
 	}
 	if [ "${BAKE_TOKEN:-}" = yes ]; then
@@ -92,8 +93,8 @@ step_build() {
 		  if [ "${BAKE_TOKEN:-}" = yes ]; then printf 'token=%s\n' "$(head -n 1 "$TOKEN_FILE" | tr -d '\r\n')" >> "$CFG"; fi )
 	fi
 
-	run make -C "$REPO" baremetal-a64 BM_ENGINE=asmllm A64_EXACT=0
-	EFI="$REPO/build/a64/bm/asmllm-fast/BOOTAA64.EFI"
+	run make -C "$REPO" baremetal-a64 BM_ENGINE=asmllm
+	EFI="$REPO/build/a64/bm/asmllm-dual/BOOTAA64.EFI"
 	if [ -n "$DRY_RUN" ]; then
 		say "+ $(q sh "$DIST/licenses.sh" "$ROW" raw "$OUT/licenses")"
 	else

@@ -60,7 +60,7 @@ RUN SCALE_DTYPE="$SCALE_DTYPE" HF_DOWNLOAD="$HF_DOWNLOAD" HF_REPO="$HF_REPO" HF_
 FROM tools AS engine
 ARG TARGETARCH
 ARG FAST_Q8=1
-ARG A64_EXACT=0
+ARG A64_EXACT=
 ARG Q8_VARIANT=rt
 # x86-64 only: qwen3 (default build) or qwen35 (the Qwen3.5 build, which reads
 # Qwen3.5 files only). The ARM engine is one binary for both.

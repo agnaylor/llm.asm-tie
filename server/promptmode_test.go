@@ -38,7 +38,13 @@ func TestChoosePromptMode(t *testing.T) {
 		{"ice lake", "", "", "amd64", icx, false, "", "exact", "no AMX-INT8, not AMD"},
 		{"amx without avx-512", "", "", "amd64", nova, false, "", "exact", "no AMX-INT8, not AMD"},
 		{"no cpuinfo", "", "", "amd64", "", false, "", "exact", "no AMX-INT8, not AMD"},
-		{"arm64", "", "", "arm64", spr, false, "", "exact", "not x86-64"},
+		{"arm64", "", "", "arm64", "", false, "--fast", "fast", "arm64"},
+		{"arm64 keeps other args", "-c 4096", "", "arm64", "", false, "-c 4096 --fast", "fast", "arm64"},
+		{"arm64 TIE_EXACT", "", "", "arm64", "", true, "", "exact", "TIE_EXACT"},
+		{"arm64 --exact", "--exact", "", "arm64", "", false, "--exact", "exact", "ENGINE_ARGS"},
+		{"arm64 --fast-prompt", "--fast-prompt", "", "arm64", "", false, "--fast-prompt", "fast-prompt", "ENGINE_ARGS"},
+		{"arm64 under a runner", "", "qemu-aarch64", "arm64", "", false, "", "exact", "ENGINE_RUN set"},
+		{"riscv64", "", "", "riscv64", "", false, "", "exact", "not x86-64 or arm64"},
 	} {
 		c := Config{EngineArgs: tc.args, EngineRun: tc.run, Exact: tc.exact}
 		args, mode, why := choosePromptMode(c, tc.goarch, tc.cpuinfo)

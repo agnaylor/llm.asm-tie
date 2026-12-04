@@ -7,17 +7,18 @@ import (
 	"strings"
 )
 
-// Prompt reading mode on x86. The engine's default is exact: the bytes of the
-// x86 recordings. --fast-prompt reads prompts with the fast 8-bit kernels and
-// generates with the exact ones; the output can differ slightly from exact
-// mode. The server turns it on by itself where those kernels are faster than
-// exact: Intel CPUs with AMX-INT8 (Sapphire Rapids and later) and AMD CPUs
-// with AVX-512 VNNI (Zen 4 and later, since the one-row-per-lane 8-bit and
-// Q4_K kernels), 1.3 to 2.9 times as fast, unless the operator chose a mode:
-// TIE_EXACT=1 (-exact), or a mode flag in ENGINE_ARGS (--exact, --fast,
-// --fast-prompt, or --kernel avx2, which the fast kernels cannot use). Intel
-// with AVX-512 VNNI but no AMX (Ice Lake and older) is not measured and stays
-// exact.
+// Engine mode. Both engines take the same flags with the same meaning:
+// --exact (their default: the same bytes on every machine and thread count),
+// --fast (the fast 8-bit kernels throughout) and --fast-prompt (fast while
+// reading a prompt, exact while generating). The server picks the mode that
+// was measured faster on the CPU, unless the operator chose one: TIE_EXACT=1
+// (-exact), or a mode flag in ENGINE_ARGS (--exact, --fast, --fast-prompt, or
+// --kernel avx2, which the fast kernels cannot use).
+//   arm64: --fast (Graviton: the fast kernels read and generate faster)
+//   x86-64, Intel CPUs with AMX-INT8 (Sapphire Rapids and later) and AMD CPUs
+//          with AVX-512 VNNI (Zen 4 and later): --fast-prompt, prompts 1.3 to
+//          2.9 times as fast (the fast kernels generate no faster there)
+//   other x86-64 (Intel with AVX-512 VNNI but no AMX is not measured): exact
 
 // cpuField is the value of the first "name : value" line in /proc/cpuinfo,
 // "" if there is none.
@@ -92,11 +93,14 @@ func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string)
 	if c.Exact {
 		return c.EngineArgs, "exact", "TIE_EXACT"
 	}
-	if goarch != "amd64" {
-		return c.EngineArgs, "exact", "not x86-64"
-	}
 	if c.EngineRun != "" {
 		return c.EngineArgs, "exact", "ENGINE_RUN set"
+	}
+	if goarch == "arm64" {
+		return strings.TrimSpace(c.EngineArgs + " --fast"), "fast", "arm64"
+	}
+	if goarch != "amd64" {
+		return c.EngineArgs, "exact", "not x86-64 or arm64"
 	}
 	cpu := fastPromptCPU(cpuinfo)
 	if cpu == "" {
