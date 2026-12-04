@@ -1070,7 +1070,7 @@ Prompt tok/s with `--fast-prompt` (on 35235a5, before Mistral's mixed groups bec
 | c7a | Qwen3-1.7B | 16 | 512 | 559.5 | 682.8 | 0.82 |
 | c7a | Qwen3-1.7B | 16 | 2,048 | 493.5 | 559.1 | 0.88 |
 
-Before this change the same `--fast-prompt` runs were at 0.69 to 0.84x on c7i and 0.67 to 0.73x on c7a for Mistral-7B, and 0.69 to 0.85x on c7i for Qwen3-1.7B. On a 434-token prompt (best of 3), Mistral-7B went from 92.5 to 131.3 tok/s on c7i at 16 threads, and from 93.5 to 113.4 on c7a, where the default reads 105.2: `--fast-prompt` is now faster than the default on c7a too (Qwen3-1.7B: 488.2 against 459.8 at 16 threads). The server images still turn it on only on CPUs with AMX-INT8. On c7i, 16 threads still read prompts no faster than 8.
+Before this change the same `--fast-prompt` runs were at 0.69 to 0.84x on c7i and 0.67 to 0.73x on c7a for Mistral-7B, and 0.69 to 0.85x on c7i for Qwen3-1.7B. On a 434-token prompt (best of 3), Mistral-7B went from 92.5 to 131.3 tok/s on c7i at 16 threads, and from 93.5 to 113.4 on c7a, where the default reads 105.2: `--fast-prompt` is now faster than the default on c7a too (Qwen3-1.7B: 488.2 against 459.8 at 16 threads). The server images still turn it on only on CPUs with AMX-INT8.
 
 ### x86, the 8-bit fast prompt kernel without AMX, one row per lane
 
@@ -1090,6 +1090,21 @@ Prompt tok/s with `--fast-prompt` on c7a.4xlarge, median of 3, against llama.cpp
 | Mistral-7B Q4_K_M | 16 | 2,048 | 181.7 | 139.1 | 1.31 |
 
 On a 434-token prompt (best of 3, 16 threads) Qwen3-1.7B Q8_0 went from 399.7 to 978.9 tok/s with `--fast-prompt`, where the default reads 535.6, and Mistral-7B Q4_K_M from 160.6 to 208.7 (default 117.3). The server images still keep the default on AMD. On c7i the images use AMX; `--kernel vnni` with this kernel reads Qwen3-1.7B Q8_0 prompts faster than AMX (641.5 against 591.4 tok/s at 8 threads) and Mistral-7B Q4_K_M slightly slower (140.6 against 143.9).
+
+### x86, prompts on the second thread of each core
+
+On c7i.4xlarge (8 cores, 16 CPUs) a second thread per core adds little to prompt reading: the matmul kernels keep a core's vector units busy with one thread. The `--fast-prompt` Q4_K kernel alone on CPU 0 takes 1.25 ms for 2048 x 1024 x 128 tokens; run on CPUs 0 and 8 (the same core) at once, each copy takes 2.42 to 2.47 ms, and the exact Q4_K kernel goes from 4.40 to 8.58 ms. Reading Mistral-7B Q4_K_M with `--fast-prompt`, 16 threads run the same number of instructions as 8 (194.8 against 194.3 billion) in 200 instead of 120 billion cycles.
+
+Prompt tok/s on a 434-token prompt, best of 3 (main at e051bff): 8 threads, 8 threads pinned one per core, 12, 16:
+
+| model | mode | 8 | 8, one per core | 12 | 16 |
+|---|---|---:|---:|---:|---:|
+| Mistral-7B Q4_K_M | `--fast-prompt` | 160.4 | 160.5 | 162.5 | 160.2 |
+| Mistral-7B Q4_K_M | default | 65.7 | 65.5 | 67.9 | 71.1 |
+| Qwen3-1.7B Q4_K_M | `--fast-prompt` | 658.5 | 662.6 | 685.9 | 701.6 |
+| Qwen3-1.7B Q4_K_M | default | 308.3 | 308.1 | 305.8 | 340.2 |
+
+The parts outside the matmuls still gain from the second thread, so 16 threads (the default) read prompts as fast as 8 or up to 10% faster. llama.cpp gains more from them, but at 8 threads this engine already reads these files about as fast as llama.cpp does at 16 (its 16-thread, 512-token runs above: 134.2 tok/s for Mistral-7B, 646.6 for Qwen3-1.7B).
 
 ### x86, where the threads run
 
