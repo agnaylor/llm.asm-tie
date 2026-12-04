@@ -123,7 +123,7 @@ def main():
             # (one activation scale per 256 values rounds differently from one at a time: on these small
             # random files by up to 0.18 of the largest logit, so that is reported, not bounded)
             long_p = " ".join(PROMPTS) * 3
-            for f in files.get("mixed", []):
+            for f in files.get("mixed", []) + [x for x in files.get("wide", []) if x == "synth-w1-wide.gguf"]:
                 for name, binary in bins:
                     if name != "fast":
                         continue
@@ -201,13 +201,14 @@ def main():
                             r = run(runner, binary, os.path.join(a.dir, same), PROMPTS[1], a.n, t, k, tmp, "s")
                             check("%s %s %s -t %d: the output of %s" % (f, name, " ".join(k), t, same),
                                   g[0] == 0 and g == r and len(g[3]) > 0, g[2].decode(errors="replace"))
-            # rows longer than 16384 values: the prompt in chunks, and batched decode
+            # rows longer than 16384 values: the prompt in chunks (--no-q4k-batch: byte for byte; q4kb
+            # rounds per 256 values, checked on the "mixed" files above), and batched decode
             for f in files.get("wide", []):
                 m = os.path.join(a.dir, f)
                 toks = ",".join(str(300 + (i * 7919) % 30000) for i in range(70))
                 for name, binary in bins:
                     outs = []
-                    for flag in ([], ["--no-batch-prompt"]):
+                    for flag in (["--no-q4k-batch"], ["--no-q4k-batch", "--no-batch-prompt"]):
                         dump = os.path.join(tmp, "wide-%d" % len(flag))
                         p = subprocess.run(runner + [binary, "-m", m, "--tokens", toks, "-n", "4", "-t", "2",
                                                      "--print-tokens", "--print-prompt-chunks", "--dump-logits", dump]

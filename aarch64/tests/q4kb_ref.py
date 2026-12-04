@@ -4,7 +4,8 @@ when a prompt is read in chunks with q4kb.
 
   q4kb_ref.py --gguf MODEL.gguf --tokens 1,2,3 --out LOGITS.f32 [--one]
 
-The weights are those the loader makes (scripts/gguf_ref.py). Every matmul input is rounded as the
+The weights are those the loader makes (scripts/gguf_ref.py), the LM head output.weight where the
+file has one. Every matmul input is rounded as the
 engine rounds it: per 32 values (eval_quant.act_q8) for Q8_0 matrices and for the last prompt token,
 which is read on its own; per 256 values (one scale, codes round(x * 127 / max|x|), as
 aarch64/q4kb.inc and llama.cpp's q8_K) for Q4_K matrices in the rows read in chunks, which are all
@@ -82,7 +83,7 @@ def logits(path, toks, one=False):
         gt, up = mm("ffn_gate", xn), mm("ffn_up", xn)
         h = h + mm("ffn_down", (gt / (1.0 + np.exp(-gt))) * up)
     hn = rms(h, np.frombuffer(ga.f32_vec(R.g, "output_norm.weight", D), dtype="<f4"))
-    return (q32(hn[-1:]).astype(np.float64) @ R.emb(0, R.emb_rows).astype(np.float64).T).astype(F32)[0]
+    return (q32(hn[-1:]).astype(np.float64) @ R.head(0, R.emb_rows).astype(np.float64).T).astype(F32)[0]
 
 
 def main():
