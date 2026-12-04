@@ -118,3 +118,6 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 .model-page .article > h3.table-head + .table-scroll { margin-top: 14px; }
 /* Code font: no ligatures, so <|user|> and -> read as typed. */
 .model-page code, .model-page pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+/* Fast enough?: the model and the speed stay readable; the tier badge never wraps. */
+.model-page .bench.tiers td.k { min-width: 8em; }
+.model-page .bench.tiers td.n { white-space: nowrap; }
