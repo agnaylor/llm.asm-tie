@@ -156,6 +156,7 @@ licence:
 limits:
   - No bare-metal image yet (the model is over the image's 4 GiB file limit, and the bare-metal server has no `/v1/systemone`).
   - About 8,000 bytes of state and questions per request.
+  - "Context: 2,048 tokens by default, up to 4,096 (`CTX_LEN`)."
   - "Our numbers are for the 8-bit model TIE runs, not Kev's full-precision original; the server README measures the difference."
   - "`/v1/systemone/permute` and `/v1/systemone/separate` from Kev's server are not implemented."
   - Kev-0.8B, Kev-9B and Kev-27B are not shipped.

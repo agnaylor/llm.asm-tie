@@ -171,6 +171,12 @@ Below 3 threads no copy is made by default: it costs 7% at one thread and 6% at 
 
 With the interleaved placement on, the weights of the interleaved kernels (`il16sdot`, `il8mmla`, `q4il`) stay on 4 KiB pages; otherwise the engine asks for huge pages (`madvise`). Huge pages put each 2 MiB of a matrix on one node: on a c9g.16xlarge (two nodes) `il8mmla` decoded 20-25% slower with them (Qwen3-0.6B, 16 threads: 223 against 284 tok/s; Qwen3-1.7B: 117 against 138), at the same prompt speed. On a single node they make no clear difference and stay on.
 
+## Context length
+
+- `-c N` (the server's `CTX_LEN`) sets the context, the KV cache, in tokens: 2048 by default, at most the model's own maximum (an `.asmbin`'s header, a GGUF file's `context_length`). A larger `-c` is lowered to that maximum.
+- The KV cache grows with `-c`: the per-model figures are in [MODELS.md](MODELS.md).
+- A prompt holds at most 8,192 tokens (`MAX_PROMPT_TOKENS`) whatever the context; a chat or a generation can run past that, up to the context.
+
 ## Thread count and CPU quotas
 
 - Without `-t` (or with `-t 0`), both engines run one thread per usable CPU, at most 32. They leave one CPU free (at least 1 thread) when a CPU quota sets the count, and the x86 engine does when the CPUs include SMT siblings (hyperthreads): there 15 threads on 16 hardware threads were faster than 16 or 8. Upstream left one CPU free everywhere, which cost up to 30% on a 4-vCPU instance.

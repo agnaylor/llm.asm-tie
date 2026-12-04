@@ -135,7 +135,7 @@ licence:
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - ARM64 only.
-  - The context is limited to 4,096 tokens. The default is 2,048.
+  - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
   - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."
 docs:

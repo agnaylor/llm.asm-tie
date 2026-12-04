@@ -102,6 +102,7 @@ limits:
   - No released container or bare-metal image yet.
   - TIE's own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file, on ARM64.
   - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
+  - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.
   - The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.
 docs:
   - label: Qwen3.5 in MODELS.md

@@ -96,7 +96,7 @@ sizing:
   - model: Mistral-7B-Instruct-v0.3, Q8_0
     memory: 10 GB
     cpus: 16 or more
-    notes: "7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens). Writing speed follows memory bandwidth, since each token reads the whole file: 6.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU)."
+    notes: "7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens, 8 GiB at 32,768). Writing speed follows memory bandwidth, since each token reads the whole file: 6.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU)."
   - model: Mistral-7B-Instruct-v0.3, Q4_K_M
     memory: 6 GB
     cpus: 16 or more
@@ -126,7 +126,7 @@ licence:
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - ARM64 only.
-  - The context is limited to 4,096 tokens, though the model supports 32,768. The default is 2,048.
+  - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
   - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
   - "With the 4-bit file, reading a prompt is slower than llama.cpp and than the 8-bit file; a faster 4-bit prompt path for this model is next."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."

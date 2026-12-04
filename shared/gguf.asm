@@ -1380,8 +1380,8 @@ gg_header:
     jnz     .fields
     mov     rax, [rel gg_tok_n]
     mov     [rbx + GH_VOCAB], eax
-    mov     rax, [rel gg_val + 2*8]     ; the exporter's default context, or less
-    mov     ecx, 4096
+    mov     rax, [rel gg_val + 2*8]     ; the file's context, at most 2^20
+    mov     ecx, 1 << 20
     cmp     rax, rcx
     cmova   rax, rcx
     mov     [rbx + GH_MAX_SEQ], eax

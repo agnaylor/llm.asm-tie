@@ -142,6 +142,7 @@ limits:
   - GGUF files only; TIE's own `.asmbin` format isn't available for these.
   - "Files that use rope scaling (`rope.scaling.type` other than `none`, a way to stretch the context) are refused, and so are chat formats TIE doesn't recognize."
   - Larger files are being checked; see the variants table.
+  - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
 docs:
   - label: Llama 3.x and Qwen2.5 in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#llama-3x-and-qwen25-gguf

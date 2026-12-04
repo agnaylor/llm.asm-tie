@@ -1171,8 +1171,8 @@ gg_parse:
         b.ne    20b
         ldr     x9, [x20, #GG_TOK_N]
         str     w9, [x23, #HDR_VOCAB_SIZE]
-        ldr     x9, [x20, #GG_CTX_LEN]          // the exporter's default context, or less
-        mov     x10, #4096
+        ldr     x9, [x20, #GG_CTX_LEN]          // the file's context, at most 2^20
+        mov     x10, #(1 << 20)
         cmp     x9, x10
         csel    x9, x9, x10, lo
         ldr     x10, [x20, #GG_OCTX]            // phi3: never past the LongRoPE original context,
