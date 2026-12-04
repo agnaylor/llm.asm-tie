@@ -18,6 +18,11 @@
 #   IMDS_SUPPORT      v2.0 (default): instances of the AMI get IMDSv2 only
 #                     (the image asks for its token with an IMDSv2 session);
 #                     none: leave it to the launch
+#   DEFER_PUBLIC=yes  with VISIBILITY=public: every check for a public AMI
+#                     except the quota, then the AMI and its copies, but no
+#                     launch permission and no IMG.aws.txt yet. public-amis.sh
+#                     makes the release's AMIs public afterwards, as many as
+#                     fit the quota (the release workflow's `public` job).
 #   DEPRECATE_AFTER_DAYS  days until each AMI's deprecation time (default
 #                     365; 0: leave AWS's own). A deprecated AMI still
 #                     launches by id; it only drops out of default listings.
@@ -59,6 +64,9 @@ dist_names; dist_version
 : "${SNAPSHOT_ID:=}"
 : "${AMI_ID:=}"
 : "${UNBLOCK_PUBLIC_AMIS:=}"
+: "${DEFER_PUBLIC:=}"
+case $DEFER_PUBLIC in ''|yes) ;; *) die "DEFER_PUBLIC is yes or unset" ;; esac
+[ -z "$DEFER_PUBLIC" ] || [ "$VISIBILITY" = public ] || die "DEFER_PUBLIC=yes goes with VISIBILITY=public"
 : "${IMDS_SUPPORT:=v2.0}"
 case $IMDS_SUPPORT in v2.0|none) ;; *) die "IMDS_SUPPORT is v2.0 or none" ;; esac
 : "${DEPRECATE_AFTER_DAYS:=365}"
@@ -104,7 +112,11 @@ say "  - copy-image between regions                                        [one-
 if [ "$VISIBILITY" = public ]; then
 	say "  - launch permission 'all' on each AMI: any AWS account can launch it; their instances are billed to them."
 	say "    The AMI shows this account's id as its owner."
-	say "  - checked first in each region: the account's public AMIs plus this one fit its quota"
+	if [ -n "$DEFER_PUBLIC" ]; then
+		say "    Not now: DEFER_PUBLIC=yes leaves the AMIs private; public-amis.sh makes them public as the quota allows."
+	else
+		say "  - checked first in each region: the account's public AMIs plus this one fit its quota"
+	fi
 	if [ "$UNBLOCK_PUBLIC_AMIS" = yes ]; then
 		say "  - account setting: block public access for AMIs turned OFF in each of those regions where it is on"
 		say "    (aws ec2 disable-image-block-public-access; it stays off until turned on again)"
@@ -144,8 +156,11 @@ if [ "$VISIBILITY" = public ]; then
 		cap BPA aws ec2 get-image-block-public-access-state --region "$R" --query ImageBlockPublicAccessState --output text
 		if [ "$BPA" = block-new-sharing ]; then BLOCKED="$BLOCKED $R"; fi
 	done
-	# the public AMI quota: one more AMI per region must fit
-	if [ -n "$DRY_RUN" ]; then
+	# the public AMI quota: one more AMI per region must fit (public-amis.sh
+	# counts it itself when the AMIs are made public later)
+	if [ -n "$DEFER_PUBLIC" ]; then
+		say "# public AMI quota: not checked here (DEFER_PUBLIC=yes)"
+	elif [ -n "$DRY_RUN" ]; then
 		say "# in each region: stop if the account's public AMIs plus this one exceed its quota"
 		say "+ QUOTA=\$(aws service-quotas get-service-quota --region <R> --service-code ec2 --quota-code L-0E3CBAB9 --query Quota.Value --output text)   # 5 if unreadable"
 		say "+ PUBLIC=\$(aws ec2 describe-images --region <R> --owners self --include-deprecated --filters Name=is-public,Values=true --query 'length(Images)' --output text)"
@@ -249,16 +264,17 @@ for R in $PUBLISH_REGIONS; do
 	if [ -n "$DEPRECATE_AT" ]; then
 		run aws ec2 enable-image-deprecation --region "$R" --image-id "$RAMI" --deprecate-at "$DEPRECATE_AT"
 	fi
-	if [ "$VISIBILITY" = public ]; then
+	if [ "$VISIBILITY" = public ] && [ -z "$DEFER_PUBLIC" ]; then
 		run aws ec2 modify-image-attribute --region "$R" --image-id "$RAMI" --launch-permission "Add=[{Group=all}]"
 	fi
-	say "$R: $RAMI ($VISIBILITY)"
+	say "$R: $RAMI ($VISIBILITY${DEFER_PUBLIC:+, made public later})"
 	LIST="$LIST$R $RAMI
 "
 done
 
-# 5. the list for the release (public AMIs only)
-if [ "$VISIBILITY" = public ]; then
+# 5. the list for the release (public AMIs only; public-amis.sh writes it
+# for deferred ones)
+if [ "$VISIBILITY" = public ] && [ -z "$DEFER_PUBLIC" ]; then
 	cap OWNER_ID aws ec2 describe-images --region "$AWS_REGION" --image-ids "$AMI" --query 'Images[0].OwnerId' --output text
 	if [ -n "$DRY_RUN" ]; then
 		say "+ write $IMG.aws.txt: one line per region with its AMI id, the owner account and the image's sha256"

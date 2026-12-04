@@ -2,8 +2,10 @@ name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
 # with the scripts in scripts/dist/, builds, signs and attaches the raw
-# bare-metal images to the draft GitHub release of the tag, makes public AMIs
-# of them, boots one, publishes the release once all of that passed, and
+# bare-metal images to the draft GitHub release of the tag, makes AMIs of
+# them and as many public as the account's quota allows, boots one, builds
+# the import image (your own AMI), publishes the release once all of that
+# passed, and
 # updates the image list of the site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
 # has these variables (Settings -> Secrets and variables -> Actions ->
@@ -235,6 +237,131 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The import image (docker/import): makes an AMI of a released bare-metal
+  # image in the user's own AWS account. One tag per release,
+  # import-vVERSION, never moved. Each platform is built on its own native
+  # runner (coldsnap is compiled from source; under emulation that takes too
+  # long) and pushed by digest; the index is put together, mirrored, signed
+  # and verified like the other images. Tag only.
+  importer-build:
+    name: import image ${{ matrix.platform }}
+    needs: plan
+    if: github.ref_type == 'tag' && needs.plan.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 }
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Log in to ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        run: |
+          docker buildx build --platform "${{ matrix.platform }}" \
+            --build-arg TIE_VERSION="$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "io.github.$OWNER.$PROJECT.build.run=$SOURCE_URL/actions/runs/$GITHUB_RUN_ID" \
+            --provenance=mode=max --sbom=true \
+            --output "type=image,name=$REGISTRY/$OWNER/$IMAGE_NAME,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file meta.json docker/import
+          python3 -c 'import json; print(json.load(open("meta.json"))["containerimage.digest"])' > digest-${{ matrix.arch }}
+          cat digest-${{ matrix.arch }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: import-digest-${{ matrix.arch }}
+          path: digest-${{ matrix.arch }}
+          retention-days: 1
+
+  importer:
+    name: import image
+    needs: [plan, importer-build]
+    if: github.ref_type == 'tag' && needs.importer-build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write      # the index on ghcr.io
+      id-token: write      # keyless signing; the role for ECR Public
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: import-digest-*
+          merge-multiple: true
+      - name: Log in to ghcr.io
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Index, under the version tag
+        run: |
+          REPO="$REGISTRY/$OWNER/$IMAGE_NAME"; TAG="import-v$VERSION"
+          IDENT="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          if HAVE=$(crane digest "$REPO:$TAG" 2>/dev/null); then
+            # a re-run: take the tag up only if this ref's workflow signed it
+            cosign verify "$REPO@$HAVE" --certificate-identity-regexp "$IDENT" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \
+              || { echo "::error::$REPO:$TAG exists and is not this release's: a version tag is not moved"; exit 1; }
+            echo "DIGEST=$HAVE" >> "$GITHUB_ENV"; exit 0
+          fi
+          docker buildx imagetools create -t "$REPO:$TAG" "$REPO@$(cat digest-amd64)" "$REPO@$(cat digest-arm64)"
+          echo "DIGEST=$(crane digest "$REPO:$TAG")" >> "$GITHUB_ENV"
+      - name: AWS credentials for ECR Public
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Log in to ECR Public
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
+      - name: Mirror, sign, verify
+        env:
+          VERIFY_WAIT: "300"
+        run: |
+          REPO="$REGISTRY/$OWNER/$IMAGE_NAME"; TAG="import-v$VERSION"
+          IDENT="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          REFS="$REPO@$DIGEST"
+          for M in $MIRRORS; do
+            HAVE=$(crane digest "$M:$TAG" 2>/dev/null || true)
+            [ -z "$HAVE" ] || [ "$HAVE" = "$DIGEST" ] || { echo "::error::$M:$TAG exists with $HAVE"; exit 1; }
+            [ "$HAVE" = "$DIGEST" ] || crane copy "$REPO@$DIGEST" "$M:$TAG"
+            REFS="$REFS $M@$DIGEST"
+          done
+          # shellcheck disable=SC2086
+          cosign sign --yes $REFS
+          for R in $REFS; do
+            t0=$(date +%s)
+            until cosign verify "$R" --certificate-identity-regexp "$IDENT" \
+                    --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null; do
+              [ $(( $(date +%s) - t0 )) -lt "$VERIFY_WAIT" ] || { echo "::error::$R: no valid signature"; exit 1; }
+              sleep 15
+            done
+            echo "verified $R"
+          done
+          echo "### import image v$VERSION: \`$REPO:$TAG\` ($DIGEST)" >> "$GITHUB_STEP_SUMMARY"
+
   # The list of published images at the top of the site (gh-pages, file
   # `images`, served as /images): regenerated from the registry's tags and
   # models.tsv after the image jobs, committed only when it changed, never
@@ -242,7 +369,7 @@ jobs:
   # tried again on the branch's new tip (scripts/dist/site-images.sh).
   site:
     name: image list on the site
-    needs: [plan, image]
+    needs: [plan, image, importer]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
       (needs.image.result == 'success' || needs.image.result == 'failure')
@@ -401,18 +528,19 @@ jobs:
           aws-region: us-west-2
           role-duration-seconds: 7200
 
-      - name: Public AMIs
+      # The AMI and its copies, checked for being able to go public, but
+      # left private: the `public` job makes the release's AMIs public in
+      # one place, as many as the account's quota allows, so the rows do not
+      # race each other for the last free places.
+      - name: AMIs (private until the public job)
         if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           BUCKET: ${{ vars.DIST_AMI_BUCKET }}
           REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
         run: |
           IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
-          AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public PUBLISH=yes \
+          AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
             IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
-          gh release upload "v$VERSION" --clobber "$IMG.aws.txt"
 
       - name: Summary
         if: always()
@@ -423,11 +551,55 @@ jobs:
             if [ -s "$IMG.gz.sha256" ]; then
               echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
-              if [ -s "$IMG.aws.txt" ]; then echo; echo '```'; cat "$IMG.aws.txt"; echo '```'; fi
             else
               echo "no image: the build did not finish"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Makes the release's AMIs public, row by row in models.tsv order, as
+  # many as the account's public AMI quota allows (scripts/dist/public-amis.sh).
+  # A row that does not fit stays private with a warning; that does not fail
+  # the release. Uploads the AMI list of each public row to the release.
+  public:
+    name: make the AMIs public
+    needs: [plan, raw]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
+      needs.raw.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: public-amis   # one release at a time counts the quota
+    permissions:
+      contents: write      # upload the AMI lists
+      id-token: write      # the role for the AMIs
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      RAW: ${{ needs.plan.outputs.raw }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Public, as the quota allows
+        env:
+          PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+        run: |
+          ROWS=$(python3 -c 'import json,sys; print(" ".join(x["row"] for x in json.loads(sys.argv[1])))' "$RAW")
+          # shellcheck disable=SC2086
+          PUBLISH=yes sh scripts/dist/public-amis.sh $ROWS
+      - name: AMI lists to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for f in build/dist/*/raw/*.aws.txt; do
+            [ -e "$f" ] || continue
+            gh release upload "v$VERSION" --clobber "$f"
+            { echo; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
 
   # Boots the new us-west-2 AMI of one row (qwen3-0.6b-q8_0 when the release
   # has it, otherwise its first raw row) on a c7g.large, with a token in the
@@ -436,14 +608,14 @@ jobs:
   # happens.
   boot:
     name: boot the AMI
-    needs: [plan, raw]
+    needs: [plan, raw, public]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
-      needs.raw.result == 'success'
+      needs.raw.result == 'success' && needs.public.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write      # read the draft release's AMI list
+      contents: read
       id-token: write      # the role for the AMIs
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -451,22 +623,21 @@ jobs:
       AWS_REGION: us-west-2
       INSTANCE_TYPE: c7g.large
     steps:
-      - name: AMI of the row
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          ROW=$(python3 -c 'import json,sys; r=[x["row"] for x in json.loads(sys.argv[1])]; print("qwen3-0.6b-q8_0" if "qwen3-0.6b-q8_0" in r else r[0])' "$RAW")
-          gh release download "v$VERSION" -p "$PROJECT-$ROW-v$VERSION-arm64.img.aws.txt" -O aws.txt
-          AMI=$(awk -v r="$AWS_REGION" '$1 == r {print $2}' aws.txt)
-          case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI for $ROW"; cat aws.txt; exit 1 ;; esac
-          echo "ROW=$ROW" >> "$GITHUB_ENV"
-          echo "AMI=$AMI" >> "$GITHUB_ENV"
-
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
           aws-region: us-west-2
+
+      # by name in this account, public or not (a row the quota left
+      # private is still booted)
+      - name: AMI of the row
+        run: |
+          ROW=$(python3 -c 'import json,sys; r=[x["row"] for x in json.loads(sys.argv[1])]; print("qwen3-0.6b-q8_0" if "qwen3-0.6b-q8_0" in r else r[0])' "$RAW")
+          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$PROJECT-$ROW-v$VERSION-arm64" \
+                --query 'Images[0].ImageId' --output text)
+          case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI named $PROJECT-$ROW-v$VERSION-arm64"; exit 1 ;; esac
+          echo "ROW=$ROW" >> "$GITHUB_ENV"
+          echo "AMI=$AMI" >> "$GITHUB_ENV"
 
       - name: Launch
         run: |
@@ -531,12 +702,14 @@ jobs:
   # notes are still a placeholder gets GitHub's generated notes.
   publish:
     name: publish the release
-    needs: [plan, image, draft, raw, boot]
+    needs: [plan, image, importer, draft, raw, public, boot]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
       (needs.image.result == 'success' || needs.image.result == 'skipped') &&
+      (needs.importer.result == 'success' || needs.importer.result == 'skipped') &&
       needs.raw.result == 'success' &&
+      (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 5

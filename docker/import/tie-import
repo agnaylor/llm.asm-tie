@@ -1,0 +1,155 @@
+#!/bin/bash
+# tie-import ROW [--region R] [--version V] [--kms-key-id K] [--name N] [--keep-files]
+#
+# Makes an AMI of a released TIE bare-metal image in your own AWS account:
+# downloads the image from the GitHub release, checks its signature (made by
+# the release workflow at that tag) and sha256, uploads it as an EBS snapshot
+# with coldsnap (EBS direct APIs: no S3 bucket, no vmimport role) and
+# registers the AMI with the same settings as our public AMIs. Progress goes
+# to stderr; the AMI id alone goes to stdout:
+#
+#   AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE ghcr.io/jpr5/tie:import-vX qwen3-0.6b-q8_0)
+set -euo pipefail
+
+VERSION=${TIE_VERSION:-}
+SOURCE=${TIE_SOURCE:-https://github.com/jpr5/llm.asm}
+PROJECT=${TIE_PROJECT:-tie}
+ISSUER=https://token.actions.githubusercontent.com
+ROW="" REGION="" KMS="" NAME="" KEEP=""
+
+say() { printf '%s\n' "$*" >&2; }
+die() { printf 'tie-import: %s\n' "$*" >&2; exit 1; }
+usage() {
+	cat >&2 <<EOF
+usage: tie-import ROW [--region R] [--version V] [--kms-key-id K] [--name N] [--keep-files]
+  ROW            a model row of the release, e.g. qwen3-0.6b-q8_0 (run without one for the list)
+  --region R     where the AMI goes (default: AWS_REGION, then your profile's region)
+  --version V    another release (default: $VERSION, the version of this image)
+  --kms-key-id K encrypt the snapshot with this KMS key (its ARN, same region)
+  --name N       AMI name (default: $PROJECT-ROW-vV-arm64)
+  --keep-files   keep the downloaded files in /work
+EOF
+	exit 2
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--region) REGION=${2:?--region needs a value}; shift 2 ;;
+	--version) VERSION=${2#v}; shift 2 ;;
+	--kms-key-id) KMS=${2:?--kms-key-id needs a value}; shift 2 ;;
+	--name) NAME=${2:?--name needs a value}; shift 2 ;;
+	--keep-files) KEEP=1; shift ;;
+	-h|--help) usage ;;
+	-*) die "unknown option $1 (--help)" ;;
+	*) [ -z "$ROW" ] || die "one row at a time"; ROW=$1; shift ;;
+	esac
+done
+[ -n "$VERSION" ] || die "no version: this image was built without TIE_VERSION; pass --version"
+REL="$SOURCE/releases/download/v$VERSION"
+
+rows() {  # the rows with a raw image in release v$VERSION
+	curl -fsSL "https://api.github.com/repos/${SOURCE#https://github.com/}/releases/tags/v$VERSION" 2>/dev/null \
+	| grep -o "\"name\": *\"$PROJECT-[^\"]*-v$VERSION-arm64\.img\.gz\"" \
+	| sed "s/.*\"$PROJECT-\(.*\)-v$VERSION-arm64\.img\.gz\"/\1/" | sort -u | tr '\n' ' '
+}
+if [ -z "$ROW" ]; then
+	L=$(rows); say "rows in v$VERSION: ${L:-none found (is v$VERSION a published release?)}"; usage
+fi
+case $ROW in *[!a-z0-9._-]*) die "row '$ROW' is not a row name" ;; esac
+
+# 1. credentials and region, before any download
+if ! ID=$(aws sts get-caller-identity --query Account --output text 2>/tmp/sts.err); then
+	E=$(cat /tmp/sts.err)
+	case $E in
+	*"SSO session"*|*"SSO Token"*|*"SSO token"*|*UnauthorizedSSOToken*|*"Token has expired"*|*"token has expired"*|*"aws sso login"*)
+		die "your AWS SSO login has expired or is missing. On your own machine run: aws sso login${AWS_PROFILE:+ --profile $AWS_PROFILE}   then run this again." ;;
+	*"Unable to locate credentials"*|*"NoCredentialProviders"*)
+		die "no AWS credentials reached the container. Mount your config (-v ~/.aws:/root/.aws:ro -e AWS_PROFILE) or pass AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN with -e. On an EC2 instance using its role, the container is one network hop further than the instance: set the instance's metadata hop limit to 2 (aws ec2 modify-instance-metadata-options --instance-id i-... --http-put-response-hop-limit 2)." ;;
+	*) die "AWS refused the credentials: $E" ;;
+	esac
+fi
+PROFILE_REGION=$(aws configure get region 2>/dev/null || true)
+# coldsnap's SDK does not read every kind of profile (SSO sessions among
+# them): hand it the credentials the AWS CLI resolved, as plain variables
+if C=$(aws configure export-credentials --format env 2>/dev/null); then eval "$C"; fi
+[ -n "$REGION" ] || REGION=${AWS_REGION:-${AWS_DEFAULT_REGION:-$PROFILE_REGION}}
+[ -n "$REGION" ] || die "no region: pass --region (e.g. --region us-west-2)"
+export AWS_REGION=$REGION AWS_DEFAULT_REGION=$REGION
+case $REGION in [a-z][a-z]-*-[0-9]|[a-z][a-z]-gov-*-[0-9]) ;; *) die "region '$REGION' is not an AWS region name (e.g. us-west-2)" ;; esac
+case $KMS in arn:aws*:kms:*)
+	KR=$(printf '%s' "$KMS" | cut -d: -f4)
+	[ "$KR" = "$REGION" ] || die "the KMS key is in $KR but the AMI is going to $REGION: use a key in $REGION, or --region $KR" ;;
+esac
+: "${NAME:=$PROJECT-$ROW-v$VERSION-arm64}"
+OLD=$(aws ec2 describe-images --region "$REGION" --owners self --filters "Name=name,Values=$NAME" \
+	--query 'Images[0].ImageId' --output text 2>/tmp/di.err) \
+	|| die "region $REGION is not usable from account $ID (is it enabled, and may these credentials call ec2:DescribeImages there?): $(cat /tmp/di.err)"
+[ "$OLD" = None ] || die "this account already has an AMI named $NAME in $REGION: $OLD. Launch that one, pick another --name, or remove it (aws ec2 deregister-image --region $REGION --image-id $OLD)."
+say "account $ID, region $REGION${PROFILE_REGION:+ (profile region $PROFILE_REGION)}, release v$VERSION, row $ROW"
+
+# 2. download and check: signed by the release workflow at exactly this tag
+F="$PROJECT-$ROW-v$VERSION-arm64.img"
+mkdir -p /work; cd /work
+[ -n "$KEEP" ] || trap 'rm -f /work/"$F" /work/"$F".gz /work/"$F".*.json /work/"$F".sha256 /work/"$F".gz.sha256' EXIT
+for x in .gz .gz.sigstore.json .sigstore.json .sha256; do
+	curl -fsSL --retry 3 -o "$F$x" "$REL/$F$x" || {
+		L=$(rows); die "no $F$x in release v$VERSION. Rows with a bare-metal image there: ${L:-none found}"; }
+done
+say "downloaded $F.gz ($(wc -c < "$F.gz") bytes)"
+IDENT="$SOURCE/.github/workflows/release.yml@refs/tags/v$VERSION"
+cosign verify-blob --bundle "$F.gz.sigstore.json" --certificate-identity "$IDENT" \
+	--certificate-oidc-issuer "$ISSUER" "$F.gz" >/dev/null 2>/tmp/v.err \
+	|| die "signature check of $F.gz failed, nothing was created: $(cat /tmp/v.err)"
+say "signature OK: signed by $IDENT"
+gunzip -f "$F.gz"
+WANT=$(cut -d ' ' -f 1 "$F.sha256"); HAVE=$(sha256sum "$F" | cut -d ' ' -f 1)
+[ "$WANT" = "$HAVE" ] || die "sha256 of $F is $HAVE, the release says $WANT: nothing was created"
+cosign verify-blob --bundle "$F.sigstore.json" --certificate-identity "$IDENT" \
+	--certificate-oidc-issuer "$ISSUER" "$F" >/dev/null 2>/tmp/v.err \
+	|| die "signature check of $F failed, nothing was created: $(cat /tmp/v.err)"
+say "sha256 OK: $HAVE"
+
+# 3. snapshot (EBS direct APIs), 4. AMI with our public AMIs' settings
+DESC="$PROJECT $VERSION, $ROW, no operating system, raw image sha256 $HAVE"
+set -- upload --wait --no-progress --omit-zero-blocks --description "$DESC"
+[ -z "$KMS" ] || set -- "$@" --kms-key-id "$KMS"
+say "uploading to an EBS snapshot in $REGION (a few minutes)"
+if ! OUT=$(coldsnap "$@" "$F" 2>/tmp/c.err); then
+	E=$(cat /tmp/c.err)
+	case $E in
+	*AccessDenied*|*"not authorized"*|*UnauthorizedOperation*)
+		die "AWS refused the snapshot upload. The credentials need: ebs:StartSnapshot, ebs:PutSnapshotBlock, ebs:CompleteSnapshot, ec2:DescribeSnapshots, ec2:RegisterImage, ec2:DescribeImages, ec2:CreateTags (and kms:GenerateDataKeyWithoutPlaintext, kms:CreateGrant, kms:Decrypt on the key if the snapshot is encrypted). AWS said: $E" ;;
+	*) die "snapshot upload failed: $E" ;;
+	esac
+fi
+SNAP=$(printf '%s\n' "$OUT" | grep -o 'snap-[0-9a-f]*' | tail -1)
+[ -n "$SNAP" ] || die "coldsnap gave no snapshot id: $OUT"
+say "snapshot $SNAP"
+if ! AMI=$(aws ec2 register-image --region "$REGION" --name "$NAME" --description "$DESC" \
+	--architecture arm64 --boot-mode uefi --ena-support --virtualization-type hvm --imds-support v2.0 \
+	--root-device-name /dev/xvda \
+	--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAP,VolumeType=gp3,DeleteOnTermination=true}" \
+	--query ImageId --output text 2>/tmp/r.err); then
+	die "registering the AMI failed: $(cat /tmp/r.err). The snapshot is kept; remove it with: aws ec2 delete-snapshot --region $REGION --snapshot-id $SNAP"
+fi
+aws ec2 create-tags --region "$REGION" --resources "$AMI" "$SNAP" --tags \
+	"Key=Name,Value=$NAME" "Key=tie:version,Value=$VERSION" "Key=tie:row,Value=$ROW" "Key=tie:sha256,Value=$HAVE" \
+	2>/dev/null || say "note: could not tag $AMI and $SNAP (ec2:CreateTags); the AMI works without tags"
+aws ec2 wait image-available --region "$REGION" --image-ids "$AMI" 2>/dev/null || true
+
+cat >&2 <<EOF
+
+AMI $AMI in $REGION, private to account $ID.
+
+Launch it (TCP 8080 open to your clients only; no TLS, no SSH):
+  TOKEN=\$(openssl rand -hex 24); echo "TIE_TOKEN=\$TOKEN" > ud.txt
+  aws ec2 run-instances --region $REGION --image-id $AMI \\
+    --instance-type c7g.large --user-data file://ud.txt \\
+    --metadata-options HttpTokens=required,HttpEndpoint=enabled \\
+    --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX
+
+Remove it later:
+  aws ec2 deregister-image --region $REGION --image-id $AMI
+  aws ec2 delete-snapshot --region $REGION --snapshot-id $SNAP
+EOF
+printf '%s\n' "$AMI"
