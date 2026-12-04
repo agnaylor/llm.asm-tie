@@ -29,58 +29,191 @@
 ;       int16 S_2p, S_2p+1 of super-block sb (p = 0..3)
 ;   q4kf_xs + (t / 16) * Q4KF_XG + sb * 64 + (t % 16) * 4: xs
 ;
-; Kernel: one row against 16 tokens at a time. Per group of 64 weights
-; (sub-blocks 2g, 2g+1: the 32 packed bytes' low and high nibbles), the
-; codes are unpacked once; per token vpmaddubsw (codes x activation codes:
-; pairs <= 2 * 15 * 127, no saturation) and vpdpwssd with the sub-block
-; scales as int16 accumulate sc_j * (code x activation) in 16 int32 lanes.
-; Per super-block the 16 tokens' lanes are reduced to one zmm (token t in
-; lane t), the min sums come from 4 vpdpwssd on the S table (lane t =
-; token t), then one conversion and fused multiply-add / -subtract each.
 ; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1.
 ; ============================================================================
 
-%define Q4KF_RB         16
 %define Q4KF_XQS        Q8B_XQ_STRIDE
 %define Q4KF_SG         PREFILL_MAX_K                   ; per 16 tokens: K/256 x 256 B
 %define Q4KF_XG         ((PREFILL_MAX_K / 256) * 64)    ; per 16 tokens: K/256 x 64 B
-; frame: 0 W, 8 out, 16 K, 24 row stride, 32 r1, 40 block start, 48 block end,
-;        56 t0, 64 row, 72 m pairs (16 bytes)
-%define Q4KF_FRAME      88
 
-; Q4KF_TOK t, op: token t of the current group (rsi + 64 * g in r10)
-%macro Q4KF_TOK 2
-    vpmaddubsw  zmm18, zmm16, [rax + r10 + %1 * Q4KF_XQS]
-    %2          zmm%1, zmm18, zmm17
-%endmacro
+; frame (64-byte aligned): F and I of the pass's 16 tokens (16 rows each), the
+; super-block's decoded scales, the group's transposed codes, the block's row
+; offsets, scalars
+%define QR_F        0                   ; 16 x 64: F, lane r = row r
+%define QR_I        1024                ; 16 x 64: sum_j sc_j T_j of the super-block
+%define QR_SC       2048                ; 8 x 64: sc_j as int32
+%define QR_MP       2560                ; 4 x 64: (m_2p, m_2p+1) as int16 pairs
+%define QR_D        2816                ; d as float
+%define QR_DM       2880                ; dmin as float
+%define QR_T        2944                ; 8 x 64: the group's codes, row r in lane r
+%define QR_OFF      3456                ; 16 x 8: row i's offset, min(i, rows - 1) * stride
+%define QR_W        3584
+%define QR_OUT      3592
+%define QR_K        3600
+%define QR_STRIDE   3608
+%define QR_R1       3616
+%define QR_ROW      3624                ; block start
+%define QR_T0       3632
+%define QR_SBN      3640                ; super-blocks left
+%define QR_SP       3648                ; caller's rsp
+%define QR_FRAME    (3648 + 8 + 64)
 
-; Q4KF_GRP g, idx, op: unpack group g, its scale pattern, the 16 tokens
-%macro Q4KF_GRP 3
-    vmovdqu8    ymm16, [rbx + rbp + 32 * %1]
-    vpsrlw      ymm19, ymm16, 4
-    vpandd      ymm16, ymm16, ymm21
-    vpandd      ymm19, ymm19, ymm21
-    vinserti64x4 zmm16, zmm16, ymm19, 1
-    vpermd      zmm17, %2, zmm30
-    lea         r10, [rsi + 64 * %1]
-%assign %%t 0
-%rep 16
-    Q4KF_TOK %%t, %3
-%assign %%t %%t + 1
+; QR_LOAD: the 32 code bytes at r13 of the block's 16 rows, transposed so that
+; dword lane r of [rsp + QR_T + 64 q] holds dword q of row r
+%macro QR_LOAD 0
+%assign qr_i 0
+%rep 8
+    mov         r8, [rsp + QR_OFF + 8 * qr_i]
+    mov         r9, [rsp + QR_OFF + 8 * qr_i + 64]
+    vmovdqu     ymm%[qr_i], [r13 + r8]
+    vinserti64x4 zmm%[qr_i], zmm%[qr_i], [r13 + r9], 1
+%assign qr_i qr_i + 1
+%endrep
+    ; per 128-bit chunk: rows 2k, 2k+1 interleaved, then rows 4k .. 4k+3
+%assign qr_i 0
+%rep 4
+%assign qr_a 2 * qr_i
+%assign qr_b 2 * qr_i + 1
+%assign qr_c 8 + 2 * qr_i
+%assign qr_d 9 + 2 * qr_i
+    vpunpckldq  zmm%[qr_c], zmm%[qr_a], zmm%[qr_b]
+    vpunpckhdq  zmm%[qr_d], zmm%[qr_a], zmm%[qr_b]
+%assign qr_i qr_i + 1
+%endrep
+    vpunpcklqdq zmm0, zmm8, zmm10
+    vpunpckhqdq zmm1, zmm8, zmm10
+    vpunpcklqdq zmm2, zmm9, zmm11
+    vpunpckhqdq zmm3, zmm9, zmm11
+    vpunpcklqdq zmm4, zmm12, zmm14
+    vpunpckhqdq zmm5, zmm12, zmm14
+    vpunpcklqdq zmm6, zmm13, zmm15
+    vpunpckhqdq zmm7, zmm13, zmm15
+    ; zmm i (rows 0-3 | 8-11) and zmm 4 + i (rows 4-7 | 12-15) hold dwords i
+    ; and 4 + i: interleave their chunks
+%assign qr_i 0
+%rep 4
+%assign qr_b 4 + qr_i
+    vmovdqa64   zmm8, zmm%[qr_i]
+    vpermt2q    zmm8, zmm25, zmm%[qr_b]
+    vpermt2q    zmm%[qr_i], zmm26, zmm%[qr_b]
+    vmovdqa32   [rsp + QR_T + 64 * qr_i], zmm8
+    vmovdqa32   [rsp + QR_T + 64 * qr_i + 256], zmm%[qr_i]
+%assign qr_i qr_i + 1
 %endrep
 %endmacro
 
-%macro Q4KF_H1 2
-    vpunpckldq  zmm16, zmm%1, zmm%2
-    vpunpckhdq  zmm%1, zmm%1, zmm%2
-    vpaddd      zmm%1, zmm%1, zmm16
-%endmacro
-%macro Q4KF_H2 2
-    vpunpcklqdq zmm16, zmm%1, zmm%2
-    vpunpckhqdq zmm%1, zmm%1, zmm%2
-    vpaddd      zmm%1, zmm%1, zmm16
+; QR_SUB s: sub-block 2g + s (low nibbles for s = 0, high for 1) of the 16
+; rows against the pass's 16 tokens (activations at rsi + 32 s):
+; I_t += sc * T_t, sc at r10 + 64 s
+%macro QR_SUB 1
+%assign qr_q 0
+%rep 8
+%assign qr_w 16 + qr_q
+%if %1
+    vpsrlw      zmm%[qr_w], [rsp + QR_T + 64 * qr_q], 4
+    vpandd      zmm%[qr_w], zmm%[qr_w], zmm24
+%else
+    vpandd      zmm%[qr_w], zmm24, [rsp + QR_T + 64 * qr_q]
+%endif
+%assign qr_q qr_q + 1
+%endrep
+%assign qr_t 0
+%rep 16
+    vpxord      zmm%[qr_t], zmm%[qr_t], zmm%[qr_t]
+%assign qr_t qr_t + 1
+%endrep
+%assign qr_q 0
+%rep 8
+%assign qr_w 16 + qr_q
+%assign qr_t 0
+%rep 16
+    vpdpbusd    zmm%[qr_t], zmm%[qr_w], [rsi + qr_t * Q4KF_XQS + 32 * %1 + 4 * qr_q]{1to16}
+%assign qr_t qr_t + 1
+%endrep
+%assign qr_q qr_q + 1
+%endrep
+%assign qr_t 0
+%rep 16
+    vpmulld     zmm%[qr_t], zmm%[qr_t], [r10 + 64 * %1]
+    vpaddd      zmm%[qr_t], zmm%[qr_t], [rsp + QR_I + 64 * qr_t]
+    vmovdqa32   [rsp + QR_I + 64 * qr_t], zmm%[qr_t]
+%assign qr_t qr_t + 1
+%endrep
 %endmacro
 
+; QR_SCALES: sc_j (to QR_SC) and m pairs (to QR_MP) of the 16 rows from the
+; header bytes 4..7 (zmm1), 8..11 (zmm2) and the high bits (zmm3)
+%macro QR_SCALES 0
+%assign qr_j 0
+%rep 8
+%if qr_j < 4
+    vpsrld      zmm4, zmm1, 8 * qr_j
+%else
+    vpsrld      zmm4, zmm2, 8 * (qr_j - 4)
+%endif
+    vpsrld      zmm5, zmm4, 4
+    vpandd      zmm4, zmm4, zmm28               ; sc_lo
+    vpandd      zmm5, zmm5, zmm28               ; m_lo
+    vpsrld      zmm6, zmm3, 2 * qr_j
+    vpsrld      zmm7, zmm3, 16 + 2 * qr_j
+    vpandd      zmm6, zmm6, zmm29
+    vpandd      zmm7, zmm7, zmm29
+    vpslld      zmm6, zmm6, 4
+    vpslld      zmm7, zmm7, 4
+    vpord       zmm4, zmm4, zmm6                ; sc_j
+    vpord       zmm5, zmm5, zmm7                ; m_j
+    vmovdqa32   [rsp + QR_SC + 64 * qr_j], zmm4
+%if qr_j % 2 == 0
+    vmovdqa32   zmm16, zmm5
+%else
+    vpslld      zmm5, zmm5, 16
+    vpord       zmm16, zmm16, zmm5
+    vmovdqa32   [rsp + QR_MP + 32 * (qr_j - 1)], zmm16
+%endif
+%assign qr_j qr_j + 1
+%endrep
+%endmacro
+
+; QR_FIN: per token, M = sum_j m_j S_j, F += I * fl(d xs) - M * fl(dmin xs)
+%macro QR_FIN 0
+    vmovdqa32   zmm16, [rsp + QR_MP]
+    vmovdqa32   zmm17, [rsp + QR_MP + 64]
+    vmovdqa32   zmm18, [rsp + QR_MP + 128]
+    vmovdqa32   zmm19, [rsp + QR_MP + 192]
+    vmovaps     zmm20, [rsp + QR_D]
+    vmovaps     zmm21, [rsp + QR_DM]
+    vpxord      zmm22, zmm22, zmm22
+%assign qr_t 0
+%rep 16
+    vpxord      zmm0, zmm0, zmm0
+    vpdpwssd    zmm0, zmm16, [r15 + 4 * qr_t]{1to16}
+    vpdpwssd    zmm0, zmm17, [r15 + 64 + 4 * qr_t]{1to16}
+    vpdpwssd    zmm0, zmm18, [r15 + 128 + 4 * qr_t]{1to16}
+    vpdpwssd    zmm0, zmm19, [r15 + 192 + 4 * qr_t]{1to16}
+    vmulps      zmm1, zmm20, [rbp + 4 * qr_t]{1to16}    ; fl(d * xs)
+    vmulps      zmm2, zmm21, [rbp + 4 * qr_t]{1to16}    ; fl(dmin * xs)
+    vcvtdq2ps   zmm3, [rsp + QR_I + 64 * qr_t]
+    vcvtdq2ps   zmm0, zmm0
+    vmovaps     zmm4, [rsp + QR_F + 64 * qr_t]
+    vfmadd231ps zmm4, zmm3, zmm1
+    vfnmadd231ps zmm4, zmm0, zmm2
+    vmovaps     [rsp + QR_F + 64 * qr_t], zmm4
+    vmovdqa32   [rsp + QR_I + 64 * qr_t], zmm22
+%assign qr_t qr_t + 1
+%endrep
+%endmacro
+
+; ----------------------------------------------------------------------------
+; Kernel: 16 rows (one per dword lane) against 16 tokens at a time. Per group
+; of 64 weights (sub-blocks 2g, 2g+1) the 16 rows' code bytes are transposed
+; once so that lane r holds row r's 4 codes at k .. k+3; per token vpdpbusd
+; with the token's 4 activation codes broadcast gives T_j of all 16 rows with
+; no reduction across lanes, then I += sc_j * T_j (int32, exact). Per
+; super-block the min sums come from 4 vpdpwssd (m pairs of the rows x the
+; token's S pair), then one conversion and fused multiply-add / -subtract
+; each, the same integers and float steps per (row, token) as aarch64/q4kb.inc.
+; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1.
+; ----------------------------------------------------------------------------
 q4kf_batch_range:
     push    rbx
     push    rbp
@@ -88,185 +221,174 @@ q4kf_batch_range:
     push    r13
     push    r14
     push    r15
-    sub     rsp, Q4KF_FRAME
-    mov     [rsp], rdi
-    mov     [rsp + 8], rdx
-    mov     [rsp + 16], rcx
+    mov     rax, rsp
+    sub     rsp, QR_FRAME
+    and     rsp, -64
+    mov     [rsp + QR_SP], rax
+    mov     [rsp + QR_W], rdi
+    mov     [rsp + QR_OUT], rdx
+    mov     [rsp + QR_K], rcx
     mov     rax, rcx
     shr     rax, 1
     mov     rbx, rcx
     shr     rbx, 4
     add     rax, rbx
-    mov     [rsp + 24], rax             ; row stride = K/2 + K/16
-    mov     [rsp + 32], r9
-    mov     [rsp + 40], r8
+    mov     [rsp + QR_STRIDE], rax      ; row stride = K/2 + K/16
+    mov     [rsp + QR_R1], r9
+    mov     [rsp + QR_ROW], r8
 
-    vpbroadcastb zmm21, [rel q4_mask0f]
-    vmovdqu32   zmm22, [rel q4kv_idx]
-    vmovdqu32   zmm23, [rel q4kv_idx + 64]
-    vmovdqu32   zmm24, [rel q4kv_idx + 128]
-    vmovdqu32   zmm25, [rel q4kv_idx + 192]
-    mov     rax, [rel q8b_out_stride]
-    shr     rax, 2
-    vpbroadcastd zmm20, eax
-    vpmulld zmm20, zmm20, [rel q4kf_iota] ; scatter index of token t: t * stride / 4
+    vpbroadcastb zmm24, [rel q4_mask0f]
+    vmovdqu64   zmm25, [rel q4kf_plo]
+    vmovdqu64   zmm26, [rel q4kf_phi]
+    vpbroadcastd zmm27, eax
+    vpmulld     zmm27, zmm27, [rel q4kf_iota] ; gather index of row r: r * stride
+    vpbroadcastd zmm28, [rel q4kf_dw15]
+    vpbroadcastd zmm29, [rel q4k_dw3]
 
 .block:
-    mov     rax, [rsp + 40]
-    cmp     rax, [rsp + 32]
-    jae     .done
-    lea     rcx, [rax + Q4KF_RB]
-    cmp     rcx, [rsp + 32]
-    cmova   rcx, [rsp + 32]
-    mov     [rsp + 48], rcx             ; block end
-    mov     qword [rsp + 56], 0         ; t0
+    mov     rax, [rsp + QR_ROW]
+    mov     rcx, [rsp + QR_R1]
+    sub     rcx, rax
+    jbe     .done
+    cmp     rcx, 16
+    jbe     .rows
+    mov     ecx, 16
+.rows:
+    ; row mask and clamped row offsets (no load past the block's last row)
+    mov     edx, 1
+    shl     edx, cl
+    dec     edx
+    kmovw   k1, edx
+    mov     r8, [rsp + QR_STRIDE]
+    xor     edx, edx                    ; offset
+    xor     r9d, r9d                    ; i
+.off:
+    mov     [rsp + QR_OFF + 8 * r9], rdx
+    inc     r9
+    cmp     r9, rcx
+    jae     .off_last
+    add     rdx, r8
+.off_last:
+    cmp     r9, 16
+    jb      .off
+    imul    rax, r8
+    add     rax, [rsp + QR_W]
+    mov     rbx, rax                    ; block's codes
+    mov     qword [rsp + QR_T0], 0
 
-.group:
-    mov     rax, [rsp + 56]
+.pass:
+    mov     rax, [rsp + QR_T0]
     cmp     rax, [rel q4kf_nf]
     jae     .block_next
-    mov     rax, [rsp + 40]
-    mov     [rsp + 64], rax             ; row = block start
-
-.row:
-    mov     rax, [rsp + 64]
-    cmp     rax, [rsp + 48]
-    jae     .group_next
-    imul    rax, [rsp + 24]
-    mov     rbx, [rsp]
-    add     rbx, rax                    ; row codes
-    mov     r12, [rsp + 16]             ; K
-    mov     r11, r12
-    shr     r11, 1
-    add     r11, rbx                    ; super-block headers
-    mov     r15, [rsp + 56]             ; t0 (a multiple of 16)
-    imul    rax, r15, Q4KF_XQS
+    vpxord  zmm0, zmm0, zmm0
+%assign qr_t 0
+%rep 16
+    vmovdqa32   [rsp + QR_F + 64 * qr_t], zmm0
+    vmovdqa32   [rsp + QR_I + 64 * qr_t], zmm0
+%assign qr_t qr_t + 1
+%endrep
+    mov     r13, rbx                    ; codes of group 0
+    imul    rsi, rax, Q4KF_XQS
     lea     rcx, [rel q4kf_xq]
-    add     rax, rcx                    ; token t0's codes
-    mov     r13, r15
-    shr     r13, 4
-    imul    rdx, r13, Q4KF_SG
-    lea     rcx, [rel q4kf_s]
-    add     rdx, rcx                    ; the 16 tokens' S table
-    imul    r8, r13, Q4KF_XG
-    lea     rcx, [rel q4kf_xs]
-    add     r8, rcx                     ; their xs
+    add     rsi, rcx                    ; token t0's codes
+    mov     r14, [rsp + QR_K]
+    mov     rcx, r14
+    shr     r14, 1
+    add     r14, rbx                    ; super-block headers
+    shr     rcx, 8
+    mov     [rsp + QR_SBN], rcx
+    mov     rcx, rax
+    shr     rcx, 4
+    mov     rdx, rax
+    and     edx, 15
+    imul    r15, rcx, Q4KF_SG
+    lea     r15, [r15 + rdx * 4]
+    lea     r8, [rel q4kf_s]
+    add     r15, r8                     ; S of tokens t0.. (pair p at + 64 p)
+    imul    rbp, rcx, Q4KF_XG
+    lea     rbp, [rbp + rdx * 4]
+    lea     r8, [rel q4kf_xs]
+    add     rbp, r8                     ; xs of tokens t0..
 
-    vpxord  zmm31, zmm31, zmm31         ; F
-    xor     esi, esi                    ; activation offset: 0, 256, ...
-    xor     ebp, ebp                    ; packed offset: 0, 128, ...
-    xor     r9d, r9d                    ; header offset: 0, 16, ...
-    xor     ecx, ecx                    ; S offset: 0, 256, ...  (xs: / 4)
-
-align 16
 .sb:
-    vpmovzxbd   ymm26, qword [r11 + r9 + 4]     ; 8 x (sc_lo | m_lo << 4)
-    vpbroadcastd ymm27, dword [r11 + r9 + 12]   ; high bits
-    vpsrlvd     ymm28, ymm27, [rel q4k_sh_sc]
-    vpsrlvd     ymm27, ymm27, [rel q4k_sh_m]
-    vpandd      ymm28, ymm28, [rel q4k_dw3]
-    vpandd      ymm27, ymm27, [rel q4k_dw3]
-    vpslld      ymm28, ymm28, 4
-    vpslld      ymm27, ymm27, 4
-    vpandd      ymm29, ymm26, ymm21             ; sc_lo
-    vpsrld      ymm26, ymm26, 4                 ; m_lo
-    vpord       ymm29, ymm29, ymm28             ; sc_j
-    vpord       ymm26, ymm26, ymm27             ; m_j
-    vpslld      ymm30, ymm29, 16
-    vpord       ymm30, ymm30, ymm29             ; sc_j in both int16 halves
-    vpmovdw     [rsp + 72], ymm26               ; m_j as int16: pairs (m_2p, m_2p+1)
-
-    Q4KF_GRP 0, zmm22, vpmaddwd
-    Q4KF_GRP 1, zmm23, vpdpwssd
-    Q4KF_GRP 2, zmm24, vpdpwssd
-    Q4KF_GRP 3, zmm25, vpdpwssd
-
-    ; I: token t's 16 lanes summed into lane t. Per 128-bit chunk, a pair
-    ; (a, b) -> [a0+a2, b0+b2, a1+a3, b1+b3], two pairs -> [a, b, c, d]
-    Q4KF_H1 0, 1
-    Q4KF_H1 2, 3
-    Q4KF_H1 4, 5
-    Q4KF_H1 6, 7
-    Q4KF_H1 8, 9
-    Q4KF_H1 10, 11
-    Q4KF_H1 12, 13
-    Q4KF_H1 14, 15
-    Q4KF_H2 0, 2                                ; per chunk: tokens 0..3
-    Q4KF_H2 4, 6                                ; 4..7
-    Q4KF_H2 8, 10                               ; 8..11
-    Q4KF_H2 12, 14                              ; 12..15
-    vshufi32x4  zmm16, zmm0, zmm4, 0x44
-    vshufi32x4  zmm17, zmm0, zmm4, 0xEE
-    vpaddd      zmm16, zmm16, zmm17
-    vshufi32x4  zmm18, zmm8, zmm12, 0x44
-    vshufi32x4  zmm19, zmm8, zmm12, 0xEE
-    vpaddd      zmm18, zmm18, zmm19
-    vshufi32x4  zmm0, zmm16, zmm18, 0x88
-    vshufi32x4  zmm1, zmm16, zmm18, 0xDD
-    vpaddd      zmm0, zmm0, zmm1                ; I, lane t = token t
-
-    ; M: lane t = sum_j m_j * S_j of token t
+    ; the 16 rows' header: d|dmin, sc/m low bits, high bits
+    vpxord      zmm0, zmm0, zmm0
     vpxord      zmm1, zmm1, zmm1
-    vmovdqu32   zmm2, [rdx + rcx]
-    vpdpwssd    zmm1, zmm2, [rsp + 72]{1to16}
-    vmovdqu32   zmm2, [rdx + rcx + 64]
-    vpdpwssd    zmm1, zmm2, [rsp + 76]{1to16}
-    vmovdqu32   zmm2, [rdx + rcx + 128]
-    vpdpwssd    zmm1, zmm2, [rsp + 80]{1to16}
-    vmovdqu32   zmm2, [rdx + rcx + 192]
-    vpdpwssd    zmm1, zmm2, [rsp + 84]{1to16}
+    vpxord      zmm2, zmm2, zmm2
+    vpxord      zmm3, zmm3, zmm3
+    kmovw       k2, k1
+    vpgatherdd  zmm0{k2}, [r14 + zmm27]
+    kmovw       k2, k1
+    vpgatherdd  zmm1{k2}, [r14 + zmm27 + 4]
+    kmovw       k2, k1
+    vpgatherdd  zmm2{k2}, [r14 + zmm27 + 8]
+    kmovw       k2, k1
+    vpgatherdd  zmm3{k2}, [r14 + zmm27 + 12]
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm4, ymm4
+    vmovaps     [rsp + QR_D], zmm4
+    vpsrld      zmm0, zmm0, 16
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm4, ymm4
+    vmovaps     [rsp + QR_DM], zmm4
+    QR_SCALES
 
-    vmovd       xmm2, dword [r11 + r9]          ; d, dmin (fp16)
-    vcvtph2ps   xmm2, xmm2
-    vbroadcastss zmm3, xmm2                     ; d
-    vmovshdup   xmm2, xmm2
-    vbroadcastss zmm2, xmm2                     ; dmin
-    mov         r14, rcx
-    shr         r14, 2
-    vmulps      zmm3, zmm3, [r8 + r14]          ; fl(d * xs)
-    vmulps      zmm2, zmm2, [r8 + r14]          ; fl(dmin * xs)
-    vcvtdq2ps   zmm0, zmm0
-    vcvtdq2ps   zmm1, zmm1
-    vfmadd231ps zmm31, zmm0, zmm3
-    vfnmadd231ps zmm31, zmm1, zmm2
+    lea     r10, [rsp + QR_SC]
+    mov     ecx, 4
+.group:
+    QR_LOAD
+    QR_SUB  0
+    QR_SUB  1
+    add     r13, 32
+    add     rsi, 64
+    add     r10, 128
+    dec     ecx
+    jnz     .group
 
-    add     rsi, 256
-    add     rbp, 128
-    add     r9, 16
-    add     rcx, 256
-    cmp     rsi, r12
-    jb      .sb
+    ; per token: M = sum_j m_j S_j, F += I * fl(d xs) - M * fl(dmin xs)
+    vmovdqa32   zmm16, [rsp + QR_MP]
+    vmovdqa32   zmm17, [rsp + QR_MP + 64]
+    vmovdqa32   zmm18, [rsp + QR_MP + 128]
+    vmovdqa32   zmm19, [rsp + QR_MP + 192]
+    vmovaps     zmm20, [rsp + QR_D]
+    vmovaps     zmm21, [rsp + QR_DM]
+    vpxord      zmm22, zmm22, zmm22
+    QR_FIN
 
-    ; store tokens t0 .. min(t0 + 16, nf) - 1 of this row
+    add     r14, 16
+    add     r15, 256
+    add     rbp, 64
+    dec     qword [rsp + QR_SBN]
+    jnz     .sb
+
+    ; store tokens t0 .. min(t0 + 16, nf) - 1 of the block's rows
     mov     rcx, [rel q4kf_nf]
-    sub     rcx, r15
-    mov     eax, 0xFFFF
+    mov     rax, [rsp + QR_T0]
+    sub     rcx, rax
     cmp     rcx, 16
-    jae     .mask
-    mov     eax, 1
-    shl     eax, cl
-    dec     eax
-.mask:
-    kmovw   k1, eax
-    mov     rax, r15
+    jbe     .ntok
+    mov     ecx, 16
+.ntok:
     imul    rax, [rel q8b_out_stride]
-    add     rax, [rsp + 8]
-    mov     rcx, [rsp + 64]
-    lea     rax, [rax + rcx * 4]
-    vscatterdps [rax + zmm20 * 4]{k1}, zmm31
-
-    inc     qword [rsp + 64]
-    jmp     .row
-.group_next:
-    add     qword [rsp + 56], 16
-    jmp     .group
+    add     rax, [rsp + QR_OUT]
+    mov     rdx, [rsp + QR_ROW]
+    lea     rax, [rax + rdx * 4]
+    lea     rdx, [rsp + QR_F]
+.st:
+    vmovaps     zmm0, [rdx]
+    vmovups     [rax]{k1}, zmm0
+    add     rax, [rel q8b_out_stride]
+    add     rdx, 64
+    dec     ecx
+    jnz     .st
+    add     qword [rsp + QR_T0], 16
+    jmp     .pass
 .block_next:
-    mov     rax, [rsp + 48]
-    mov     [rsp + 40], rax
+    add     qword [rsp + QR_ROW], 16
     jmp     .block
 .done:
     vzeroupper
-    add     rsp, Q4KF_FRAME
+    mov     rsp, [rsp + QR_SP]
     pop     r15
     pop     r14
     pop     r13

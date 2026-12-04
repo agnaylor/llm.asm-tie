@@ -2494,6 +2494,10 @@ q4kf_m127:    dd -127
 q4kf_p127:    dd 127
 q4kf_inv127:  dd 0x3C010204             ; fl(1/127)
 q4kf_f127:    dd 127.0
+q4kf_dw15:    dd 15
+align 64
+q4kf_plo:     dq 0, 1, 8, 9, 4, 5, 12, 13      ; q4kf_batch_range: chunks of two
+q4kf_phi:     dq 2, 3, 10, 11, 6, 7, 14, 15    ; registers interleaved
 %endif
 align 8
 q8_xq_ptr:    dq q8_xq                  ; for unit tests (test_q4)
