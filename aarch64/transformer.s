@@ -1550,9 +1550,10 @@ tfb_setup:
         cbnz    x24, 8f
         b       17f
 16:
-        ldrb    w9, [x21, #LT_WT_V]
-        cmp     w9, #LT_WT_FUSED
-        b.ne    8f
+        ldrb    w9, [x21, #LT_WT_V]             // v_proj of its own (GGUF files):
+        cmp     w9, #LT_WT_FUSED                // prompt chunks only
+        b.eq    17f
+        cbnz    x24, 8f
 17:
         add     x21, x21, #LT_STRIDE
         subs    x22, x22, #1
@@ -2445,6 +2446,16 @@ transformer_forward_batch:
         bl      tfb_mm
         mov     x0, x27
         bl      tfb_pieces                      // rows of another weight type (Qwen3.5 GGUF files)
+        ldrb    w0, [x27, #LT_WT_V]             // v_proj of another weight type than q | k
+        cmp     w0, #LT_WT_FUSED                // (GGUF files): a matmul of its own into buf_v
+        b.eq    1f
+        bl      matmul_set_wq4
+        ldr     x0, [x27, #LT_SLOT + LT_V_SLOT*8]
+        ldr     x1, [x19, #CTX_KV_DIM]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_V
+        bl      tfb_mm
+1:
         PROF_E 0
         TRC_E   TRC_K_QKV
         ldr     x9, [sp, #TB_FULL]

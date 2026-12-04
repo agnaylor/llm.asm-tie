@@ -110,6 +110,39 @@ def main():
                                        capture_output=True, timeout=3600)
                     check("%s %s: logits agree with the numpy reference on the weights the loader makes" % (f, name),
                           p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
+            # the same files read in prompt chunks (v_proj of its own weight type in layer 0): with
+            # --no-q4k-batch the logits of one at a time, byte for byte; with q4kb (i8mm) equal at 2 and
+            # 3 threads and within 0.1 of the largest logit of one at a time
+            long_p = " ".join(PROMPTS) * 3
+            for f in files.get("mixed", []):
+                for name, binary in bins:
+                    if name != "fast":
+                        continue
+                    m = os.path.join(a.dir, f)
+                    k = ["--kernel", "il16sdot", "--q4-kernel", "q4il"]
+                    if subprocess.run(runner + [binary, "-m", m, "-n", "1"] + k, capture_output=True).returncode:
+                        continue
+                    out = {}
+                    for tag, extra in (("one", ["-t", "2", "--no-batch-prompt"]), ("plain", ["-t", "2", "--no-q4k-batch"]),
+                                       ("q2", ["-t", "2"]), ("q3", ["-t", "3"])):
+                        d = os.path.join(tmp, "pc-" + tag)
+                        p = subprocess.run(runner + [binary, "-m", m, "-p", long_p, "-n", "1", "--print-prompt-chunks",
+                                                     "--dump-logits", d] + k + extra,
+                                           stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
+                        c = [l.split(b":")[1] for l in p.stderr.splitlines() if l.startswith(b"PROMPT_CHUNKED:")]
+                        out[tag] = (p.returncode, int(c[0]) if c else -1,
+                                    open(d, "rb").read() if os.path.exists(d) else b"")
+                    ok = all(v[0] == 0 and v[2] for v in out.values()) and out["one"][1] == 0 and \
+                        all(out[t][1] > 0 for t in ("plain", "q2", "q3"))
+                    check("%s fast: prompt chunks (%d tokens) with --no-q4k-batch give the logits of one at a time"
+                          % (f, out["plain"][1]), ok and out["plain"][2] == out["one"][2], repr({t: v[:2] for t, v in out.items()}))
+                    dev = -1.0
+                    if ok:
+                        q = struct.unpack("<%df" % (len(out["q2"][2]) // 4), out["q2"][2])
+                        o = struct.unpack("<%df" % (len(out["one"][2]) // 4), out["one"][2])
+                        dev = max(abs(x - y) for x, y in zip(q, o)) / max(abs(v) for v in o)
+                    check("%s fast: q4kb prompt chunks equal at 2 and 3 threads, %.4f of the largest logit from one "
+                          "at a time" % (f, dev), ok and out["q2"][2] == out["q3"][2] and 0 <= dev <= 0.1)
             # Qwen3.5 files with Q4_K matrices (no .asmbin either): five prompts of 1 to 8 tokens against the
             # numpy forward pass, all within 5% of the spread and three within 1e-5 (gguf_ref.py says why
             # two bounds); the fast build also with the interleaved kernels
