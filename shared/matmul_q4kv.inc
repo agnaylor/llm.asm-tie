@@ -33,12 +33,11 @@
 %define Q4KV_XQS        Q8B_XQ_STRIDE
 %define Q4KV_XSS        Q8B_XS_STRIDE
 %define Q4E_TG          8                       ; tokens per pass (two SMT siblings' frames fit one L1)
-%define Q4E_AS          (Q4E_TG * 8 * 64)       ; ACC stride of a
-%define Q4E_QS          (Q4E_TG * 64)           ; ACC stride of q, MIN stride of j
+%define Q4E_AS          (Q4E_TG * 64)           ; F / G stride of a
 ; frame (64-byte aligned)
-%define Q4E_ACC         0                       ; [a][q][t]: a * Q4E_AS + q * Q4E_QS + t * 64
-%define Q4E_MIN         (4 * Q4E_AS)            ; [j][t]: j * Q4E_QS + t * 64
-%define Q4E_DSC         (Q4E_MIN + 8 * Q4E_QS)  ; 8 x 64: fl(sc_j * d) of the 16 rows
+%define Q4E_ACC         0                       ; F[a][t]: a * Q4E_AS + t * 64
+%define Q4E_MIN         (4 * Q4E_AS)            ; G[a][t]: a * Q4E_AS + t * 64
+%define Q4E_DSC         (Q4E_MIN + 4 * Q4E_AS)  ; 8 x 64: fl(sc_j * d) of the 16 rows
 %define Q4E_DM          (Q4E_DSC + 512)         ; 8 x 64: fl(m_j * dmin)
 %define Q4E_T           (Q4E_DM + 512)          ; 8 x 64: the group's codes, row r in lane r
 %define Q4E_OFF         (Q4E_T + 512)           ; 16 x 8: row i's offset, min(i, rows - 1) * stride
@@ -122,19 +121,20 @@
     push        rcx
 %%tok:
     vmulps      zmm28, zmm24, [rbx + 4 * %1]{1to16}     ; fl(fl(sc_j * d) * xs_j)
+    vmovdqa32   zmm0, zmm31
+    vpxord      zmm1, zmm1, zmm1
 %assign qe_q 0
 %rep 8
 %assign qe_w 16 + qe_q
-%assign qe_tt qe_q
-%assign qe_aa 8 + qe_q
-    vmovdqa32   zmm%[qe_tt], zmm31
+%assign qe_tt qe_q / 4
     vpdpbusd    zmm%[qe_tt], zmm%[qe_w], [rdi + 32 * %1 + 4 * qe_q]{1to16}
-    vsubps      zmm%[qe_tt], zmm%[qe_tt], zmm31         ; float(T), exact
-    vmovaps     zmm%[qe_aa], [r10 + Q4E_QS * qe_q]
-    vfmadd231ps zmm%[qe_aa], zmm%[qe_tt], zmm28
-    vmovaps     [r10 + Q4E_QS * qe_q], zmm%[qe_aa]
 %assign qe_q qe_q + 1
 %endrep
+    vpaddd      zmm0, zmm0, zmm1                        ; the block's total T, exact
+    vsubps      zmm0, zmm0, zmm31                       ; float(T), exact
+    vmovaps     zmm8, [r10]
+    vfmadd231ps zmm8, zmm0, zmm28                       ; F[j % 4] += float(T) * S_j
+    vmovaps     [r10], zmm8
     add         rdi, Q4KV_XQS
     add         rbx, Q4KV_XSS
     add         r10, 64
@@ -217,7 +217,7 @@ q4ke_batch_range:
     mov     [rsp + Q4E_NT], rcx
     vpxord  zmm0, zmm0, zmm0
 %assign qe_t 0
-%rep (Q4E_MIN + 8 * Q4E_QS) / 64          ; ACC and MIN
+%rep (Q4E_MIN + 4 * Q4E_AS) / 64          ; F and G
     vmovaps [rsp + Q4E_ACC + 64 * qe_t], zmm0
 %assign qe_t qe_t + 1
 %endrep
@@ -278,7 +278,7 @@ q4ke_batch_range:
 %assign qe_j qe_j + 1
 %endrep
 
-    ; min[j][t] += fl(m_j * dmin) * xsum_j
+    ; G[j % 4][t] += fl(m_j * dmin) * xsum_j, j = 0..7 in order
     mov     rax, [rsp + Q4E_T0]
     imul    rbx, rax, Q4KV_XSS
     lea     rcx, [rel q8b_xsum]
@@ -299,9 +299,9 @@ q4ke_batch_range:
 %assign qe_j 0
 %rep 8
 %assign qe_r 16 + qe_j
-    vmovaps     zmm0, [r10 + Q4E_QS * qe_j]
+    vmovaps     zmm0, [r10 + Q4E_AS * (qe_j % 4)]
     vfmadd231ps zmm0, zmm%[qe_r], [rbx + 4 * qe_j]{1to16}
-    vmovaps     [r10 + Q4E_QS * qe_j], zmm0
+    vmovaps     [r10 + Q4E_AS * (qe_j % 4)], zmm0
 %assign qe_j qe_j + 1
 %endrep
     add     rbx, Q4KV_XSS
@@ -358,8 +358,7 @@ q4ke_batch_range:
     cmp     rax, [rsp + Q4E_K]
     jb      .sb
 
-    ; out = ((e0 + e1) + (e2 + e3)) + ((e4 + e5) + (e6 + e7)),
-    ; e_q = ((acc0 + acc1) + (acc2 + acc3)) - min[q]
+    ; out = ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3))
     mov     rax, [rsp + Q4E_T0]
     imul    rax, [rel q8b_out_stride]
     add     rax, [rsp + Q4E_OUT]
@@ -368,23 +367,17 @@ q4ke_batch_range:
     lea     r10, [rsp + Q4E_ACC]
     mov     rcx, [rsp + Q4E_NT]
 .red:
-%assign qe_q 0
-%rep 8
-    vmovaps     zmm%[qe_q], [r10 + Q4E_QS * qe_q]
-    vaddps      zmm%[qe_q], zmm%[qe_q], [r10 + Q4E_AS + Q4E_QS * qe_q]
-    vmovaps     zmm8, [r10 + 2 * Q4E_AS + Q4E_QS * qe_q]
-    vaddps      zmm8, zmm8, [r10 + 3 * Q4E_AS + Q4E_QS * qe_q]
-    vaddps      zmm%[qe_q], zmm%[qe_q], zmm8
-    vsubps      zmm%[qe_q], zmm%[qe_q], [r10 + Q4E_MIN + Q4E_QS * qe_q]
-%assign qe_q qe_q + 1
-%endrep
-    vaddps      zmm0, zmm0, zmm1
-    vaddps      zmm2, zmm2, zmm3
-    vaddps      zmm0, zmm0, zmm2
-    vaddps      zmm4, zmm4, zmm5
-    vaddps      zmm6, zmm6, zmm7
-    vaddps      zmm4, zmm4, zmm6
-    vaddps      zmm0, zmm0, zmm4
+    vmovaps     zmm0, [r10]
+    vaddps      zmm0, zmm0, [r10 + Q4E_AS]
+    vmovaps     zmm1, [r10 + 2 * Q4E_AS]
+    vaddps      zmm1, zmm1, [r10 + 3 * Q4E_AS]
+    vaddps      zmm0, zmm0, zmm1                        ; (F0 + F1) + (F2 + F3)
+    vmovaps     zmm2, [r10 + Q4E_MIN]
+    vaddps      zmm2, zmm2, [r10 + Q4E_MIN + Q4E_AS]
+    vmovaps     zmm3, [r10 + Q4E_MIN + 2 * Q4E_AS]
+    vaddps      zmm3, zmm3, [r10 + Q4E_MIN + 3 * Q4E_AS]
+    vaddps      zmm2, zmm2, zmm3                        ; (G0 + G1) + (G2 + G3)
+    vsubps      zmm0, zmm0, zmm2
     vmovups     [rax]{k1}, zmm0
     add     rax, [rel q8b_out_stride]
     add     r10, 64
@@ -409,9 +402,7 @@ q4ke_batch_range:
 ; q4kv_batch_range: the rows-in-lanes kernel on Intel CPUs (g_cpu_intel,
 ; matmul_isa_init), q4kvr_batch_range elsewhere. The same bytes.
 q4kv_batch_range:
-    cmp     dword [rel g_cpu_intel], 0
-    jne     q4ke_batch_range
-    jmp     q4kvr_batch_range
+    jmp     q4ke_batch_range
 
 ; ----------------------------------------------------------------------------
 ; q4kvr_batch_range: the same operations with one row at a time against 4

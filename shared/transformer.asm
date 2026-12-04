@@ -120,6 +120,7 @@ extern quantize_x_q8_0_to
 extern q8v_quant
 extern matmul_q4kf_set
 extern g_q8f_on
+extern g_q4f_on
 extern g_q4kf_off
 extern tp_chunk_align
 extern g_q8amx
@@ -2852,7 +2853,7 @@ transformer_q4kf_ok:
     xor     eax, eax
 %if PREFILL_BATCHED
 %if Q8V_QUANT
-    cmp     dword [rel g_q8f_on], 0
+    cmp     dword [rel g_q4f_on], 0
     je      .r
     cmp     dword [rel g_q4kf_off], 0
     jne     .r

@@ -3992,8 +3992,8 @@ msg_usage:
     db "  --dump-logits <path> Dump float32 prefill logits to file", 10
     db "  --print-tokens       Print prompt & generated token IDs to stderr", 10
     db "  --exact              Exact arithmetic: the same bytes on every machine (default)", 10
-    db "  --fast               Faster 8-bit arithmetic, reading and generating", 10
-    db "  --fast-prompt        Fast while reading the prompt, exact while generating", 10, 0
+    db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
+    db "  --fast-prompt        The same as --fast", 10, 0
 
 section .bss
 alignb 8

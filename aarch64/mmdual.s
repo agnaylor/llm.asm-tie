@@ -1,24 +1,16 @@
 // ============================================================================
-// mmdual.s -- one engine with both matmul builds: the exact kernels (matmul.s
-// assembled with A64_EXACT=1, symbols renamed mx_*) and the fast ones
-// (A64_EXACT=0, renamed mf_*), chosen at run time as on x86:
+// mmdual.s -- one engine with both matmul builds: matmul.s assembled with
+// A64_EXACT=1 (renamed mx_*) and with A64_EXACT=0 (mf_*). Both run the exact
+// arithmetic (A5 / Q4-A5, docs/VERIFICATION.md "What exact means"), so every
+// mode runs on the fast object (run-time kernel selection, interleaved
+// copies, NUMA copy):
 //
-//   --exact        (the default) the exact kernels throughout: the bytes of
-//                  the x86 recordings, on any machine and thread count
-//   --fast         the fast kernels throughout (the x86 --fast bytes)
-//   --fast-prompt  the fast kernels while a prompt is read (between
-//                  mm_prompt(1) and mm_prompt(0), as x86's q8_prompt), the
-//                  exact ones while generating. The weights keep the file
-//                  layout, which both read: the fast object runs a plain
-//                  kernel (r2pf512 / q4r1, the same bytes as every other
-//                  fast kernel), no interleaved copies, no NUMA copy.
+//   --exact        (the default) no q4kb: the bytes of the x86 recordings
+//   --fast         q4kb for Q4_K prompt chunks (activations per 256 values)
+//   --fast-prompt  the same as --fast (q4kb only ever reads prompts)
 //
 // Every symbol the rest of the engine takes from matmul.o goes through a stub
-// here. Kernels and per-call state go to the object of the current phase
-// (mm_sel); start-up and load-time calls follow the mode (in --fast-prompt:
-// set_fp16 / set_wq4 reach both objects, the layout calls the exact one,
-// whose file layout the fast plain kernels read too). The stubs clobber x16
-// only (AAPCS64 lets a call clobber x16 / x17).
+// here. The stubs clobber x16 only (AAPCS64 lets a call clobber x16 / x17).
 //
 // The data the engine reads from matmul.o directly lives here once, and both
 // objects are assembled with A64_DUAL so that they leave it undefined.
@@ -54,11 +46,7 @@ mm_sel:         .skip   8                       // object of the current phase: 
         .global \name
         .type   \name, %function
 \name:
-        adrp    x16, mm_sel
-        ldr     x16, [x16, :lo12:mm_sel]
-        cbnz    x16, 1f
-        b       mx_\name
-1:      b       mf_\name
+        b       mf_\name
         .size   \name, . - \name
         .endm
 
@@ -68,11 +56,7 @@ mm_sel:         .skip   8                       // object of the current phase: 
         .global \name
         .type   \name, %function
 \name:
-        adrp    x16, mm_mode
-        ldr     x16, [x16, :lo12:mm_mode]
-        cbnz    x16, 1f
-        b       mx_\name
-1:      b       mf_\name
+        b       mf_\name
         .size   \name, . - \name
         .endm
 
@@ -81,12 +65,7 @@ mm_sel:         .skip   8                       // object of the current phase: 
         .global \name
         .type   \name, %function
 \name:
-        adrp    x16, mm_mode
-        ldr     x16, [x16, :lo12:mm_mode]
-        cmp     x16, #1
-        b.eq    1f
-        b       mx_\name
-1:      b       mf_\name
+        b       mf_\name
         .size   \name, . - \name
         .endm
 
@@ -96,27 +75,7 @@ mm_sel:         .skip   8                       // object of the current phase: 
         .global \name
         .type   \name, %function
 \name:
-        adrp    x16, mm_mode
-        ldr     x16, [x16, :lo12:mm_mode]
-        cbz     x16, 2f
-        cmp     x16, #1
-        b.eq    3f
-        stp     x29, x30, [sp, #-80]!
-        mov     x29, sp
-        stp     x0, x1, [sp, #16]
-        stp     x2, x3, [sp, #32]
-        stp     x4, x5, [sp, #48]
-        stp     x6, x7, [sp, #64]
-        bl      mx_\name
-        ldp     x0, x1, [sp, #16]
-        ldp     x2, x3, [sp, #32]
-        ldp     x4, x5, [sp, #48]
-        ldp     x6, x7, [sp, #64]
-        bl      mf_\name
-        ldp     x29, x30, [sp], #80
-        ret
-2:      b       mx_\name
-3:      b       mf_\name
+        b       mf_\name
         .size   \name, . - \name
         .endm
 
@@ -170,29 +129,7 @@ mm_sel:         .skip   8                       // object of the current phase: 
         .global q8_rt_init
         .type   q8_rt_init, %function
 q8_rt_init:
-        adrp    x16, mm_mode
-        ldr     x16, [x16, :lo12:mm_mode]
-        cbz     x16, 2f
-        cmp     x16, #1
-        b.eq    3f
-        stp     x29, x30, [sp, #-64]!
-        mov     x29, sp
-        stp     x0, x1, [sp, #16]
-        stp     x2, x3, [sp, #32]
-        stp     x4, x5, [sp, #48]
-        bl      mx_q8_rt_init
-        ldp     x0, x1, [sp, #16]
-        ldp     x2, x3, [sp, #32]
-        ldp     x4, x5, [sp, #48]
-        cmp     x2, #Q8K_IL16SDOT               // -1 (unsigned: large) or 3..5
-        mov     x9, #Q8K_R2PF512
-        csel    x2, x9, x2, hs
-        mov     x4, #Q4K_R1
-        bl      mf_q8_rt_init
-        ldp     x29, x30, [sp], #64
-        ret
-2:      b       mx_q8_rt_init
-3:      b       mf_q8_rt_init
+        b       mf_q8_rt_init
         .size   q8_rt_init, . - q8_rt_init
 
 // int64 mm_mode_set(x0 mode: -1 default (exact), 0 --exact, 1 --fast,
@@ -206,11 +143,13 @@ mm_mode_set:
         b.hi    9f
         adrp    x9, mm_mode
         str     x0, [x9, :lo12:mm_mode]
-        cmp     x0, #1
-        cset    x10, eq
+        mov     x10, #1
         adrp    x9, mm_sel
         str     x10, [x9, :lo12:mm_sel]
-        mov     x0, #0
+        cbnz    x0, 1f
+        adrp    x9, q4kb_off                    // --exact: no q4kb (per-256 activations)
+        str     x10, [x9, :lo12:q4kb_off]
+1:      mov     x0, #0
         ret
 9:      mov     x0, #-1
         ret
@@ -222,15 +161,6 @@ mm_mode_set:
 // thread calls it between pool jobs. Clobbers x9, x10.
         .type   mm_prompt, %function
 mm_prompt:
-        adrp    x9, mm_mode
-        ldr     x9, [x9, :lo12:mm_mode]
-        cmp     x9, #2
-        b.ne    9f
-        adrp    x9, mm_sel
-        ldr     x10, [x9, :lo12:mm_sel]
-        str     x0, [x9, :lo12:mm_sel]
-        mov     x0, x10
-        ret
-9:      mov     x0, #0
+        mov     x0, #0
         ret
         .size   mm_prompt, . - mm_prompt

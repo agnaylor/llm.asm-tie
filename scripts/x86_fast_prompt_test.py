@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""x86 --fast-prompt: fast arithmetic while reading a prompt, exact while generating.
+"""x86 --fast-prompt and --fast on Q8_0 models: the exact arithmetic in every mode.
 
 Checks, per model and prompt (prompts of 1 token up to past two 128-token
 chunks, so AMX groups of 16 tokens, partial groups and chunk ends all occur):
@@ -9,9 +9,9 @@ chunks, so AMX groups of 16 tokens, partial groups and chunk ends all occur):
   3. stdout and the logits are the same at -t 1, 2 and 3, and with --no-batch;
   4. with --kernel vnni (no AMX), the same bytes as with AMX;
   5. a two-turn --chat: the same bytes at -t 1 and 3, and with --no-batch;
-  6. the generated tokens are not --fast's once enough of them come (the
-     generating passes run the exact kernels): checked on one model where
-     the two are known to part, as a guard that the mode switch happens.
+  6. --exact, --fast and --fast-prompt, and --exact with the AVX2 kernels,
+     generate the same tokens: Q8_0 matrices have one arithmetic in every
+     mode (docs/VERIFICATION.md "What exact means").
 Needs a CPU with AVX-512 VNNI; AMX is used where the CPU has it.
 
   x86_fast_prompt_test.py --bin build/asm-llm --models DIR
@@ -91,16 +91,14 @@ def main():
             c = run(a, m, ["--fast-prompt"] + extra + cbase, stdin=chat)
             same("%s/chat: %s stdout" % (mf, " ".join(extra)), c[0], c1[0])
             same("%s/chat: %s logits" % (mf, " ".join(extra)), c[1], c1[1])
-    # 6: generating passes on the exact kernels
+    # 6: one arithmetic in every mode
     m = os.path.join(a.models, "synth-s5-v2.asmbin")
     g = ["-p", PROMPTS["short"], "--raw", "-n", "40", "-t", "2", "--print-tokens"]
-    tf = run(a, m, ["--fast"] + g)[2]
-    tp = run(a, m, ["--fast-prompt"] + g)[2]
-    tf = tf[0].split(":")[1].split(",") if tf else []
-    tp = tp[0].split(":")[1].split(",") if tp else []
-    if not (tf and tp and tf[0] == tp[0] and tf != tp):
-        FAILS.append("generated tokens: want the same first token as --fast and a later difference")
-        print("  FAIL generated tokens", tf[:4], tp[:4], flush=True)
+    te = run(a, m, ["--exact"] + g)
+    for mode in (["--fast"], ["--fast-prompt"], ["--exact", "--kernel", "avx2"]):
+        r = run(a, m, mode + g)
+        same("generated tokens %s are --exact's" % " ".join(mode), r[2], te[2])
+        same("stdout %s is --exact's" % " ".join(mode), r[0], te[0])
     if FAILS:
         print("x86_fast_prompt_test: %d FAILED" % len(FAILS), file=sys.stderr)
         for f in FAILS:

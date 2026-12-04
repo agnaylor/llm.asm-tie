@@ -5,13 +5,10 @@ Checks, per model, prompt and thread count:
   1. no flag and --exact give the bytes of the one-mode exact build;
   2. --fast gives the bytes of the one-mode fast build (also with
      --no-q4k-batch);
-  3. --fast-prompt: the logits after the prompt and at every prompt position
-     are --fast's (v3 files: --fast --no-q4k-batch's: --fast-prompt keeps the
-     file layout, so Q4_K prompt chunks take the one-vector kernel instead of
-     q4kb's interleaved copies), the same at -t 1, 2 and 3; the generated
-     tokens leave
-     --fast's on the model where the two are known to part (the generating
-     passes run the exact kernels);
+  3. --fast-prompt gives --fast's bytes (the logits after the prompt, at
+     every prompt position, and the output), the same at -t 1, 2 and 3; on
+     Q8_0-only files --fast gives --exact's bytes (one arithmetic in every
+     mode, docs/VERIFICATION.md "What exact means");
   4. the one-mode builds refuse the other modes (exit 1).
 
   dual_test.py --dual build/a64/asm-llm --exact build/a64/exact/asm-llm \\
@@ -66,7 +63,6 @@ def main():
     ap.add_argument("--model", action="append", help="model file names (default: every synth-*.asmbin)")
     a = ap.parse_args()
     names = a.model or sorted(n for n in os.listdir(a.models) if n.startswith("synth-") and n.endswith(".asmbin"))
-    parted = False
     for name in names:
         m = os.path.join(a.models, name)
         q4 = q4_model(m)
@@ -86,7 +82,7 @@ def main():
                 r = run(a, a.dual, m, base + ["--fast"] + extra)
                 check("%s %s dual --fast %s= fast build" % (name, pn, " ".join(extra) + " " if extra else ""),
                       r[:3] == ref_f[:3])
-            fflags = ["--fast"] + (["--no-q4k-batch"] if q4 else [])
+            fflags = ["--fast"]
             fref = run(a, a.dual, m, base + fflags)
             outs = []
             for t in ("1", "2", "3"):
@@ -97,9 +93,9 @@ def main():
             ra = run(a, a.dual, m, base + ["--fast-prompt"], dump_all=True)
             fa = run(a, a.dual, m, base + fflags, dump_all=True)
             check("%s %s --fast-prompt: logits at every prompt position = --fast's" % (name, pn), ra[2] == fa[2])
-            if outs[1][1] != run(a, a.dual, m, base + ["--fast"])[1]:
-                parted = True
-    check("--fast-prompt generates with the exact kernels (output leaves --fast's somewhere)", parted)
+            check("%s %s --fast-prompt output = --fast's" % (name, pn), outs[1] == fref[:3])
+            if not q4:
+                check("%s %s --fast = --exact (Q8_0)" % (name, pn), fref[:3] == run(a, a.dual, m, base + ["--exact"])[:3])
     m = os.path.join(a.models, names[0])
     for b, bad in ((a.exact, "--fast"), (a.exact, "--fast-prompt"), (a.fast, "--exact"), (a.fast, "--fast-prompt")):
         r = run(a, b, m, ["-p", "a", "-n", "1", bad])

@@ -4617,8 +4617,8 @@ msg_usage:
         .ascii "  --dump-logits <path> Dump float32 prefill logits to file\n"
         .ascii "  --print-tokens       Print prompt & generated token IDs to stderr\n"
         .ascii "  --exact              Exact arithmetic: the same bytes on every machine (default)\n"
-        .ascii "  --fast               Faster 8-bit arithmetic, reading and generating\n"
-        .asciz "  --fast-prompt        Fast while reading the prompt, exact while generating\n"
+        .ascii "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact\n"
+        .asciz "  --fast-prompt        The same as --fast\n"
 
         .bss
         .balign 8

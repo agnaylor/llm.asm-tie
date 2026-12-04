@@ -318,7 +318,7 @@ quantize_x_q8_0:
 
 // ----------------------------------------------------------------------------
 // Kernel mode (assemble-time, see the Makefile and DESIGN.md "Exact and fast"):
-//   A64_EXACT=1  bit-exact with the x86 kernel for ANY weight byte (Q8BLK below)
+//   A64_EXACT=1  the exact arithmetic (A5BLK below), byte-identical with x86
 //   A64_EXACT=0  fast kernel, variant Q8_VARIANT (default 2), further below
 // Assembled without --defsym, this file gives the exact kernel.
 // ----------------------------------------------------------------------------
@@ -343,27 +343,15 @@ quantize_x_q8_0:
 
         .if     A64_EXACT
 
-// One 32-byte block: acc_lo/acc_hi += float(int8dot) * v24.s[lane]
-// x13 = xq ptr, x12 = w ptr, off = byte offset. Temps v0-v7.
-.macro  Q8BLK off, acc_lo, acc_hi, lane
+// Exact arithmetic (A5, docs/VERIFICATION.md "What exact means"): one
+// 32-byte block's int32 dot lanes into acc (lane total = T_b, exact).
+// x13 = xq ptr, x12 = w ptr, off = byte offset. Temps v0-v3.
+.macro  A5BLK off, acc
         ldp     q0, q1, [x13, #\off]            // x (int8, never -128)
         ldp     q2, q3, [x12, #\off]            // w (int8)
-        abs     v4.16b, v0.16b                  // |x|           (vpabsb)
-        abs     v5.16b, v1.16b
-        cmlt    v6.16b, v0.16b, #0
-        cmlt    v7.16b, v1.16b, #0
-        neg     v0.16b, v2.16b                  // -w, wrapping
-        neg     v1.16b, v3.16b
-        bit     v2.16b, v0.16b, v6.16b          // psign(w, x)   (vpsignb)
-        bit     v3.16b, v1.16b, v7.16b
-        movi    v6.4s, #0
-        movi    v7.4s, #0
-        Q8DOT   v6, v4, v2                      // vpmaddubsw + vpmaddwd(ones)
-        Q8DOT   v7, v5, v3
-        scvtf   v6.4s, v6.4s
-        scvtf   v7.4s, v7.4s
-        fmla    \acc_lo\().4s, v6.4s, v24.s[\lane]
-        fmla    \acc_hi\().4s, v7.4s, v24.s[\lane]
+        movi    \acc\().4s, #0
+        Q8DOT   \acc, v2, v0
+        Q8DOT   \acc, v3, v1
 .endm
 
 // ----------------------------------------------------------------------------
@@ -404,143 +392,77 @@ q8e_range_x:
         movz    w17, #0xFFC0, lsl #16           // x86 default NaN
         adrp    x10, g_fp16_scales
         ldr     w10, [x10, :lo12:g_fp16_scales]
-        cbnz    w10, 5f
-
-        // ===================== v1 FP32 scales ==========================
-        add     x10, x3, x3, lsr #3             // row_stride
-        madd    x11, x4, x10, x0                // w_cur = W + r0*row_stride
+        add     x5, x3, x3, lsr #3              // row_stride, fp32 scales
+        cbz     w10, 0f
+        add     x5, x3, x3, lsr #4              // fp16 scales
+0:
+        madd    x11, x4, x5, x0                 // w_cur = W + r0*row_stride
 1:
         add     x15, x11, x3                    // s_cur
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-        mov     x14, #0                         // b_q (bytes)
-        mov     x4, #0                          // b_s (fp32 scale byte offset)
+        movi    v16.2d, #0                      // F0..F3
+        movi    v17.2d, #0                      // t
+        mov     x14, #0                         // byte offset
+        mov     x4, #0                          // block index
         cbz     x9, 3f
 2:
         add     x12, x15, x14                   // prefetch [s_cur + b_q], +64
         prfm    pldl1keep, [x12]
         prfm    pldl1keep, [x12, #64]
-        ldr     q24, [x15, x4]                  // 4x scale_w
-        ldr     q25, [x8, x4]                   // 4x scale_x
-        fmul    v24.4s, v24.4s, v25.4s
         add     x12, x11, x14
         add     x13, x7, x14
-        Q8BLK   0,  v16, v17, 0
-        Q8BLK   32, v18, v19, 1
-        Q8BLK   64, v20, v21, 2
-        Q8BLK   96, v22, v23, 3
+        A5BLK   0, v20
+        A5BLK   32, v21
+        A5BLK   64, v22
+        A5BLK   96, v23
+        addp    v20.4s, v20.4s, v21.4s
+        addp    v22.4s, v22.4s, v23.4s
+        addp    v20.4s, v20.4s, v22.4s          // [T0 T1 T2 T3]
+        scvtf   v20.4s, v20.4s
+        cbz     w10, 5f
+        add     x12, x15, x4, lsl #1
+        ldr     d24, [x12]                      // 4x fp16 scale_w
+        fcvtl   v24.4s, v24.4h
+        b       6f
+5:      add     x12, x15, x4, lsl #2
+        ldr     q24, [x12]                      // 4x fp32 scale_w
+6:      add     x12, x8, x4, lsl #2
+        ldr     q25, [x12]                      // 4x scale_x
+        fmul    v24.4s, v24.4s, v25.4s
+        fmla    v16.4s, v20.4s, v24.4s
         add     x14, x14, #128
-        add     x4, x4, #16
+        add     x4, x4, #4
         cmp     x14, x9
         b.lo    2b
 3:
         cmp     x14, x3
         b.hs    4f
-        ldr     s24, [x15, x4]
-        ldr     s25, [x8, x4]
-        fmul    s24, s24, s25
         add     x12, x11, x14
         add     x13, x7, x14
-        Q8BLK   0, v16, v17, 0
+        A5BLK   0, v20
+        addv    s20, v20.4s
+        scvtf   s20, s20
+        cbz     w10, 7f
+        ldr     h24, [x15, x4, lsl #1]
+        fcvt    s24, h24
+        b       8f
+7:      ldr     s24, [x15, x4, lsl #2]
+8:      ldr     s25, [x8, x4, lsl #2]
+        fmul    s24, s24, s25
+        fmadd   s17, s20, s24, s17
         add     x14, x14, #32
-        add     x4, x4, #4
+        add     x4, x4, #1
         b       3b
 4:
-        fadd    v16.4s, v16.4s, v18.4s
-        fadd    v17.4s, v17.4s, v19.4s
-        fadd    v20.4s, v20.4s, v22.4s
-        fadd    v21.4s, v21.4s, v23.4s
-        fadd    v16.4s, v16.4s, v20.4s
-        fadd    v17.4s, v17.4s, v21.4s
-        faddp   v16.4s, v16.4s, v16.4s
-        faddp   v17.4s, v17.4s, v17.4s
-        faddp   s16, v16.2s
-        faddp   s17, v17.2s
-        fadd    s16, s16, s17
+        faddp   v16.4s, v16.4s, v16.4s          // F0+F1, F2+F3
+        faddp   s16, v16.2s                     // (F0+F1)+(F2+F3)
+        fadd    s16, s16, s17                   // + t
         fmov    w12, s16
         cmp     w12, w16
         csel    w12, w17, w12, eq
         str     w12, [x2], #4
-        add     x11, x11, x10
+        add     x11, x11, x5
         subs    x6, x6, #1
         b.ne    1b
-        b       9f
-
-        // ===================== v2 FP16 scales ==========================
-5:
-        add     x10, x3, x3, lsr #4             // row_stride
-        madd    x11, x4, x10, x0
-6:
-        add     x15, x11, x3                    // s_cur (fp16)
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-        mov     x14, #0                         // b_q
-        mov     x4, #0                          // b_s (fp16 byte offset; xs = 2*b_s)
-        cbz     x9, 8f
-7:
-        add     x12, x15, x14
-        prfm    pldl1keep, [x12]
-        prfm    pldl1keep, [x12, #64]
-        ldr     d24, [x15, x4]                  // 4x fp16 scale_w
-        fcvtl   v24.4s, v24.4h
-        add     x12, x8, x4, lsl #1
-        ldr     q25, [x12]                      // 4x scale_x
-        fmul    v24.4s, v24.4s, v25.4s
-        add     x12, x11, x14
-        add     x13, x7, x14
-        Q8BLK   0,  v16, v17, 0
-        Q8BLK   32, v18, v19, 1
-        Q8BLK   64, v20, v21, 2
-        Q8BLK   96, v22, v23, 3
-        add     x14, x14, #128
-        add     x4, x4, #8
-        cmp     x14, x9
-        b.lo    7b
-8:
-        cmp     x14, x3
-        b.hs    10f
-        ldr     h24, [x15, x4]
-        fcvt    s24, h24
-        add     x12, x8, x4, lsl #1
-        ldr     s25, [x12]
-        fmul    s24, s24, s25
-        add     x12, x11, x14
-        add     x13, x7, x14
-        Q8BLK   0, v16, v17, 0
-        add     x14, x14, #32
-        add     x4, x4, #2
-        b       8b
-10:
-        fadd    v16.4s, v16.4s, v18.4s
-        fadd    v17.4s, v17.4s, v19.4s
-        fadd    v20.4s, v20.4s, v22.4s
-        fadd    v21.4s, v21.4s, v23.4s
-        fadd    v16.4s, v16.4s, v20.4s
-        fadd    v17.4s, v17.4s, v21.4s
-        faddp   v16.4s, v16.4s, v16.4s
-        faddp   v17.4s, v17.4s, v17.4s
-        faddp   s16, v16.2s
-        faddp   s17, v17.2s
-        fadd    s16, s16, s17
-        fmov    w12, s16
-        cmp     w12, w16
-        csel    w12, w17, w12, eq
-        str     w12, [x2], #4
-        add     x11, x11, x10
-        subs    x6, x6, #1
-        b.ne    6b
 9:
         ret
         .size matmul_q8_0_range, . - matmul_q8_0_range

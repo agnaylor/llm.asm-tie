@@ -20,10 +20,9 @@
 //
 // Kernels (same interface as matmul_q8_0_range: x0 W, x1 unused, x2 out,
 // x3 K, x4 r0, x5 r1; leaf; clobber x0-x17, v0-v7, v16-v31):
-//   A64_EXACT=1  matmul_q4_0_range / matmul_q4k_range: the x86 kernels'
-//                operation order (shared/matmul.asm), byte-identical output.
-//   A64_EXACT=0  the same two names are the plain fast kernels (one row at a
-//                time on the file layout), arithmetic Q4-A5:
+//   Every build: matmul_q4_0_range / matmul_q4k_range are the plain kernels
+//                (one row at a time on the file layout), arithmetic Q4-A5,
+//                the exact arithmetic (docs/VERIFICATION.md), as on x86:
 //     Q4_0: per 32-weight block an exact int total T_b = sum (code-8) * xq,
 //           computed as sum code*xq - q8_xi8[b]; F[b % 4] += float(T_b) *
 //           fl(ws_b * xs_b) (fused) for the blocks of whole 128-weight
@@ -173,7 +172,7 @@ dequant_row_q4_0:
         str     w12, [x2], #4
 .endm
 
-        .if     A64_EXACT
+        .if     0       // the x86-order kernels, replaced by Q4-A5 in every build
 // The exact Q4 kernels keep plain sdot (v28-v31 are temporaries, constants and
 // accumulators there). An exact A64_PORTABLE build refuses Q4_0 / Q4_K models
 // at load (a64_q4_supported, matmul.s), so they are never reached in it; sdot

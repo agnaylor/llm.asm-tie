@@ -56,6 +56,9 @@ extern write_cstr
 extern write_u64
 extern matmul_q8_0_range_any
 extern q8b_n
+%define TP_W_ALONE          5           ; share weights (tp_plan)
+%define TP_W_PAIRED         3
+%define TP_W_DOM            720720      ; divisible by 1 .. 16: per L3 domain
 %if FAST_Q8
 extern quantize_x_q8_0
 extern gqa_attn_range
@@ -127,9 +130,6 @@ global tp_run
 %ifndef TP_ATAIL
 %define TP_ATAIL            2
 %endif
-%define TP_W_ALONE          5           ; share weights (tp_plan)
-%define TP_W_PAIRED         3
-%define TP_W_DOM            720720      ; divisible by 1 .. 16: per L3 domain
 %macro TP_SET_CHUNK 0
     mov     rax, [rel tp_M]
     mov     [rel tp_S], rax

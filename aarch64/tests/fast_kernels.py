@@ -18,7 +18,7 @@ processed rows [r0, r1) contain no weight byte -128 (0x80) are replayed (the
 fast kernels' contract is weights in [-127, 127]; out-of-range rows may hold
 -128, they are never read). For every variant:
   * bytes outside [r0, r1) keep the golden fill pattern;
-  * V1 output is byte-identical with the golden (= exact) output;
+  * A5 (v19) output is byte-identical with the golden (= exact) output;
   * every other variant is within the bound below of the golden output;
   * variants of one arithmetic family are byte-identical with each other.
 
@@ -27,7 +27,7 @@ v1 and v2 scales); each row alone ([r, r+1)), the whole range, every length
 1..9 at offsets 0..3 and end-aligned (covers the 2- and 4-row groupings and
 all leftovers), random ranges, empty and reversed ranges. Per variant every
 row must be BYTE-identical to its single-row result, rows outside the range
-untouched. Plus V1 == exact, family equality and the bound vs exact.
+untouched. Plus A5 == exact, family equality and the bound vs exact.
 
 Error bound (float summation reordering only; see DESIGN.md). For one row let
 s_b = fl(ws_b * xs_b) (computed identically by every variant) and d_{b,j} the
@@ -66,6 +66,7 @@ FILL = b"\xA5\xA5\xA5\x7F"
 U = 2.0 ** -24
 FLT_MAX = struct.unpack("<f", b"\xff\xff\x7f\x7f")[0]
 FAMILY = {1: 1, 2: 2, 15: 2, 16: 2, 19: 5}
+EXACT_FAMILY = 5   # exact mode is the A5 arithmetic (docs/VERIFICATION.md)
 
 
 def fam(v):
@@ -307,7 +308,7 @@ def part_a(args, kts, exact_kt):
         results[v] = outs
         maxrel = 0.0
         for c, got in zip(cases, outs):
-            exact_ref = c["exp"] if fam(v) == 1 else None
+            exact_ref = c["exp"] if fam(v) == EXACT_FAMILY else None
             check_case(rep, c["label"], v, got, c["fill"], c["r0"], c["r1"], c["M"], exact_ref,
                        "exact", c.get("bounds"), f32s(c["exp"]))
             for r in range(c["r0"], c["r1"]) if c["r0"] < c["r1"] else ():
@@ -321,7 +322,7 @@ def part_a(args, kts, exact_kt):
                 if got != ref:
                     rep.fail(f"{vname(v)} {c['label']}: differs from {vname(lead)} (same arithmetic family)")
         st = "PASS" if rep.bad == 0 else "FAIL"
-        extra = "byte-identical with exact" if fam(v) == 1 else f"max |diff|/bound {maxrel:.3f}"
+        extra = "byte-identical with exact" if fam(v) == EXACT_FAMILY else f"max |diff|/bound {maxrel:.3f}"
         print(f"{st}  A {vname(v)} {len(cases):5d} cases  {rep.bad:4d} problems  ({extra})")
         for l in rep.lines:
             print(l)
@@ -442,7 +443,7 @@ def part_b(args, kts, exact_kt):
             lab = f"K={m['K']} M={M} fp16={m['fp16']}"
             # single-row results vs exact
             check_case(rep, lab + " singles", v, singles, fill(M), 0, M, M,
-                       m["exact"] if fam(v) == 1 else None, "exact", m["bounds"], f32s(m["exact"]))
+                       m["exact"] if fam(v) == EXACT_FAMILY else None, "exact", m["bounds"], f32s(m["exact"]))
             for (r0, r1), got in got_by_range.items():
                 check_case(rep, lab + f" rows=[{r0},{r1})", v, got, fill(M), r0, r1, M, singles,
                            "single-row result", None, None)
