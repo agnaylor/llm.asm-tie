@@ -1142,6 +1142,29 @@ Prompt tok/s on a 434-token prompt, best of 3 (main at e051bff): 8 threads, 8 th
 
 The parts outside the matmuls still gain from the second thread, so 16 threads (the default) read prompts as fast as 8 or up to 10% faster. llama.cpp gains more from them, but at 8 threads this engine already reads these files about as fast as llama.cpp does at 16 (its 16-thread, 512-token runs above: 134.2 tok/s for Mistral-7B, 646.6 for Qwen3-1.7B).
 
+### x86, AMX where it wins, and exact Q4_K prompts with one row per lane
+
+Two changes to prompt reading on x86, with the same output bytes as before. `--fast-prompt` and default (`--exact`) output is byte for byte the previous build's on Qwen3-0.6B Q8_0, Qwen3-1.7B Q4_K_M and Mistral-7B Q4_K_M at `-t 1, 8, 16`, on c7i and c7a. `make test-fast-prompt-x86` and `make test-fast-e2e-x86` pass on both, as do `make test-q4kv`, `test-q4kf` and `test-q8f`.
+
+- **AMX only above K = 2,048.** On c7i the 8-bit fast prompt kernel without AMX (one row per lane) reads matrices with K up to 2,048 faster than AMX does, so AMX now takes only the larger ones. AMX also lost time to false sharing: its activation tables hold 16 tokens per cache line, while the jobs that quantize prompt tokens gave each thread about 4 of them. On Intel those jobs now claim whole groups of 16 tokens while such tables are written (AMX inputs, and the `--fast-prompt` Q4_K kernel's). On AMD the idle threads cost more than the shared lines, so it stays as it was.
+- **Exact Q4_K prompt kernel with one row per lane (Intel).** The exact-mode Q4_K kernel must convert and add every 4-product lane in the 1-token kernel's order: 8 conversions and 8 fused multiply-adds per 32 weights per row and token, where llama.cpp's AMX path does 1 and 2 per 256. The new kernel runs 16 rows against 8 tokens. It decodes the rows' scales and transposes their codes once per pass instead of once per row and 4 tokens. It starts each lane total at the bits of 1.5 x 2^23 so that one subtraction gives its float, instead of a conversion that competes with the dot product for the same execution port. The kernel alone runs 1.37 times as fast on c7i (`make bench-q4kv`, 2048 x 2048 x 128 tokens: 8.18 to 5.96 ms). On Zen 4 it is 10% slower (it keeps its accumulators in memory, and Zen 4 stores 512 bits at half rate), so AMD keeps the previous kernel.
+
+Prompt tok/s on c7i.4xlarge, 434-token prompt, best of 3, same instance per row:
+
+| model | mode | threads | before | after |
+|---|---|---:|---:|---:|
+| Qwen3-0.6B Q8_0 | `--fast-prompt` | 8 | 1,256.4 | 1,751.5 |
+| Qwen3-0.6B Q8_0 | `--fast-prompt` | 16 | 1,358.7 | 1,795.3 |
+| Qwen3-1.7B Q8_0 | `--fast-prompt` | 8 | 662.3 | 756.3 |
+| Qwen3-1.7B Q8_0 | `--fast-prompt` | 16 | 659.1 | 742.6 |
+| Qwen3-1.7B Q4_K_M | default | 1 | 42.3 | 53.1 |
+| Qwen3-1.7B Q4_K_M | default | 8 | 305.0 | 384.9 |
+| Qwen3-1.7B Q4_K_M | default | 16 | 339.6 | 393.9 |
+| Qwen3-1.7B Q4_K_M | `--fast-prompt` | 8 | 653.9 | 765.8 |
+| Qwen3-1.7B Q4_K_M | `--fast-prompt` | 16 | 693.4 | 774.2 |
+
+On c7a.4xlarge the same runs are unchanged within noise. An AMX version of the exact Q4_K kernel was tried in a microbenchmark and dropped: each tile multiply's result has to be stored and read back for its per-lane float step, about 22 timer ticks per 16 x 16 tile, so it would be at most about 1.3 times as fast.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
