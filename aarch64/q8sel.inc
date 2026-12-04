@@ -276,16 +276,14 @@ matmul_q8_0_range:
         .size matmul_q8_0_range, . - matmul_q8_0_range
 
 // ----------------------------------------------------------------------------
-// q8b_supported() -> x0 = 1 if batched decode can run: the selected Q8 kernel
-// is il8mmla (q8b_range reads its layout). Leaf.
+// q8b_supported() -> x0 = 1: batched decode runs with every Q8 kernel, as
+// prompt chunks do (il8mmla: q8b_range, the others: q8b_plain, one vector at
+// a time with each sequence's bytes). Leaf.
 // ----------------------------------------------------------------------------
         .global q8b_supported
         .type q8b_supported, %function
 q8b_supported:
-        adrp    x0, q8_sel_id
-        ldr     x0, [x0, :lo12:q8_sel_id]
-        cmp     x0, #Q8K_IL8MMLA
-        cset    x0, eq
+        mov     x0, #1
         ret
         .size q8b_supported, . - q8b_supported
 

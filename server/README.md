@@ -592,7 +592,7 @@ Without it it keeps the behaviour above. The answer is the same bytes as
 with the request alone; the server only routes.
 
 The ARM engine sets the bit whenever it has more than one slot (Qwen3 with
-Q8_0 weights on a CPU with i8mm); with one slot it sends no feature word.
+Q8_0 weights); with one slot it sends no feature word.
 In a slot, SCORE and POINT frames:
 
 - name their slot 0..N-1, and error 13 means that slot is busy. SCORED,

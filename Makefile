@@ -1670,10 +1670,14 @@ test-batch-a64: $(A64_FAST_TARGET) $(A64_EXACT_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/batch_test.py --bin $(A64_FAST_TARGET) --exact $(A64_EXACT_TARGET) --models $(WORKER_MODELS) \
 		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q2-v3.asmbin),--models35 $(GOLDEN_Q35)/models) --run "$(A64_RUN)"
 
-# Worker slots (--slots): requests side by side against one at a time.
-test-slots-a64: $(A64_FAST_TARGET) $(WORKER_DEP)
+# Worker slots (--slots): requests side by side against one at a time, in the fast build with il8mmla
+# (every group, i8mm CPUs), and in the default binary's --exact and --fast with the kernel it picks.
+test-slots-a64: $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_FAST_TARGET) --models $(WORKER_MODELS) \
 		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),--q35-models $(GOLDEN_Q35)/models) --run "$(A64_RUN)"
+	for m in --exact --fast; do \
+		$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(A64_DUAL_TARGET) --kernel "" --engine-args=$$m \
+			--group equal,cancel,unsupported,exclusive,decide --models $(WORKER_MODELS) --run "$(A64_RUN)" || exit 1; done
 
 # Worker slots on the x86 engine (default build; x86_64 host); the Qwen3.5
 # build is checked to keep one slot when the Qwen3.5 fixtures exist, and

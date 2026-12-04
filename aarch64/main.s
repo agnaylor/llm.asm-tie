@@ -2329,7 +2329,7 @@ worker_main:
 // ----------------------------------------------------------------------------
 
 // void ws_init(void): w_nslots = 1, or the slots --slots asked for, as far as
-// tfb_init allows (Qwen3 Q8_0 and the il8mmla kernel; otherwise one slot,
+// tfb_init allows (Qwen3 Q8_0 with any kernel, in any mode; otherwise one slot,
 // Q4 matrices included even where prompt chunks already set up buffers).
         .type ws_init, %function
 ws_init:
@@ -2341,6 +2341,9 @@ ws_init:
         LDQ     x19, opt_slots
         cmp     x19, #2
         b.lo    9f
+        LDQ     x10, opt_mode                   // --fast-prompt: one slot (a POINT in
+        cmp     x10, #2                         // a slots worker does not give the
+        b.eq    9f                              // bytes of one without them yet)
         bl      q8b_supported                   // prompt chunks alone are not
         cbz     x0, 9f                          // enough: batched decode
         ADDR    x10, g_ctx                      // needs Q8_0 weights too (a Q4
@@ -4563,7 +4566,7 @@ msg_bb_b:       .asciz ": decode "
 msg_bb_c:       .asciz " steps in "
 msg_bb_d:       .asciz " ms ("
 msg_pfb_nomem:  .asciz "[asm-llm] prompt chunks: no memory for their buffers, reading prompts one token at a time\n"
-msg_bb_err:     .asciz "error: --batch needs 2 to 16 sequences, a Qwen3 Q8_0 model and the il8mmla kernel (--kernel il8mmla)\n"
+msg_bb_err:     .asciz "error: --batch needs 2 to 16 sequences and a Qwen3 Q8_0 model\n"
 msg_in:         .asciz " tok in "
 msg_ms_open:    .asciz " ms ("
 msg_tps_end:    .asciz " tok/s)\n"

@@ -1800,8 +1800,10 @@ each token in turn: the tile is read from memory once and comes from cache
 for the other tokens. Each output row is that kernel's row result for that
 token, as x86's `matmul_q8_0_batch_range`, so the bytes are those of one
 token at a time (the exact build stays byte-identical to x86). `--batch`
-and `--slots` still need `il8mmla` (`q8b_supported`); prompt chunks ask
-`q8b_pf_supported`.
+and `--slots` run with every kernel and in the exact build (`q8b_supported`:
+the kernels other than `il8mmla` read the vectors one at a time, as for
+prompt chunks), not in `--fast-prompt` (`ws_init`: one slot); prompt chunks
+ask `q8b_pf_supported`.
 
 ### Prompt chunks with Q4 matrices
 
@@ -2728,14 +2730,14 @@ exits 0 (`tp_shutdown`, `model_free`). A write error on stdout exits 5.
 ### Slots (`--slots N`)
 
 `--slots N` (2..16) lets one worker run N requests side by side. It needs
-batched decode (ARM: `tfb_init`: Qwen3 layers, Q8_0 weights, a CPU with
-i8mm; x86: the default build, Qwen3 layers, Q8_0 weights, see "Slots on
+batched decode (ARM: `tfb_init`: Qwen3 layers, Q8_0 weights, any kernel,
+`--exact` or `--fast`; x86: the default build, Qwen3 layers, Q8_0 weights, see "Slots on
 the x86 engine" below); otherwise the worker has one slot, and in every
 case it says how many it has. Without the flag nothing changes.
 
 - READY gets one more u32 at the end (40 bytes, or 80 for a v3 model): the
   slots. An engine without slots (the x86 AVX1 and Qwen3.5 builds, a Q4
-  model, a CPU without i8mm) reports 1. With more than one slot the ARM
+  model, the ARM engine in `--fast-prompt`) reports 1. With more than one slot the ARM
   engine adds a feature word (44 or 84 bytes): bit 0 set, SCORE and POINT
   run in a slot beside the others (below); other bits 0. The x86 engine
   sends no feature word.

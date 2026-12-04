@@ -14,7 +14,7 @@ Group `decide` (an engine whose READY has feature bit 0): SCORE and POINT in
 slots beside generating ones, together and staggered, against the same
 requests on a worker without --slots (the same SCORED and HIDDEN bytes and
 DONE counts), and CANCEL, busy slots and EOF while they run.
-ARM: fast build, il8mmla. x86: --kernel "" (the default build).
+ARM: any mode (--engine-args) and kernel (--kernel). x86: --kernel "" (the default build).
 
   slots_test.py --bin FAST_BIN --models DIR [--q35-models DIR] [--run "qemu-aarch64 -cpu max"]
   slots_test.py --bin build/asm-llm --kernel "" --models DIR [--q35-bin build/asm-llm-qwen35 --q35-models DIR]

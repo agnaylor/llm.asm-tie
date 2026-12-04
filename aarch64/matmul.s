@@ -1780,13 +1780,13 @@ q8b_pf_batched:
         mov     x0, #0
         ret
         .size q8b_pf_batched, . - q8b_pf_batched
-// Batched decode (q8il.inc in the run-time selection build): not here.
-// Prompt chunks: in the exact build (Q8B_PLAIN above), not in the others
-// (q8b_pf_supported and q8b_pf_q4 0).
+// Batched decode and prompt chunks: in the exact build (Q8B_PLAIN above: one
+// vector at a time, each sequence's bytes), not in the others (q8b_supported,
+// q8b_pf_supported and q8b_pf_q4 0). The run-time selection build: q8sel.inc.
         .global q8b_supported
         .type q8b_supported, %function
 q8b_supported:
-        mov     x0, #0
+        mov     x0, #Q8B_PLAIN
         ret
         .size q8b_supported, . - q8b_supported
         .if     !Q8B_PLAIN
