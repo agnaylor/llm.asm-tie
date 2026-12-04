@@ -965,6 +965,30 @@ Against llama.cpp b12855 on Graviton2 (`llama-bench -p 512,2048 -n 0`, the faste
 
 Granite 3.1 and Phi-4-mini on c8g.4xlarge against llama.cpp b12855 on the same instance, interleaved, with the chunks of 128 tokens and before this change (commit a30c074), prompt tok/s at 8 and 16 threads, 512 and 2,048-token prompts: Granite 2B 1.60 to 1.98x, Granite 8B 1.45 to 1.75x, Phi-4-mini 1.50 to 1.78x. With this change Phi-4-mini on the same instance type is 1.54 to 1.98x (llama.cpp's figures from that run).
 
+### ARM, prompt attention scores and values in register blocks
+
+The scores and value steps of prompt-chunk attention now work on register blocks: four queries against two cached K rows per pass for the scores, and the same blocking for the V sums ([aarch64/DESIGN.md](../aarch64/DESIGN.md)). That is 0.75 memory loads per multiply-add, down from 1.5 (pairs of query heads) or 2.0 (single heads). Every value keeps its order of operations, so output is unchanged. Logits are identical before and after for Qwen3-0.6B, Qwen3-1.7B (4-bit), Llama-3.2-1B and Qwen2.5-0.5B after prompts of about 100, 1,100 and 2,100 tokens, in all three modes, at 3 and 16 threads (arm64 Linux on Apple silicon); for SmolLM2-1.7B and Phi-4-mini at four prompt lengths, exact and fast, 3 and 16 threads, on c7g; and for each model measured below on c6g, c7g and c8g. The ARM test suite gives the same results before and after. Writing speed is unchanged.
+
+Prompt tok/s, median of 3 interleaved rounds, before / now, 16 vCPU instances:
+
+| Machine | Model | Threads | 512-token prompt | 2,048-token prompt |
+|---|---|---:|---:|---:|
+| c6g.4xlarge (Graviton2) | Qwen3-0.6B | 8 | 470 / 490 | 286 / 315 |
+| c6g.4xlarge | Qwen3-0.6B | 16 | 893 / 933 | 551 / 610 |
+| c6g.4xlarge | Qwen3-1.7B | 8 | 189 / 193 | 149 / 158 |
+| c6g.4xlarge | SmolLM2-1.7B | 8 | 164 / 169 | 127 / 139 |
+| c6g.4xlarge | SmolLM2-1.7B | 16 | 313 / 324 | 246 / 267 |
+| c7g.4xlarge (Graviton3) | Qwen3-0.6B | 16 | 1,430 / 1,458 | 817 / 868 |
+| c7g.4xlarge | SmolLM2-1.7B | 16 | 519 / 524 | 387 / 420 |
+| c7g.4xlarge | Phi-4-mini | 16 | 290 / 295 | 223 / 237 |
+| c8g.4xlarge (Graviton4) | Qwen3-0.6B | 16 | 1,607 / 1,667 | 903 / 974 |
+| c8g.4xlarge | Qwen3-1.7B | 16 | 717 / 731 | 530 / 561 |
+| c8g.4xlarge | SmolLM2-1.7B | 16 | 590 / 610 | 434 / 474 |
+| c8g.4xlarge | Phi-4-mini | 16 | 332 / 343 | 250 / 274 |
+| c8g.4xlarge | Llama-3.2-1B | 16 | 1,041 / 1,060 | 779 / 812 |
+
+Against llama.cpp b12855 on the same c6g.4xlarge (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, median of 3): Qwen3-0.6B 1.01 to 1.05x, Qwen3-1.7B 1.02 to 1.04x, SmolLM2-1.7B 0.99 to 1.00x. Graviton2 was the last place llama.cpp read these prompts faster.
+
 ### x86, reading the prompt with AVX-512 VNNI
 
 c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each, Qwen3 Q8_0 GGUF files, prompt tok/s: the x86 engine before the VNNI work / with it (the VNNI kernels, prompt attention blocked over tokens, 128-token chunks, chunked pool jobs) / llama.cpp b12855 (`-DGGML_NATIVE=ON`: AMX on the c7i), `scripts/load/ctxbench.sh`, median of 3. Output bytes are the same before and after.
