@@ -591,8 +591,8 @@ free slot like a chat request and does not hold the other slots back.
 Without it it keeps the behaviour above. The answer is the same bytes as
 with the request alone; the server only routes.
 
-The ARM engine sets the bit whenever it has more than one slot (Qwen3 with
-Q8_0 weights); with one slot it sends no feature word.
+Both engines set the bit whenever they have more than one slot (Qwen3 with
+Q8_0 weights); with one slot they send no feature word.
 In a slot, SCORE and POINT frames:
 
 - name their slot 0..N-1, and error 13 means that slot is busy. SCORED,
@@ -608,10 +608,8 @@ In a slot, SCORE and POINT frames:
   which is what keeps the scores identical to a request alone. How the
   engine does it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#slots---slots-n).
 
-The x86 engine sends no feature word: with slots it refuses a SCORE or
-POINT with error 13 while any slot is busy, and the server waits for its
-slots to be free. Qwen3.5 has one slot on both engines; its SCORE keeps
-DeltaNet state copies that are not per slot.
+Qwen3.5 has one slot on both engines; its SCORE keeps DeltaNet state
+copies that are not per slot.
 
 
 ## Engine mode

@@ -98,7 +98,7 @@ default rel
 %endif
 %define WS_MAX              16          ; slots at most
 %define WS_PF               32          ; prompt tokens a slot reads per step
-%define SL_STATE            0           ; u32 0 free, 1 reading its prompt, 2 generating
+%define SL_STATE            0           ; u32 0 free, 1 reading its prompt, 2 generating, 3 SCORE / POINT
 %define SL_FLAGS            4           ; u32 DONE flags
 %define SL_POS              8           ; KV position (tokens in its cache)
 %define SL_NPROMPT          16
@@ -116,7 +116,25 @@ default rel
 %define SL_KVTAB            96          ; its KV block table (CTX_KV_TABLE)
 %define SL_KVNBLK           104         ; blocks mapped in it (CTX_KV_NBLK)
 %define SL_PROMPT           112         ; its prompt buffer
-%define SL_SZ               128
+%define SL_MODE             128         ; u32 1 SCORE, 2 POINT
+%define SL_PHASE            132         ; u32 WD_*: what the run is for
+%define SL_NMARKS           136         ; u32 markers (in sl_marks)
+%define SL_OUT              140         ; u32 transformer_forward's third argument at the run's last pass
+%define SL_GIDX             144         ; u32 group index
+%define SL_CIDX             148         ; u32 candidate / mark index in the group
+%define SL_PFX              152         ; prefix length
+%define SL_TI               160         ; next token of the run
+%define SL_TEND             168         ; end of the run
+%define SL_MI               176         ; marker index
+%define SL_GPOS             184         ; KV position at the end of the group
+%define SL_HW               192         ; highest KV position written
+%define SL_SZ               256
+%define WD_PFX              0           ; phases: the shared prefix
+%define WD_GROUP            1           ; SCORE: a group's own tokens
+%define WD_CAND             2           ; SCORE: one pass of a candidate
+%define WD_MARK             3           ; POINT: the tokens up to a MARK
+%define WS_MARKS_SZ         (W_MAX_MARKS * 8)
+%define W_FEAT_SCORE_IN_SLOT 1          ; READY feature word: SCORE and POINT in a slot
 %define WS_BIAS_SZ          (W_MAX_BIAS * 8)
 
 extern g_ctx
@@ -1099,6 +1117,10 @@ worker_main:
     mov     eax, [rel w_nslots]
     mov     [rbx + 8 + rsi], eax
     add     esi, 4
+    cmp     eax, 1                      ; more than one: the feature word,
+    jbe     .ready_send                 ; SCORE and POINT run in a slot
+    mov     dword [rbx + 8 + rsi], W_FEAT_SCORE_IN_SLOT
+    add     esi, 4
 .ready_send:
     call    w_send_tx
 
@@ -1518,9 +1540,18 @@ worker_main:
     ; segments: the shared prefix, then per group a GROUP marker, the group's
     ; own prompt tokens, and per candidate a CAND marker and its tokens ----
 .score:
-    mov     edi, WE_BUSY                ; slots: only when all are free
-    cmp     dword [rel w_active], 0
+%if WS_ON
+    cmp     dword [rel w_nslots], 1
+    jbe     .score_fixed
+    mov     edi, [rel w_tag]            ; slots: a free slot; the prompt goes
+    call    ws_slot_ptr                 ; into its own buffer
+    mov     edi, WE_BUSY
+    cmp     dword [rax + SL_STATE], 0
     jne     .err
+    mov     rcx, [rax + SL_PROMPT]
+    mov     [rbp + CTX_BUF_PROMPT], rcx
+.score_fixed:
+%endif
     mov     edi, WE_FIELD
     cmp     r12d, W_SCORE_FIXED
     jb      .err
@@ -1540,6 +1571,26 @@ worker_main:
     xor     r14d, r14d
     jmp     .seg
 .score_run:
+%if WS_ON
+    cmp     dword [rel w_nslots], 1
+    jbe     .score_alone
+    mov     rdi, r14                    ; slots: check it, start it in its
+    cmp     dword [rel w_mode], 2       ; slot, back to the loop
+    je      .score_chk_p
+    call    rs_check
+    jmp     .score_chk
+.score_chk_p:
+    call    rp_check
+.score_chk:
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
+    mov     edi, [rel w_tag]
+    mov     rsi, r14
+    call    ws_dbegin
+    jmp     .loop
+.score_alone:
+%endif
     mov     dword [rel w_stop], 0
     mov     dword [rel w_flags], 0
     mov     dword [rel w_exit], 0
@@ -2454,19 +2505,9 @@ w_poll_cancel:
     add     rsp, 40
     ret
 
-; ----------------------------------------------------------------------------
-; uint64 run_score(uint64 n_tokens in rdi) -> eax = 0 (ran, DONE fields
-; stored) or a WE_* code (nothing ran).
-; SCORE: one forward pass per prompt token, no generation. The prompt buffer
-; holds the shared prefix, then per group its own prompt tokens and its
-; candidates' tokens; w_marks says where each starts. Per candidate the
-; log-probabilities of its tokens are summed; a candidate of one token costs
-; no pass of its own. Always starts at KV position 0 and leaves it there.
-; Same arithmetic, in the same order, as aarch64/main.s.
-; rbx = mark index, rbp = g_ctx, r12 = n_tokens, r13 = pos, r14 = prompt
-; buffer, r15 = token index
-; ----------------------------------------------------------------------------
-run_score:
+; uint32 rs_check(uint64 n_tokens in rdi) -> eax = 0, or the WE_* code that
+; refuses the SCORE in w_marks / the prompt buffer (sets rs_plen)
+rs_check:
     push    rbx
     push    rbp
     push    r12
@@ -2544,6 +2585,123 @@ run_score:
 .v_next:
     inc     rbx
     jmp     .v
+.v_done:
+    xor     eax, eax
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; uint32 rp_check(uint64 n_tokens in rdi) -> eax = 0, or the WE_* code that
+; refuses the POINT in w_marks / the prompt buffer (sets rs_plen)
+rp_check:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8                      ; 6 pushes + 8 + ret(8) = 64 -> 16B aligned
+    mov     r12, rdi
+    lea     rbp, [rel g_ctx]
+    mov     r14, [rbp + CTX_BUF_PROMPT]
+    lea     r8, [rel w_marks]
+    mov     r9d, [rel w_nmarks]
+
+    mov     eax, WE_FIELD               ; a HIDDEN frame must fit
+    mov     rcx, [rbp + CTX_DIM]
+    lea     rcx, [rcx*4 + 16]
+    cmp     rcx, W_MAX_PAYLOAD
+    ja      .ret
+    mov     eax, WE_SEGMENT
+    cmp     r9, 2
+    jb      .ret
+    cmp     dword [r8], SEG_GROUP
+    jne     .ret
+    mov     r10d, [r8 + 4]              ; prefix length
+    mov     [rel rs_plen], r10
+    mov     eax, WE_PROMPT_LEN          ; the prefix leaves room for a token
+    cmp     r10, [rbp + CTX_MAX_SEQ]
+    jae     .ret
+    xor     ebx, ebx
+    mov     r11, r10                    ; token offset of the marker before
+    mov     r13, r10                    ; token offset of the group
+    mov     edx, SEG_MARK               ; kind of the marker before
+.v:
+    cmp     rbx, r9
+    jae     .v_done
+    mov     ecx, [r8 + rbx*8]           ; kind
+    mov     esi, [r8 + rbx*8 + 4]       ; token offset
+    mov     eax, WE_SEGMENT
+    cmp     ecx, SEG_GROUP
+    jne     .v_mark
+    cmp     edx, SEG_MARK               ; the group before ended with a MARK
+    jne     .ret
+    cmp     rsi, r11                    ; and has no token after it
+    jne     .ret
+    mov     r13, rsi
+    jmp     .v_next
+.v_mark:
+    cmp     rsi, r11                    ; a MARK reports a token of its own
+    jbe     .ret
+    mov     eax, WE_PROMPT_LEN          ; prefix + the group's tokens fit
+    mov     rdi, rsi
+    sub     rdi, r13
+    add     rdi, r10
+    cmp     rdi, [rbp + CTX_MAX_SEQ]
+    ja      .ret
+.v_next:
+    mov     r11, rsi
+    mov     edx, ecx
+    inc     rbx
+    jmp     .v
+.v_done:
+    xor     eax, eax
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; uint64 run_score(uint64 n_tokens in rdi) -> eax = 0 (ran, DONE fields
+; stored) or a WE_* code (nothing ran).
+; SCORE: one forward pass per prompt token, no generation. The prompt buffer
+; holds the shared prefix, then per group its own prompt tokens and its
+; candidates' tokens; w_marks says where each starts. Per candidate the
+; log-probabilities of its tokens are summed; a candidate of one token costs
+; no pass of its own. Always starts at KV position 0 and leaves it there.
+; Same arithmetic, in the same order, as aarch64/main.s.
+; rbx = mark index, rbp = g_ctx, r12 = n_tokens, r13 = pos, r14 = prompt
+; buffer, r15 = token index
+; ----------------------------------------------------------------------------
+run_score:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8                      ; 6 pushes + 8 + ret(8) = 64 -> 16B aligned
+    mov     r12, rdi
+    lea     rbp, [rel g_ctx]
+    mov     r14, [rbp + CTX_BUF_PROMPT]
+    lea     r8, [rel w_marks]
+    mov     r9d, [rel w_nmarks]
+
+    mov     rdi, r12
+    call    rs_check
+    test    eax, eax
+    jnz     .ret
 .v_done:
 %ifdef QWEN35
     ; DeltaNet layers: room for two copies of the recurrent state
@@ -2821,53 +2979,10 @@ run_point:
     lea     r8, [rel w_marks]
     mov     r9d, [rel w_nmarks]
 
-    mov     eax, WE_FIELD               ; a HIDDEN frame must fit
-    mov     rcx, [rbp + CTX_DIM]
-    lea     rcx, [rcx*4 + 16]
-    cmp     rcx, W_MAX_PAYLOAD
-    ja      .ret
-    mov     eax, WE_SEGMENT
-    cmp     r9, 2
-    jb      .ret
-    cmp     dword [r8], SEG_GROUP
-    jne     .ret
-    mov     r10d, [r8 + 4]              ; prefix length
-    mov     [rel rs_plen], r10
-    mov     eax, WE_PROMPT_LEN          ; the prefix leaves room for a token
-    cmp     r10, [rbp + CTX_MAX_SEQ]
-    jae     .ret
-    xor     ebx, ebx
-    mov     r11, r10                    ; token offset of the marker before
-    mov     r13, r10                    ; token offset of the group
-    mov     edx, SEG_MARK               ; kind of the marker before
-.v:
-    cmp     rbx, r9
-    jae     .v_done
-    mov     ecx, [r8 + rbx*8]           ; kind
-    mov     esi, [r8 + rbx*8 + 4]       ; token offset
-    mov     eax, WE_SEGMENT
-    cmp     ecx, SEG_GROUP
-    jne     .v_mark
-    cmp     edx, SEG_MARK               ; the group before ended with a MARK
-    jne     .ret
-    cmp     rsi, r11                    ; and has no token after it
-    jne     .ret
-    mov     r13, rsi
-    jmp     .v_next
-.v_mark:
-    cmp     rsi, r11                    ; a MARK reports a token of its own
-    jbe     .ret
-    mov     eax, WE_PROMPT_LEN          ; prefix + the group's tokens fit
-    mov     rdi, rsi
-    sub     rdi, r13
-    add     rdi, r10
-    cmp     rdi, [rbp + CTX_MAX_SEQ]
-    ja      .ret
-.v_next:
-    mov     r11, rsi
-    mov     edx, ecx
-    inc     rbx
-    jmp     .v
+    mov     rdi, r12
+    call    rp_check
+    test    eax, eax
+    jnz     .ret
 .v_done:
     mov     eax, WE_SEGMENT
     cmp     edx, SEG_MARK
@@ -3482,6 +3597,7 @@ ws_begin:
     mov     [rbx + SL_DONEP], rax
     mov     [rbx + SL_POS], rax
     mov     [rbx + SL_NGEN], rax
+    mov     [rbx + SL_HW], rax
     mov     [rbx + SL_FLAGS], eax
     call    sys_clock_ns
     mov     [rbx + SL_T0], rax
@@ -3622,7 +3738,11 @@ ws_finish:
     mov     edi, WT_DONE
     mov     esi, 40
     call    w_send_tx
-    mov     rsi, [rbx + SL_POS]         ; blocks written
+    mov     rsi, [rbx + SL_POS]         ; blocks written: the highest
+    cmp     rsi, [rbx + SL_HW]          ; position a SCORE / POINT reached
+    jae     .blocks
+    mov     rsi, [rbx + SL_HW]
+.blocks:
     add     rsi, KV_BLOCK_MASK
     shr     rsi, KV_BLOCK_SHIFT
     mov     rdi, [rbx + SL_KVTAB]
@@ -3650,9 +3770,11 @@ ws_cancel:
     mov     eax, [rbx + SL_STATE]
     test    eax, eax
     jz      .ret
-    cmp     eax, 1
-    jne     .fin
+    cmp     eax, 2
+    je      .fin
     or      dword [rbx + SL_FLAGS], WD_KV_DISCARDED
+    cmp     eax, 3                      ; SCORE / POINT: its prefix time stays
+    je      .fin
     call    sys_clock_ns
     mov     [rbx + SL_T1], rax
 .fin:
@@ -3678,6 +3800,388 @@ ws_cancel_all:
     jmp     .lp
 .ret:
     pop     rbx
+    ret
+
+; void ws_dbegin(edi slot, rsi prompt tokens): the SCORE or POINT of w_mode
+; and w_marks (checked; its tokens in the slot's prompt buffer) becomes the
+; slot's request. Its first run is the shared prefix from KV position 0;
+; that run's last pass gives logits when the first group of a SCORE adds no
+; tokens (as run_score).
+ws_dbegin:
+    push    rbx
+    push    r12
+    push    r13                         ; 3 pushes + ret = 32
+    mov     r12d, edi
+    mov     r13, rsi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     ecx, [rel w_nmarks]         ; the markers, out of w_marks (2 or more)
+    mov     [rbx + SL_NMARKS], ecx
+    mov     eax, r12d
+    imul    eax, eax, WS_MARKS_SZ
+    lea     rdi, [rel sl_marks]
+    add     rdi, rax
+    lea     rsi, [rel w_marks]
+    cld
+    rep movsq
+    mov     eax, [rel w_mode]
+    mov     [rbx + SL_MODE], eax
+    lea     r8, [rel w_marks]
+    mov     ecx, [r8 + 4]               ; prefix length
+    mov     [rbx + SL_PFX], rcx
+    mov     [rbx + SL_TEND], rcx
+    xor     edx, edx
+    mov     [rbx + SL_TI], rdx
+    cmp     ecx, [r8 + 12]              ; SCORE whose first group adds nothing:
+    sete    dl                          ; logits at the prefix's last pass
+    cmp     eax, 1
+    je      .out
+    xor     edx, edx
+.out:
+    mov     [rbx + SL_OUT], edx
+    mov     dword [rbx + SL_PHASE], WD_PFX
+    mov     dword [rbx + SL_GIDX], -1
+    xor     eax, eax
+    mov     [rbx + SL_CIDX], eax
+    mov     [rbx + SL_FLAGS], eax
+    mov     [rbx + SL_MI], rax
+    mov     [rbx + SL_GPOS], rax
+    mov     [rbx + SL_DONEP], rax
+    mov     [rbx + SL_POS], rax
+    mov     [rbx + SL_NGEN], rax
+    mov     [rbx + SL_HW], rax
+    mov     [rbx + SL_NPROMPT], r13
+    call    sys_clock_ns
+    mov     [rbx + SL_T0], rax
+    mov     [rbx + SL_T1], rax
+    mov     dword [rbx + SL_STATE], 3
+    inc     dword [rel w_active]
+    mov     rax, [rel ws_prompt0]       ; slot 0's prompt buffer back
+    lea     rcx, [rel g_ctx]
+    mov     [rcx + CTX_BUF_PROMPT], rax
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; eax = 1 when the run of slot edi (its KV table in g_ctx) is done, the
+; output of its last pass in g_ctx; 0 after one chunk of it. As a slot's
+; prompt in ws_step: the run's tokens but the last in chunks of up to WS_PF
+; while there are two or more of them, the rest one pass each (SL_OUT at
+; the last).
+wd_feed:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15                         ; 5 pushes + ret = 48
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     r15, [rbx + SL_PROMPT]
+.lp:
+    mov     r12, [rbx + SL_TI]
+    mov     r13, [rbx + SL_TEND]
+    cmp     r12, r13
+    jae     .done
+    mov     r14, r13
+    sub     r14, r12
+    sub     r14, 1                      ; all but the last
+    cmp     r14, 2
+    jb      .one
+    cmp     r14, WS_PF
+    jbe     .chunk
+    mov     r14d, WS_PF
+.chunk:
+    lea     rdi, [r15 + r12*4]
+    mov     rsi, r14
+    mov     rdx, [rbx + SL_POS]
+    call    transformer_prefill
+    add     [rbx + SL_TI], r14
+    add     [rbx + SL_POS], r14
+    add     [rbx + SL_DONEP], r14
+    call    .hw
+    xor     eax, eax
+    jmp     .ret
+.one:
+    mov     edi, [r15 + r12*4]
+    mov     rsi, [rbx + SL_POS]
+    lea     rax, [r12 + 1]
+    xor     edx, edx
+    cmp     rax, r13
+    jne     .one_out
+    mov     edx, [rbx + SL_OUT]
+.one_out:
+    call    transformer_forward
+    inc     qword [rbx + SL_TI]
+    inc     qword [rbx + SL_POS]
+    inc     qword [rbx + SL_DONEP]
+    call    .hw
+    jmp     .lp
+.done:
+    mov     eax, 1
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.hw:                                    ; SL_HW = max(SL_HW, SL_POS) (local)
+    mov     rax, [rbx + SL_POS]
+    cmp     rax, [rbx + SL_HW]
+    jbe     .hw_r
+    mov     [rbx + SL_HW], rax
+.hw_r:
+    ret
+
+; void wd_step(edi slot; its KV table in g_ctx): one step of a SCORE or
+; POINT in a slot. A chunk of its run, or the rest of the run and then what
+; the run's last pass is for, in run_score's and run_point's order and
+; arithmetic, and the markers after it up to the next run (or DONE).
+; rbx = slot entry, rbp = marker index, r12 = slot, r13 = its markers,
+; r14 = its prompt buffer, r15 = its log-probabilities; [rsp] q8_prompt's
+; state, [rsp + 8] token offset, [rsp + 16] end of the marker's tokens,
+; [rsp + 24] kind / candidate index
+wd_step:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 40                     ; 6 pushes + 40 + ret = 96
+    mov     r12d, edi
+    call    ws_slot_ptr
+    mov     rbx, rax
+    mov     eax, r12d
+    imul    eax, eax, WS_MARKS_SZ
+    lea     r13, [rel sl_marks]
+    add     r13, rax
+    lea     r15, [rel sl_lps]
+    add     r15, rax
+    mov     r14, [rbx + SL_PROMPT]
+    mov     [rel w_tag], r12d
+    xor     edi, edi                    ; as run_score: single passes exact,
+    call    q8_prompt                   ; chunks as transformer_prefill reads them
+    mov     [rsp], eax
+    mov     edi, r12d
+    call    wd_feed
+    test    eax, eax
+    jz      .ret
+    mov     rbp, [rbx + SL_MI]
+    mov     eax, [rbx + SL_PHASE]
+    cmp     eax, WD_GROUP
+    je      .group
+    cmp     eax, WD_CAND
+    je      .cand
+    cmp     eax, WD_MARK
+    je      .mark
+    call    sys_clock_ns                ; the prefix is read
+    mov     [rbx + SL_T1], rax
+    jmp     .enter
+
+    ; ---- SCORE group read: every candidate's first token from its logits ----
+.group:
+    mov     rax, [rbx + SL_POS]
+    mov     [rbx + SL_GPOS], rax
+    call    rs_prep
+    lea     rcx, [rbp + 1]
+    mov     [rsp + 24], rcx
+.g_lp:
+    mov     rcx, [rsp + 24]
+    cmp     ecx, [rbx + SL_NMARKS]
+    jae     .g_done
+    cmp     dword [r13 + rcx*8], SEG_CAND
+    jne     .g_done
+    mov     eax, [r13 + rcx*8 + 4]
+    mov     edi, [r14 + rax*4]
+    call    rs_lp
+    mov     rcx, [rsp + 24]
+    vmovsd  [r15 + rcx*8], xmm0
+    inc     qword [rsp + 24]
+    jmp     .g_lp
+.g_done:
+    inc     rbp
+    jmp     .enter
+
+    ; ---- SCORE candidate pass at token t: ln p of token t + 1 ----
+.cand:
+    call    rs_prep
+    mov     rax, [rbx + SL_TI]
+    mov     [rsp + 8], rax
+    mov     edi, [r14 + rax*4]
+    call    rs_lp
+    vmovsd  xmm1, [r15 + rbp*8]
+    vaddsd  xmm1, xmm1, xmm0
+    vmovsd  [r15 + rbp*8], xmm1
+    call    .end_of
+    mov     rcx, [rsp + 8]
+    inc     rcx
+    cmp     rcx, rax
+    jae     .c_last
+    mov     [rbx + SL_TEND], rcx        ; the next token, one pass
+    jmp     .ret
+.c_last:
+    call    .send_scored                ; its last token is not fed
+    inc     rbp
+    jmp     .enter
+
+    ; ---- POINT: the vector at the token before the MARK ----
+    ; HIDDEN {u32 group, u32 mark, u32 dim, u32 position, dim x f32}
+.mark:
+    lea     rsi, [rel w_tx]
+    lea     r9, [rel g_ctx]
+    mov     rcx, [r9 + CTX_DIM]
+    lea     eax, [rcx*4 + 16]
+    mov     [rsi], eax
+    mov     eax, r12d
+    shl     eax, 16
+    or      eax, W_VERSION | (WT_HIDDEN << 8)
+    mov     [rsi + 4], eax
+    mov     eax, [rbx + SL_GIDX]
+    mov     [rsi + 8], eax
+    mov     eax, [rbx + SL_CIDX]
+    mov     [rsi + 12], eax
+    inc     dword [rbx + SL_CIDX]
+    mov     [rsi + 16], ecx
+    mov     rax, [rbx + SL_POS]
+    dec     rax
+    mov     [rsi + 20], eax
+    mov     edi, 1
+    mov     edx, 24
+    call    sys_write_all
+    test    rax, rax
+    jnz     w_write_failed
+    mov     edi, 1
+    lea     r9, [rel g_ctx]
+    mov     rsi, [r9 + CTX_BUF_X]
+    mov     rdx, [r9 + CTX_DIM]
+    shl     rdx, 2
+    call    sys_write_all
+    test    rax, rax
+    jnz     w_write_failed
+    inc     qword [rbx + SL_NGEN]
+    inc     rbp
+
+    ; ---- marker rbp: set up its run, or answer it from what is there ----
+.enter:
+    mov     [rbx + SL_MI], rbp
+    cmp     ebp, [rbx + SL_NMARKS]
+    jae     .end
+    mov     ecx, [r13 + rbp*8]          ; kind
+    mov     eax, [r13 + rbp*8 + 4]      ; token offset
+    mov     [rsp + 24], rcx
+    mov     [rsp + 8], rax
+    call    .end_of
+    mov     [rsp + 16], rax
+    cmp     dword [rbx + SL_MODE], 2
+    je      .enter_p
+    cmp     dword [rsp + 24], SEG_GROUP
+    jne     .enter_c
+    inc     dword [rbx + SL_GIDX]       ; group: its own tokens after the
+    mov     dword [rbx + SL_CIDX], 0    ; prefix, logits at the last
+    mov     rax, [rbx + SL_PFX]
+    mov     [rbx + SL_POS], rax
+    mov     rax, [rsp + 8]
+    mov     [rbx + SL_TI], rax
+    mov     rcx, [rsp + 16]
+    mov     [rbx + SL_TEND], rcx
+    mov     dword [rbx + SL_OUT], 1
+    mov     dword [rbx + SL_PHASE], WD_GROUP
+    cmp     rax, rcx                    ; none (the first group only): the
+    je      .group                      ; prefix's last pass gave them
+    jmp     .ret
+.enter_c:
+    mov     rax, [rsp + 16]             ; candidate of one token: its score
+    sub     rax, [rsp + 8]              ; is there already
+    cmp     rax, 1
+    ja      .c_more
+    call    .send_scored
+    inc     rbp
+    jmp     .enter
+.c_more:
+    mov     rax, [rbx + SL_GPOS]        ; more: one pass per token but the
+    mov     [rbx + SL_POS], rax         ; last, from the end of the group
+    mov     rax, [rsp + 8]
+    mov     [rbx + SL_TI], rax
+    inc     rax
+    mov     [rbx + SL_TEND], rax
+    mov     dword [rbx + SL_OUT], 1
+    mov     dword [rbx + SL_PHASE], WD_CAND
+    jmp     .ret
+.enter_p:
+    cmp     dword [rsp + 24], SEG_GROUP
+    jne     .p_mark
+    inc     dword [rbx + SL_GIDX]       ; group: back to the end of the prefix
+    mov     dword [rbx + SL_CIDX], 0
+    mov     rax, [rbx + SL_PFX]
+    mov     [rbx + SL_POS], rax
+    mov     rax, [rsp + 8]
+    mov     [rbx + SL_TI], rax
+    inc     rbp
+    jmp     .enter
+.p_mark:
+    mov     rax, [rsp + 8]              ; MARK: the tokens up to it, the
+    mov     [rbx + SL_TEND], rax        ; last through the final norm
+    mov     dword [rbx + SL_OUT], 2
+    mov     dword [rbx + SL_PHASE], WD_MARK
+    jmp     .ret
+
+.end:                                   ; all answered: DONE, KV position 0
+    mov     qword [rbx + SL_POS], 0
+    mov     esi, WS_SCORED
+    cmp     dword [rbx + SL_MODE], 2
+    jne     .fin
+    mov     esi, WS_POINTED
+.fin:
+    mov     edi, r12d
+    call    ws_finish
+.ret:
+    mov     edi, [rsp]
+    call    q8_prompt
+    add     rsp, 40
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; rax = end of marker rbp's tokens: the next marker's offset, or the last
+; token (local to wd_step; rcx)
+.end_of:
+    mov     rax, [rbx + SL_NPROMPT]
+    lea     rcx, [rbp + 1]
+    cmp     ecx, [rbx + SL_NMARKS]
+    jae     .end_of_r
+    mov     eax, [r13 + rcx*8 + 4]
+.end_of_r:
+    ret
+
+; SCORED for candidate marker rbp (local to wd_step)
+; {u32 group, u32 candidate, u32 n_tokens, u32 first token, f64 log-probability}
+.send_scored:
+    sub     rsp, 8
+    call    .end_of
+    mov     ecx, [r13 + rbp*8 + 4]      ; first token
+    lea     r9, [rel w_tx]
+    mov     edx, [rbx + SL_GIDX]
+    mov     [r9 + 8], edx
+    mov     edx, [rbx + SL_CIDX]
+    mov     [r9 + 12], edx
+    inc     dword [rbx + SL_CIDX]
+    sub     rax, rcx
+    mov     [r9 + 16], eax
+    mov     edx, [r14 + rcx*4]
+    mov     [r9 + 20], edx
+    mov     rax, [r15 + rbp*8]
+    mov     [r9 + 24], rax
+    mov     edi, WT_SCORED
+    mov     esi, 24
+    call    w_send_tx
+    inc     qword [rbx + SL_NGEN]
+    add     rsp, 8
     ret
 
 ; void ws_step(void): every slot reading its prompt reads up to WS_PF tokens
@@ -3706,6 +4210,16 @@ ws_step:
     mov     edi, r12d
     call    ws_slot_ptr
     mov     rbx, rax
+    cmp     dword [rbx + SL_STATE], 3
+    jne     .pf_gen
+    mov     edi, r12d                   ; SCORE / POINT: one step of it
+    call    ws_kv_in
+    mov     edi, r12d
+    call    wd_step
+    xor     edi, edi
+    call    ws_kv_in
+    jmp     .pf_next
+.pf_gen:
     cmp     dword [rbx + SL_STATE], 1
     jne     .pf_next
     mov     edi, r12d
@@ -4076,4 +4590,6 @@ ws_kv:            resq WS_MAX           ; ... KV block table of each row
 ws_tok:           resd WS_MAX           ; ... token of each row
 sl_tab:           resb WS_MAX * SL_SZ
 sl_bias:          resb WS_MAX * WS_BIAS_SZ
+sl_marks:         resb WS_MAX * WS_MARKS_SZ ; a SCORE's or POINT's w_marks, per slot
+sl_lps:           resb WS_MAX * WS_MARKS_SZ ; its w_lps
 %endif
