@@ -98,7 +98,7 @@
   <dl class="spec trust">
     <div><dt>You can read all of it</dt><dd>About 35,000 lines of assembly: the inference engine (~19,000) and the boot code, network drivers, TCP/IP and HTTP (~15,000), comments included. That is everything between the cloud's firmware and the model.</dd></div>
     <div><dt>Nobody can log in</dt><dd>No shell, no SSH, no package manager, no second process. The image is the whole machine, and you patch it by replacing it.</dd></div>
-    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file.</dd></div>
+    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our ARM images and Intel images with AMX use the faster mode: answers still repeat run to run, but can differ from exact mode in the last digits.</dd></div>
     <div><dt>Your data stays put</dt><dd>No outside API is involved. Prompts and outputs never leave your network, and the server works air-gapped.</dd></div>
   </dl>
   <figure class="demo-window wide" aria-label="Software stack comparison">
