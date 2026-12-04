@@ -14,7 +14,7 @@
 ;         the AVX2 and VNNI batched kernels (fastest of reps calls over all
 ;         M rows, n tokens) and of the AVX2 and VNNI 1-token kernels (all M
 ;         rows, token 0)
-; Limits: K <= 16384, n * M <= 2^18, M * row stride <= 2^25.
+; Limits: K <= MODEL_MAX_K (32768), n * M <= 2^18, M * row stride <= 2^25.
 ; ============================================================================
 
 bits 64
@@ -358,7 +358,7 @@ vnni:    resq 1
 rstride: resq 1
 tm:      resq 4
 alignb 64
-xbuf:    resd PREFILL_BATCH_MAX * 16384
+xbuf:    resd PREFILL_BATCH_MAX * MODEL_MAX_K
 alignb 64
 outa:    resd MAX_OUT
 outb:    resd MAX_OUT
