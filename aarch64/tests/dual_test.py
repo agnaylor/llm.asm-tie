@@ -8,7 +8,8 @@ Checks, per model, prompt and thread count:
   3. --fast-prompt gives --fast's bytes (the logits after the prompt, at
      every prompt position, and the output), the same at -t 1, 2 and 3; on
      Q8_0-only files --fast gives --exact's bytes (one arithmetic in every
-     mode, docs/VERIFICATION.md "What exact means");
+     mode, docs/VERIFICATION.md "What exact means"); Q4_K prompt chunks
+     give the same bytes on every CPU (q4kb, q4kpm, q4kp, q4kq);
   4. the one-mode builds refuse the other modes (exit 1).
 
   dual_test.py --dual build/a64/asm-llm --exact build/a64/exact/asm-llm \\

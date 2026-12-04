@@ -30,6 +30,8 @@
 // ============================================================================
 
         .global q4kb_on
+        .global q4kb_mm
+        .global q4kb_i8
         .global q4kb_range
         .global q4kb_quant
 
@@ -466,4 +468,6 @@ q4kb_ps: .skip  (Q8B_MAX / 2) * (Q8_MAX_K / 256) * 16
 q4kb_pb: .skip  (Q8B_MAX / 2) * (Q8_MAX_K / 32) * 16
         .balign 8
 q4kb_on: .skip  8
+q4kb_mm: .skip  8
+q4kb_i8: .skip  8
         .text

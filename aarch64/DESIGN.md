@@ -1625,6 +1625,39 @@ the kernel table, the loader's layout choice (`q8_layout`: file layout for
 matrix with its type. The fixed-variant, tunable and repack builds run Q4
 matrices with the plain Q4 kernels on the file layout.
 
+### Prompt chunks with Q4_K matrices (q4kb, q4kpm, q4kq, q4kp)
+
+With `--fast` or `--fast-prompt` (and no `--no-q4k-batch`), the tokens of a
+prompt chunk meet Q4_K matrices with one activation scale per 256 values
+(llama.cpp's q8_K shape), as the x86 engine's q4kf does:
+`q4kb_quant` writes each token's codes, its scale per super-block and its
+code sums per 32 next to the plain inputs, and per (row, token) and
+super-block
+
+    F = fma(F,  float(sum_j sc_j * T_j), fl(d * xs))
+    F = fma(F, -float(sum_j m_j * S_j),  fl(dmin * xs))
+
+with T_j the sub-block's unsigned codes times the activation codes and S_j
+the sum of its activation codes. The integer sums are exact, so every kernel
+gives the same bytes whatever its loop order, tile or thread count. Four
+kernels run it, chosen by what the CPU and the weight layout allow:
+
+- `q4kb_range`: `smmla` on the q4il copy (i8mm: Graviton3 and later).
+- `q4kpm_range`: `smmla` on the file layout (i8mm, no copy: `--fast-prompt`,
+  and Graviton5 above 8 threads, whose Q4 selection is `q4r1`): q4kb's tile,
+  the four rows' headers decoded once per super-block and their codes
+  gathered 8 bytes at a time.
+- `q4kq_range`: `sdot` on the q4il copy (no i8mm: Neoverse N1 / Graviton2).
+- `q4kp_range`: `sdot` on the file layout (no i8mm, no copy).
+
+So the prompt bytes of a Q4_K file depend only on the mode, not on the CPU,
+the Q4 kernel or `--fast` against `--fast-prompt`. The prompt's last token,
+whose logits are taken, is fed one token at a time with the mode's 1-token
+kernels (`--fast`: Q4-A5; `--fast-prompt`: Q4-A5 too, the mode switches after
+the prompt). `aarch64/tests/q4kb_test.py` checks each kernel byte for byte
+against a reference of the arithmetic (`make test-q4kb-a64 test-q4kp-a64`;
+the sdot kernels also on an emulated Neoverse N1).
+
 ### `--dump-all-logits`
 
 From `kg/q4` (needed by `scripts/eval_quant.py`): `--dump-all-logits <path>`

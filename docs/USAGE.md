@@ -132,9 +132,10 @@ Q4 matrices ([MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k)) have the
 | `q4il` | a layout written at load time: four rows interleaved with their scale data inline, one sequential stream per row group |
 
 - `--q4-kernel q4r1|q4il` forces the Q4 kernel. `--kernel` still selects the kernel for the Q8_0 matrices of the file, by default the embedding / LM head.
-- Prompt chunks read Q4_K matrices with `smmla` on CPUs with i8mm (Graviton3 and later, q4kb): each token's activations are quantized to int8 with one scale per 256 values, as llama.cpp does for Q4_K, so the logits differ slightly from reading the prompt one token at a time (the same at any thread count). `--no-q4k-batch` reads them with the one-vector Q4 kernel instead, the bytes of one token at a time. Without i8mm, and in exact mode, the one-vector kernel is used.
+- With `--fast` or `--fast-prompt`, prompt chunks read Q4_K matrices with each token's activations quantized to int8 with one scale per 256 values, as llama.cpp does for Q4_K and as the x86 engine does: `smmla` with i8mm (Graviton3 and later), `sdot` without it (Graviton2) or on the file layout. The bytes are the same on every CPU, with either Q4 kernel and at any thread count, and differ slightly from reading the prompt one token at a time. `--no-q4k-batch` reads them with the one-vector Q4 kernel instead, the bytes of one token at a time. Exact mode reads them one token at a time.
 - For a model with Q4 tensors the statistics line ends with `kernel=<name>, q4=<name>`.
 - In exact mode a Q4 file gives the x86 engine's output byte for byte at any thread count, with every kernel.
+- `--fast-prompt` on ARM keeps the weights in the file's layout, which the exact kernels read too (Q8 `r2pf512`, Q4 `q4r1`), with no interleaved copies and no NUMA copy, so prompts read somewhat slower than with `--fast`; the bytes are `--fast`'s.
 - The NUMA placement and worker mode work with Q4 files.
 
 The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 32 threads on Graviton2-5. Decode tok/s, `q4r1` / `q4il`:

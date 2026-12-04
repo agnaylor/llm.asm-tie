@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """q4kb_quant / q4kb_range (aarch64/q4kb.inc) byte for byte against a
-reference of the same arithmetic (kt_q4kb driver, i8mm needed: qemu -cpu max).
+reference of the same arithmetic (kt_q4kb driver, i8mm needed: qemu -cpu max;
+kt_q4kp / kt_q4kq with --sdot: q4kp_range / q4kq_range, no i8mm needed).
 
 Per vector: one scale per 256 values (xs = max|x| * fl(1/127), codes =
 round-half-even(x * fl(127 / max|x|)) in [-127, 127]), S_j = the codes' sum
@@ -96,8 +97,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     ap.add_argument("--run", default="")
+    ap.add_argument("--sdot", action="store_true", help="kt_q4kp / kt_q4kq: sdot only, no i8mm needed")
     a = ap.parse_args()
-    if not a.run:                               # native: smmla needs i8mm
+    if not a.run and not a.sdot:                # native: smmla needs i8mm
         try:
             feats = open("/proc/cpuinfo").read()
         except OSError:
@@ -105,7 +107,7 @@ def main():
         if " i8mm" not in feats:
             print("SKIP q4kb_test: this CPU has no i8mm"); return
     rng = random.Random(5)
-    cases = [(256, 4, 1), (512, 13, 2), (512, 7, 3), (768, 9, 5), (512, 16, 8), (256, 5, 7), (1024, 6, 4)]
+    cases = [(256, 4, 1), (512, 13, 2), (512, 7, 3), (768, 9, 5), (512, 16, 8), (256, 5, 7), (1024, 6, 4), (256, 3, 31)]
     fails = 0
     for K, M, B in cases:
         rows, meta = [], []

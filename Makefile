@@ -564,7 +564,7 @@ A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
 A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
-               $(A64_DIR)/q4il.inc $(A64_DIR)/constants.inc
+               $(A64_DIR)/q4il.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
 # objcopy makes matmul's file-local shared state visible to the test drivers only
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
@@ -1475,7 +1475,34 @@ $(A64_KTQ4KB): $(A64_BUILD)/kt_q4kb.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.
 test-q4kb-a64: $(A64_KTQ4KB)
 	$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --bin $(A64_KTQ4KB) --run "$(A64_RUN)"
 
-test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 test-q4kb-a64
+# q4kp / q4kq (the same arithmetic with sdot, on the file layout / the q4il
+# copy, aarch64/q4kp.inc) and q4kpm (smmla on the file layout, q4kpm.inc):
+# the same reference, and on a CPU without i8mm (Graviton2 / Neoverse N1).
+A64_KTQ4KP := $(A64_BUILD)/kt_q4kp
+A64_KTQ4KQ := $(A64_BUILD)/kt_q4kq
+A64_KTQ4KPM := $(A64_BUILD)/kt_q4kpm
+A64_RUN_N1 ?= $(if $(A64_RUN),qemu-aarch64 -cpu neoverse-n1,)
+$(A64_BUILD)/kt_q4kp.o: $(A64_DIR)/tests/kt_q4kp.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) $< -o $@
+$(A64_KTQ4KP): $(A64_BUILD)/kt_q4kp.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_FDIR)/matmul.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+$(A64_BUILD)/kt_q4kq.o: $(A64_DIR)/tests/kt_q4kq.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) $< -o $@
+$(A64_KTQ4KQ): $(A64_BUILD)/kt_q4kq.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_FDIR)/matmul.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+$(A64_BUILD)/kt_q4kpm.o: $(A64_DIR)/tests/kt_q4kpm.s $(A64_DIR)/constants.inc | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) $< -o $@
+$(A64_KTQ4KPM): $(A64_BUILD)/kt_q4kpm.o $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_FDIR)/matmul.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+.PHONY: test-q4kp-a64
+test-q4kp-a64: $(A64_KTQ4KP) $(A64_KTQ4KQ) $(A64_KTQ4KPM)
+	$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --bin $(A64_KTQ4KPM) --run "$(A64_RUN)"
+	$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --sdot --bin $(A64_KTQ4KP) --run "$(A64_RUN)"
+	$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --sdot --bin $(A64_KTQ4KQ) --run "$(A64_RUN)"
+	$(if $(A64_RUN_N1),$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --sdot --bin $(A64_KTQ4KP) --run "$(A64_RUN_N1)")
+	$(if $(A64_RUN_N1),$(PYTHON) $(A64_DIR)/tests/q4kb_test.py --sdot --bin $(A64_KTQ4KQ) --run "$(A64_RUN_N1)")
+
+test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 test-q4kb-a64 test-q4kp-a64
 
 # Planted bugs, each in a copy of the sources (build/a64/q4plant/<name>):
 #   exact-q4k   exact Q4_K kernel subtracts the wrong half of the min term:
