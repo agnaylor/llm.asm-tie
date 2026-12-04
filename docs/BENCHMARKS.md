@@ -1341,7 +1341,23 @@ c7i.4xlarge and c7a.4xlarge, main 6dff7aa before / after on the same instance, i
 | c7a | Qwen3-1.7B | 0 | 38.6 / 38.6 | 36.2 / 38.7 | 38.8 / 38.8 | 38.9 / 38.8 | 38.8 / 38.8 | 37.6 / 38.7 | 38.9 / 39.0 |
 | c7a | Mistral-7B Q4_K_M | 0 | 15.0 / 15.1 | | | 15.3 / 15.3 | 15.2 / 15.2 | 14.8 / 15.2 | 15.2 / 15.3 |
 
-Still not right: on the c7i, 9 threads are 1 to 6% slower than 8 (Qwen3-1.7B 49.1 to 46.2), and giving the paired threads less (2 or 1.5 parts to 5) makes 10 to 14 threads worse, so the loss is the cost of one more thread to wait for, not the split. On the c7a, Qwen3-0.6B with an empty context gives back about 5% from 12 to 16 threads, the cost of syncing the two L3 domains for every job of a small model. Raw output: `opt-x86-decode/20261204-0132` and `20261204-0153`.
+Still not right after this change: on the c7i, 9 threads were 1 to 6% slower than 8 (Qwen3-1.7B 49.1 to 46.2), and no fixed weight for the paired threads fixed both 9 and 10 to 14 threads; see [x86, decode shares that follow measured speed](#x86-decode-shares-that-follow-measured-speed). On the c7a, Qwen3-0.6B with an empty context gives back about 5% from 12 to 16 threads. Raw output: `opt-x86-decode/20261204-0132` and `20261204-0153`.
+
+### x86, decode shares that follow measured speed
+
+The 3:5 weight for a thread that shares its core is a guess, and how much an SMT sibling slows a thread depends on the model and the thread count. On a pool whose threads share cores, every 16 one-token matmuls each thread's rows per cycle of its share now set its weight (a quarter of the way at a time, within 1/8 to 8 times the average). Attention keeps the fixed weights: it has few items, so a share is a coarse step and the measured rate is noisy (adapting it made 8 threads at 2k context 3% slower). Pools without SMT (the c7a, or 8 threads on the c7i) keep the fixed weights too. Rows are independent, so output is byte-identical at every thread count (Qwen3-0.6B logits and text after a 2,000-token prompt identical to main at 1, 7, 9 and 16 threads; `test-threads-x86`, `test-slots-x86`, `test-worker-x86` and `test-gguf-x86` pass on both machines).
+
+c7i.4xlarge, main 5b2bf8a before / after on the same instance, interleaved, best of 3; 2048: after a prompt of about 2,150 tokens. Decode tok/s:
+
+| model | context | 8 | 9 | 10 | 12 | 14 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Qwen3-0.6B | 0 | 118.0 / 116.6 | 117.0 / 120.1 | 120.0 / 120.6 | 124.2 / 124.0 | 127.2 / 127.0 | 129.2 / 129.8 |
+| Qwen3-0.6B | 2048 | 69.0 / 69.1 | 66.9 / 67.2 | 68.4 / 68.7 | 70.1 / 69.8 | 71.8 / 71.0 | 75.3 / 75.5 |
+| Qwen3-1.7B | 0 | 43.4 / 43.2 | 41.4 / 43.8 | 42.2 / 44.1 | 43.7 / 44.9 | 44.6 / 45.5 | 45.7 / 45.7 |
+| Qwen3-1.7B | 2048 | 33.9 / 33.9 | | | 34.1 / 34.9 | | 36.7 / 36.8 |
+| Mistral-7B Q4_K_M | 0 | 15.4 / 15.4 | | | 16.1 / 16.2 | | 18.2 / 18.5 |
+
+Qwen3-1.7B now gains with every thread from 8 to 16. Left: Qwen3-0.6B at 2k context, 9 threads 3% under 8 (the attention step). On the c7a, Qwen3-0.6B with an empty context still drops from about 112 tok/s at 8 threads to about 100 at 16, and that is not the pool: each thread takes about as long per job at 16 threads as at 9 with half the rows, so the small model is limited by memory bandwidth from about 8 threads, and more threads only add contention. Also tried and dropped: the job and the counter the threads spin on in one cache line, or the counter alone in its line (no gain; the c7a was 4 to 5% slower on Qwen3-1.7B at 2k context and 16 threads); running one-token matmuls on 8 of 16 threads on the c7a (+6% on Qwen3-0.6B, -4% on Mistral-7B). Raw output: `opt-x86-decode/20261204-0842`, `-0912`, `-0924`, `-0936` and `-1024`.
 
 ### x86, Q4_K_M files: Q4_K rows per layer
 
