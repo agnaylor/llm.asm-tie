@@ -73,7 +73,8 @@ Three kinds of file:
 
 "Q4_K_M" in the request for this plan and "Q4_K" here are not the same
 file. A Q4_K_M file is llama.cpp's mix (Q4_K with some Q6_K tensors) and
-exists only as GGUF: ARM64 only, and the Q6_K tensors run as Q8_0. The
+exists only as GGUF, and the Q6_K tensors run as Q8_0 (on x86, every
+tensor of a projection group that holds one). The
 project's own 4-bit export is Q4_K (`--quant q4_k`), an `.asmbin` both
 engines read. Both are listed; which of them ships is open.
 

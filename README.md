@@ -26,7 +26,7 @@ Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-
 
 What's in the repo:
 
-- The engine: Qwen3 and Qwen3.5 inference in pure A64 assembly, ported from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), plus the original x86-64 engine. Reads `.asmbin` and stock GGUF files, Llama 3.x and Qwen2.5 GGUF files included; the ARM64 engine also runs Mistral v0.3 GGUF files.
+- The engine: Qwen3 and Qwen3.5 inference in pure A64 assembly, ported from [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm), plus the original x86-64 engine. Reads `.asmbin` and stock GGUF files, Llama 3.x, Qwen2.5 and Mistral v0.3 GGUF files included.
 - The bare-metal image: UEFI boot, drivers for the AWS, Azure and Google network cards, its own TCP and HTTP ([docs/BAREMETAL.md](docs/BAREMETAL.md)).
 - For when you do want Linux: an OpenAI-compatible Go server ([server/](server/README.md)) and multi-arch container images.
 
@@ -111,7 +111,7 @@ Instance size matters on Graviton5: on a 16-vCPU c9g.4xlarge one request's decod
 | Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); not run as a chat model |
 | Llama 3.2-1B Instruct | GGUF (both engines) | stock Q8_0 file: prompt ids and logits match a numpy reference, coherent answers; on Graviton4 and on EPYC Genoa and Sapphire Rapids, also through the server |
 | Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (both engines) | stock Qwen2.5-0.5B-Instruct, Qwen2.5-Coder-1.5B-Instruct and DeepSeek-R1-Distill-Qwen-1.5B Q8_0 files, as above |
-| Mistral-7B-Instruct v0.3 | GGUF (ARM64 engine) | real weights on Graviton4: answers and logits match the numpy reference; prompt ids match llama.cpp's tokenizer; prompts 1.3–1.5× and decode up to 1.2× llama.cpp's speed |
+| Mistral-7B-Instruct v0.3 | GGUF (both engines) | real weights on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.5× and decode up to 1.2× llama.cpp's speed; on x86 the 8-bit file decodes at about llama.cpp's speed and reads prompts more slowly |
 | SmolLM2 | GGUF (ARM64 engine) | SmolLM2-1.7B-Instruct Q8_0 on Graviton4: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer but for one case; prompts 1.1–1.3× and decode 0.9–1.2× llama.cpp's speed |
 | Granite 3.0 / 3.1 | GGUF (ARM64 engine) | granite-3.1-2b- and 8b-instruct Q8_0 on Graviton4: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; prompts 1.3–1.7× and decode 1.05–1.3× llama.cpp's speed |
 | Phi-4-mini-instruct | GGUF (both engines) | Phi-4-mini-instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.4× and decode 0.99–1.08× llama.cpp's speed, on x86 decode about level and prompts slower |

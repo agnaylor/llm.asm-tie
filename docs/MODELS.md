@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), and Llama 3.x and Qwen2 / Qwen2.5 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf); on x86 the default build); the ARM64 engine also reads Mistral v0.3 GGUF files ([Mistral v0.3](#mistral-v03-gguf)), and both engines read SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), Llama 3.x, Qwen2 / Qwen2.5 and Mistral v0.3 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf), [Mistral v0.3](#mistral-v03-gguf); on x86 the default build), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)).
 
 ## Qwen3
 
@@ -203,7 +203,7 @@ What the loader does with each matrix type:
 |---|---|---|
 | Q8_0 | Q8_0 rows | no: the int8 values and fp16 scales are moved |
 | Q4_K | the engine's Q4_K rows, in Qwen3 and Qwen3.5 files | no: the same 4-bit codes, 6-bit scales and minimums, `d` and `dmin`, in another byte order |
-| Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a file with an untied `output.weight` (ARM64 engine); `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file with a Q4_K embedding, or with one of the two Q4_K and the other not, is refused |
+| Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a llama-family file with an untied `output.weight`; `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file with a Q4_K embedding, or with one of the two Q4_K and the other not, is refused |
 | Q6_K, Q3_K | Q8_0 rows | yes: requantized in integers |
 | Q5_K, Q2_K | Q8_0 rows | yes: decoded to float32, then quantized |
 | F32, F16, BF16 | Q8_0 rows | yes: quantized, by the exporter's rule. An F32 matrix gets the bytes `scripts/export_weights.py` writes for the same weights |
@@ -302,7 +302,7 @@ The keys, the tensor names, the known chat templates, the tokenizer tables, the 
 | a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K where the file has Q4_K, per layer | that group Q8_0 in every layer: its Q4_K tensors go through float32 as Q5_K does ([tensor types](#tensor-types)) |
 | Qwen3.5 with Q4_K matrices | Q4_K where the file has Q4_K | every matrix Q8_0 (the x86 Qwen3.5 build has no Q4 kernels) |
 
-The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding of a Qwen3 file is refused. One difference: the ARM64 engine takes a Q4_K embedding next to an untied `output.weight` (as Q8_0: Mistral's Q4_K_M file), the x86 engine refuses it. For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
+The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file is a llama-family file with its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file). For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
 
 Load: the file is mapped, the image built in anonymous memory, the mapping dropped. The pages of each tensor are given back (`madvise`) once it is in the image, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
 
@@ -379,7 +379,7 @@ Worker mode on both files: a chat segment gives the CLI's prompt ids and answer,
 
 ## Mistral v0.3 (GGUF)
 
-`Mistral-7B-Instruct-v0.3` is a `llama` file (32 layers, dim 4096, 32 heads, 8 KV heads, head dim 128, FFN 14336, RoPE base 1e6, no `rope_freqs`, untied `output.weight`) with a SentencePiece tokenizer: `tokenizer.ggml.model` = `llama`, 32,768 tokens with scores and types, 771 control tokens (`<s>`, `</s>`, `[INST]`, `[/INST]`, `[TOOL_CALLS]`, ...), 256 byte tokens `<0xNN>`, `add_bos_token` true. ARM64 engine only. How the engine reads it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#sentencepiece-and-mistral-v03).
+`Mistral-7B-Instruct-v0.3` is a `llama` file (32 layers, dim 4096, 32 heads, 8 KV heads, head dim 128, FFN 14336, RoPE base 1e6, no `rope_freqs`, untied `output.weight`) with a SentencePiece tokenizer: `tokenizer.ggml.model` = `llama`, 32,768 tokens with scores and types, 771 control tokens (`<s>`, `</s>`, `[INST]`, `[/INST]`, `[TOOL_CALLS]`, ...), 256 byte tokens `<0xNN>`, `add_bos_token` true. Both engines (on x86 the default build, [below](#mistral-v03-on-the-x86-64-engine)). How the ARM64 engine reads it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#sentencepiece-and-mistral-v03).
 
 | | |
 |---|---|
@@ -412,7 +412,7 @@ On the real file (`bartowski/Mistral-7B-Instruct-v0.3-GGUF`, Q8_0), Graviton4:
 | 16 | decode, 512 context | 31.2 | 29.1 | 1.07 |
 | 16 | decode, 2048 context | 27.3 | 23.9 | 1.14 |
 
-Resident memory 7.5 GB for the model. Not run: the x86 engine (it does not read llama-SentencePiece files), Graviton2/3/5.
+Resident memory 7.5 GB for the model. Not run on Graviton2/3/5.
 
 The Q4_K_M file of the same revision (4,372,812,000 bytes) holds `attn_q`, `attn_k`, `attn_output`, `ffn_gate`, `ffn_up` and `token_embd` as Q4_K in every layer, `attn_v` and `ffn_down` as Q6_K in 16 of the 32 layers and Q4_K in the others, and `output.weight` as Q6_K. The Q4_K matrices run as Q4_K; the Q6_K ones become Q8_0, and so does the Q4_K embedding (no Q4_K embedding kernel; with an untied `output.weight` the embedding is only looked up). Resident memory 4.8 GB for the model. On Graviton4:
 
@@ -434,6 +434,22 @@ The Q4_K_M file of the same revision (4,372,812,000 bytes) holds `attn_q`, `attn
 | 16 | decode, empty context | 46.0 | 38.3 | 1.20 |
 | 16 | decode, 512 context | 41.2 | 33.6 | 1.23 |
 | 16 | decode, 2048 context | 35.3 | 26.6 | 1.32 |
+
+### Mistral v0.3 on the x86-64 engine
+
+The x86 default build reads both files the same way: `shared/gguf.asm` (`gg_spm_post`) builds the SentencePiece tables from the file's tokens, scores and types, `shared/tokenizer.asm` (`tok_spm`) splits text with the same heap order, and the chat template is kind 7, as above. In the Q4_K_M file the Q6_K tensors become Q8_0, and on x86 so does every other tensor of a projection group that holds one ([tensor types](#on-the-x86-64-engine)); the Q4_K embedding becomes Q8_0 too.
+
+On c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (EPYC 9R14, Zen 4, 16 vCPU), both files, fork main 1b70913 with this change:
+
+- `make test-spm-x86 SPM_VOCAB=<the Q8_0 file>`: pass.
+- `make test-arch-x86` (16 threads): prompt and chat ids match `scripts/arch_ref.py`; logits have the same top token, KL 7.4e-6 (Q8_0) and 9.5e-6 (Q4_K_M) on both machines; the greedy answer is "The capital of France is Paris." and stops at the end-of-turn token. On the c7i, `--fast-prompt` gives the same answer.
+- Prompt ids match llama.cpp b12855's `llama-tokenize` on 30 raw texts and 6 chat renders.
+- `test-server-arch-x86`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
+- Resident memory 7.7 GB (Q8_0) and 5.6 GB (Q4_K_M) for the model.
+
+Speed against llama.cpp b12855: [BENCHMARKS.md](BENCHMARKS.md#x86-mistral-v03). Q8_0: decode 0.94 to 1.10 of llama.cpp's speed; prompts 0.93 to 0.95 on the c7a and 0.39 to 0.43 on the c7i, where llama.cpp reads prompts with AMX (0.92 to 1.13 with `--fast-prompt`). Q4_K_M: decode 1.03 to 1.15 on the c7i and 0.76 to 0.84 on the c7a; prompts 0.57 to 0.62 on the c7a and 0.29 to 0.32 on the c7i (0.34 to 0.39 with `--fast-prompt`, which has no Q4_K kernel). The Q4_K_M runs predate the Q4_K prompt chunks on AVX-512 VNNI ([BENCHMARKS.md](BENCHMARKS.md#x86-q4_k-prompt-chunks-on-avx-512-vnni)), which made Qwen3 Q4_K_M prompts 1.26 to 1.39 times as fast on these machines; Mistral was not run again.
+
+Not run on x86: other CPUs, contexts past 2,400 tokens.
 
 ## SmolLM2 and Granite 3.x (GGUF)
 

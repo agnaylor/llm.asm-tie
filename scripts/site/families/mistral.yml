@@ -2,18 +2,19 @@ slug: mistral
 order: 5
 name: Mistral v0.3
 title: Mistral-7B-Instruct v0.3 (GGUF)
-summary: Mistral's 7B chat model, loaded from the standard GGUF file on ARM64. Faster than llama.cpp on the same file on Graviton4.
-card: 7B from the standard GGUF file. ARM64 only.
+summary: Mistral's 7B chat model from the standard GGUF file, on both engines. On Graviton4 it is faster than llama.cpp on the same file; on x86 the 8-bit file writes at about llama.cpp's speed and reads prompts more slowly.
+card: 7B from the standard GGUF file. Both engines.
 lede: >-
-  Mistral-7B-Instruct v0.3 runs on TIE's ARM64 engine straight from the published 8-bit GGUF file, the
+  Mistral-7B-Instruct v0.3 runs on both TIE engines straight from the published 8-bit GGUF file, the
   standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.3 to 1.5 times as fast as
-  llama.cpp on the same file.
+  llama.cpp on the same file. On x86 (Intel Sapphire Rapids, AMD EPYC Genoa) the 8-bit file writes at about
+  llama.cpp's speed and reads prompts more slowly.
 glance:
   What it is: A 7-billion-parameter chat model from Mistral AI, built like Llama. Apache-2.0.
   Good for: When the small models aren't good enough and you want a well-known 7B on CPU.
   Shipped: No image. Download a GGUF file (8-bit, or 4-bit for faster writing and prompt reading) and point the server at it.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 only. The x86 engine doesn't support this model's tokenizer (SentencePiece).
+  Engines: ARM64 and x86-64 (the default x86 build).
 what:
   - >-
     TIE splits text into tokens the same way llama.cpp does for this model: the ids matched on every text we
@@ -24,18 +25,18 @@ variants:
     recipe: mistral-7b
     status: source
     size: 7.70 GB
-    notes: "On Graviton4: output matches an independent reference implementation, and the command line and the server give the same answer."
+    notes: "On Graviton4, and on x86 (c7i.4xlarge, Sapphire Rapids; c7a.4xlarge, EPYC Genoa): output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: "[Mistral-7B-Instruct-v0.3](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF), Q4_K_M (4-bit)"
     recipe: mistral-7b-q4
     status: source
     size: 4.37 GB
-    notes: "Writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file."
+    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.03 to 1.15x llama.cpp on c7i and 0.76 to 0.84x on c7a; reads prompts at 0.3 to 0.6x."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
     notes: Refused. In those files `[INST]` is ordinary text, not a special token, so turns can't be marked safely.
 source:
-  text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want."
+  text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker, and Go 1.22 or newer for the server. On x86-64, run `make inference server` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
     git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
     make inference-a64 server
@@ -43,7 +44,7 @@ source:
     - id: mistral-7b
       title: "Mistral-7B-Instruct-v0.3"
       status: tested
-      text: "bartowski's Q8_0 file, pinned to the one we tested."
+      text: "bartowski's Q8_0 file, pinned to the one we tested. Run as written on Graviton4; on x86 (c7i.4xlarge, c7a.4xlarge) the engine and the server were checked on this file with `-engine build/asm-llm`."
       code: |-
         curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q8_0.gguf \
           https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
@@ -60,7 +61,7 @@ container:
   image_size: the Qwen3 0.6B server image (its own model plus a few MB); the 7.7 GB file downloads separately
   docker_text: >-
     No image includes this model. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
-    ARM64 hosts only.
+    Run this way on ARM64 hosts; not yet on x86-64.
   mount:
     file: Mistral-7B-Instruct-v0.3-Q8_0.gguf
     url: https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
@@ -69,8 +70,9 @@ container:
   vm_status: tested
   docker_gotchas:
     - "Needs release 0.5.4 or later. The 0.5.3 engine can't run Mistral."
-    - "ARM64 hosts only. Give it at least 10 GB of memory: the model alone takes 7.5 GB."
-    - "Azure Container Instances runs x86-64 only, so it can't run this model. Use the Arm VM below."
+    - "Give it at least 10 GB of memory: the model alone takes 7.5 GB (7.7 GB on x86-64)."
+    - "On x86-64 hosts, needs a later release than on ARM64: the 0.5.4 x86 engine refuses this model."
+    - "Azure Container Instances (x86-64 only) hasn't been tried with this model. The Arm VM below has."
     - "The 4-bit file needs the next release: the 0.5.4 engine refuses it, because its embedding is 4-bit."
   vm:
     size: Standard_D4ps_v5
@@ -96,11 +98,11 @@ sizing:
   - model: Mistral-7B-Instruct-v0.3, Q8_0
     memory: 10 GB
     cpus: 16 or more
-    notes: "7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens, 8 GiB at 32,768). Writing speed follows memory bandwidth, since each token reads the whole file: 6.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 33.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU)."
+    notes: "7.5 GB for the model, plus memory for the context (1 GiB at 4,096 tokens, 8 GiB at 32,768). Writing speed follows memory bandwidth, since each token reads the whole file: 6.3 tok/s on Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 9.9 on c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 12.4 on c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 33.7 on c8g.4xlarge (AWS Graviton4, 16 vCPU)."
   - model: Mistral-7B-Instruct-v0.3, Q4_K_M
     memory: 6 GB
     cpus: 16 or more
-    notes: "4.8 GB for the model (its 6-bit parts become 8-bit at load), plus the context. Writes 46 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU), against 33.7 for the 8-bit file."
+    notes: "4.8 GB for the model (its 6-bit parts become 8-bit at load; 5.6 GB on x86, which makes more of it 8-bit), plus the context. Writes 46 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU), against 33.7 for the 8-bit file; 16.3 on c7i.4xlarge and 13.6 on c7a.4xlarge."
 speed:
   - model: Mistral-7B-Instruct-v0.3, Q8_0
     where: Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads
@@ -114,6 +116,22 @@ speed:
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     vcpu: 16
     tok_s: 46.0
+  - model: Mistral-7B-Instruct-v0.3, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 12.4
+  - model: Mistral-7B-Instruct-v0.3, Q8_0
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 9.9
+  - model: Mistral-7B-Instruct-v0.3, Q4_K_M
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 16.3
+  - model: Mistral-7B-Instruct-v0.3, Q4_K_M
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 13.6
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
     value: 1.30 to 1.52x as fast
@@ -135,15 +153,27 @@ numbers:
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8,192 tokens
   - what: Text split into tokens, vs llama.cpp
     value: identical
-    where: 29 texts and 6 chat conversations
+    where: 29 texts and 6 chat conversations on Graviton4; 30 texts and 6 conversations on c7i.4xlarge and c7a.4xlarge
+  - what: x86 output, vs an independent reference implementation
+    value: same next token, KL divergence under 1e-5, both files
+    where: c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa), 16 vCPU each, the real weights
+  - what: x86 writing the answer, 8-bit file, vs llama.cpp
+    value: 1.00 to 1.10x; 0.94x with 2,048 tokens in the cache at 16 threads
+    where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
+  - what: x86 reading the prompt, 8-bit file, vs llama.cpp
+    value: 0.93 to 0.95x on c7a; 0.39 to 0.43x on c7i (0.92 to 1.13x with --fast-prompt), where llama.cpp uses AMX
+    where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 596 and 2,324 tokens
+  - what: x86, 4-bit file (Q4_K_M), vs llama.cpp
+    value: "writing 1.03 to 1.15x on c7i, 0.76 to 0.84x on c7a; reading a prompt 0.57 to 0.62x on c7a, 0.29 to 0.32x on c7i"
+    where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads, before the faster 4-bit prompt kernel for these CPUs
 how: [terms, threads, chunks, context, decide, tiers]
 licence:
   - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - ARM64 only.
+  - "On x86 prompts are read more slowly than llama.cpp, much more slowly on Intel CPUs with AMX unless `--fast-prompt` is on (8-bit file only). On AMD EPYC the 4-bit file writes at about 0.8x llama.cpp's speed."
   - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
-  - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
+  - "Tested on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa) only, not on Graviton2, 3 or 5 or other x86 CPUs."
   - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). `ENGINE_ARGS=--no-q4k-batch` gives the exact bytes of one at a time, at a little over half the prompt speed."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."
 docs:

@@ -454,6 +454,27 @@ x86, tok/s. The prompt with the default exact path and with `--fast-prompt` (the
 - Peak resident memory of that run: on ARM the file size within 0.03 GB (8.73 GB for Qwen3-8B, 15.72 GB for 14B, 34.84 GB for 32B); on x86 0.58 to 0.85 GB more (9.39 GB for Qwen3-8B, 16.55 GB for 14B). The KV cache grows on top as the context fills ([MODELS.md](MODELS.md#memory)).
 - One instance per type and one run; repeatability across instances is not tested.
 
+## x86, Mistral v0.3
+
+bartowski's Mistral-7B-Instruct-v0.3 Q8_0 and Q4_K_M files on the x86 engine (default build, fork main 1b70913 with the SentencePiece change): c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (EPYC 9R14, Zen 4, 16 cores). Mean of 2 runs; prompts of 596 and 2,324 tokens against llama.cpp's 512 and 2,048; llama.cpp b12855 `llama-bench` (`-DGGML_NATIVE=ON`: AMX on the c7i), the faster of flash attention off and on. tok/s, TIE / llama.cpp:
+
+| machine | file | threads | prompt 512 | prompt 2048 | decode, empty | decode, 2048 in cache |
+|---|---|---:|---:|---:|---:|---:|
+| c7a | Q8_0 | 8 | 61.3 / 65.5 | 57.2 / 61.6 | 9.8 / 9.8 | 8.9 / 8.8 |
+| c7a | Q8_0 | 16 | 118 / 127 | 110 / 116 | 9.9 / 9.9 | 8.7 / 9.2 |
+| c7a | Q4_K_M | 8 | 48.5 / 85.5 | 45.8 / 78.5 | 13.5 / 16.8 | 11.9 / 14.2 |
+| c7a | Q4_K_M | 16 | 94.6 / 162 | 89.3 / 145 | 13.6 / 16.9 | 11.5 / 15.2 |
+| c7i | Q8_0 | 8 | 57.4 / 146 | 53.6 / 129 | 12.4 / 11.4 | 10.8 / 10.0 |
+| c7i | Q8_0 | 16 | 65.6 / 160 | 61.3 / 143 | 12.2 / 12.0 | 9.9 / 10.5 |
+| c7i | Q8_0, `--fast-prompt` | 8 | 164 / 146 | 138 / 129 | 12.4 / 11.4 | 10.8 / 10.0 |
+| c7i | Q8_0, `--fast-prompt` | 16 | 152 / 160 | 131 / 143 | 12.2 / 12.0 | 10.2 / 10.5 |
+| c7i | Q4_K_M | 8 | 40.7 / 135 | 38.8 / 120 | 14.9 / 13.1 | 12.7 / 11.2 |
+| c7i | Q4_K_M | 16 | 43.2 / 150 | 41.5 / 134 | 16.3 / 15.7 | 13.9 / 13.0 |
+| c7i | Q4_K_M, `--fast-prompt` | 8 | 49.7 / 135 | 46.7 / 120 | 14.9 / 13.1 | 12.6 / 11.2 |
+| c7i | Q4_K_M, `--fast-prompt` | 16 | 50.5 / 150 | 48.0 / 134 | 16.2 / 15.7 | 13.6 / 13.0 |
+
+Writing a 7B model is limited by memory bandwidth: the Q8_0 file writes about 10 tok/s on the c7a and 12 on the c7i, the Q4_K_M file 13.5 and 16. On the c7a the Q4_K_M file writes at 0.76 to 0.84 of llama.cpp's speed. Prompts on the c7i are 0.29 to 0.43 of llama.cpp's AMX speed with the exact kernels; `--fast-prompt` brings the Q8_0 file to 0.92 to 1.13, and does little for the Q4_K_M file (no Q4_K kernel). These Q4_K_M runs predate the [Q4_K prompt chunks on AVX-512 VNNI](#x86-q4_k-prompt-chunks-on-avx-512-vnni). The checks: [MODELS.md](MODELS.md#mistral-v03-on-the-x86-64-engine).
+
 ## Graviton, Qwen3 with Q4 weights
 
 c6g / c7g / c8g / c9g `.16xlarge` (64 vCPU), real weights. Decode tok/s, median of 3 interleaved rounds, 64 generated tokens, `scripts/bench_q4.sh`.
