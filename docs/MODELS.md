@@ -434,7 +434,7 @@ The Q4_K_M file of the same revision (4,372,812,000 bytes) holds `attn_q`, `attn
 
 ## SmolLM2 and Granite 3.x (GGUF)
 
-ARM64 engine only (the x86 engine refuses them), GGUF only; how the engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#smollm2-and-granite-3x).
+Both engines, GGUF only; how the ARM64 engine reads them: [aarch64/DESIGN.md](../aarch64/DESIGN.md#smollm2-and-granite-3x). The x86 engine reads them the same way (`shared/gguf.asm`, `shared/arch.asm`, `shared/pretok.asm`); `make test-arch-tok-x86` checks it against the same reference with the real vocabularies and synthetic weights (233 checks). The x86 engine has not yet been run on the real weight files.
 
 | | SmolLM2 (`llama`) | Granite 3.x (`granite`) |
 |---|---|---|
@@ -467,7 +467,7 @@ On the real files (Q8_0, bartowski's conversions: `SmolLM2-1.7B-Instruct`, `gran
 
 Ratios are TIE / llama.cpp. At 16 threads TIE decodes SmolLM2-1.7B at 115 tok/s, Granite 2B at 82 and Granite 8B at 27.6 (empty context); prompts of about 2048 tokens run at 284, 254 and 100 tok/s. Resident memory with `-c 4096`: 1.8 GB, 2.6 GB and 8.5 GB.
 
-Not run: the x86 engine (it refuses both), Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
+Not run: the x86 engine on the real weight files, Graviton2/3/5, SmolLM2 135M / 360M files, Granite 3.0, 3.2 and 3.3 files, Granite files with K-type tensors.
 
 ## Phi-4-mini (GGUF)
 

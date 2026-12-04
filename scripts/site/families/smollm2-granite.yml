@@ -3,7 +3,7 @@ order: 6
 name: SmolLM2 and Granite 3.x
 title: SmolLM2 and IBM Granite 3.x (GGUF)
 summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64. Faster than llama.cpp on the same files on Graviton4.
-card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 only.
+card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 and x86-64.
 lede: >-
   SmolLM2 and Granite 3.x run on TIE's ARM64 engine straight from the published 8-bit GGUF files. On AWS
   Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.1
@@ -13,7 +13,7 @@ glance:
   Good for: A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).
   Shipped: No image. Download the GGUF file and point the server at it.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 only. The x86 engine refuses these files.
+  Engines: ARM64, measured on Graviton4. x86-64 reads the same files; it has passed the tokenizer and reference checks, but hasn't been run on the real weights yet.
 what:
   - >-
     TIE uses each model's own chat format: ChatML with SmolLM's default system message for SmolLM2, and
@@ -134,7 +134,7 @@ licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - ARM64 only.
+  - On x86-64 the real weight files haven't been run yet; the numbers on this page are from Graviton4.
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
   - "Tested on Graviton4 only, not on Graviton2, 3 or 5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."
