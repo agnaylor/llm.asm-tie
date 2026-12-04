@@ -518,6 +518,38 @@ Qwen3-4B, Graviton5 (llama.cpp without interleaving):
 | 32 | 56.3 | 86.8 | 89.9 | 52.7 | 47.5 | 47.9 | 29.8 |
 | 64 | 57.1 | 86.1 | 86.0 | 54.6 | 50.3 | 51.0 | 33.1 |
 
+### Prompts in chunks with Q4_K matrices (q4kb)
+
+Unsloth's `Qwen3-1.7B-Q4_K_M.gguf` (revision d7f544e), prompt tok/s against llama.cpp b12855 `llama-bench -p N -n 0` (the faster of flash attention off and on), `scripts/load/ctxbench.sh`, median of 3. Before: release 0.5.4 and main up to 6886a5c, where a Q4_K_M file's prompt went one token at a time (its `attn_v` has its own weight type). After: prompt chunks with q4kb (`smmla`, one activation scale per 256 values). "one-vector" is the same build with `--no-q4k-batch`: chunks, the bytes of one token at a time.
+
+| machine | threads | prompt | before | one-vector | q4kb | llama.cpp | q4kb / llama.cpp |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| c8g.4xlarge (Graviton4) | 8 | 512 | 114.6 | 181.2 | 314.8 | 186.3 | 1.69 |
+| c8g.4xlarge (Graviton4) | 8 | 2,048 | 92.5 | 145.2 | 218.9 | 118.8 | 1.84 |
+| c8g.4xlarge (Graviton4) | 16 | 512 | 168.8 | 325.8 | 547.3 | 335.5 | 1.63 |
+| c8g.4xlarge (Graviton4) | 16 | 2,048 | 142.3 | 262.4 | 390.5 | 215.4 | 1.81 |
+| c7g.4xlarge (Graviton3) | 8 | 512 | 104.8 | 150.2 | 256.2 | 168.3 | 1.52 |
+| c7g.4xlarge (Graviton3) | 8 | 2,048 | 84.2 | 123.4 | 188.5 | 103.1 | 1.83 |
+| c7g.4xlarge (Graviton3) | 16 | 512 | 142.5 | 278.8 | 461.3 | 308.9 | 1.49 |
+| c7g.4xlarge (Graviton3) | 16 | 2,048 | 120.1 | 224.9 | 329.9 | 191.0 | 1.73 |
+
+Writing is unchanged (1.26 to 1.61x llama.cpp on these files). Last-token logits after real prompts of 1,500 to 9,000 characters, q4kb against `--no-q4k-batch`: same top token in every case; KL 0.0008 to 0.003 on Mistral-7B Q4_K_M. Graviton2 has no i8mm and keeps the one-vector kernel.
+
+bartowski's `Mistral-7B-Instruct-v0.3-Q4_K_M.gguf` (revision 61fd416), the same comparison. "one-vector": `--no-q4k-batch` (chunks, the bytes of one token at a time).
+
+| machine | threads | prompt | one-vector | q4kb | llama.cpp | q4kb / llama.cpp |
+|---|---:|---:|---:|---:|---:|---:|
+| c8g.4xlarge (Graviton4) | 8 | 512 | 39.1 | 72.1 | 48.6 | 1.48 |
+| c8g.4xlarge (Graviton4) | 8 | 2,048 | 34.5 | 57.5 | 36.3 | 1.58 |
+| c8g.4xlarge (Graviton4) | 16 | 512 | 71.3 | 127.2 | 87.0 | 1.46 |
+| c8g.4xlarge (Graviton4) | 16 | 2,048 | 63.0 | 103.1 | 65.4 | 1.58 |
+| c7g.4xlarge (Graviton3) | 8 | 512 | 31.9 | 58.0 | 45.3 | 1.28 |
+| c7g.4xlarge (Graviton3) | 8 | 2,048 | 28.8 | 48.5 | 32.3 | 1.50 |
+| c7g.4xlarge (Graviton3) | 16 | 512 | 60.1 | 107.0 | 82.4 | 1.30 |
+| c7g.4xlarge (Graviton3) | 16 | 2,048 | 53.4 | 87.3 | 60.0 | 1.46 |
+
+Writing on this file stays at 1.19 to 1.48x llama.cpp. On unsloth's `Qwen3-1.7B-Q4_K_S.gguf` (revision d7f544e, its `attn_v` and `ffn_down` partly Q5_K, which the loader makes Q8_0), four raw prompts of 300 to 2,600 words, last-token logits, q4kb against one token at a time: KL 1.4e-3 to 2.1e-3, largest difference 1.7 to 2.4% of the largest logit, the same top token on three of the four (Apple M5, linux/arm64 container). `--no-q4k-batch` gives the bytes of one at a time. The engine's q4kb logits agree with `aarch64/tests/q4kb_ref.py`, the same rounding in numpy, to within 0.5% of the largest logit on the generated test files; on one of them (synth-g6-q4ks) the 256-value activation scale alone moves the logits 0.18 of the largest from one at a time, which is why the test checks against q4kb_ref.py and not against one at a time.
+
 ### Graviton5 with llama.cpp interleaved
 
 One c9g.16xlarge, the same source, llama.cpp builds and files as the main sweep, with every llama.cpp run started under `numactl --interleave=all`. Threads 8, 16, 32 and 64, 3 rounds. These are the Graviton5 figures to compare with; the Graviton5 tables above show llama.cpp without interleaving.
@@ -797,6 +829,23 @@ c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Z
 | | 16 | 39.4 / 39.7 / 39.1 | 45.0 / 43.2 / 43.3 |
 
 At 2048 tokens and 4 to 8 threads the c7a decodes about 5% slower than before these changes; not yet explained.
+
+### x86, prompts in chunks with Q4 matrices
+
+c7i.4xlarge and c7a.4xlarge, `Qwen3-1.7B-Q4_K_M.gguf`, prompt tok/s against llama.cpp b12855 (`-DGGML_NATIVE=ON`), median of 3. Before: one token at a time (no x86 prompt chunks with Q4 matrices). After: prompt chunks, the 1-token Q4 kernel per row tile and token, so the output bytes are the same as before.
+
+| machine | threads | prompt | before | after | llama.cpp | after / llama.cpp |
+|---|---:|---:|---:|---:|---:|---:|
+| c7i | 4 | 512 | 33.3 | 92.0 | 277.5 | 0.33 |
+| c7i | 4 | 2,048 | 28.9 | 85.2 | 221.4 | 0.38 |
+| c7i | 8 | 512 | 61.6 | 168.9 | 513.2 | 0.33 |
+| c7i | 8 | 2,048 | 53.1 | 157.7 | 406.4 | 0.39 |
+| c7a | 4 | 512 | 50.8 | 111.9 | 187.1 | 0.60 |
+| c7a | 4 | 2,048 | 43.0 | 101.2 | 155.3 | 0.65 |
+| c7a | 8 | 512 | 58.8 | 218.0 | 358.5 | 0.61 |
+| c7a | 8 | 2,048 | 51.3 | 197.3 | 295.6 | 0.67 |
+
+Still behind llama.cpp: the x86 engine has no int8 batched Q4_K kernel yet (llama.cpp repacks Q4_K for AVX-512 and AMX). Writing: c7i 1.06 to 1.15x llama.cpp, c7a 0.84 to 0.86x.
 
 ### x86, where the threads run
 

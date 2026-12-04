@@ -133,6 +133,7 @@ Q4 matrices ([MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k)) have the
 | `q4il` | a layout written at load time: four rows interleaved with their scale data inline, one sequential stream per row group |
 
 - `--q4-kernel q4r1|q4il` forces the Q4 kernel. `--kernel` still selects the kernel for the Q8_0 matrices of the file, by default the embedding / LM head.
+- Prompt chunks read Q4_K matrices with `smmla` on CPUs with i8mm (Graviton3 and later, q4kb): each token's activations are quantized to int8 with one scale per 256 values, as llama.cpp does for Q4_K, so the logits differ slightly from reading the prompt one token at a time (the same at any thread count). `--no-q4k-batch` reads them with the one-vector Q4 kernel instead, the bytes of one token at a time. Without i8mm, and in exact mode, the one-vector kernel is used.
 - For a model with Q4 tensors the statistics line ends with `kernel=<name>, q4=<name>`.
 - In exact mode (`A64_EXACT=1`) a Q4 file gives the x86 engine's output byte for byte at any thread count.
 - The NUMA placement and worker mode work with Q4 files.
