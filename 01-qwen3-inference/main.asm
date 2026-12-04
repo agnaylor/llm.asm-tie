@@ -3968,7 +3968,10 @@ msg_usage:
     db "  --topp <float>       Top-p threshold when temp > 0 (default: 0.95)", 10
     db "  --seed <uint>        PRNG seed for sampling (default: 42)", 10
     db "  --dump-logits <path> Dump float32 prefill logits to file", 10
-    db "  --print-tokens       Print prompt & generated token IDs to stderr", 10, 0
+    db "  --print-tokens       Print prompt & generated token IDs to stderr", 10
+    db "  --exact              Exact arithmetic: the same bytes on every machine (default)", 10
+    db "  --fast               Faster 8-bit arithmetic, reading and generating", 10
+    db "  --fast-prompt        Fast while reading the prompt, exact while generating", 10, 0
 
 section .bss
 alignb 8

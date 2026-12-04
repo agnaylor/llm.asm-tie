@@ -286,7 +286,7 @@ def cmd_load(args):
     smp = args.smp[-1]
     for model in args.model:
         size = os.path.getsize(model)
-        for opts in LOAD_KERNELS:
+        for opts in (args.engine_opts or LOAD_KERNELS):
             cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n)
             if opts:
                 cfg += "engine=%s\n" % opts
@@ -1359,6 +1359,7 @@ def main():
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
+    ap.add_argument("--engine-opts", action="append", help="load: engine= words to run (repeatable; default: the kernel set)")
     add_arch_args(ap)
     args = ap.parse_args()
     fix_arch_args(args)

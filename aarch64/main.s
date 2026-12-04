@@ -260,6 +260,7 @@ _start:
         STQ     xzr, opt_proc_cg
         mov     x10, #-1
         STQ     x10, opt_numa                   // -1: by NUMA node count
+        STQ     x10, opt_mode                   // -1: the build's default (exact)
         STQ     wzr, opt_temp                   // 0.0f = greedy argmax
         movz    w10, #0x3333
         movk    w10, #0x3F73, lsl #16           // 0.95f
@@ -404,6 +405,21 @@ _start:
         STQ     x10, opt_pfcount
         b       .Larg_next
 .Lchk_kernel3:
+        // --exact (the default), --fast, --fast-prompt: as on x86 (mmdual.s)
+        FLAG    flg_exact, .Lchk_fast
+        STQ     xzr, opt_mode
+        b       .Larg_next
+.Lchk_fast:
+        FLAG    flg_fast, .Lchk_fastp
+        mov     x10, #1
+        STQ     x10, opt_mode
+        b       .Larg_next
+.Lchk_fastp:
+        FLAG    flg_fastp, .Lchk_kernel4
+        mov     x10, #2
+        STQ     x10, opt_mode
+        b       .Larg_next
+.Lchk_kernel4:
         FLAG    flg_kernel, .Lchk_q4kernel
         NEXTARG
         STQ     x0, opt_kernel
@@ -481,6 +497,9 @@ _start:
 .Largs_done:
         LDQ     x0, opt_model
         cbz     x0, .Lusage
+        LDQ     x0, opt_mode                    // before q8_rt_init and model_init
+        bl      mm_mode_set
+        tbnz    x0, #63, .Lerr_mode
 
         // Usable CPUs (affinity mask and cgroup CPU quota; --cpus,
         // --cgroup-root and --proc-cgroup are test hooks). They set the
@@ -504,6 +523,14 @@ _start:
         mov     x24, #-1
         LDQ     x0, opt_kernel
         cbz     x0, 1f
+        ADDR    x1, kname_avx2                  // the x86 engine's names: the automatic
+        bl      str_eq                          // choice, as x86 keeps it for ARM's
+        cbnz    x0, 1f
+        LDQ     x0, opt_kernel
+        ADDR    x1, kname_vnni
+        bl      str_eq
+        cbnz    x0, 1f
+        LDQ     x0, opt_kernel
         bl      q8_kernel_lookup
         cmn     x0, #2
         b.eq    .Lerr_kernel_build
@@ -836,6 +863,11 @@ _start:
         mov     x0, #EXIT_CPU
         bl      sys_exit_group
 
+.Lerr_mode:
+        PUTS    2, msg_err_mode
+        mov     x0, #1
+        bl      sys_exit_group
+
 .Lerr_kernel_build:
         PUTS    2, msg_err_kbuild
         mov     x0, #1
@@ -958,6 +990,8 @@ run_tokens:
         // ===================== PREFILL =====================
         bl      sys_clock_ns
         STQ     x0, tm_prefill_start
+        mov     x0, #1
+        bl      mm_prompt                       // --fast-prompt: fast kernels while reading
 
         // Optional: --dump-all-logits writes float32 logits of every prompt position
         mov     x0, #-1
@@ -1028,6 +1062,8 @@ run_tokens:
         add     x21, x21, #1
         b       4b
 5:
+        mov     x0, #0
+        bl      mm_prompt                       // exact kernels for generating
         bl      sys_clock_ns
         STQ     x0, tm_prefill_end
         // --print-prompt-chunks (not in the usage text, for tests): the
@@ -1379,6 +1415,8 @@ run_tokens:
         // Worker mode: cancel (or EOF on stdin) during prefill. The KV cache
         // holds a partial prompt, so it is discarded (g_chat_pos = 0).
 .Lrt_prefill_cancel:
+        mov     x0, #0
+        bl      mm_prompt
         bl      sys_clock_ns
         STQ     x0, tm_prefill_end
         STQ     x0, tm_decode_start
@@ -2830,7 +2868,7 @@ wd_feed:
         add     x0, x0, x21, lsl #2
         mov     x1, x22
         ldr     x2, [x20, #SL_POS]
-        bl      tfb_prefill
+        bl      tfb_prefill_fp
         add     x21, x21, x22
         str     x21, [x20, #SL_TI]
         ldr     x10, [x20, #SL_POS]
@@ -3150,6 +3188,8 @@ ws_step:
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
+        mov     x0, #1
+        bl      mm_prompt                       // --fast-prompt: slots reading prompts
         ADDR    x23, g_ctx
         mov     x19, #0
 .Lws_pf:
@@ -3231,6 +3271,8 @@ ws_step:
         b       .Lws_pf
 
 .Lws_dec:
+        mov     x0, #0
+        bl      mm_prompt                       // generating slots: exact kernels
         mov     x19, #0
         mov     x25, #0
         ADDR    x26, ws_order
@@ -4160,6 +4202,26 @@ run_point:
 // (tfb_prefill: no logits, the bytes of one pass per token), 0 when there is
 // no chunk to read (prompt chunks off, fewer than 3 tokens, --dump-all-logits),
 // -1 when a CANCEL (or the end of stdin) arrived instead. Counts the passes.
+// tfb_prefill with the --fast-prompt fast kernels on, the previous state back
+// after (x86 transformer_prefill: q8_prompt(1) ... q8_prompt(prev)).
+        .type tfb_prefill_fp, %function
+tfb_prefill_fp:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        str     x2, [sp, #32]
+        mov     x0, #1
+        bl      mm_prompt
+        str     x0, [sp, #40]
+        ldp     x0, x1, [sp, #16]
+        ldr     x2, [sp, #32]
+        bl      tfb_prefill
+        ldr     x0, [sp, #40]
+        bl      mm_prompt
+        ldp     x29, x30, [sp], #48
+        ret
+        .size tfb_prefill_fp, . - tfb_prefill_fp
+
         .type rs_chunk, %function
 rs_chunk:
         stp     x29, x30, [sp, #-48]!
@@ -4183,7 +4245,7 @@ rs_chunk:
         mov     x0, x19
         mov     x1, x20
         mov     x2, x21
-        bl      tfb_prefill
+        bl      tfb_prefill_fp
         LDQ     x10, w_n_prompt
         add     x10, x10, x20
         STQ     x10, w_n_prompt
@@ -4459,6 +4521,9 @@ flg_ptoks:      .asciz "--print-tokens"
 flg_chat:       .asciz "--chat"
 flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
+flg_fast:       .asciz "--fast"
+flg_fastp:      .asciz "--fast-prompt"
+flg_exact:      .asciz "--exact"
 flg_batch:      .asciz "--batch"
 flg_nopfb:      .asciz "--no-batch-prompt"
 flg_noq4kb:     .asciz "--no-q4k-batch"
@@ -4466,6 +4531,8 @@ flg_nobatch:    .asciz "--no-batch"
 flg_pfcount:    .asciz "--print-prompt-chunks"
 flg_slots:      .asciz "--slots"
 kname_il8mmla:  .asciz "il8mmla"
+kname_avx2:     .asciz "avx2"
+kname_vnni:     .asciz "vnni"
 flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
 flg_midr:       .asciz "--midr"
@@ -4537,6 +4604,7 @@ msg_err_q4build: .asciz "error: --q4-kernel needs the default fast build (run-ti
 msg_err_q4name: .asciz "error: unknown --q4-kernel name; one of:"
 msg_space:      .asciz " "
 msg_nl_z:       .asciz "\n"
+msg_err_mode:   .asciz "error: this build has one mode (A64_EXACT=0 or 1): --exact, --fast and --fast-prompt need the default build\n"
 msg_err_kbuild: .asciz "error: --kernel needs the default fast build (run-time kernel selection)\n"
 msg_err_nbuild: .asciz "error: --numa-interleave needs the default fast build (run-time kernel selection)\n"
 msg_err_kname:  .asciz "error: unknown --kernel name; one of:"
@@ -4558,7 +4626,10 @@ msg_usage:
         .ascii "  --topp <float>       Top-p threshold when temp > 0 (default: 0.95)\n"
         .ascii "  --seed <uint>        PRNG seed for sampling (default: 42)\n"
         .ascii "  --dump-logits <path> Dump float32 prefill logits to file\n"
-        .asciz "  --print-tokens       Print prompt & generated token IDs to stderr\n"
+        .ascii "  --print-tokens       Print prompt & generated token IDs to stderr\n"
+        .ascii "  --exact              Exact arithmetic: the same bytes on every machine (default)\n"
+        .ascii "  --fast               Faster 8-bit arithmetic, reading and generating\n"
+        .asciz "  --fast-prompt        Fast while reading the prompt, exact while generating\n"
 
         .bss
         .balign 8
@@ -4571,6 +4642,7 @@ opt_tokens_csv:   .skip 8
 opt_dump_logits:  .skip 8
 opt_embed:        .skip 8
 opt_kernel:       .skip 8
+opt_mode:         .skip 8
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8
 opt_pfcount:      .skip 8

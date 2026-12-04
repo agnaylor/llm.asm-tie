@@ -1465,8 +1465,10 @@ q8b4_range:
 q8b_px:  .skip   (Q8B_MAX / 2) * (Q8_MAX_K / 32) * 64
 q8b_ps:  .skip   (Q8B_MAX / 2) * (Q8_MAX_K / 32) * 8
         .balign 8
+        .ifndef A64_DUAL                        // dual build: one copy, mmdual.s
 q8b_n:   .skip   8
 q8b_out: .skip   Q8B_MAX * 8
+        .endif
         .text
         .endif
 

@@ -1666,8 +1666,10 @@ q8b_pf_q4:
 q8b_px:  .skip   Q8B_MAX * Q8_MAX_K
 q8b_ps:  .skip   Q8B_MAX * (Q8_MAX_K / 32) * 4
         .balign 8
+        .ifndef A64_DUAL                        // dual build: one copy, mmdual.s
 q8b_n:   .skip   8
 q8b_out: .skip   Q8B_MAX * 8
+        .endif
         .text
         .endif
         .bss                                    // block sums of each vector (Q4 kernels)
@@ -1806,14 +1808,18 @@ q8b_quant:
         .size q8b_pf_supported, . - q8b_pf_supported
         .bss
         .balign 8
+        .ifndef A64_DUAL
 q8b_n:   .skip   8
 q8b_out: .skip   TFB_PF_MAX * 8          // = Q8B_MAX in q8il.inc
+        .endif
         .text
         .endif
         .bss
         .balign 8
         .global q8_prefer_mmla
+        .ifndef A64_DUAL
 q8_prefer_mmla: .skip 8
+        .endif
         .text
         .type q8_numa_init, %function
 q8_numa_init:                                   // x0 mode: -1 (auto) -> 0, else 2 (x1, x2 unused)
@@ -1951,5 +1957,33 @@ q8_wtype:                                       // 0 Q8_0, 1 Q4_0, 2 Q4_K (matmu
         .skip   4
         .balign 8
         .global q4kb_off
+        .ifndef A64_DUAL
 q4kb_off:                                       // --no-q4k-batch (q4kb.inc)
         .skip   8
+        .endif
+
+        .text
+        .ifndef A64_DUAL
+// One-mode build (A64_EXACT=0 or 1; the default build has both, mmdual.s).
+// int64 mm_mode_set(x0 mode: -1 default, 0 --exact, 1 --fast, 2 --fast-prompt)
+// -> x0 0 for the default or this build's own mode, -1 for any other.
+// uint64 mm_prompt(x0 on) -> 0, nothing to switch.
+        .global mm_mode_set
+        .global mm_prompt
+        .type mm_mode_set, %function
+mm_mode_set:
+        cmn     x0, #1
+        b.eq    1f
+        cmp     x0, #(1 - A64_EXACT)
+        b.eq    1f
+        mov     x0, #-1
+        ret
+1:      mov     x0, #0
+        ret
+        .size mm_mode_set, . - mm_mode_set
+        .type mm_prompt, %function
+mm_prompt:
+        mov     x0, #0
+        ret
+        .size mm_prompt, . - mm_prompt
+        .endif

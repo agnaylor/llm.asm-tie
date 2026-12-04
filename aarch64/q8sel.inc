@@ -187,7 +187,9 @@ q8_miss_xfn:    .quad   q8k_r2pf512_x
 q8_hit_bfn:     .quad   0                       // prompt chunks, Q8_0 copies (q8_kbdesc)
 q8_sel_id:      .quad   Q8K_DEFAULT
         .global q8_prefer_mmla
+        .ifndef A64_DUAL
 q8_prefer_mmla: .quad   0
+        .endif
 q4_sel_id:      .quad   Q4K_DEFAULT
 q8_hwcap2:      .quad   0
 q8_test_mode:   .quad   0                       // kernel-test drivers: repack misses on the fly

@@ -488,6 +488,7 @@ X86_RUN     ?=
 A64_AS      := $(A64_PREFIX)as
 A64_LD      := $(A64_PREFIX)ld
 A64_OBJCOPY := $(A64_PREFIX)objcopy
+A64_NM      := $(A64_PREFIX)nm
 A64_MARCH   ?= -march=armv8.2-a+dotprod+lse
 # A64_PORTABLE=1: ARMv8.0-A build (no dotprod, no LSE) for Cortex-A72/A53
 # boards such as the Radxa ROCK 4D. The exact kernel still produces the same
@@ -535,14 +536,16 @@ $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | 
 
 # --- 2. Engine build modes ---------------------------------------------------
 # Q8 kernel (only matmul.o depends on it; assembled per mode into its own dir):
-#   A64_EXACT=1   bit-exact with x86 for any input           -> build/a64/exact/
-#   A64_EXACT=0   fast kernel Q8_VARIANT=rt|n                 -> build/a64/fast/
+#   (default)     both, chosen at run time: --exact (the default), --fast,
+#                 --fast-prompt, as on x86 (mmdual.s)       -> build/a64/dual/
+#   A64_EXACT=1   the exact kernel only (smaller)            -> build/a64/exact/
+#   A64_EXACT=0   the fast kernel only, Q8_VARIANT=rt|n      -> build/a64/fast/
 #                 rt (default): run-time kernel selection (matmul.s Q8_RTSEL,
 #                 q8sel.inc); n: one fixed variant
 #   every variant in Q8_VARIANTS                              -> build/a64/var/
 #   the run-time selection build, whatever Q8_VARIANT is      -> build/a64/rt/
 # The golden tests (test-kernels-a64, test-e2e-a64) always use the exact kernel.
-A64_EXACT   ?= 0
+A64_EXACT   ?=
 Q8_VARIANT  ?= rt
 ifeq ($(A64_PORTABLE),1)
 ifeq ($(Q8_VARIANT),rt)
@@ -554,11 +557,12 @@ $(error A64_PORTABLE=1 supports Q8_VARIANT 1, 2 and 15 only: variants 16/19 (Q8_
 endif
 endif
 Q8_VARIANTS := 1 2 15 16 19
-A64_MODE    := $(if $(filter 1,$(A64_EXACT)),exact,fast)
+A64_MODE    := $(if $(filter 1,$(A64_EXACT)),exact,$(if $(filter 0,$(A64_EXACT)),fast,dual))
 A64_XDIR    := $(A64_BUILD)/exact
 A64_FDIR    := $(A64_BUILD)/fast
 A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
+A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
                $(A64_DIR)/q4il.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
@@ -566,8 +570,29 @@ Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
                --globalize-symbol=q8_xsum
 
-$(A64_XDIR) $(A64_FDIR) $(A64_VDIR) $(A64_RDIR):
+$(A64_XDIR) $(A64_FDIR) $(A64_VDIR) $(A64_RDIR) $(A64_DDIR):
 	mkdir -p $@
+
+# Both modes in one object: matmul.s assembled exact and fast with A64_DUAL
+# (the data the engine reads directly left to mmdual.s), every defined global
+# renamed mx_* / mf_*, linked with the stubs of mmdual.s.
+$(A64_DDIR)/mx.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_DDIR)
+	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=1 --defsym A64_DUAL=1 $< -o $@.tmp
+	$(A64_NM) -g --defined-only $@.tmp | awk '{print $$3" mx_"$$3}' > $@.syms
+	$(A64_OBJCOPY) --redefine-syms=$@.syms $@.tmp $@
+	rm -f $@.tmp $@.syms
+
+$(A64_DDIR)/mf.o: $(A64_MM_DEPS) $(A64_FDIR)/.variant_$(Q8_VARIANT) $(A64_PSTAMP) | $(A64_DDIR)
+	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=0 $(Q8_FAST_DEFSYM) --defsym A64_DUAL=1 $< -o $@.tmp
+	$(A64_NM) -g --defined-only $@.tmp | awk '{print $$3" mf_"$$3}' > $@.syms
+	$(A64_OBJCOPY) --redefine-syms=$@.syms $@.tmp $@
+	rm -f $@.tmp $@.syms
+
+$(A64_DDIR)/mmdual.o: $(A64_DIR)/mmdual.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_DDIR)
+	$(A64_AS) $(A64_ASFLAGS) $< -o $@
+
+$(A64_DDIR)/matmul.o: $(A64_DDIR)/mx.o $(A64_DDIR)/mf.o $(A64_DDIR)/mmdual.o
+	$(A64_LD) -r $^ -o $@
 
 $(A64_XDIR)/matmul.o: $(A64_MM_DEPS) $(A64_PSTAMP) | $(A64_XDIR)
 	$(A64_AS) $(A64_ASFLAGS) --defsym A64_EXACT=1 $< -o $@
@@ -621,6 +646,7 @@ $(A64_BUILD)/threads.o: $(A64_DIR)/threads.s $(A64_DIR)/constants.inc $(A64_BUIL
 #   build/a64/var/{asm-llm,q8_bench,kt_a64}-vN   every Q8_VARIANTS entry (+ q8_bench-exact)
 A64_TARGET       := $(A64_BUILD)/asm-llm
 A64_EXACT_TARGET := $(A64_XDIR)/asm-llm
+A64_DUAL_TARGET  := $(A64_DDIR)/asm-llm
 A64_FAST_TARGET  := $(A64_FDIR)/asm-llm
 A64_P1_OBJS      := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_BUILD)/$(A64_MODE)/matmul.o \
                     $(A64_BUILD)/threads.o $(A64_BUILD)/tokenizer.o $(A64_BUILD)/pretok.o $(A64_BUILD)/transformer.o \
@@ -652,6 +678,9 @@ $(A64_EXACT_TARGET): $(subst @MM@,$(A64_XDIR)/matmul.o,$(A64_P1_TMPL))
 	$(A64_LD) $(A64_P1_LDFLAGS) $^ -o $@
 
 $(A64_FAST_TARGET): $(subst @MM@,$(A64_FDIR)/matmul.o,$(A64_P1_TMPL))
+	$(A64_LD) $(A64_P1_LDFLAGS) $^ -o $@
+
+$(A64_DUAL_TARGET): $(subst @MM@,$(A64_DDIR)/matmul.o,$(A64_P1_TMPL))
 	$(A64_LD) $(A64_P1_LDFLAGS) $^ -o $@
 
 $(A64_VDIR)/asm-llm-v%: $(subst @MM@,$(A64_VDIR)/matmul-v%.o,$(A64_P1_TMPL))
@@ -1228,6 +1257,25 @@ $(GOLDEN_FAST)/MANIFEST.json: $(A64_FAST_TARGET) $(SYNTH_PY) $(E2E_PY)
 
 golden-fast-a64: $(GOLDEN_FAST)/MANIFEST.json
 
+# What does not depend on the CPU behaves the same on both engines: usage text,
+# refusals (error line, exit status), each mode's bytes, the other engine's
+# --kernel names (scripts/arch_parity_test.py). x86-64 host with AVX-512 VNNI;
+# the A64 binary runs under qemu.
+.PHONY: test-arch-parity
+test-arch-parity: $(TARGET) $(Q35_TARGET) $(A64_DUAL_TARGET) $(GOLDEN_E2E_DEP)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs both engines: x86_64 host only"; exit 1; }
+	$(PYTHON) scripts/arch_parity_test.py --x86 $(TARGET) --x86-q35 $(Q35_TARGET) --a64 $(A64_DUAL_TARGET) \
+		--models $(GOLDEN_E2E)/models --run "$(A64_RUN)"
+
+# The default (both-mode) binary: no flag and --exact give the exact build's
+# bytes, --fast the fast build's, --fast-prompt --fast's prompt logits and the
+# exact kernels' tokens after (aarch64/tests/dual_test.py); one-mode builds
+# refuse the other modes.
+.PHONY: test-dual-a64
+test-dual-a64: $(A64_DUAL_TARGET) $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GOLDEN_E2E_DEP)
+	$(PYTHON) $(A64_DIR)/tests/dual_test.py --dual $(A64_DUAL_TARGET) --exact $(A64_EXACT_TARGET) \
+		--fast $(A64_FAST_TARGET) --models $(GOLDEN_E2E)/models --run "$(A64_RUN)"
+
 test-fast-e2e-x86: $(TARGET) $(GOLDEN_FAST)/MANIFEST.json
 	$(PYTHON) scripts/x86_fast_e2e.py --bin $(TARGET) --golden $(GOLDEN_FAST) $(if $(E2E_JOBS),-j $(E2E_JOBS))
 
@@ -1755,10 +1803,12 @@ LLAMA_BENCH   ?=
 GGUF          ?=
 OVERSUB       ?= 0
 A64_MODE_NAME := $(if $(filter 1,$(A64_EXACT)),exact,$(if $(filter rt,$(Q8_VARIANT)),fast-rt,fast-v$(Q8_VARIANT)))
-BENCH_BINS    := $(if $(strip $(VARIANTS)),$(foreach v,$(VARIANTS),$(if $(filter exact,$(v)),$(A64_EXACT_TARGET),$(if $(filter fast,$(v)),$(A64_FAST_TARGET),$(A64_VDIR)/asm-llm-v$(v)))),$(A64_TARGET))
+# the default build has both modes: benchmark its fast kernels (the one-mode fast build)
+A64_BENCH_BIN := $(if $(filter dual,$(A64_MODE)),$(A64_FAST_TARGET),$(A64_TARGET))
+BENCH_BINS    := $(if $(strip $(VARIANTS)),$(foreach v,$(VARIANTS),$(if $(filter exact,$(v)),$(A64_EXACT_TARGET),$(if $(filter fast,$(v)),$(A64_FAST_TARGET),$(A64_VDIR)/asm-llm-v$(v)))),$(A64_BENCH_BIN))
 
 bench-a64: $(BENCH_BINS)
-	MODEL="$(MODEL)" ENGINE="$(A64_TARGET)" MODE="$(A64_MODE_NAME)" VARIANTS="$(VARIANTS)" \
+	MODEL="$(MODEL)" ENGINE="$(A64_BENCH_BIN)" MODE="$(A64_MODE_NAME)" VARIANTS="$(VARIANTS)" \
 	BUILD_DIR="$(A64_BUILD)" THREADS="$(BENCH_THREADS)" ROUNDS="$(BENCH_ROUNDS)" NGEN="$(BENCH_NGEN)" \
 	RUN="$(A64_RUN)" LLAMA_BENCH="$(LLAMA_BENCH)" GGUF="$(GGUF)" OVERSUB="$(OVERSUB)" \
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_compare.sh
@@ -1903,7 +1953,8 @@ clean:
 # BM_ENGINE picks the engine objects linked with them:
 #   asmllm  the inference engine of aarch64/*.s, its Linux objects unchanged,
 #           run through engine/linux_abi.s; A64_EXACT / Q8_VARIANT as for the
-#           Linux binary (build/a64/bm/asmllm-exact, build/a64/bm/asmllm-fast)
+#           Linux binary (build/a64/bm/asmllm-dual by default; -exact, -fast);
+#           engine=--exact / --fast / --fast-prompt in LLM.CFG picks the mode
 #   echo    engine/echo.s: no model, for platform tests (build/a64/bm/echo)
 #
 #   make baremetal-a64 [BM_ENGINE=..] [A64_EXACT=1]    -> .../BOOTAA64.EFI
@@ -1926,6 +1977,7 @@ BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL)))
 BM_ENG_asmllm-exact := $(BM_ASMLLM) $(A64_XDIR)/matmul.o
 BM_ENG_asmllm-fast  := $(BM_ASMLLM) $(A64_FDIR)/matmul.o
+BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
 BM_ENG_echo := $(BM_BUILD)/engine/echo.o
 BM_TAG      := $(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
 BM_EFI      := $(BM_BUILD)/$(BM_TAG)/BOOTAA64.EFI
@@ -1966,7 +2018,7 @@ $(BM_BUILD)/$(1)/BOOTAA64.EFI: $(BM_BUILD)/$(1)/image.elf
 	truncate -s %4096 $$@
 	@ls -l $$@
 endef
-$(foreach t,asmllm-exact asmllm-fast echo,$(eval $(call BM_IMAGE_RULES,$(t))))
+$(foreach t,asmllm-exact asmllm-fast asmllm-dual echo,$(eval $(call BM_IMAGE_RULES,$(t))))
 
 # Disk image: GPT, one FAT32 EFI system partition with the image, LLM.CFG and
 # the model as MODEL.BIN (the default model= name).
@@ -2299,6 +2351,14 @@ BM_LOAD_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-
 test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_LOAD_MODELS),--model $(m)) --smp 2
+
+# The default (both-mode) image: each mode picked by engine= in LLM.CFG gives the
+# Linux binary's bytes with the same flag (released images: engine=--fast).
+test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
+		--run "$(A64_RUN)" $(foreach m,$(BM_TEST_MODELS),--model $(m)) --smp 2 \
+		--engine-opts=--fast --engine-opts=--exact --engine-opts=--fast-prompt \
+		"--engine-opts=--fast --kernel il16sdot --q4-kernel q4il"
 
 test-baremetal-echo-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_TEST_PY) echo --efi $(BM_BUILD)/echo/BOOTAA64.EFI --smp $(BM_TEST_SMP)

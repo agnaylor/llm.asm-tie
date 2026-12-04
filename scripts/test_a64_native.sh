@@ -27,7 +27,7 @@ set -u
 MAKE=${MAKE:-make}
 tarball=${1:?usage: test_a64_native.sh <golden tarball> [suite ...]}
 shift
-ALL="kernels cpus e2e fast rt q4 numa tune repack-e2e tp-stress worker batch slots rss server bigfile export q35-e2e q35-fast q35-rt q35-ref q35-worker q35-server v3-cross gguf pretok"
+ALL="kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress worker batch slots rss server bigfile export q35-e2e q35-fast q35-rt q35-ref q35-worker q35-server v3-cross gguf pretok"
 suites=${*:-$ALL}
 
 if [ "$(uname -m)" != aarch64 ]; then
@@ -68,6 +68,7 @@ for s in $suites; do
 	cpus)       t=test-cpus-a64 ;;
 	e2e)        t=test-e2e-a64 ;;
 	fast)       t=test-fast-a64 ;;
+	dual)       t=test-dual-a64 ;;
 	rt)         t=test-rt-a64 ;;
 	q4)         t=test-q4-a64
 	            if [ ! -f "$dest/golden-e2e/models/synth-q1-q4k.asmbin" ] || [ ! -f "$dest/golden-rss/synth-rss-q4k.asmbin" ]; then
