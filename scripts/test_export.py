@@ -9,7 +9,12 @@ test_export.py -- scripts/export_weights.py on fabricated checkpoints
   2. the same tensors in 3 shards with model.safetensors.index.json, in 2
      shards without the index, with a tied lm_head.weight in the last shard,
      and with list-style tokenizer merges: identical to (1)
-  3. untied lm_head (tie_word_embeddings false, as in Qwen3-8B+): refused, exit 2
+  3. untied lm_head (tie_word_embeddings false, as in Qwen3-8B+): v2 and v1,
+     single == 2 shards; header (tied flag clear, off_lm_head at 112 64-byte
+     aligned after the final norm, file size); the head's rows decode to
+     lm_head.weight within half a Q8_0 step; refused: --embed-quant q4_0,
+     --q4-version 3 with Q4 layers; with --engine, the engine's logits at
+     the first position equal a numpy forward pass that reads lm_head.weight
   4. a second shape (dim 160, hidden 608: K not a multiple of 128) single vs
      sharded
   5. a failed export (checkpoint without model.norm.weight, found only after
@@ -87,6 +92,70 @@ def header(path):
                 q4_mask=struct.unpack_from("<I", h, 112 if struct.unpack_from("<I", h, 4)[0] == 3 else 120)[0],
                 lm_head=struct.unpack_from("<Q", h, 112)[0] if struct.unpack_from("<I", h, 4)[0] != 3 else 0,
                 file_size=struct.unpack_from("<Q", h, 104)[0])
+
+
+def untied_tests(a, w):
+    """Section 3 of the module docstring. Returns the untied files for the engine runs."""
+    import export_weights as ew
+    d1, d2 = os.path.join(w, "tiny-untied"), os.path.join(w, "tiny-untied-sh")
+    make(d1, "--shape", "tiny", "--untied")
+    make(d2, "--shape", "tiny", "--untied", "--shards", "2")
+    files = {}
+    for scale in ("fp16", "fp32"):
+        o1, o2 = os.path.join(w, f"untied-{scale}.asmbin"), os.path.join(w, f"untied-{scale}-sh.asmbin")
+        r1, r2 = export(EXPORT, d1, o1, scale), export(EXPORT, d2, o2, scale)
+        ok = r1.returncode == 0 and r2.returncode == 0
+        check(f"untied lm_head {scale}: exports succeed, single == sharded", ok and same(o1, o2),
+              (r1.stderr + r2.stderr).decode()[-400:])
+        if not ok:
+            continue
+        files[scale] = o1
+        with open(o1, "rb") as f:
+            blob = f.read()
+        ver, dim = struct.unpack_from("<II", blob, 4)
+        vocab, = struct.unpack_from("<I", blob, 32)
+        flags, = struct.unpack_from("<I", blob, 60)
+        off_norm, size, off_lm = struct.unpack_from("<QQQ", blob, 96)
+        k = dim + dim // (16 if scale == "fp16" else 8)
+        check(f"untied lm_head {scale}: header (v{ver}, tied flag clear, head after the final norm, file size)",
+              ver == (2 if scale == "fp16" else 1) and flags & 1 == 0 and off_lm % 64 == 0
+              and off_lm == ew.align64(off_norm + 4 * dim) and size == ew.align64(off_lm + vocab * k) == len(blob),
+              f"v{ver} flags {flags:#x} off_norm {off_norm} off_lm {off_lm} size {size} len {len(blob)}")
+        rows = np.frombuffer(blob, np.uint8, vocab * k, off_lm).reshape(vocab, k)
+        q = rows[:, :dim].copy().view(np.int8).astype(np.float32).reshape(vocab, dim // 32, 32)
+        sc = (rows[:, dim:].copy().view("<f2") if scale == "fp16" else rows[:, dim:].copy().view("<f4")).astype(np.float32)
+        got = q * sc[:, :, None]
+        want = ew.Checkpoint(d1).read_rows_f32("lm_head.weight", 0, vocab).reshape(vocab, dim // 32, 32)
+        err = np.abs(got - want).max(axis=2) / np.maximum(sc, 1e-30)
+        check(f"untied lm_head {scale}: rows decode to lm_head.weight within half a step", float(err.max()) <= 0.5 + 1e-3,
+              f"largest error {float(err.max()):.4f} steps")
+    o = os.path.join(w, "untied-bad.asmbin")
+    for label, extra, text in (("--embed-quant q4_0", ["--embed-quant", "q4_0"], "needs tied embeddings"),
+                               ("--q4-version 3", ["--quant", "q4_0", "--q4-version", "3"], "--q4-version 4")):
+        if os.path.exists(o):
+            os.remove(o)
+        r = export(EXPORT, d1, o, "fp16", *extra)
+        msg = r.stderr.decode()
+        check(f"untied lm_head with {label} refused (exit 2, message, no output)",
+              r.returncode == 2 and text in msg and not os.path.exists(o), msg[-300:])
+    if a.engine and "fp16" in files:
+        import eval_quant
+        ref = eval_quant.Bf16Ref(d1, fake_quant="q8_0")
+        ref.act_quant = eval_quant.act_q8
+        toks = [17, 42, 7, 900, 33, 5, 1000, 2000]
+        want = ref.logits(toks)
+        got = eval_quant.asm_logits(a.engine, files["fp16"], toks, 2, ref.emb_rows)
+        spread = want.max(axis=1) - want.min(axis=1)
+        rel = np.abs(want - got).max(axis=1) / spread
+        ref.head = ref.emb                       # the same pass with the embedding as the head
+        tied = np.abs(ref.logits(toks[:1])[0] - want[0]).max() / spread[0]
+        # Position 0 (attention over itself only) agrees to the float summation order; later
+        # positions of this random tiny model carry roundings that fall the other way, about 1% of
+        # the spread with a tied head as with this one, so they are reported, not held to it.
+        check("untied lm_head: engine logits at position 0 equal the numpy forward pass on lm_head.weight "
+              "(%.2g of the spread; with the embedding as the head %.2g; later positions at most %.2g)"
+              % (rel[0], tied, float(rel.max())), rel[0] <= 1e-4 and tied > 0.1 and got.argmax(1)[0] == want.argmax(1)[0])
+    return files
 
 
 def q4_tests(a, w):
@@ -279,15 +348,7 @@ def main():
                 r = export(a.old, d, o2, scale)
                 check(f"{label}: previous exporter gives the same bytes", r.returncode == 0 and same(o2, o))
 
-    d = os.path.join(w, "tiny-untied")
-    make(d, "--shape", "tiny", "--untied", "--shards", "2")
-    o = os.path.join(w, "untied.asmbin")
-    if os.path.exists(o):
-        os.remove(o)
-    r = export(EXPORT, d, o)
-    msg = r.stderr.decode()
-    check("untied lm_head refused (exit 2, message, no output)",
-          r.returncode == 2 and "tie_word_embeddings is false" in msg and not os.path.exists(o), msg[-300:])
+    untied = untied_tests(a, w)
 
     # A late failure must not touch an existing output file.
     d = os.path.join(w, "tiny-bad")
@@ -383,7 +444,7 @@ def main():
     q4_files = q4_tests(a, w)
 
     if a.engine:
-        for model in (outs["fp16"], outs["fp32"], oa):
+        for model in [outs["fp16"], outs["fp32"], oa] + [untied[k] for k in sorted(untied)]:
             args = ["-m", model, "-p", "Hello there", "-n", "12", "--print-tokens"]
             r1, r3 = run([a.engine] + args + ["-t", "1"]), run([a.engine] + args + ["-t", "3"])
             ok = r1.returncode == 0 and r3.returncode == 0 and r1.stdout and r1.stdout == r3.stdout
@@ -393,7 +454,8 @@ def main():
     if a.engines:
         x86, a64 = a.engines
         run_a64 = shlex.split(a.run) + [a64]
-        for model in [outs["fp16"], outs["fp32"], oa] + [q4_files[k] for k in sorted(q4_files)]:
+        for model in [outs["fp16"], outs["fp32"], oa] + [untied[k] for k in sorted(untied)] + \
+                [q4_files[k] for k in sorted(q4_files)]:
             for t in ("1", "3"):
                 args = ["-m", model, "-p", "Hello there", "-n", "12", "-t", t, "--print-tokens"]
                 rx = run([x86] + args)

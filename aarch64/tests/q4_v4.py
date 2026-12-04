@@ -7,9 +7,9 @@ For every synth-q*.asmbin in DIR (version 3 with a layer stride: Q4 tensors,
 projection mask at header offset 112) the script writes the same file as
 version 4 (0 at offset 112, the mask at 120: upstream's layout) and each
 engine must print the same stdout and stderr (timing masked) and exit status
-for both. A version 4 file and a version 2 file with a non-zero value at
-offset 112 (the place of an untied output head) must be refused with the
-untied lm_head line and exit status 2. Python 3 stdlib only.
+for both. A version 4 file and a version 2 file with the tied flag and a
+non-zero value at offset 112 (the offset of an untied output head) must be
+refused with upstream's line for that and exit status 2. Python 3 stdlib only.
 """
 import argparse
 import glob
@@ -23,7 +23,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
 
-UNTIED = b"error: model stores an untied lm_head (header off_lm_head), which is not supported\n"
+TIEDHEAD = b"error: model header sets both tied embeddings and an lm_head offset\n"   # the tied flag and an output head offset
 
 
 def main():
@@ -69,16 +69,16 @@ def main():
                     check("%s %s -t %s: version 4 header, same bytes as version 3 (mask 0x%02x)"
                           % (os.path.basename(m), name, t, mask), r3[0] == 0 and r3 == r4, (r3[2] + r4[2]).decode("latin1"))
                 r = run(binary, bad, "1")
-                check("%s %s: version 4 with an output head offset is refused" % (os.path.basename(m), name),
-                      r == (2, b"", UNTIED), repr(r))
+                check("%s %s: version 4, tied, with an output head offset is refused" % (os.path.basename(m), name),
+                      r == (2, b"", TIEDHEAD), repr(r))
         m = os.path.join(a.models, "synth-s1-v2.asmbin")
         b = bytearray(open(m, "rb").read())
         struct.pack_into("<Q", b, 112, 4096)
         open(bad, "wb").write(b)
         for name, binary in (x.split("=", 1) for x in a.bin):
             r = run(binary, bad, "1")
-            check("synth-s1-v2.asmbin %s: version 2 with an output head offset is refused" % name,
-                  r == (2, b"", UNTIED), repr(r))
+            check("synth-s1-v2.asmbin %s: version 2, tied, with an output head offset is refused" % name,
+                  r == (2, b"", TIEDHEAD), repr(r))
     print("q4_v4: %d failure(s)" % fails)
     return 1 if fails else 0
 

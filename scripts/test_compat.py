@@ -23,8 +23,8 @@ a Q8_0 and a Q4_0 embedding and with projection groups kept Q8_0 (v4):
   3. the Q4 file this tree wrote before version 4 (--q4-version 3: version 3,
      projection mask at header offset 112) loads in this tree's engines with
      the output of the version 4 file; upstream's engine refuses it;
-  4. a file with a non-zero output head offset (header offset 112) is
-     refused by this tree's engines with the untied lm_head line.
+  4. a file with the tied flag and a non-zero output head offset (header
+     offset 112) is refused by this tree's engines with upstream's line.
 """
 import argparse
 import os
@@ -37,7 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import test_export as te  # noqa: E402
 
-UNTIED = b"error: model stores an untied lm_head (header off_lm_head), which is not supported\n"
+TIEDHEAD = b"error: model header sets both tied embeddings and an lm_head offset\n"   # the tied flag and an output head offset
 
 
 def main():
@@ -119,7 +119,7 @@ def main():
         for name, eng in ours:
             p = gen(eng, fb, "1")
             te.check(f"{label}: this tree's {name} engine refuses a non-zero output head offset",
-                     p[0] == 2 and p[1] == b"" and p[2] == UNTIED, "rc %d %r" % (p[0], p[2][-200:]))
+                     p[0] == 2 and p[1] == b"" and p[2] == TIEDHEAD, "rc %d %r" % (p[0], p[2][-200:]))
         for f in (fb,):
             os.unlink(f)
 

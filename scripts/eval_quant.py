@@ -111,6 +111,12 @@ class Bf16Ref:
         """Rows [r0, r1) of the embedding as float32."""
         return self.ck.read_rows_f32("model.embed_tokens.weight", r0, r1)
 
+    def head(self, r0, r1):
+        """Rows [r0, r1) of the LM head: lm_head.weight when the model is untied, else the embedding."""
+        if self.cfg.get("tie_word_embeddings", True):
+            return self.emb(r0, r1)
+        return self.ck.read_rows_f32("lm_head.weight", r0, r1)
+
     def logits(self, tokens):
         c = self.cfg
         D, H, KV, hd = c["hidden_size"], c["num_attention_heads"], c["num_key_value_heads"], c["head_dim"]
@@ -165,7 +171,7 @@ class Bf16Ref:
         hq = A(h)
         V = self.emb_rows
         out = np.empty((N, V), dtype=np.float32)
-        head = getattr(self, "head", self.emb)  # an untied LM head where the model has one
+        head = self.head                         # an untied LM head where the model has one
         for r in range(0, V, 16384):
             e = head(r, min(V, r + 16384))
             out[:, r : r + 16384] = hq @ (_fq_q8(e) if self.fq else e).T

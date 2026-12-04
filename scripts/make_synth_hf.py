@@ -182,9 +182,10 @@ def tensor_list35(sh, lm_head, lin_dim):
 
 def tensor_chunks(name, shape, dtype, seed, rows_per=8192):
     """Deterministic data of one tensor, yielded in row blocks (bounded RAM).
-    lm_head.weight reproduces embed_tokens (tied)."""
-    src = "model.embed_tokens.weight" if name == "lm_head.weight" else name
-    if name == "lm_head.weight" and any(n.startswith("model.language_model.") for n in _NAMES):
+    lm_head.weight reproduces embed_tokens (tied), or has values of its own
+    (--untied)."""
+    src = "model.embed_tokens.weight" if name == "lm_head.weight" and not _UNTIED else name
+    if name == "lm_head.weight" and not _UNTIED and any(n.startswith("model.language_model.") for n in _NAMES):
         src = "model.language_model.embed_tokens.weight"
     M = shape[0]
     K = int(np.prod(shape[1:])) if len(shape) > 1 else 1
@@ -208,6 +209,7 @@ def tensor_chunks(name, shape, dtype, seed, rows_per=8192):
 
 
 _NAMES = []   # tensor names of the checkpoint being written (tensor_chunks)
+_UNTIED = []  # non-empty: lm_head.weight is not a copy of the embedding (--untied)
 
 
 def write_shards(out, tensors, n_shards, dtype, seed, index):
@@ -251,11 +253,14 @@ def main():
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--no-index", action="store_true", help="sharded, but no model.safetensors.index.json")
     ap.add_argument("--lm-head", action="store_true", help="also store lm_head.weight (equal to embed_tokens)")
-    ap.add_argument("--untied", action="store_true", help="tie_word_embeddings false (+ lm_head.weight)")
+    ap.add_argument("--untied", action="store_true",
+                    help="tie_word_embeddings false (+ lm_head.weight with values of its own)")
     ap.add_argument("--dtype", default="BF16", choices=["BF16", "F16", "F32"])
     ap.add_argument("--merges", default="string", choices=["string", "list"], help="tokenizer.json merges style")
     ap.add_argument("--seed", type=int, default=20261129)
     a = ap.parse_args()
+    if a.untied:
+        _UNTIED.append(True)
     os.makedirs(a.out, exist_ok=True)
     if a.shape in SHAPES35:
         return main35(a)

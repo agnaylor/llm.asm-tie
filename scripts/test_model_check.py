@@ -40,7 +40,8 @@ TOK = {
 
 MSG_SHORT = "error: model file is shorter than the 128-byte .asmbin header\n"
 MSG_TRUNC = "error: model file is shorter than its header says (truncated or incomplete copy)\n"
-MSG_UNTIED = "error: model stores an untied lm_head (header off_lm_head), which is not supported\n"
+MSG_TIEDHEAD = "error: model header sets both tied embeddings and an lm_head offset\n"
+MSG_LMHEAD = "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header\n"
 MSG_NOHEAD = "error: model header has neither tied embeddings nor an lm_head\n"
 MSG_RANGE = "error: a tensor in the model header lies outside the file\n"
 MSG_TOKHDR = "error: tokenizer section header lies outside the file\n"
@@ -148,17 +149,45 @@ class ModelCheckTests(unittest.TestCase):
         self.refused(MSG_TRUNC, truncate=self.size - 1)
 
     def test_lm_head(self):
-        # off_lm_head 0 with the tied flag is the accepted case (test_valid_files_load)
+        # off_lm_head 0 with the tied flag is the accepted case (test_valid_files_load). Upstream's
+        # rules: tied and an offset; untied and none; an offset not 64-byte aligned or inside the
+        # header; an untied head that does not fit the file; a Q4 embedding with an untied head.
         for version in (1, 2):
             with self.subTest(version=version):
-                self.refused(MSG_UNTIED, self.header("off_lm_head", self.size - 4096), version)
-        self.refused(MSG_UNTIED, self.header("off_lm_head", U64))
+                self.refused(MSG_TIEDHEAD, self.header("off_lm_head", self.size - 4096), version)
+        self.refused(MSG_TIEDHEAD, self.header("off_lm_head", U64))
 
-        def untied_flag(data):
-            self.header("flags", 2 | 4)(data)
-            self.header("off_lm_head", self.size - 4096)(data)
-        self.refused(MSG_UNTIED, untied_flag)
+        def untied(off, flags=2 | 4):
+            def edit(data):
+                self.header("flags", flags)(data)
+                self.header("off_lm_head", off)(data)
+            return edit
         self.refused(MSG_NOHEAD, self.header("flags", 2 | 4))
+        for off in (64, 96, 0x1001, self.size - 4095):
+            with self.subTest(off_lm_head=off):
+                self.refused(MSG_LMHEAD, untied(off))
+        for off in (self.size - 4096, align64(self.size), 1 << 63, U64 - 63):
+            with self.subTest(off_lm_head=off):
+                self.refused(MSG_RANGE, untied(off))
+
+    def test_untied_head_loads(self):
+        # the embedding's rows again after the file: an untied head that is a copy of the
+        # embedding gives the tied file's output
+        for version in (1, 2):
+            with self.subTest(version=version):
+                data = bytearray(self.base[version])
+                off_emb = get(data, *HDR["off_embed"])
+                shift = 4 if version == 2 else 3
+                emb = bytes(data[off_emb:off_emb + VOCAB * (DIM + (DIM >> shift))])
+                off = align64(len(data))
+                data += bytes(off - len(data)) + emb
+                data += bytes(align64(len(data)) - len(data))
+                struct.pack_into("<Q", data, HDR["file_size"][0], len(data))
+                struct.pack_into("<Q", data, HDR["off_lm_head"][0], off)
+                struct.pack_into("<I", data, HDR["flags"][0], get(data, *HDR["flags"]) & ~1)
+                tied, untied = self.run_model(bytes(self.base[version])), self.run_model(bytes(data))
+                self.assertEqual(untied.returncode, 0, untied.stderr)
+                self.assertEqual(untied.stdout, tied.stdout)
 
     def test_sections_outside_file(self):
         for name, length in (("off_embed", VOCAB * 34), ("off_layers", 0), ("off_final_norm", DIM * 4)):
