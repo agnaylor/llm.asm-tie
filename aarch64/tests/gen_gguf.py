@@ -56,9 +56,11 @@ key in a granite file, RoPE scaling, Granite's template with a newline after
 <|end_of_text|>; the x86 engine reads neither family).
 
 Untied LM heads (output.weight, as Qwen3-8B and larger have): synth-u1-untied.gguf
-(synth-g1 with a random Q8_0 head; "untied": against the numpy forward pass),
-synth-u2-same.gguf (the head is the embedding's bytes: "untied_same", the output of
-synth-g1), synth-u3-q6k.gguf (dim 256, the types of a Q4_K_M file, a Q6_K head).
+(synth-g1 with a random Q8_0 head), synth-u2-same.gguf (the head is the embedding's
+bytes: "untied_same", the output of synth-g1), synth-u3-q6k.gguf (dim 256, the types
+of a Q4_K_M file, a Q6_K head). u1 and synth-w2 are in "conv" (their .asmbin carries
+the head at header offset 112), u3 in "mixed"; the three are in "untied" too, for a
+numpy forward pass that reads output.weight itself.
 Matrix rows longer than 16384 values: synth-w1-wide.gguf (hidden 18944 as
 Qwen2.5-7B, n_heads * head_dim 17408; ffn_down Q4_K, attn_output Q6_K) and
 synth-w2-wide-untied.gguf (hidden 25600 as Qwen3-32B, ffn_down Q6_K, an untied
@@ -636,17 +638,19 @@ def main():
                         T + "token_embd.weight has type Q4_K, which is not supported for the embedding")
     bad["bad-untied-q4k"] = (dict(shape=big, head=T_Q4_K),
                              T + "output.weight has type Q4_K, which is not supported for the LM head")
-    # Untied LM heads (output.weight): u1 a random Q8_0 head, u3 a Q6_K head next to the types of a
-    # Q4_K_M file (numpy reference: no .asmbin holds an untied head); u2 the embedding's bytes as the
-    # head, which must give the output of synth-g1 (the same file without it)
+    # Untied LM heads (output.weight): u1 a random Q8_0 head ("conv": against its .asmbin, whose
+    # header carries the head), u3 a Q6_K head next to the types of a Q4_K_M file ("mixed"); both
+    # also against the numpy forward pass ("untied"); u2 the embedding's bytes as the head, which must
+    # give the output of synth-g1 (the same file without it)
     files["untied"], files["untied_same"] = [], {}
-    for name, kw, seed in (
-            ("synth-u1-untied.gguf", dict(head=T_Q8_0), a.seed),
-            ("synth-u3-q6k.gguf", dict(head=T_Q6_K, shape=big, mtypes=dict({p: T_Q4_K for p in proj}, **{
+    for name, kind, kw, seed in (
+            ("synth-u1-untied.gguf", "conv", dict(head=T_Q8_0), a.seed),
+            ("synth-u3-q6k.gguf", "mixed", dict(head=T_Q6_K, shape=big, mtypes=dict({p: T_Q4_K for p in proj}, **{
                 emb: T_Q6_K, "blk.0.attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K})), a.seed + 5)):
         blob, _ = build(np.random.default_rng(seed), template, **kw)
         open(os.path.join(a.out, name), "wb").write(blob)
         files["untied"].append(name)
+        files[kind].append(name)
     blob, _ = build(np.random.default_rng(a.seed), template, head="copy")
     open(os.path.join(a.out, "synth-u2-same.gguf"), "wb").write(blob)
     files["untied_same"]["synth-u2-same.gguf"] = "synth-g1.gguf"
@@ -662,6 +666,7 @@ def main():
                     mtypes={"ffn_down.weight": T_Q6_K}, head=T_Q8_0)
     open(os.path.join(a.out, "synth-w2-wide-untied.gguf"), "wb").write(blob)
     files["untied"].append("synth-w2-wide-untied.gguf")
+    files["conv"].append("synth-w2-wide-untied.gguf")
     for name, (kw, line) in bad.items():
         tpl = kw.pop("template", template)
         blob, _ = build(np.random.default_rng(a.seed), tpl, **kw)

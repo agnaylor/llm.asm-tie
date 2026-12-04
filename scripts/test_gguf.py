@@ -16,8 +16,8 @@ those groups widened to Q8_0. Qwen3 files run on --bin, Qwen3.5 files on
 --bin35. Every bad file must end the engine with exit status 2 and its one
 line, the line the ARM64 engine prints.
 
-Untied LM heads ("untied": no .asmbin holds one) are compared with the numpy
-forward pass of scripts/gguf_ref.py; "untied_same" (the head is the
+Untied LM heads ("untied") are also compared with the numpy forward pass of
+scripts/gguf_ref.py, which reads output.weight itself; "untied_same" (the head is the
 embedding's bytes) must give the output of the file without the head; "wide"
 files (rows longer than 16384 values) read a 70-token prompt in chunks with
 the tokens and logits of one token at a time.

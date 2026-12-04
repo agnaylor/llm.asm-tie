@@ -16,8 +16,8 @@ without an .asmbin form (types that change by layer; Qwen3.5 with Q4_K
 matrices) are compared with the numpy forward pass of scripts/gguf_ref.py.
 Every bad file must end the engine with exit status 2 and its one line.
 
-Untied LM heads ("untied": no .asmbin holds one) are compared with the numpy
-forward pass; "untied_same" (the head is the embedding's bytes) must give the
+Untied LM heads ("untied") are also compared with the numpy forward pass,
+which reads output.weight itself; "untied_same" (the head is the embedding's bytes) must give the
 output of the same file without the head. "wide" files (rows longer than 16384
 values) also read a 70-token prompt in chunks and one token at a time (the same
 tokens and logits), and the fast build decodes with --batch 3 (il8mmla) as in
