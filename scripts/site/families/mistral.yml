@@ -111,6 +111,9 @@ numbers:
   - what: Writing and reading vs llama.cpp on the smallest Azure Arm VM
     value: "writing 1.05x (6.3 vs 6.0 tok/s), reading a prompt 0.69x (16.5 vs 24.0 tok/s)"
     where: Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads, llama.cpp b12855
+  - what: Reading a prompt on Graviton2 (the same Arm cores as Azure's Ampere Altra), vs llama.cpp
+    value: "0.98 to 0.99x (20.3 vs 20.6 tok/s at 4 threads); was 0.70x before the faster kernel for these cores"
+    where: m6g.xlarge (AWS Graviton2, 4 vCPU) and c6g.4xlarge (AWS Graviton2, 16 vCPU), 4, 8 and 16 threads
   - what: 4-bit file (Q4_K_M), vs llama.cpp on the same file
     value: "writing 1.20 to 1.41x (46.0 tok/s at 16 threads, empty context); reading a prompt 0.52 to 0.69x"
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 to 2,324 tokens

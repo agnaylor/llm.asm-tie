@@ -663,6 +663,24 @@ This engine / llama.cpp:
 
 Resident memory during these runs is in [MODELS.md](MODELS.md#memory).
 
+### Neoverse N1 (Graviton2, Azure Ampere Altra), reading the prompt
+
+Neoverse N1 has `sdot` but no `smmla`, so prompts used to go through `il16sdot`, which sums each 16-byte block across lanes. `il4sdot` keeps the four rows of a group in the four lanes (`sdot` by element on a 4-byte interleave, no reduction per block) and takes the whole prompt chunk at once. It is now the default on N1 at up to 16 threads. Output bytes are the same as `il16sdot` (logits of every position, 1 to 16 threads). Writing speed is unchanged. Other CPUs keep their kernels.
+
+Prompt reading, tok/s, prompt of about 550 tokens (Mistral 596), 8-bit files, llama.cpp b12855 `llama-bench -p 512`, the faster of flash attention off and on:
+
+| Machine | Model | Threads | Before (`il16sdot`) | Now (`il4sdot`) | llama.cpp | Now vs llama.cpp |
+|---|---|---:|---:|---:|---:|---:|
+| m6g.xlarge (Graviton2, 4 vCPU) | Mistral-7B | 4 | 14.5 | 20.3 | 20.6 | 0.99x |
+| m6g.xlarge | Qwen3-1.7B | 4 | 73.3 | 92.0 | 95.5 | 0.96x |
+| c6g.4xlarge (Graviton2, 16 vCPU) | Mistral-7B | 8 | 28.9 | 40.4 | 41.0 | 0.99x |
+| c6g.4xlarge | Mistral-7B | 16 | 56.8 | 79.8 | 81.3 | 0.98x |
+| c6g.4xlarge | Qwen3-1.7B | 8 | 144.2 | 180.8 | 189.0 | 0.96x |
+| c6g.4xlarge | Qwen3-1.7B | 16 | 277.0 | 346.4 | 372.8 | 0.93x |
+| c6g.4xlarge | Qwen3-0.6B | 16 | 695.3 | 801.2 | 935.7 | 0.86x |
+
+Averages of 3 runs. The llama.cpp column on c6g.4xlarge comes from an earlier run of the same files on the same instance type. Azure's Standard_D4ps_v5 uses the same N1 cores; it has not been re-measured since this change.
+
 ### x86, decode with context in the cache
 
 c7a.4xlarge (EPYC 9R14, 16 vCPU), Qwen3-0.6B Q8_0, the x86 engine before and after paired attention (attention reads each cached K and V row once for two query heads; output byte-identical, checked at every point), llama.cpp b12855 on the GGUF file, `llama-bench -p 0 -n 64 -d N`, the faster of flash attention off and on. 64 tokens generated after about N tokens of raw prompt; median of 3, tok/s.
