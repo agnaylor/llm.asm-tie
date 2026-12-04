@@ -145,6 +145,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">60.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 threads</td><td class="n">35.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">21.5 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">23.4 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">18.5 tok/s</td><td><span class="badge warn">usable</span></td></tr>
     </tbody>
   </table></div>
@@ -159,7 +160,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <tr><td class="k">Output, vs an independent reference implementation</td><td class="n">same next token, KL divergence under 1e-4</td><td class="q">r8g.4xlarge (AWS Graviton4, 16 vCPU), the real weights</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">111 texts (12 with accented capitals) and 8 chat conversations, on Graviton4, c7i.4xlarge and c7a.4xlarge</td></tr>
       <tr><td class="k">x86 output, vs an independent reference implementation</td><td class="n">same next token, KL divergence under 1e-4</td><td class="q">c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa), 16 vCPU each, the real weights</td></tr>
-      <tr><td class="k">x86 writing the answer, vs llama.cpp</td><td class="n">0.96 to 1.02x with an empty context; 0.79 to 0.88x with 2,048 tokens in the cache at 16 threads</td><td class="q">c7i.4xlarge and c7a.4xlarge, 8 and 16 threads</td></tr>
+      <tr><td class="k">x86 writing the answer, vs llama.cpp</td><td class="n">0.96 to 1.06x with an empty context; 0.95 to 1.07x with 2,048 tokens in the cache</td><td class="q">c7i.4xlarge and c7a.4xlarge, 8 and 16 threads</td></tr>
       <tr><td class="k">x86 reading the prompt, vs llama.cpp</td><td class="n">0.88 to 0.93x on c7a; 0.35 to 0.38x on c7i (0.71 to 0.95x with --fast-prompt), where llama.cpp uses AMX</td><td class="q">c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 551 and 2,151 tokens</td></tr>
     </tbody>
   </table></div>

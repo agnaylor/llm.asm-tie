@@ -190,6 +190,8 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <tr><td class="k">granite-3.1-2b-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">81.9 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">granite-3.1-8b-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">27.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">granite-3.1-8b-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 threads</td><td class="n">18.0 tok/s</td><td><span class="badge warn">usable</span></td></tr>
+      <tr><td class="k">granite-3.1-8b-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">11.3 tok/s</td><td><span class="badge warn">usable</span></td></tr>
+      <tr><td class="k">granite-3.1-8b-instruct, Q8_0</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">8.6 tok/s</td><td><span class="badge off">batch only</span></td></tr>
     </tbody>
   </table></div>
   <p class="note"><strong>Recommended for SmolLM2-1.7B-Instruct, Q8_0:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 115.1 tok/s.</p>
@@ -204,7 +206,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">Granite 1.05 to 1.29x; SmolLM2 0.92 to 1.23x (llama.cpp is faster only at 8 threads with an empty context)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Writing speed at 16 threads, empty context</td><td class="n">SmolLM2-1.7B 115 tok/s, Granite 2B 82 tok/s, Granite 8B 27.6 tok/s</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Reading the prompt on x86, vs llama.cpp</td><td class="n">c7a: 0.76 to 0.99x. c7i: 0.37 to 0.51x by default, 0.58 to 1.13x with <code>--fast-prompt</code></td><td class="q">c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
-      <tr><td class="k">Writing the answer on x86, vs llama.cpp</td><td class="n">0.85 to 1.11x (Granite 8B 0.97 to 1.11x)</td><td class="q">c7a.4xlarge and c7i.4xlarge</td></tr>
+      <tr><td class="k">Writing the answer on x86, vs llama.cpp</td><td class="n">0.83 to 1.12x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a</td><td class="q">c7a.4xlarge and c7i.4xlarge</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">Granite identical; SmolLM2 identical but for one case (below)</td><td class="q">98 texts and 7 chat conversations, on Graviton4 and c7i</td></tr>
     </tbody>
   </table></div>
