@@ -1036,7 +1036,7 @@ worker_main:
     mov     [rbx + 64], rax
     lea     r8, [rel g_tpl_seq]
     xor     r9d, r9d                    ; ids written
-    mov     r10d, 4 * TPL_ITEMS         ; items in all (kind 0: none)
+    mov     r10d, TPL_SEQS * TPL_ITEMS  ; items in all (kind 0: none)
 .ready_tpl_item:
     cmp     qword [r8], 1
     jne     .ready_tpl_next

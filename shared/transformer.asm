@@ -63,7 +63,9 @@ extern arch_reset
 extern arch_qk
 extern arch_qk_group
 extern arch_rope_freqs
+extern arch_rope_cs
 extern g_arch_flags
+extern g_arch_rot
 extern g_arch_lm
 extern g_arch_attsc
 extern g_arch_logit
@@ -980,6 +982,11 @@ model_init:
     mov     rsi, [rbx + CTX_ROT_DIM]
 %else
     mov     rsi, [rbx + CTX_HEAD_DIM]
+%if ARCH_GG
+    mov     rax, [rel g_arch_rot]       ; phi3: over the first g_arch_rot dims (arch.asm)
+    test    rax, rax
+    cmovnz  rsi, rax
+%endif
 %endif
     vmovss  xmm0, [rbx + CTX_ROPE_THETA]
     call    init_rope_freqs
@@ -2212,7 +2219,11 @@ transformer_forward:
     shr     rcx, 1                      ; half_dim
 %endif
     mov     r8,  [rsp + 0]              ; pos
+%if ARCH_GG
+    call    arch_rope_cs                ; compute_rope_cs, phi3's attn_factor (arch.asm)
+%else
     call    compute_rope_cs
+%endif
 
     ; 3. Transformer Layer Loop (l = 0 .. n_layers - 1)
     mov     qword [rsp + 16], 0
@@ -2968,7 +2979,11 @@ bb_j_emb:
     mov     rcx, [rbx + CTX_HEAD_DIM]
     shr     rcx, 1
     BB_POS  r8, r12, rbp
+%if ARCH_GG
+    call    arch_rope_cs                ; compute_rope_cs, phi3's attn_factor (arch.asm)
+%else
     call    compute_rope_cs
+%endif
     inc     r12
     jmp     .lp
 .done:

@@ -216,6 +216,8 @@
 %define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
 %define TOK_WHOLE_BITS      19          ; slots of the whole-token hash (g_tok_whole)
 %define TPL_ITEMS           12          ; items per chat template sequence (g_tpl_seq)
+%define TPL_SEQS            5           ; sequences per template: start, user prefix, generation
+                                        ; prompt, end of an assistant turn, more tokens (READY)
 
 %define TOK_HEADER_BYTES    64          ; tokenizer section header
 %define TOK_B2T_BYTES       1024        ; uint32 byte_to_tok[256]

@@ -4,7 +4,9 @@
 ; the models built on it (qwen2: Qwen2.5, Qwen2.5-Coder,
 ; DeepSeek-R1-Distill-Qwen), IBM Granite 3.x (granite: llama's layout with
 ; four scales, which gg_granite turns into g_arch_emb, g_arch_attsc,
-; g_arch_logit and the RMSNorm epsilon). The
+; g_arch_logit and the RMSNorm epsilon), Phi-4-mini (phi3: NeoX RoPE on the
+; first g_arch_rot dims of a head, LongRoPE short factors as frequency
+; divisors, cos / sin times g_arch_af). The
 ; x86 side of aarch64/arch.s. gguf_load sets the state below for such a
 ; file; model_init clears it first (arch_reset), so every .asmbin and every
 ; Qwen3 GGUF file has it all 0 and never comes here. Default Linux build only
@@ -15,13 +17,18 @@
 ;                    place of QK-Norm and RoPE for the heads of g: q, k, v
 ;                    biases (AF_QKV_BIAS; k and v follow q as the fused
 ;                    projection writes them), then RoPE on its q heads and k
-;                    head: NeoX halves as Qwen3, or adjacent pairs
-;                    (AF_ROPE_PAIRS: llama.cpp writes llama's q / k rows in
-;                    the order of its own RoPE)
+;                    head: NeoX halves as Qwen3 (on the first g_arch_rot
+;                    dims of each head when that is set: phi3), or adjacent
+;                    pairs (AF_ROPE_PAIRS: llama.cpp writes llama's q / k
+;                    rows in the order of its own RoPE)
 ;   arch_qk          (rdi q, rsi cos, rdx sin, rcx layer) the same for every g
 ;   arch_rope_freqs  ()  divides the RoPE inverse frequencies by
-;                    rope_freqs.weight (Llama 3.1+ frequency scaling), once
-;                    the arena has them
+;                    rope_freqs.weight (Llama 3.1+ frequency scaling) or
+;                    rope_factors_short.weight (phi3), once the arena has them
+;   arch_rope_cs     (rdi cos, rsi sin, rdx inv_freq, rcx half_dim, r8 pos)
+;                    compute_rope_cs, then cos and sin times g_arch_af when
+;                    that is set (phi3: rope.scaling.attn_factor, llama.cpp's
+;                    mscale of LongRoPE)
 ;   rope_pairs       (rdi vec, rsi cos, rdx sin, rcx heads, r8 head_dim) leaf
 ;   arch_emb         (rdi embedding row of dim floats) times g_arch_emb, if set
 ;                    (Granite)
@@ -29,8 +36,9 @@
 ;
 ; The chat templates (arch_tpls) are data, the same as aarch64/arch.s: per
 ; template the token sequences of a conversation's start, the text before
-; and after a user turn, the end of an assistant turn, and the texts of the
-; two end-of-turn tokens. gg_tpl_compile (gguf.asm) finds their special
+; and after a user turn, the end of an assistant turn, the special tokens a
+; front end needs beyond those (READY only), and the texts of the two
+; end-of-turn tokens. gg_tpl_compile (gguf.asm) finds their special
 ; tokens in the vocabulary by text and writes g_tpl_seq; tok_tpl_chat
 ; (tokenizer.asm) emits them.
 ; ============================================================================
@@ -43,13 +51,18 @@ default rel
 extern g_ctx
 extern g_tok_num3
 extern g_tok_gpt2
+extern g_tok_gpt4o
 extern rope_apply_avx2
 extern vec_add_avx2
+extern compute_rope_cs
 
 global arch_reset
 global arch_qk
 global arch_qk_group
 global arch_rope_freqs
+global arch_rope_cs
+global g_arch_rot
+global g_arch_af
 global rope_pairs
 global arch_emb
 global arch_logits
@@ -78,8 +91,11 @@ arch_reset:
     mov     [rel g_tok_tpl], rax
     mov     [rel g_tok_num3], rax
     mov     [rel g_tok_gpt2], rax
+    mov     [rel g_tok_gpt4o], rax
     mov     [rel g_arch_emb], rax       ; (and g_arch_attsc) no Granite scales
     mov     [rel g_arch_logit], rax
+    mov     [rel g_arch_rot], rax
+    mov     [rel g_arch_af], eax
     ret
 
 ; ----------------------------------------------------------------------------
@@ -241,6 +257,8 @@ arch_qk_group:
     mov     rax, [rbx + CTX_N_HEADS]
     xor     edx, edx
     div     qword [rbx + CTX_N_KV_HEADS]
+    cmp     qword [rel g_arch_rot], 0   ; phi3: the first g_arch_rot dims of each head
+    jne     .partial
     mov     rcx, rax
     mov     rdi, [rsp]
     mov     rsi, r13
@@ -253,6 +271,28 @@ arch_qk_group:
     mov     ecx, 1
     mov     r8,  [rsp + 24]
     call    r15
+    jmp     .ret
+.partial:                               ; one head at a time: the group's q heads, then k head g
+    mov     [rsp + 16], rax             ; q heads left
+.ph:
+    mov     rdi, [rsp]
+    mov     rsi, r13
+    mov     rdx, r14
+    mov     ecx, 1
+    mov     r8,  [rel g_arch_rot]
+    call    r15
+    mov     rax, [rsp + 24]
+    shl     rax, 2
+    add     [rsp], rax
+    dec     qword [rsp + 16]
+    jnz     .ph
+    mov     rdi, [rsp + 8]
+    mov     rsi, r13
+    mov     rdx, r14
+    mov     ecx, 1
+    mov     r8,  [rel g_arch_rot]
+    call    r15
+.ret:
     add     rsp, 40
     pop     rbp
     pop     r15
@@ -309,7 +349,8 @@ rope_pairs:
 
 ; ----------------------------------------------------------------------------
 ; void arch_rope_freqs(void): inv_freq[i] /= rope_freqs[i] (double), i <
-; head_dim / 2, when the file has rope_freqs.weight. Leaf.
+; rot / 2 (rot = g_arch_rot, or head_dim), when the file has
+; rope_freqs.weight (or phi3's rope_factors_short.weight). Leaf.
 ; ----------------------------------------------------------------------------
 arch_rope_freqs:
     mov     rsi, [rel g_arch_ropeff]
@@ -317,7 +358,11 @@ arch_rope_freqs:
     jz      .done
     lea     rax, [rel g_ctx]
     mov     rdi, [rax + CTX_BUF_INV_FREQ]
+    mov     rcx, [rel g_arch_rot]
+    test    rcx, rcx
+    jnz     .rot
     mov     rcx, [rax + CTX_HEAD_DIM]
+.rot:
     shr     rcx, 1
     jz      .done
 .lp:
@@ -333,11 +378,46 @@ arch_rope_freqs:
     ret
 
 ; ----------------------------------------------------------------------------
+; void arch_rope_cs(float *cos, float *sin, const double *inv_freq, uint64
+; half_dim, uint64 pos): compute_rope_cs, then both tables times the float
+; g_arch_af unless it is 0 (as ggml: cosf(theta) * mscale; aarch64/arch.s).
+; ----------------------------------------------------------------------------
+arch_rope_cs:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     r13, rcx
+    call    compute_rope_cs
+    mov     eax, [rel g_arch_af]
+    test    eax, eax
+    jz      .done
+    vmovd   xmm0, eax
+.lp:
+    test    r13, r13
+    jz      .done
+    vmulss  xmm1, xmm0, [rbx]
+    vmovss  [rbx], xmm1
+    vmulss  xmm1, xmm0, [r12]
+    vmovss  [r12], xmm1
+    add     rbx, 4
+    add     r12, 4
+    dec     r13
+    jmp     .lp
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; Chat templates. A sequence is items, then 0: 'S' len text: the special
 ; token with that text; 'T' len text: text, BPE-encoded as a piece of its
 ; own (the reference tokenizer splits at special tokens first). A template:
 ; dq start, user prefix, user suffix (the generation prompt), end of an
-; assistant turn, then the texts (len, text) of the two end-of-turn tokens
+; assistant turn, more special tokens (never written by the engine; READY
+; lists them), then the texts (len, text) of the two end-of-turn tokens
 ; (CTX_EOS_1, CTX_EOS_2). Index: the template kind - 1 (gg_tpl_sniff).
 ; ----------------------------------------------------------------------------
 %macro TS 1
@@ -361,25 +441,28 @@ align 8
 arch_tpls:
     ; 1 Llama 3.1 / 3.2 / 3.3: the system header with its dates, as the
     ; template writes it with no system message (date_string default)
-    dq      tl31_start, tl_pre, tl_suf, tl_close, tl_eot, tl_eos
+    dq      tl31_start, tl_pre, tl_suf, tl_close, tq_none, tl_eot, tl_eos
     ; 2 Llama 3.0: begin_of_text only
-    dq      tl30_start, tl_pre, tl_suf, tl_close, tl_eot, tl_eos
+    dq      tl30_start, tl_pre, tl_suf, tl_close, tq_none, tl_eot, tl_eos
     ; 3 DeepSeek-R1 (distills): <bos><User>...<Assistant>
-    dq      tr_start, tr_pre, tr_suf, tr_close, tr_eos, tr_eos
+    dq      tr_start, tr_pre, tr_suf, tr_close, tq_none, tr_eos, tr_eos
     ; 4 DeepSeek-R1 with "<think>\n" opening the reply (the later template)
-    dq      tr_start, tr_pre, tr_suft, tr_close, tr_eos, tr_eos
+    dq      tr_start, tr_pre, tr_suft, tr_close, tq_none, tr_eos, tr_eos
     ; 5 Qwen2.5 (and -Coder): ChatML with Qwen's default system message
-    dq      tq25_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    dq      tq25_start, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
     ; 6 ChatML without a system message
-    dq      tq_none, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
     ; 7 Mistral v0.3 on the ARM64 engine (aarch64/arch.s); never picked here
     ; (gg_tpl_rules has no rule 7: the x86 engine reads no SentencePiece file)
-    dq      tq_none, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    dq      tq_none, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
     ; 8 SmolLM2: ChatML with SmolLM's default system message
-    dq      ts_start, tq_pre, tq_suf, tq_close, tq_imend, tq_eot
+    dq      ts_start, tq_pre, tq_suf, tq_close, tq_none, tq_imend, tq_eot
     ; 9 Granite 3.x: its default system message (no tools, no documents);
     ; a space after every <|end_of_text|>, as the file's template writes it
-    dq      tg_start, tg_pre, tg_suf, tg_close, tg_eot, tg_eot
+    dq      tg_start, tg_pre, tg_suf, tg_close, tq_none, tg_eot, tg_eot
+    ; 10 Phi-4-mini: <|role|>content<|end|>, no newlines, no default
+    ; system message; <|system|> for a front end's system message
+    dq      tq_none, tp_pre, tp_suf, tp_close, tp_more, tp_end, tp_eot
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -487,6 +570,22 @@ tg_close:
     db      0
 tg_eot: TX  "<|end_of_text|>"
 
+tp_pre:
+    TS      "<|user|>"
+    db      0
+tp_suf:
+    TS      "<|end|>"
+    TS      "<|assistant|>"
+    db      0
+tp_close:
+    TS      "<|end|>"
+    db      0
+tp_more:
+    TS      "<|system|>"
+    db      0
+tp_end: TX  "<|end|>"
+tp_eot: TX  "<|endoftext|>"
+
 section .data
 align 8
 g_tpl_force:                            ; tok_tpl_chat: -1: a conversation starts at
@@ -496,14 +595,15 @@ section .bss
 alignb 8
 g_arch_flags:   resq 1                  ; AF_*: 0 for every .asmbin and Qwen3 file
 g_arch_bias:    resq 1                  ; AF_QKV_BIAS: f32 [layer][q | k | v] in the image
-g_arch_ropeff:  resq 1                  ; f32 [head_dim / 2] RoPE frequency divisors, 0: none
+g_arch_ropeff:  resq 1                  ; f32 [rot / 2] RoPE frequency divisors, 0: none
 g_arch_lm:      resq 1                  ; untied LM head (output.weight, Q8_0 rows), 0: tied
 g_arch_emb:     resd 1                  ; Granite: f32 bits, embedding times this (es / rs), 0: as it is
 g_arch_attsc:   resd 1                  ; Granite: f32 bits, attention scores times this, 0: 1 / sqrt(head_dim)
 g_arch_logit:   resd 1                  ; Granite: f32 bits, logits times this (1 / ls), 0: as they are
-                resd 1
+g_arch_af:      resd 1                  ; phi3: f32 bits, RoPE cos / sin times this (attn_factor), 0: none
+g_arch_rot:     resq 1                  ; phi3: RoPE on the first this many dims of a head, 0: head_dim
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; the kind (1..9, arch_tpls; 7 not here) of the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..10, arch_tpls; 7 not here) of the file's template
                                         ; in g_tpl_seq; 0: none (Qwen3)
-g_tpl_seq:      resb 4 * TPL_ITEMS * 16 ; 4 sequences of {u64 kind, u64 value}: 1 token
+g_tpl_seq:      resb TPL_SEQS * TPL_ITEMS * 16 ; TPL_SEQS sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends

@@ -458,9 +458,10 @@ def main():
         open(path, "wb").write(build(np.random.default_rng(a.seed), **kw))
         for bname, bpath in bins:
             rc, out, err = run(runner + [bpath, "-m", path, "-p", "hello", "-n", "2"])
-            report(rc == 2 and out == b"" and err == line.encode() + b"\n",
-                   "%s %s: exit 2, %r%s" % (f, bname, line, "" if err == line.encode() + b"\n"
-                                            else " (rc %d, %r)" % (rc, err)))
+            # the x86 engine reads no SentencePiece file: its template list has no Mistral
+            ok = err in (line.encode() + b"\n", line.replace("Mistral, ", "").encode() + b"\n")
+            report(rc == 2 and out == b"" and ok,
+                   "%s %s: exit 2, %r%s" % (f, bname, line, "" if ok else " (rc %d, %r)" % (rc, err)))
 
     if a.vocab_from:
         tokens, types, merges, template, eos = real_vocabulary(a.vocab_from)

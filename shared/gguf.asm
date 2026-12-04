@@ -60,6 +60,9 @@ extern g_tok_tpl
 extern g_tpl_seq
 extern g_tok_num3
 extern g_tok_gpt2
+extern g_tok_gpt4o
+extern g_arch_rot
+extern g_arch_af
 extern g_arch_emb
 extern g_arch_attsc
 extern g_arch_logit
@@ -101,7 +104,8 @@ global gguf_load
 %define TN_ONORM        (TN_EMB + 1)
 %define TN_OUT          (TN_EMB + 2)    ; output.weight (llama, qwen2: an untied LM head)
 %define TN_ROPEF        (TN_EMB + 3)    ; rope_freqs.weight (Llama 3 frequency divisors)
-%define TN_COUNT        (TN_EMB + 4)
+%define TN_ROPES        (TN_EMB + 4)    ; rope_factors_short.weight (phi3 LongRoPE, short context)
+%define TN_COUNT        (TN_EMB + 5)
 %define K_ATTN_NORM     0
 %define K_Q_NORM        1
 %define K_K_NORM        2
@@ -132,15 +136,21 @@ global gguf_load
 %define KEY_ALIAS       22              ; key 22 + i is key i (1..9) under the qwen35 prefix
 %define KEY_LLAMA       31              ; key 31 + i is key i (1..9) under the llama prefix
 %define KEY_QWEN2       40              ; key 40 + i is key i (1..9) under the qwen2 prefix
-%define KEY_PRE         50              ; tokenizer.ggml.pre (llama, qwen2, granite: required)
-%define KEY_SCALE       51              ; 51, 52 (and 57): llama / qwen2 (granite) .rope.scaling.type (refused unless none)
+%define KEY_PRE         50              ; tokenizer.ggml.pre (llama, qwen2, granite, phi3: required)
+%define KEY_SCALE       51              ; 51, 52 (57, 71): llama / qwen2 (granite, phi3) .rope.scaling.type (refused unless none)
 %define KEY_SCORES      53              ; 53..56: not read here (aarch64/gguf.s: a SentencePiece vocabulary)
 %define KEY_GROPE       57              ; granite.rope.scaling.type (refused unless none)
 %define KEY_GSCALE      58              ; 58..61: the four granite scales (granite only, required)
 %define KEY_GRANITE     61              ; key 61 + i is key i (1..9) under the granite prefix
-%define GA_LLAMA        3               ; gg_arch: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite
+%define KEY_PHI3S       71              ; phi3.rope.scaling.type (refused unless none)
+%define KEY_PHI3X       72              ; 72..74: phi3 rope.dimension_count, rope.scaling.attn_factor,
+                                        ; rope.scaling.original_context_length (phi3 only, optional)
+%define KEY_PHI3        74              ; key 74 + i is key i (1..9) under the phi3 prefix
+%define KEY_SEEN        64              ; keys from here on have no gg_have bit (none is required)
+%define GA_LLAMA        3               ; gg_arch: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
 %define GA_QWEN2        4
 %define GA_GRANITE      5
+%define GA_PHI3         6
 
 ; header fields (the build's constants.inc defines some of them for one build only)
 %define GH_MAGIC        0
@@ -234,6 +244,9 @@ gguf_load:
     call    gg_header
     test    eax, eax
     jnz     .hdr_only
+%if ARCH_GG
+    call    gg_phi3
+%endif
     call    gg_prescan
     call    gg_count_tok
 
@@ -631,7 +644,7 @@ gg_parse:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
     xor     ecx, ecx                    ; which prefix the key has: bit 0 qwen3,
-    lea     eax, [rbp - 1]              ; 1 qwen35, 2 llama, 3 qwen2, 4 granite
+    lea     eax, [rbp - 1]              ; 1 qwen35, 2 llama, 3 qwen2, 4 granite, 5 phi3
     cmp     eax, 9
     jae     .pfx2
     mov     ecx, 1
@@ -639,6 +652,14 @@ gg_parse:
 .pfx2:
     cmp     ebp, KEY_Q35_FIRST
     jb      .pfx
+    mov     ecx, 32                     ; phi3: its numbers and dimension keys
+    cmp     ebp, KEY_PHI3
+    ja      .pfx_phi3
+    cmp     ebp, KEY_PHI3X
+    jae     .pfx
+    xor     ecx, ecx
+    cmp     ebp, KEY_PHI3S
+    je      .pfx
     mov     ecx, 16
     cmp     ebp, KEY_GRANITE
     ja      .pfx_granite
@@ -666,11 +687,21 @@ gg_parse:
     jmp     .pfx
 .pfx_granite:
     sub     ebp, KEY_GRANITE
+    jmp     .pfx
+.pfx_phi3:
+    sub     ebp, KEY_PHI3
 .pfx:
     or      [rel gg_pfx], rcx
     call    gg_u32                      ; value type
     mov     r15d, eax
+    cmp     ebp, KEY_SEEN               ; (phi3's own keys: no bit; none is required)
+    jae     .no_bit
     bts     qword [rel gg_have], rbp
+.no_bit:
+    cmp     ebp, KEY_PHI3X
+    jae     .kv_phi3
+    cmp     ebp, KEY_PHI3S
+    je      .kv_ext
     cmp     ebp, KEY_GSCALE
     jae     .kv_gscale
     cmp     ebp, KEY_PRE
@@ -709,6 +740,17 @@ gg_parse:
 .u32_low:
     lea     rcx, [rel gg_val]
     mov     [rcx + rbp*8], rax
+    jmp     .kv
+.kv_phi3:                               ; rope.dimension_count, original_context_length
+    mov     eax, 4                      ; (UINT32); attn_factor (FLOAT32)
+    mov     ecx, 6
+    cmp     ebp, KEY_PHI3X + 1
+    cmove   eax, ecx
+    cmp     r15d, eax
+    jne     .kv_type
+    call    gg_u32
+    lea     rcx, [rel gg_p3]
+    mov     [rcx + rbp*8 - 8 * KEY_PHI3X], rax
     jmp     .kv
 .kv_gscale:                             ; granite.embedding_scale ... logit_scale
     cmp     r15d, 6                     ; FLOAT32
@@ -779,6 +821,14 @@ gg_parse:
     mov     ecx, 7
     call    gg_eq
     mov     ebx, GA_GRANITE
+    test    eax, eax
+    jnz     .arch_ok
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_phi3]
+    mov     ecx, 4
+    call    gg_eq
+    mov     ebx, GA_PHI3
     test    eax, eax
     jnz     .arch_ok
     FAIL    gg_e_arch
@@ -894,6 +944,14 @@ gg_parse:
     call    gg_eq
     mov     ebx, 4
     test    eax, eax
+    jnz     .pre_ok
+    mov     rdi, r13                    ; Phi-4-mini: o200k's expression (pretok.asm)
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_gpt4o]
+    mov     ecx, 6
+    call    gg_eq
+    mov     ebx, 5
+    test    eax, eax
     jz      .kv
 .pre_ok:
     mov     [rel gg_pre], rbx
@@ -919,7 +977,7 @@ gg_parse:
     jne     .req_fam
     or      ecx, 0x7F << 16             ; and keys 16..22
 .req_fam:
-    cmp     ebx, GA_LLAMA               ; llama, qwen2, granite: key_length may be
+    cmp     ebx, GA_LLAMA               ; llama, qwen2, granite, phi3: key_length may be
     jb      .req                        ; absent (head_dim = dim / heads); the
     and     ecx, ~(1 << 7)              ; pre-tokenizer must be named
     bts     rcx, KEY_PRE
@@ -947,6 +1005,9 @@ gg_parse:
     je      .req_alias
     mov     ecx, KEY_GRANITE
     cmp     ebx, GA_GRANITE
+    je      .req_alias
+    mov     ecx, KEY_PHI3
+    cmp     ebx, GA_PHI3
     jne     gg_fail_key
 .req_alias:
     add     eax, ecx
@@ -961,7 +1022,7 @@ gg_parse:
     jnz     gg_fail_meta
     cmp     ebx, GA_LLAMA
     jb      .tpl_hash
-    cmp     qword [rel gg_pre], 3       ; llama, qwen2: a pre-tokenizer the engine has,
+    cmp     qword [rel gg_pre], 3       ; llama, qwen2, granite, phi3: a pre-tokenizer it has,
     jne     .pre_known                  ; a chat template it knows by its tokens
     FAIL    gg_e_pre
 .pre_known:
@@ -1117,6 +1178,14 @@ gg_classify:
     mov     r12d, TN_ROPEF
     test    eax, eax
     jnz     .ret
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_ropes]
+    mov     ecx, gg_n_ropes_e - gg_n_ropes
+    call    gg_eq
+    mov     r12d, TN_ROPES
+    test    eax, eax
+    jnz     .ret
 .blk:
     mov     r12, -1
     cmp     rbp, 6                      ; "blk.N.x"
@@ -1194,6 +1263,10 @@ gg_tname:
     lea     rsi, [rel gg_n_ropef]
     mov     edx, gg_n_ropef_e - gg_n_ropef
     cmp     edi, TN_ROPEF
+    je      .ret
+    lea     rsi, [rel gg_n_ropes]
+    mov     edx, gg_n_ropes_e - gg_n_ropes
+    cmp     edi, TN_ROPES
     je      .ret
     mov     eax, edi
     xor     edx, edx
@@ -1442,6 +1515,12 @@ gg_header:
     mov     ecx, 1 << 20
     cmp     rax, rcx
     cmova   rax, rcx
+    mov     rcx, [rel gg_p3 + 16]     ; phi3: never past the LongRoPE original context,
+    test    rcx, rcx                    ; where the short factors are the ones that apply
+    jz      .octx
+    cmp     rax, rcx
+    cmova   rax, rcx
+.octx:
     mov     [rbx + GH_MAX_SEQ], eax
     mov     rax, [rel gg_val + 8*8]
 %if ARCH_GG
@@ -1615,6 +1694,118 @@ gg_header:
     FAIL    gg_e_lingroup
 .vocab:
     FAIL    gg_e_vocab
+
+%if ARCH_GG
+; ----------------------------------------------------------------------------
+; gg_phi3: a phi3 file (Phi-4-mini). attn_qkv is q | k | v and ffn_up is
+; gate | up: each is checked whole, then its parts stand in the records of
+; attn_q, attn_k, attn_v, ffn_gate, ffn_up as rows of the file's tensor, so
+; gg_walk lays them out as a llama file's. rope.dimension_count (0: the
+; whole head) at most the head and a multiple of 16 (the RoPE kernels).
+; ----------------------------------------------------------------------------
+gg_phi3:
+    cmp     qword [rel gg_arch], GA_PHI3
+    jne     .ret
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel gg_hdr]
+    mov     rax, [rel gg_p3]
+    test    rax, rax
+    jz      .rot_ok
+    mov     ecx, [rbx + GH_HEAD_DIM]
+    cmp     rax, rcx
+    ja      .rot_bad
+    test    eax, 15
+    jnz     .rot_bad
+.rot_ok:
+    mov     r14d, [rbx + GH_HEADS]
+    imul    r14d, [rbx + GH_HEAD_DIM]   ; q_dim
+    mov     r15d, [rbx + GH_KV_HEADS]
+    imul    r15d, [rbx + GH_HEAD_DIM]   ; kv_dim
+    xor     ebp, ebp                    ; layer
+.layer:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .done
+    imul    r12d, ebp, TN_PER_LAYER
+    lea     edi, [r12 + K_QKV]          ; attn_qkv [dim, q_dim + 2 kv_dim]
+    mov     esi, -1
+    mov     edx, [rbx + GH_DIM]
+    lea     ecx, [r14 + r15*2]
+    call    gg_tensor
+    lea     edi, [r12 + K_QKV]
+    call    gg_rec
+    mov     r13, rax
+    lea     edi, [r12 + K_Q]
+    xor     esi, esi
+    mov     edx, r14d
+    call    gg_part
+    lea     edi, [r12 + K_K]
+    mov     esi, r14d
+    mov     edx, r15d
+    call    gg_part
+    lea     edi, [r12 + K_V]
+    lea     esi, [r14 + r15]
+    mov     edx, r15d
+    call    gg_part
+    lea     edi, [r12 + K_UP]           ; ffn_up [dim, 2 hidden]
+    mov     esi, -1
+    mov     edx, [rbx + GH_DIM]
+    mov     ecx, [rbx + GH_HIDDEN]
+    shl     ecx, 1
+    call    gg_tensor
+    lea     edi, [r12 + K_UP]
+    call    gg_rec
+    mov     r13, rax
+    lea     edi, [r12 + K_GATE]
+    xor     esi, esi
+    mov     edx, [rbx + GH_HIDDEN]
+    call    gg_part
+    lea     edi, [r12 + K_UP]           ; (last: it reads its own record first)
+    mov     esi, [rbx + GH_HIDDEN]
+    mov     edx, esi
+    call    gg_part
+    inc     ebp
+    jmp     .layer
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+.ret:
+    ret
+.rot_bad:
+    FAIL    gg_e_phi3rot
+
+; gg_part(edi = record, esi = first row, edx = rows; r13 = the whole tensor's
+; record, checked by gg_tensor): the record names those rows of it. A file
+; that also has the part as a tensor of its own is malformed.
+gg_part:
+    mov     r8, [r13 + TN_SRS]
+    imul    r8, rsi
+    add     r8, [r13 + TN_OFF]
+    mov     r9, [r13 + TN_TYPE]
+    mov     r10, [r13 + TN_D0]
+    call    gg_rec
+    cmp     rax, r13
+    je      .set
+    cmp     qword [rax + TN_SEEN], 0
+    jne     gg_fail_meta
+.set:
+    mov     [rax + TN_OFF], r8
+    mov     [rax + TN_TYPE], r9
+    mov     [rax + TN_D0], r10
+    mov     [rax + TN_D1], rdx
+    mov     qword [rax + TN_SEEN], 3
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; gg_prescan: the engine's weight type of each projection group (Qwen3): Q4_K
@@ -3616,7 +3807,8 @@ gg_find:
 ; gg_walk_ext: a llama / qwen2 file's tensors the .asmbin layout has no place
 ; for, past its end (gg_walk, both passes; offsets in gg_x_*): q | k | v
 ; biases per layer where layer 0 has them (qwen2), F32 as they are;
-; rope_freqs.weight (Llama 3.1+); output.weight as Q8_0 rows (Q4_K refused,
+; rope_freqs.weight (Llama 3.1+), or a phi3 file's rope_factors_short.weight;
+; output.weight as Q8_0 rows (Q4_K refused,
 ; as the ARM64 engine does); the whole-token hash (llama-bpe, built in pass
 ; 2 by gg_whole). Pass 2 then compiles the chat template (gg_tpl_compile).
 ; ----------------------------------------------------------------------------
@@ -3654,6 +3846,22 @@ gg_walk_ext:
     jmp     .bias
 .rope:
     lea     rax, [rel gg_tens]
+    cmp     qword [rel gg_arch], GA_PHI3
+    jne     .ropef
+    cmp     qword [rax + TN_ROPEF * TN_SIZE + TN_SEEN], 0
+    jne     .phi3freqs                  ; (llama.cpp's phi3 reads no rope_freqs.weight)
+    cmp     qword [rax + TN_ROPES * TN_SIZE + TN_SEEN], 0
+    je      .out
+    PAD64
+    WPOS_TO [rel gg_x_ropeff]           ; the LongRoPE short factors: rot / 2 divisors
+    mov     edi, TN_ROPES
+    mov     esi, [rel gg_p3]          ; rope.dimension_count (0: the whole head)
+    test    esi, esi
+    cmovz   esi, [rbx + GH_HEAD_DIM]
+    shr     esi, 1
+    call    gg_e_vec
+    jmp     .out
+.ropef:
     cmp     qword [rax + TN_ROPEF * TN_SIZE + TN_SEEN], 0
     je      .out
     PAD64
@@ -3703,6 +3911,8 @@ gg_walk_ext:
     pop     rbp
     pop     rbx
     ret
+.phi3freqs:
+    FAIL    gg_e_phi3freqs
 
 ; ----------------------------------------------------------------------------
 ; gg_whole: llama-bpe's ignore_merges. The whole-token hash at gg_x_whole
@@ -3809,7 +4019,7 @@ gg_tpl_compile:
     push    r15
     mov     rax, [rel gg_tplk]
     dec     rax
-    imul    rax, rax, 48
+    imul    rax, rax, (TPL_SEQS + 2) * 8
     lea     rbx, [rel arch_tpls]
     add     rbx, rax                    ; the template
     lea     r12, [rel g_tpl_seq]
@@ -3851,9 +4061,9 @@ gg_tpl_compile:
     mov     qword [r14], 0
     mov     qword [r14 + 8], 0
     inc     r13d
-    cmp     r13d, 4
+    cmp     r13d, TPL_SEQS
     jb      .seq
-    mov     rbp, [rbx + 32]             ; the end-of-turn tokens
+    mov     rbp, [rbx + TPL_SEQS * 8]   ; the end-of-turn tokens
     movzx   esi, byte [rbp]
     lea     rdi, [rbp + 1]
     xor     edx, edx
@@ -3862,7 +4072,7 @@ gg_tpl_compile:
     test    rax, rax
     js      .special
     mov     [rel gg_hdr + GH_EOS_1], eax
-    mov     rbp, [rbx + 40]
+    mov     rbp, [rbx + TPL_SEQS * 8 + 8]
     movzx   esi, byte [rbp]
     lea     rdi, [rbp + 1]
     xor     edx, edx
@@ -3892,6 +4102,8 @@ gg_publish:
     mov     eax, AF_NO_QKNORM           ; qwen2: NeoX RoPE as Qwen3
     cmp     qword [rel gg_arch], GA_QWEN2
     je      .bias
+    cmp     qword [rel gg_arch], GA_PHI3 ; phi3: NeoX RoPE on the first rot dims
+    je      .bias
     or      eax, AF_ROPE_PAIRS          ; llama.cpp's llama (and granite) q / k rows: RoPE on pairs
 .bias:
     mov     rdx, [rel gg_x_bias]
@@ -3913,10 +4125,29 @@ gg_publish:
     PUB     gg_x_ropeff, g_arch_ropeff
     PUB     gg_x_lm, g_arch_lm
     PUB     gg_x_whole, g_tok_whole
-    xor     eax, eax                    ; llama-bpe: \p{N}{1,3}
-    cmp     qword [rel gg_pre], 1
+    mov     rdx, [rel gg_pre]
+    xor     eax, eax                    ; llama-bpe, gpt-4o: \p{N}{1,3}
+    cmp     rdx, 1
     sete    al
+    cmp     rdx, 5
+    sete    cl
+    or      al, cl
     mov     [rel g_tok_num3], rax
+    xor     eax, eax                    ; gpt-4o: its own expression (pretok.asm)
+    cmp     rdx, 5
+    sete    al
+    mov     [rel g_tok_gpt4o], rax
+    mov     rax, [rel gg_p3]          ; phi3: RoPE on the first rot dims (0: the
+    cmp     eax, [rel gg_hdr + GH_HEAD_DIM] ; whole head), cos / sin times attn_factor
+    jne     .rot
+    xor     eax, eax
+.rot:
+    mov     [rel g_arch_rot], rax
+    mov     eax, [rel gg_p3 + 8]
+    xor     ecx, ecx
+    cmp     eax, 0x3F800000             ; 1.0: nothing to scale
+    cmove   eax, ecx
+    mov     [rel g_arch_af], eax
     xor     eax, eax                    ; smollm, refact: digits alone, GPT-2's expression
     cmp     qword [rel gg_pre], 4
     sete    al
@@ -4108,6 +4339,10 @@ gg_s_none:      db "none"
 gg_s_granite:   db "granite"
 gg_s_smollm:    db "smollm"
 gg_s_refact:    db "refact"
+gg_s_phi3:      db "phi3"
+gg_s_gpt4o:     db "gpt-4o"
+gg_n_ropes:     db "rope_factors_short.weight"
+gg_n_ropes_e:
 
 %macro KS 2
 %1: db %2
@@ -4184,6 +4419,19 @@ KS gk67, "granite.attention.head_count_kv"
 KS gk68, "granite.attention.key_length"
 KS gk69, "granite.attention.layer_norm_rms_epsilon"
 KS gk70, "granite.rope.freq_base"
+KS gk71, "phi3.rope.scaling.type"
+KS gk72, "phi3.rope.dimension_count"    ; keys 72..74: phi3 only
+KS gk73, "phi3.rope.scaling.attn_factor"
+KS gk74, "phi3.rope.scaling.original_context_length"
+KS gk75, "phi3.block_count"             ; keys 1..9 of a phi3 file
+KS gk76, "phi3.context_length"
+KS gk77, "phi3.embedding_length"
+KS gk78, "phi3.feed_forward_length"
+KS gk79, "phi3.attention.head_count"
+KS gk80, "phi3.attention.head_count_kv"
+KS gk81, "phi3.attention.key_length"
+KS gk82, "phi3.attention.layer_norm_rms_epsilon"
+KS gk83, "phi3.rope.freq_base"
 KS gx0,  "attn_norm.weight"
 KS gx1,  "attn_q_norm.weight"
 KS gx2,  "attn_k_norm.weight"
@@ -4215,7 +4463,7 @@ align 8
 %endmacro
 gg_keys:
 %assign i 0
-%rep 71
+%rep 84
     KP gk %+ i
 %assign i i+1
 %endrep
@@ -4312,6 +4560,9 @@ gg_tpl_rules:
     db      9                           ; Granite 3.0 / 3.1: the default system message
     NEEDLE  "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM."
     NEEDLE  "<|end_of_text|> '"         ; and a space after <|end_of_text|>
+    db      10                          ; Phi-4-mini
+    NEEDLE  "<|assistant|>"
+    NEEDLE  "|>' + message['content'] + '<|end|>'"
     db      0
 ; GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
 gg_type_names:
@@ -4355,11 +4606,13 @@ gg_e_lingroup:  db "error: GGUF file with fewer Gated DeltaNet key heads than va
 gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses", 10, 0
 gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
-gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact)", 10, 0
-gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Granite)", 10, 0
+gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)", 10, 0
+gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Granite, Phi-4-mini)", 10, 0
 gg_e_gscale:    db "error: GGUF granite scales must be positive numbers", 10, 0
 gg_e_ropescale: db "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported", 10, 0
 gg_e_tplspecial: db "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary", 10, 0
+gg_e_phi3rot:   db "error: GGUF phi3.rope.dimension_count is larger than the head or not a multiple of 16, which is not supported", 10, 0
+gg_e_phi3freqs: db "error: GGUF phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read", 10, 0
 gg_e_outq4:     db "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head", 10, 0
 %ifdef QWEN35
 gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0
@@ -4387,15 +4640,16 @@ gg_sp:          resq 1                  ; stack pointer gg_fail unwinds to
 gg_err:         resq 1
 gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
 gg_kidx:        resq 1
-gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen35.*, 2 llama.*, 3 qwen2.*, 4 granite.*
-gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite
+gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen35.*, 2 llama.*, 3 qwen2.*, 4 granite.*, 5 phi3.*
+gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
 gg_pre:         resq 1                  ; tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
-                                        ; 4 smollm / refact
+                                        ; 4 smollm / refact, 5 gpt-4o
 gg_gscale:      resq 4                  ; granite: embedding, residual, attention, logit scale (f32 bits)
 gg_g_emb:       resd 1                  ; gg_granite: es / rs, as, 1 / ls (f32 bits), else 0
 gg_g_att:       resd 1
 gg_g_logit:     resd 1
                 resd 1
+gg_p3:          resq 3                  ; phi3: rope.dimension_count, attn_factor (f32 bits), original_context_length; 0: absent
 gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
 gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
 gg_x_ropeff:    resq 1
