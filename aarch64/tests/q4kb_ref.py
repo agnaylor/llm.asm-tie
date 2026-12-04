@@ -46,7 +46,7 @@ def logits(path, toks, one=False):
 
     def act(gname, x):
         y = q32(x)
-        if not one and R.g.tensors[gname][1] == ga.T_Q4_K and N > 1:
+        if not one and R.g.tensors[gname][1] == ga.T_Q4_K and not R.widened(gname) and N > 1:
             y[:N - 1] = act_q256(x[:N - 1])
         return y
 
@@ -66,7 +66,8 @@ def logits(path, toks, one=False):
     for l in range(c["num_hidden_layers"]):
         gn = lambda s: "blk.%d.%s.weight" % (l, s)  # noqa: E731
         vec = lambda s: np.frombuffer(ga.f32_vec(R.g, gn(s), R.g.tensors[gn(s)][0][0]), dtype="<f4")  # noqa: E731
-        mm = lambda s, x: (act(gn(s), x).astype(np.float64) @ R.matrix(gn(s)).astype(np.float64).T).astype(F32)  # noqa: E731
+        mm = lambda s, x: (act(gn(s), x).astype(np.float64)  # noqa: E731
+                           @ R.matrix(gn(s), to_q8=R.widened(gn(s))).astype(np.float64).T).astype(F32)
         xn = rms(h, vec("attn_norm"))
         q = mm("attn_q", xn).reshape(N, H, hd)
         k = mm("attn_k", xn).reshape(N, KV, hd)

@@ -55,7 +55,10 @@
 .equ HDR_FLAG_Q4_LAYERS,    8           // v4, Q4 v3: per-layer projections are Q4 (HDR_Q4_MASK)
 .equ HDR_FLAG_Q4_EMBED,     16          // v4, Q4 v3: tied embedding / LM head is Q4_0
 .equ HDR_FLAG_Q4K,          32          // v4, Q4 v3: the Q4 projections use the Q4_K layout
-.equ HDR_FLAG_Q4_PL,        128         // x86 widened .asmbin: groups Q4_K in some layers only (refused)
+.equ HDR_FLAG_Q4_PL,        128         // v4, Q4 v3: a group may be Q4_K in some layers only: the Q8_0 slot in
+                                        // every layer, Q4_K rows from its start where the layer's tail u32
+                                        // (Q4C_* groups, the first word of its last Q4_PL_TAIL bytes) says so
+.equ Q4_PL_TAIL,            64
 .equ HDR_FLAG_GG_ARCH,      64          // set by gg_parse only (the loader clears it in an .asmbin):
                                         // not a Qwen3 vocabulary, the template ids come from gg_tokenizer
 
@@ -360,6 +363,8 @@
 .equ Q4C_O,                 2           //   o_proj
 .equ Q4C_GU,                4           //   fused gate|up
 .equ Q4C_DOWN,              8           //   down_proj
+.equ Q4C_ALL,               15
+.equ Q4C_PL,                32          //   HDR_FLAG_Q4_PL: groups per layer (the layer's tail word)
 .equ CTX_Q4_EMBED,          596         // uint32: 1 = tied embedding / LM head is Q4_0
 .equ CTX_Q4_TYPE,           600         // uint32: weight type of the Q4 projections (1 Q4_0, 2 Q4_K)
 .equ CTX_KEY_DIM,           608         // Hk*Dk: the q and k widths of a DeltaNet layer

@@ -1262,10 +1262,11 @@ golden-fast-a64: $(GOLDEN_FAST)/MANIFEST.json
 # --kernel names (scripts/arch_parity_test.py). x86-64 host with AVX-512 VNNI;
 # the A64 binary runs under qemu.
 .PHONY: test-arch-parity
-test-arch-parity: $(TARGET) $(Q35_TARGET) $(A64_DUAL_TARGET) $(GOLDEN_E2E_DEP)
+GGUF_DIR ?= $(BUILD)/gguf
+test-arch-parity: $(TARGET) $(Q35_TARGET) $(A64_DUAL_TARGET) $(GOLDEN_E2E_DEP) $(GGUF_DIR)/gguf.json
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs both engines: x86_64 host only"; exit 1; }
 	$(PYTHON) scripts/arch_parity_test.py --x86 $(TARGET) --x86-q35 $(Q35_TARGET) --a64 $(A64_DUAL_TARGET) \
-		--models $(GOLDEN_E2E)/models --run "$(A64_RUN)"
+		--models $(GOLDEN_E2E)/models --run "$(A64_RUN)" --gguf-dir $(GGUF_DIR)
 
 # The default (both-mode) binary: no flag and --exact give the exact build's
 # bytes, --fast the fast build's, --fast-prompt --fast's prompt logits and the

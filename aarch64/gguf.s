@@ -22,8 +22,9 @@
 // Matrix types: Q8_0 and Q4_K are moved (no arithmetic), in Qwen3 and
 // Qwen3.5 files; Q6_K, Q3_K, Q5_K, Q2_K, F32, F16 and BF16 become Q8_0 at
 // load (gg_conv_rows), and so does Q4_K where the engine has no Q4_K form: a
-// Qwen3.5 embedding, and ffn_gate or ffn_up of a Qwen3.5 layer whose partner
-// is of another type. Vectors are F32. Anything else is refused with one line
+// Qwen3.5 embedding, ffn_gate or ffn_up of a Qwen3.5 layer whose partner is
+// of another type, and attn_q / attn_k / attn_v of a layer where v's type
+// differs from q's and k's (as the x86 loader). Vectors are F32. Anything else is refused with one line
 // naming the tensor and its type. The chat template is not interpreted: the
 // engine has the Qwen template built in, and a file whose
 // tokenizer.chat_template is not a known Qwen one for its architecture (by
@@ -57,7 +58,6 @@
         // locals of gg_plan: the runs of the matrix being put together
         .equ    PL_RUNS,        0               // 4 x {file offset, rows, MF_*, bytes of a row in the file}
         .equ    PL_FMT,         128             // the engine's weight type for the runs (0 Q8_0, 2 Q4_K)
-        .equ    PL_V,           136             // a v_proj of another type: offset, MF_*, row bytes, type
         .equ    PL_GRP,         168             // ME_GRP, ME_GMASK of the matrix
         .equ    PL_GMASK,       176
         .equ    PL_RT,          192             // PLAN_RUN: the engine's weight type of each run
@@ -1842,28 +1842,32 @@ gg_plan:
         strb    w9, [x24, #LT_WT_V]
         b       3f
 2:
-        str     x0, [sp, #PL_V]                 // else q | k, and v by itself
-        stp     x1, x2, [sp, #PL_V + 8]
-        str     x9, [sp, #PL_V + 24]
-        add     x0, x27, x28
-        str     x0, [x24, #LT_PROJ_M]
+        // v of another type than q and k (one of them Q4_K): the three become
+        // Q8_0, one matrix, as the x86 loader and gguf_to_asmbin.py --widen do
+        stp     x0, x28, [sp, #PL_RUNS + 64]
+        stp     x1, x2, [sp, #PL_RUNS + 80]
+        str     xzr, [sp, #PL_FMT]
+        mov     x10, #MF_GG_Q4K_Q8
+        ldr     x9, [sp, #PL_RUNS + 16]
+        cmp     x9, #MF_GG_Q4_K
+        csel    x9, x10, x9, eq
+        str     x9, [sp, #PL_RUNS + 16]
+        ldr     x9, [sp, #PL_RUNS + 48]
+        cmp     x9, #MF_GG_Q4_K
+        csel    x9, x10, x9, eq
+        str     x9, [sp, #PL_RUNS + 48]
+        ldr     x9, [sp, #PL_RUNS + 80]
+        cmp     x9, #MF_GG_Q4_K
+        csel    x9, x10, x9, eq
+        str     x9, [sp, #PL_RUNS + 80]
+        add     x0, x27, x28, lsl #1
         mov     x1, x25
         add     x2, x24, #LT_SLOT + 2 * 8
-        mov     x3, #2
+        mov     x3, #3
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_PROJ]
-        ldr     x0, [sp, #PL_V]
-        stp     x0, x28, [sp, #PL_RUNS]
-        ldp     x1, x2, [sp, #PL_V + 8]
-        stp     x1, x2, [sp, #PL_RUNS + 16]
-        ldr     x9, [sp, #PL_V + 24]
-        str     x9, [sp, #PL_FMT]
-        mov     x0, x28
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + LT_V_SLOT * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_V]
+        mov     w9, #LT_WT_FUSED
+        strb    w9, [x24, #LT_WT_V]
 3:
         PLAN_SEG 0, 7, x25, x27                 // attn_output [dim, q_dim]
         mov     x0, x25

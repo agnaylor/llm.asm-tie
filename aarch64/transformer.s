@@ -792,9 +792,6 @@ model_check:
         ldr     x9, [x15, #HDR_FILE_SIZE]
         cmp     x9, x14
         MC_FAIL hi, me_trunc
-        ldr     w9, [x15, #HDR_FLAGS]           // an x86 widened file with groups Q4_K
-        tst     w9, #HDR_FLAG_Q4_PL             // in some layers only: not this layout
-        MC_FAIL ne, me_q4pl
         // Output projection. Tied: the embedding matrix is the LM head and
         // off_lm_head must be 0. Untied: off_lm_head locates a Q8_0 [vocab,
         // dim] lm_head with the embedding's row layout, 64-byte aligned and
@@ -890,17 +887,21 @@ model_check:
         lsr     w8, w5, #8
         cmp     w8, #2
         csel    x3, x4, x3, eq
+        mov     w2, w5                          // groups Q4_K per layer: any group may be Q4_K
+        tbz     w5, #5, 3f
+        orr     w2, w2, #Q4C_ALL
+3:
         mov     w8, #(Q4C_QKV | Q4C_GU)
-        tst     w5, w8
+        tst     w2, w8
         b.eq    4f
         tst     x9, x3
         MC_FAIL ne, me_q4k
 4:
-        tbz     w5, #1, 5f                      // Q4C_O
+        tbz     w2, #1, 5f                      // Q4C_O
         tst     x13, x3
         MC_FAIL ne, me_q4k
 5:
-        tbz     w5, #3, 6f                      // Q4C_DOWN
+        tbz     w2, #3, 6f                      // Q4C_DOWN
         tst     x10, x3
         MC_FAIL ne, me_q4k
 6:
@@ -943,6 +944,10 @@ model_check:
         ALIGN64 x0
         MC_STRIDE x7, x10, Q4C_DOWN
         madd    x0, x7, x9, x0                  // down_proj [dim, hidden_dim]
+        tbz     w5, #5, 1f                      // HDR_FLAG_Q4_PL: the layer's tail word
+        ALIGN64 x0
+        add     x0, x0, #Q4_PL_TAIL
+1:
         MC_STRIDE x8, x9, 16                    // x8 = row_stride(dim) of the embedding
         ldr     x1, [x15, #HDR_LAYER_STRIDE]
         cmp     x0, x1
@@ -984,7 +989,6 @@ model_check:
 
 // model_check messages (byte-identical in shared/transformer.asm)
 me_trunc:  .asciz "error: model file is shorter than its header says (truncated or incomplete copy)\n"
-me_q4pl:   .asciz "error: this .asmbin has projections that are Q4_K in some layers only (the x86 engine's layout); run the GGUF file\n"
 me_short:  .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
 me_tiedhead: .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
 me_lmhead: .asciz "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header\n"

@@ -325,7 +325,8 @@ ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows}
 
 def rows_for(g, name, M, K, r0=0, r1=None, q4k_to_q8=False):
     """Engine rows [r0, r1) of matrix `name` (M rows of K weights) and its engine type (0 Q8_0, 2 Q4_K).
-    q4k_to_q8: Q4_K becomes Q8_0 through float32 (where the loader does that in a Qwen3.5 file)."""
+    q4k_to_q8: Q4_K becomes Q8_0 through float32 (where the loader does that: a Qwen3.5 file, q | k | v
+    of a layer where v's type differs)."""
     dims, t, _ = g.tensors[name]
     if t not in BLOCK or dims != [K, M] or K % BLOCK[t][1]:
         raise SystemExit("%s: type %s dims %r, want a matrix [%d, %d]" % (name, TYPE_NAMES.get(t, t), dims, K, M))

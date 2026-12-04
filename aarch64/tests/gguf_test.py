@@ -108,7 +108,18 @@ def main():
             for f in files.get("conv", []):
                 for _ in pair(os.path.join(a.dir, f), PROMPTS[1:2], (2,), [[], ["--kernel", "il16sdot"]], a.n):
                     pass
-            # tensor types that change from layer to layer: no .asmbin to compare with, a numpy forward pass
+            # tensor types that change from layer to layer: the .asmbin the x86 loader makes of them
+            # (gguf_to_asmbin.py --widen: a group Q4_K in some layers only holds Q4_K rows there), byte
+            # for byte, and a numpy forward pass
+            for f in files.get("mixed", []):
+                ref = os.path.join(tmp, "widen.asmbin")
+                gguf_to_asmbin.convert(gguf_to_asmbin.GGUF(os.path.join(a.dir, f)), ref, widen=True)
+                for name, binary in bins:
+                    g = run(runner, binary, os.path.join(a.dir, f), PROMPTS[1], a.n, 2, [], tmp, "g")
+                    r = run(runner, binary, ref, PROMPTS[1], a.n, 2, [], tmp, "r")
+                    check("%s %s: same as its --widen .asmbin (%d logits bytes)" % (f, name, len(g[3])),
+                          g[0] == 0 and g == r and len(g[3]) > 0, (g[2] + r[2]).decode(errors="replace"))
+                os.unlink(ref)
             for f in files.get("mixed", []):
                 for name, binary in bins:
                     p = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "scripts", "gguf_ref.py"),

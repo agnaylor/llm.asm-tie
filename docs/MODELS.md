@@ -294,15 +294,18 @@ Stock files of the types the loader converts or mixes, each loaded as published 
 
 `-m model.gguf` works on the x86 engine as on the ARM64 engine: the default build takes Qwen3 files (and Llama 3.x and Qwen2 files, [below](#llama-3x-and-qwen25-on-the-x86-64-engine)), the Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) Qwen3.5 files, and each refuses a file for the other build with the line it gives for the `.asmbin` of it. `shared/gguf.asm` builds, in memory, the `.asmbin` of the model that `scripts/gguf_to_asmbin.py --widen` writes for the file, byte for byte, and the engine runs that image as it runs a mapped `.asmbin`: the same checks, the same kernels, the same output as for the `.asmbin`.
 
-The keys, the tensor names, the known chat templates, the tokenizer tables, the conversions of each type and every error line are those of the ARM64 loader. One thing differs. The x86 forward pass runs q|k|v and gate|up as one matmul each, so a group (q|k|v, o, gate|up, down) has one weight type in a layer:
+The keys, the tensor names, the known chat templates, the tokenizer tables, the conversions of each type and every error line are those of the ARM64 loader. Both forward passes run q|k|v and gate|up as one matmul each, so a group (q|k|v, o, gate|up, down) has one weight type in a layer, and both loaders decide it the same way:
+
+| File | Both engines |
+|---|---|
+| Q8_0, or one type in all matrices, or Q4_K in all matrices of a group | the file's weights |
+| a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K in the layers where all the group's tensors are Q4_K; in the others that group is Q8_0, its Q4_K tensors through float32 as Q5_K does ([tensor types](#tensor-types)). In the `.asmbin` of it (`gguf_to_asmbin.py --widen`) the group keeps a Q8_0-sized slot in every layer, and a word at the end of each layer says which groups are Q4_K there (header flag 128); both engines read that file |
 
 | File | ARM64 engine | x86-64 engine |
 |---|---|---|
-| Q8_0, or one type in all matrices, or Q4_K in all matrices of a group | | the same weights as the ARM64 engine |
-| a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K where the file has Q4_K, per layer | Q4_K in the layers where all the group's tensors are Q4_K; in the others that group is Q8_0, its Q4_K tensors through float32 as Q5_K does ([tensor types](#tensor-types)). The group keeps a Q8_0-sized slot in every layer (memory that a Q4_K layer leaves untouched is not used), and a word at the end of each layer says which groups are Q4_K there (`.asmbin` header flag 128, which the ARM64 engine refuses) |
 | Qwen3.5 with Q4_K matrices | Q4_K where the file has Q4_K | every matrix Q8_0 (the x86 Qwen3.5 build has no Q4 kernels) |
 
-The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file is a llama-family file with its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file). For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
+The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file is a llama-family file with its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file). In exact mode the two engines give the same bytes for every Qwen3, Llama and Qwen2 file, GGUF or `.asmbin`; a Qwen3.5 file with Q4_K matrices runs different weights.
 
 Load: the file is mapped, the image built in anonymous memory, the mapping dropped. The pages of each tensor are given back (`madvise`) once it is in the image, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
 

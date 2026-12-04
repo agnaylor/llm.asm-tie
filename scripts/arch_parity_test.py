@@ -49,6 +49,8 @@ def main():
     ap.add_argument("--x86-q35", help="the x86 Qwen3.5 build: used where the default x86 build sends a file there")
     ap.add_argument("--run", default="qemu-aarch64 -cpu max")
     ap.add_argument("--timeout", type=float, default=600.0)
+    ap.add_argument("--gguf-dir", help="aarch64/tests/gen_gguf.py's files: Qwen3 GGUFs and their "
+                    "gguf_to_asmbin.py --widen .asmbin, exact mode on both engines")
     a = ap.parse_args()
     X = [a.x86]
     A = shlex.split(a.run) + [a.a64]
@@ -98,6 +100,36 @@ def main():
         rx, ra = run(X + ["-m", m, "-p", "hi", "-n", "2", "--kernel", k], T), run(A + ["-m", m, "-p", "hi", "-n", "2", "--kernel", k], T)
         check("--kernel %s: both run, same text" % k, rx[0] == 0 and ra[0] == 0 and rx[1] == ra[1],
               "exit %d vs %d" % (rx[0], ra[0]))
+
+    if a.gguf_dir:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import json
+        import gguf_to_asmbin
+        files = json.load(open(os.path.join(a.gguf_dir, "gguf.json")))
+        with tempfile.TemporaryDirectory() as d:
+            for name in files["good"] + files.get("mixed", []):
+                g = os.path.join(a.gguf_dir, name)
+                gf = gguf_to_asmbin.GGUF(g)
+                xb = X
+                if gf.kv.get("general.architecture") == b"qwen35":
+                    # the x86 Qwen3.5 build has no Q4 kernels: a file with Q4_K matrices runs other weights
+                    if not a.x86_q35 or any(t[1] == gguf_to_asmbin.T_Q4_K for t in gf.tensors.values()):
+                        print("  SKIP %s: Qwen3.5 with Q4_K matrices, or no --x86-q35" % name)
+                        continue
+                    xb = [a.x86_q35]
+                w = os.path.join(d, "w.asmbin")
+                gguf_to_asmbin.convert(gf, w, widen=True)
+                for m, what in ((g, name), (w, name + " --widen .asmbin")):
+                    outs = []
+                    for b in (xb, A):
+                        lf = os.path.join(d, "l")
+                        r = run(b + ["-m", m, "-p", prompt, "-n", "8", "-t", "2", "--exact",
+                                     "--dump-all-logits", lf], T)
+                        outs.append((r[0], r[1], open(lf, "rb").read() if os.path.exists(lf) else b""))
+                        if os.path.exists(lf):
+                            os.unlink(lf)
+                    check("%s --exact: same text, logits and exit status" % what,
+                          outs[0] == outs[1] and outs[0][0] == 0, "exit %d vs %d" % (outs[0][0], outs[1][0]))
 
     print("arch_parity_test: %d failure(s)" % len(FAILS))
     return 1 if FAILS else 0

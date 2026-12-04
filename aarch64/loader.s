@@ -200,12 +200,20 @@ model_load:
         tst     w10, #HDR_FLAG_Q4K
         mov     w28, #1                         // 1 = Q4_0, 2 = Q4_K
         cinc    w28, w28, ne
+        tst     w10, #HDR_FLAG_Q4_PL            // groups Q4_K in some layers only: Q4_K
+        b.eq    8f                              // (the x86 loader's layout of a Q4_K_M file)
+        tst     w10, #HDR_FLAG_Q4K
+        b.eq    .Lml_err_bad_hdr
+        orr     w26, w26, #Q4C_PL
+8:
         tst     w10, #HDR_FLAG_Q4_LAYERS
         b.eq    1f
         ldr     w11, [x23, x13]                 // bit i: q,k,v,o,gate,up,down
         ands    w11, w11, #0x7F
-        mov     w12, #0x7F
-        csel    w11, w12, w11, eq               // 0 = all seven
+        b.ne    9f
+        tbnz    w26, #5, 9f                     // 0 = all seven, unless groups are per layer
+        mov     w11, #0x7F
+9:
         ands    w12, w11, #0x07                 // q|k|v are one fused matmul: all or none
         b.eq    5f
         cmp     w12, #0x07
@@ -471,6 +479,42 @@ model_load:
         add     x9, x9, #LT_STRIDE
         subs    x10, x10, #1
         b.ne    0b
+        // HDR_FLAG_Q4_PL: each layer's groups also from its tail word
+        ldr     w11, [x19, #CTX_Q4_LAYERS]
+        tbz     w11, #5, 9f
+        ldr     x25, [x19, #CTX_LAYER_TAB]
+        ldr     x26, [x19, #CTX_N_LAYERS]
+        ldr     x27, [x23, #HDR_OFF_LAYERS]
+        ldr     x9, [x23, #HDR_LAYER_STRIDE]
+        add     x27, x27, x9
+        sub     x27, x27, #Q4_PL_TAIL           // the first layer's tail word
+1:
+        mov     x0, x27
+        mov     x1, #4
+        ADDR    x2, ld_pl_word
+        bl      ld_read
+        cbnz    x0, .Lml_err_io
+        ADDR    x9, ld_pl_word
+        ldr     w11, [x9]
+        ldr     w12, [x19, #CTX_Q4_TYPE]
+        tbz     w11, #0, 2f                     // Q4C_QKV
+        strb    w12, [x25, #LT_WT_PROJ]
+2:
+        tbz     w11, #1, 3f                     // Q4C_O
+        strb    w12, [x25, #LT_WT_OUT]
+3:
+        tbz     w11, #2, 4f                     // Q4C_GU
+        strb    w12, [x25, #LT_WT_GU]
+4:
+        tbz     w11, #3, 5f                     // Q4C_DOWN
+        strb    w12, [x25, #LT_WT_DOWN]
+5:
+        ldr     x9, [x23, #HDR_LAYER_STRIDE]
+        add     x27, x27, x9
+        add     x25, x25, #LT_STRIDE
+        subs    x26, x26, #1
+        b.ne    1b
+9:
 
         // slot lengths of a v1 / v2 layer (model_check_v3 left a v3 file's)
         ldr     x9, [x19, #CTX_VERSION]
@@ -493,11 +537,35 @@ model_load:
         str     x10, [x9, #7*8]                 // k_norm
 2:
         // ---- the matrices: what the transformer passes to tp_matmul_q8_0 ----
+        ldr     w9, [x19, #CTX_Q4_LAYERS]       // kept while the loop below sets it per layer
+        ADDR    x10, ld_pl_word
+        str     w9, [x10, #4]
         ldr     x25, [x19, #CTX_LAYER_TAB]
         ldr     x26, [x19, #CTX_N_LAYERS]
         ldr     x27, [x19, #CTX_DIM]
         ldr     x28, [x19, #CTX_HIDDEN_DIM]
 3:
+        ldr     w9, [x19, #CTX_Q4_LAYERS]       // HDR_FLAG_Q4_PL: this layer's groups
+        tbz     w9, #5, 13f                     // (from the weight types set above) for
+        and     w9, w9, #~Q4C_ALL               // ld_add_mat
+        ldrb    w10, [x25, #LT_WT_PROJ]
+        cmp     w10, #0
+        cset    w10, ne
+        orr     w9, w9, w10
+        ldrb    w10, [x25, #LT_WT_OUT]
+        cmp     w10, #0
+        cset    w10, ne
+        orr     w9, w9, w10, lsl #1
+        ldrb    w10, [x25, #LT_WT_GU]
+        cmp     w10, #0
+        cset    w10, ne
+        orr     w9, w9, w10, lsl #2
+        ldrb    w10, [x25, #LT_WT_DOWN]
+        cmp     w10, #0
+        cset    w10, ne
+        orr     w9, w9, w10, lsl #3
+        str     w9, [x19, #CTX_Q4_LAYERS]
+13:
         ldr     x0, [x25, #LT_SLOT + 2*8]       // W_proj: [q | k | v | gate] or [qkv | z]
         ldr     x1, [x25, #LT_PROJ_M]
         mov     x2, x27
@@ -525,6 +593,9 @@ model_load:
         add     x25, x25, #LT_STRIDE
         subs    x26, x26, #1
         b.ne    3b
+        ADDR    x10, ld_pl_word
+        ldr     w9, [x10, #4]
+        str     w9, [x19, #CTX_Q4_LAYERS]
         ldr     x0, [x23, #HDR_OFF_EMBED]       // embedding (the LM head when tied)
         ldr     x1, [x19, #CTX_VOCAB_SIZE]
         mov     x2, x27
@@ -1493,5 +1564,7 @@ ld_items:
         .skip   LD_MAX_ITEMS * IT_SIZE
 ld_mat_tmp:
         .skip   ME_SIZE
+ld_pl_word:                                     // a layer's HDR_FLAG_Q4_PL tail word
+        .skip   8
 ld_msg:                                         // an error line put together at run time
         .skip   256

@@ -8,7 +8,8 @@ A file whose tensor types change from layer to layer (a Q4_K_M file), and a
 Qwen3.5 file with Q4_K matrices, have no .asmbin form to compare with, so this
 is their check (an untied LM head, output.weight, is read as well): the weights are taken
 from the file the way the loader takes them (scripts/gguf_to_asmbin.py:
-Q8_0 and Q4_K as they are, the other types by the loader's conversion to Q8_0),
+Q8_0 and Q4_K as they are, the other types by the loader's conversion to Q8_0, and
+q | k | v as Q8_0 in a layer where attn_v's type differs from attn_q's),
 turned into float32, and run through the reference forward pass of
 eval_quant.py. The engine's logits for the same token ids (--dump-all-logits)
 must agree: the largest difference of any logit, relative to the spread of
@@ -73,7 +74,7 @@ class GgufRef(eval_quant.Bf16Ref):
                     "rope_theta": kv["qwen3.rope.freq_base"], "num_hidden_layers": kv["qwen3.block_count"]}
         self.emb_rows = len(kv["tokenizer.ggml.tokens"])
 
-    def matrix(self, name, r0=0, r1=None):
+    def matrix(self, name, r0=0, r1=None, to_q8=False):
         dims, t, off = self.g.tensors[name]
         K, M = dims
         r1 = M if r1 is None else r1
@@ -81,10 +82,10 @@ class GgufRef(eval_quant.Bf16Ref):
         step = max(1, (1 << 22) // K)
         for r in range(r0, r1, step):
             e = min(r1, r + step)
-            if self.file_values and t not in (ga.T_Q8_0, ga.T_Q4_K):
+            if self.file_values and (t not in (ga.T_Q8_0, ga.T_Q4_K) or to_q8):
                 out[r - r0:e - r0] = ga.file_weights(self.g, name, M, K, r, e)
             else:
-                rows, wt = ga.rows_for(self.g, name, M, K, r, e)
+                rows, wt = ga.rows_for(self.g, name, M, K, r, e, q4k_to_q8=to_q8)
                 out[r - r0:e - r0] = ga.dequant(rows, wt, K)
         return out
 
@@ -97,7 +98,17 @@ class GgufRef(eval_quant.Bf16Ref):
         dims, t, off = self.g.tensors[gn]
         if len(dims) == 1:
             return np.frombuffer(ga.f32_vec(self.g, gn, dims[0]), dtype="<f4")
-        return self.matrix(gn)
+        return self.matrix(gn, to_q8=self.widened(gn))
+
+    def widened(self, gn):
+        """True for attn_q / attn_k / attn_v of a layer where v's type differs from q's and k's
+        (one of them Q4_K): q | k | v is one matrix, so the loaders make the three Q8_0
+        (gguf_to_asmbin.py --widen)."""
+        if not gn.endswith(("attn_q.weight", "attn_k.weight", "attn_v.weight")):
+            return False
+        b = gn.rsplit(".", 2)[0] + "."
+        q4 = [self.g.tensors[b + x + ".weight"][1] == ga.T_Q4_K for x in ("attn_q", "attn_v")]
+        return q4[0] != q4[1]
 
     def emb(self, r0, r1):
         return self.matrix("token_embd.weight", r0, min(r1, self.emb_rows))
