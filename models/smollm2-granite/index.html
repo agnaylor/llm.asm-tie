@@ -36,7 +36,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> SmolLM2 and Granite 3.x</p>
   <h1>SmolLM2 and IBM Granite 3.x (GGUF)</h1>
-  <p class="lede">SmolLM2 and Granite 3.x run on TIE&#39;s ARM64 and x86-64 engines straight from the published 8-bit GGUF files. On AWS Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.1 to 1.3 times.</p>
+  <p class="lede">SmolLM2 and Granite 3.x run on TIE&#39;s ARM64 and x86-64 engines straight from the published 8-bit GGUF files. On AWS Graviton4, Granite reads prompts 1.3 to 1.7 times as fast as llama.cpp on the same file, and SmolLM2 1.4 to 1.7 times.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -202,7 +202,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
-      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">Granite 1.31 to 1.71x as fast; SmolLM2 1.14 to 1.27x</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">SmolLM2 1.37 to 1.68x as fast; Granite 1.31 to 1.71x (measured with the earlier 32-token chunks)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">Granite 1.05 to 1.29x; SmolLM2 0.92 to 1.23x (llama.cpp is faster only at 8 threads with an empty context)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Writing speed at 16 threads, empty context</td><td class="n">SmolLM2-1.7B 115 tok/s, Granite 2B 82 tok/s, Granite 8B 27.6 tok/s</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">Reading the prompt on x86, vs llama.cpp</td><td class="n">c7a: 0.76 to 0.99x. c7i: 0.37 to 0.51x by default, 0.58 to 1.13x with <code>--fast-prompt</code></td><td class="q">c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
