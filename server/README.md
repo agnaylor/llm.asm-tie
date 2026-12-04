@@ -621,9 +621,10 @@ later: AWS c7i, m7i, r7i, Azure and Google instances of the same
 generation) the server starts the engine with `--fast-prompt`: prompts are
 read with the 8-bit AMX kernels, about twice as fast, and tokens are
 generated with the exact ones. The output can differ slightly from exact
-mode, and is the same from run to run and at any thread count. Everywhere
-else (AMD, Intel without AMX, ARM, any engine run through `ENGINE_RUN`) the
-engine keeps its exact default. Qwen3.5 models (Kev included) keep it too:
+mode, and is the same from run to run and at any thread count. On other
+x86-64 CPUs (AMD, Intel without AMX) and any engine run through `ENGINE_RUN`
+the engine keeps its exact default. The arm64 image's engine is the ARM fast
+build, chosen when the image is built (`A64_EXACT=0`), not by the server. Qwen3.5 models (Kev included) keep it too:
 the x86 Qwen3.5 engine reads a prompt one token at a time, so the fast path
 gains nothing there.
 

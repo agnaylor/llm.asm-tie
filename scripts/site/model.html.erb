@@ -58,7 +58,7 @@
 <% end -%>
     </tbody>
   </table></div>
-  <p class="note"><%= md f['compare']['note'] %></p>
+  <p class="note"><%= md f['compare']['note'] %> llama.cpp keeps its attention cache (KV cache) in 16-bit by default; TIE's is 32-bit, which costs it most at long context.</p>
 <% end -%>
 
   <h2 id="what">What it is</h2>

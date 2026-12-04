@@ -1110,6 +1110,8 @@ The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, m
 - Kernel on the M5: forced to `il16sdot`, which the table selects for Apple.
 - llama.cpp: built from master with `-DGGML_NATIVE=ON -DGGML_OPENMP=OFF` and the GCC of Amazon Linux 2023, run as `llama-bench -m Qwen3-<size>-Q8_0.gguf -ngl 0 -p 0 -n 64 -r 1 -t N`.
 - The two engines alternate within each round; the tables show the median of 3 rounds.
+- llama.cpp keeps its KV cache in 16-bit (f16, its default); this engine's is 32-bit, so at long context it reads about twice the attention bytes per token. Tables that say "the faster of flash attention off and on" took llama.cpp's better result of the two.
+- `llama-bench` prompts are random token ids, with no tokenizer and no chat template.
 - AWS: c6g, c7g, c8g and c9g `.16xlarge` (64 vCPU), us-west-2, Amazon Linux 2023, threads not pinned, nothing else running. x86: c7a.4xlarge (AMD EPYC 9R14, 16 vCPU).
 - Apple M5: a MacBook running a Linux arm64 VM (Docker Desktop, 18 CPUs visible, container limited to 12), 3 rounds. llama.cpp built with `-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm`.
 
