@@ -1920,6 +1920,22 @@ Memory: `ATT_SCR` grows by n_heads x (max_seq / 512 + 1) x (head_bytes + 64)
 bytes per arena (Qwen3-0.6B at -c 4096: 9 x 16 x 576 = 82,944 bytes). Only
 the slots of chunks in use are touched.
 
+### Prompt-chunk attention in groups of tokens
+
+In a prompt chunk (`tfb_prefill`: one KV cache, consecutive positions)
+`ga_attend` sets `ga_blk` and the items go to `ga_block_range`, as in the
+x86 engine's `ga_block`: an item is (pair of query heads, or one head when
+the GQA ratio is odd; chunk c of 512 positions; group of `GB_ROWS` = 8
+tokens). For each token of the group whose position reaches c, the item
+does what that token's (unit, c) item of `gqa_attn_range` does, but walks
+the positions once for the whole group: it computes every token's scores
+against a cached K row while the row is in L1, and reads V in blocks of 32
+rows, each token's output accumulators stored to its output between blocks
+and loaded back (a float32 store and load are exact). Per score, softmax and
+output element the operations and their order are unchanged, so the output
+bytes are the same; counts and merges are per token, as above. K and V are
+read from L2 or memory once per 8 tokens instead of once per token.
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per

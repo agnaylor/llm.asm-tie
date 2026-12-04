@@ -2731,6 +2731,7 @@ tfb_phase: .skip  8
 tfb_lt:    .skip  8
 tfb_kvb:   .skip  8
 ga_pair:  .skip  8
+ga_blk:   .skip  8                              // ga_attend: items of ga_block_range
 ga_nchunk: .skip 8                              // ga_attend: chunks of ATT_CHUNK positions (0: none)
 tfb_nolm: .skip  8
 ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
@@ -3247,6 +3248,9 @@ gqa_attn_range:
         mov     x1, x4
         b       deltanet_heads_range
 1:
+        adrp    x9, ga_blk
+        ldr     x9, [x9, :lo12:ga_blk]
+        cbnz    x9, ga_block_range              // a prompt chunk, blocked over its tokens
         adrp    x9, tfb_mode
         ldr     x9, [x9, :lo12:tfb_mode]
         cmp     x9, #TFB_MODE_PHASE
@@ -3703,6 +3707,670 @@ gqa_attn_range:
         .size gqa_attn_range, . - gqa_attn_range
 
 // ----------------------------------------------------------------------------
+// void ga_block_range(x0 layer_kv_base, x1 -, x2 scale_gqa_packed, x3 i0, x4 i1)
+// The attention of a prompt chunk (tfb_prefill: one KV cache, consecutive
+// positions), blocked over its tokens, as x86 ga_block. gqa_attn_range
+// branches here while ga_blk is set: 1 with pairs of query heads, 2 with
+// single heads. Item i = (u * G + c) * gb_groups + g: pair u (heads 2u,
+// 2u + 1) or head u, chunk c of ATT_CHUNK positions (G = max(ga_nchunk, 1)),
+// group g of GB_ROWS tokens. For each token of the group whose position
+// reaches c, the item does what that token's (u, c) item of gqa_attn_range
+// does, in the same order per token, but walks the positions once for the
+// whole group: each K row is read for every token's scores while it is in
+// L1, and V is read in blocks of GB_VBLK rows, each token's output
+// accumulators stored between blocks (a float32 store and load are exact).
+// Per score, softmax and output element the operations and their order are
+// those of gqa_attn_range (its pair path; one head: dot_f32_avx2,
+// softmax_avx2 and saxpy_f32_avx2, the same arithmetic): the same bytes.
+// GB_DONE per token and head then merges chunks as GA_DONE does.
+// ----------------------------------------------------------------------------
+        .equ    GB_ROWS_SHIFT, 3
+        .equ    GB_ROWS, 1 << GB_ROWS_SHIFT     // tokens per item
+        .equ    GB_VBLK, 32                     // V rows per block
+        .equ    GB_I1,     160
+        .equ    GB_MS4,    168                  // max_seq * 4
+        .equ    GB_SCALE,  176                  // f32
+        .equ    GB_GQA,    180                  // u32
+        .equ    GB_BASE,   184                  // layer_kv_base
+        .equ    GB_STRIDE, 192                  // kv_head_stride
+        .equ    GB_GRP,    200                  // groups of GB_ROWS tokens
+        .equ    GB_G,      208                  // max(ga_nchunk, 1)
+        .equ    GB_T0,     216
+        .equ    GB_C,      224
+        .equ    GB_H,      232
+        .equ    GB_R0,     240                  // first row reaching t0
+        .equ    GB_R1,     248                  // end row
+        .equ    GB_TL,     256                  // last position of the group
+        .equ    GB_KS,     264                  // K of the item's KV head
+        .equ    GB_VS,     272                  // V of the item's KV head
+        .equ    GB_HSTR,   280                  // slot stride of a head
+        .equ    GB_NCHM,   288                  // (max_seq >> ATT_CHUNK_SHIFT) + 1
+        .equ    GB_VB1,    296                  // last position of the V block
+        // per row of the group (index row & (GB_ROWS - 1)), 8 bytes each
+        .equ    GB_PAIR,   304                  // 1: heads 2u, 2u + 1; 0: head u
+        .equ    GB_Q,      320                  // q of h (frame 16-byte aligned)
+        .equ    GB_SC,     (GB_Q + 8 * GB_ROWS)     // scores of h
+        .equ    GB_T1,     (GB_SC + 8 * GB_ROWS)    // last position
+        .equ    GB_OA,     (GB_T1 + 8 * GB_ROWS)    // output of h
+        .equ    GB_OB,     (GB_OA + 8 * GB_ROWS)    // output of h + 1
+        .equ    GB_SLB,    (GB_OB + 8 * GB_ROWS)    // slots of head 0
+        .equ    GB_OUTB,   (GB_SLB + 8 * GB_ROWS)   // buf_att_out
+        .equ    GB_NCH,    (GB_OUTB + 8 * GB_ROWS)  // chunks of the row's sequence
+        .equ    GB_FRAME,  (GB_NCH + 8 * GB_ROWS)
+
+// GB_DONE hreg: GA_DONE for head hreg of row x28 (chunks x22 > 1). hreg
+// must be callee-saved. Clobbers x0-x2, x9-x15, v0-v7, v16, v17, v24-v31.
+.macro  GB_DONE hreg
+        add     x9, sp, #GB_SLB
+        ldr     x10, [x9, x28, lsl #3]
+        ldr     x11, [sp, #GB_HSTR]
+        madd    x0, \hreg, x11, x10             // slots of head hreg
+        add     x12, x0, x20
+        add     x12, x12, #GA_LEFT
+        mov     w13, #-1
+        .ifdef A64_PORTABLE
+.Lgbd_retry\@:
+        ldaxr   w14, [x12]
+        add     w15, w14, w13
+        stlxr   w9, w15, [x12]
+        cbnz    w9, .Lgbd_retry\@
+        .else
+        ldaddal w13, w14, [x12]
+        .endif
+        cmp     w14, #1
+        b.ne    .Lgbd_skip\@
+        add     x9, sp, #GB_OUTB
+        ldr     x1, [x9, x28, lsl #3]
+        madd    x1, \hreg, x20, x1              // out of head hreg
+        mov     x2, x22
+        bl      ga_merge
+.Lgbd_skip\@:
+.endm
+
+        .type ga_block_range, %function
+ga_block_range:
+        sub     sp, sp, #GB_FRAME
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        stp     d8, d9, [sp, #96]
+        stp     d10, d11, [sp, #112]
+        stp     d12, d13, [sp, #128]
+        stp     d14, d15, [sp, #144]
+        str     x0, [sp, #GB_BASE]
+        str     w2, [sp, #GB_SCALE]
+        lsr     x2, x2, #32
+        str     w2, [sp, #GB_GQA]
+        str     x4, [sp, #GB_I1]
+        mov     x21, x3                         // item
+        ADDR    x19, g_ctx
+        ldr     x20, [x19, #CTX_HEAD_DIM]
+        lsl     x20, x20, #2                    // head_bytes
+        ldr     x9, [x19, #CTX_MAX_SEQ]
+        lsl     x10, x9, #2
+        str     x10, [sp, #GB_MS4]
+        mul     x10, x9, x20
+        str     x10, [sp, #GB_STRIDE]
+        lsr     x10, x9, #ATT_CHUNK_SHIFT
+        add     x10, x10, #1
+        str     x10, [sp, #GB_NCHM]
+        add     x11, x20, #64
+        mul     x11, x10, x11
+        str     x11, [sp, #GB_HSTR]
+        ADDR    x9, ga_nchunk
+        ldr     x9, [x9]
+        cmp     x9, #1
+        csinc   x9, x9, xzr, hs
+        str     x9, [sp, #GB_G]
+        ADDR    x9, tfb_n
+        ldr     x9, [x9]
+        add     x9, x9, #(GB_ROWS - 1)
+        lsr     x9, x9, #GB_ROWS_SHIFT
+        str     x9, [sp, #GB_GRP]
+        ADDR    x9, ga_blk
+        ldr     x9, [x9]
+        and     x9, x9, #1
+        str     x9, [sp, #GB_PAIR]
+
+.Lgb_item:
+        ldr     x9, [sp, #GB_I1]
+        cmp     x21, x9
+        b.hs    .Lgb_done
+        // i = (u * G + c) * groups + g
+        ldr     x10, [sp, #GB_GRP]
+        udiv    x11, x21, x10                   // u * G + c
+        msub    x12, x11, x10, x21              // g
+        ldr     x10, [sp, #GB_G]
+        udiv    x13, x11, x10                   // u
+        msub    x14, x13, x10, x11              // c
+        str     x14, [sp, #GB_C]
+        lsl     x14, x14, #ATT_CHUNK_SHIFT
+        str     x14, [sp, #GB_T0]
+        ldr     x9, [sp, #GB_PAIR]
+        lsl     x13, x13, x9
+        str     x13, [sp, #GB_H]                // h = 2u, or u
+        // rows [g * GB_ROWS, min(g * GB_ROWS + GB_ROWS, tfb_n)); the first
+        // whose position reaches t0 (positions ascend)
+        lsl     x15, x12, #GB_ROWS_SHIFT
+        add     x10, x15, #GB_ROWS
+        ADDR    x9, tfb_n
+        ldr     x9, [x9]
+        cmp     x10, x9
+        csel    x10, x10, x9, ls
+        str     x10, [sp, #GB_R1]
+        ADDR    x9, tfb_pos
+        ldr     x9, [x9]
+1:
+        cmp     x15, x10
+        b.hs    .Lgb_next                       // no token of the group reaches t0
+        ldr     x11, [x9, x15, lsl #3]
+        cmp     x11, x14
+        b.hs    2f
+        add     x15, x15, #1
+        b       1b
+2:
+        str     x15, [sp, #GB_R0]
+        // per row: q of h, scores of h, last position, outputs, chunk slots
+        mov     x27, x15
+3:
+        ldr     x9, [sp, #GB_R1]
+        cmp     x27, x9
+        b.hs    4f
+        and     x28, x27, #(GB_ROWS - 1)
+        ADDR    x12, tfb_slots
+        mov     x13, #TFB_SZ
+        madd    x12, x27, x13, x12              // the row's sequence
+        ldr     x13, [sp, #GB_H]
+        ldr     x10, [x12, #(CTX_BUF_Q - TFB_LO)]
+        madd    x10, x13, x20, x10
+        add     x11, sp, #GB_Q
+        str     x10, [x11, x28, lsl #3]
+        ldr     x10, [x12, #(CTX_BUF_ATT_SCR - TFB_LO)]
+        ldr     x14, [sp, #GB_MS4]
+        madd    x15, x13, x14, x10              // scr + h * max_seq * 4
+        add     x11, sp, #GB_SC
+        str     x15, [x11, x28, lsl #3]
+        ldr     x11, [x19, #CTX_N_HEADS]
+        madd    x15, x11, x14, x10              // scr + n_heads * max_seq * 4
+        add     x11, sp, #GB_SLB
+        str     x15, [x11, x28, lsl #3]
+        ldr     x10, [x12, #(CTX_BUF_ATT_OUT - TFB_LO)]
+        add     x11, sp, #GB_OUTB
+        str     x10, [x11, x28, lsl #3]
+        ADDR    x9, tfb_pos
+        ldr     x9, [x9]
+        ldr     x9, [x9, x27, lsl #3]           // the row's position
+        lsr     x11, x9, #ATT_CHUNK_SHIFT
+        add     x11, x11, #1                    // its chunks
+        add     x14, sp, #GB_NCH
+        str     x11, [x14, x28, lsl #3]
+        ldr     x14, [sp, #GB_T0]
+        add     x14, x14, #(ATT_CHUNK - 1)
+        cmp     x14, x9
+        csel    x14, x14, x9, ls
+        add     x9, sp, #GB_T1
+        str     x14, [x9, x28, lsl #3]          // min(t0 + ATT_CHUNK - 1, pos)
+        cmp     x11, #1
+        b.ne    5f
+        madd    x14, x13, x20, x10              // one chunk: buf_att_out + h * hb
+        add     x15, x14, x20
+        b       6f
+5:
+        ldr     x14, [sp, #GB_NCHM]             // (h * nch_max + c) * (hb + 64)
+        ldr     x9, [sp, #GB_C]
+        madd    x14, x13, x14, x9
+        add     x9, x20, #64
+        madd    x14, x14, x9, x15               // + slots of head 0
+        ldr     x9, [sp, #GB_HSTR]
+        add     x15, x14, x9
+6:
+        add     x9, sp, #GB_OA
+        str     x14, [x9, x28, lsl #3]
+        add     x9, sp, #GB_OB
+        str     x15, [x9, x28, lsl #3]
+        add     x27, x27, #1
+        b       3b
+4:
+        ldr     x9, [sp, #GB_R1]
+        sub     x9, x9, #1
+        and     x9, x9, #(GB_ROWS - 1)
+        add     x10, sp, #GB_T1
+        ldr     x9, [x10, x9, lsl #3]
+        str     x9, [sp, #GB_TL]
+        // kv_h = h / gqa_ratio (32-bit, as gqa_attn_range)
+        ldr     w9, [sp, #GB_GQA]
+        ldr     x10, [sp, #GB_H]
+        udiv    w9, w10, w9
+        ldr     x10, [sp, #GB_STRIDE]
+        ldr     x11, [sp, #GB_BASE]
+        madd    x9, x9, x10, x11
+        ADDR    x12, tfb_slots
+        ldr     x10, [x12, #(CTX_BUF_K_CACHE - TFB_LO)]
+        add     x10, x10, x9
+        str     x10, [sp, #GB_KS]
+        ldr     x10, [x12, #(CTX_BUF_V_CACHE - TFB_LO)]
+        add     x10, x10, x9
+        str     x10, [sp, #GB_VS]
+
+        // Scores: per position, every row that reaches it (pair path order)
+        ldr     s12, [sp, #GB_SCALE]
+        movz    w10, #0x7FC0, lsl #16
+        movz    w11, #0xFFC0, lsl #16
+        ldr     x26, [sp, #GB_T0]
+.Lgb_st:
+        ldr     x9, [sp, #GB_TL]
+        cmp     x26, x9
+        b.hi    .Lgb_sdone
+        ldr     x24, [sp, #GB_KS]
+        madd    x24, x26, x20, x24              // K row of t
+        ldr     x27, [sp, #GB_R0]
+.Lgb_sr:
+        ldr     x9, [sp, #GB_R1]
+        cmp     x27, x9
+        b.hs    .Lgb_snext
+        and     x28, x27, #(GB_ROWS - 1)
+        add     x9, sp, #GB_T1
+        ldr     x9, [x9, x28, lsl #3]
+        cmp     x26, x9
+        b.hi    .Lgb_srnext
+        add     x9, sp, #GB_Q
+        ldr     x23, [x9, x28, lsl #3]          // q of h
+        add     x15, x23, x20                   // q of h + 1
+        add     x9, sp, #GB_SC
+        ldr     x25, [x9, x28, lsl #3]          // scores of h
+        ldr     x14, [sp, #GB_MS4]
+        add     x14, x25, x14                   // scores of h + 1
+        ldr     x9, [sp, #GB_PAIR]
+        cbz     x9, .Lgb_s1
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        movi    v24.2d, #0
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        movi    v28.2d, #0
+        movi    v29.2d, #0
+        movi    v30.2d, #0
+        movi    v31.2d, #0
+        mov     x9, #0
+.Lgb_c:
+        add     x13, x24, x9
+        ldp     q0, q1, [x13]
+        ldp     q2, q3, [x13, #32]
+        ldp     q4, q5, [x13, #64]
+        ldp     q6, q7, [x13, #96]
+        add     x13, x23, x9
+        ldp     q8, q9, [x13]
+        ldp     q10, q11, [x13, #32]
+        fmla    v16.4s, v8.4s, v0.4s
+        fmla    v17.4s, v9.4s, v1.4s
+        fmla    v18.4s, v10.4s, v2.4s
+        fmla    v19.4s, v11.4s, v3.4s
+        ldp     q8, q9, [x13, #64]
+        ldp     q10, q11, [x13, #96]
+        fmla    v20.4s, v8.4s, v4.4s
+        fmla    v21.4s, v9.4s, v5.4s
+        fmla    v22.4s, v10.4s, v6.4s
+        fmla    v23.4s, v11.4s, v7.4s
+        add     x13, x15, x9
+        ldp     q8, q9, [x13]
+        ldp     q10, q11, [x13, #32]
+        fmla    v24.4s, v8.4s, v0.4s
+        fmla    v25.4s, v9.4s, v1.4s
+        fmla    v26.4s, v10.4s, v2.4s
+        fmla    v27.4s, v11.4s, v3.4s
+        ldp     q8, q9, [x13, #64]
+        ldp     q10, q11, [x13, #96]
+        fmla    v28.4s, v8.4s, v4.4s
+        fmla    v29.4s, v9.4s, v5.4s
+        fmla    v30.4s, v10.4s, v6.4s
+        fmla    v31.4s, v11.4s, v7.4s
+        add     x9, x9, #128
+        cmp     x9, x20
+        b.lo    .Lgb_c
+        fadd    v16.4s, v16.4s, v18.4s
+        fadd    v17.4s, v17.4s, v19.4s
+        fadd    v20.4s, v20.4s, v22.4s
+        fadd    v21.4s, v21.4s, v23.4s
+        fadd    v16.4s, v16.4s, v20.4s
+        fadd    v17.4s, v17.4s, v21.4s
+        fadd    v16.4s, v16.4s, v17.4s
+        faddp   v16.4s, v16.4s, v16.4s
+        faddp   s0, v16.2s
+        fmov    w9, s0
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        fmul    s0, s0, s12
+        str     s0, [x25, x26, lsl #2]
+        fadd    v24.4s, v24.4s, v26.4s
+        fadd    v25.4s, v25.4s, v27.4s
+        fadd    v28.4s, v28.4s, v30.4s
+        fadd    v29.4s, v29.4s, v31.4s
+        fadd    v24.4s, v24.4s, v28.4s
+        fadd    v25.4s, v25.4s, v29.4s
+        fadd    v24.4s, v24.4s, v25.4s
+        faddp   v24.4s, v24.4s, v24.4s
+        faddp   s0, v24.2s
+        fmov    w9, s0
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        fmul    s0, s0, s12
+        str     s0, [x14, x26, lsl #2]
+        b       .Lgb_srnext
+.Lgb_s1:                                        // one head: dot_f32_avx2
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        mov     x9, #0
+.Lgb_c1:
+        add     x13, x23, x9
+        ldp     q0, q1, [x13]
+        ldp     q2, q3, [x13, #32]
+        ldp     q4, q5, [x13, #64]
+        ldp     q6, q7, [x13, #96]
+        add     x13, x24, x9
+        ldp     q24, q25, [x13]
+        ldp     q26, q27, [x13, #32]
+        ldp     q28, q29, [x13, #64]
+        ldp     q30, q31, [x13, #96]
+        fmla    v16.4s, v0.4s, v24.4s
+        fmla    v17.4s, v1.4s, v25.4s
+        fmla    v18.4s, v2.4s, v26.4s
+        fmla    v19.4s, v3.4s, v27.4s
+        fmla    v20.4s, v4.4s, v28.4s
+        fmla    v21.4s, v5.4s, v29.4s
+        fmla    v22.4s, v6.4s, v30.4s
+        fmla    v23.4s, v7.4s, v31.4s
+        add     x9, x9, #128
+        cmp     x9, x20
+        b.lo    .Lgb_c1
+        fadd    v16.4s, v16.4s, v18.4s
+        fadd    v17.4s, v17.4s, v19.4s
+        fadd    v20.4s, v20.4s, v22.4s
+        fadd    v21.4s, v21.4s, v23.4s
+        fadd    v16.4s, v16.4s, v20.4s
+        fadd    v17.4s, v17.4s, v21.4s
+        fadd    v16.4s, v16.4s, v17.4s
+        faddp   v16.4s, v16.4s, v16.4s
+        faddp   s0, v16.2s
+        fmov    w9, s0
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        fmul    s0, s0, s12
+        str     s0, [x25, x26, lsl #2]
+.Lgb_srnext:
+        add     x27, x27, #1
+        b       .Lgb_sr
+.Lgb_snext:
+        add     x26, x26, #1
+        b       .Lgb_st
+.Lgb_sdone:
+
+        // Softmax of each row's two heads over [t0, t1]
+        ldr     x27, [sp, #GB_R0]
+.Lgb_sm:
+        ldr     x9, [sp, #GB_R1]
+        cmp     x27, x9
+        b.hs    .Lgb_smdone
+        and     x28, x27, #(GB_ROWS - 1)
+        add     x9, sp, #GB_NCH
+        ldr     x22, [x9, x28, lsl #3]
+        add     x9, sp, #GB_SC
+        ldr     x25, [x9, x28, lsl #3]
+        add     x9, sp, #GB_T1
+        ldr     x26, [x9, x28, lsl #3]
+        ldr     x9, [sp, #GB_T0]
+        add     x0, x25, x9, lsl #2
+        sub     x1, x26, x9
+        add     x1, x1, #1
+        add     x10, sp, #GB_OA
+        ldr     x2, [x10, x28, lsl #3]
+        add     x2, x2, x20
+        cmp     x22, #1
+        csel    x2, xzr, x2, eq
+        bl      softmax_ml_avx2
+        ldr     x9, [sp, #GB_PAIR]
+        cbz     x9, 9f
+        ldr     x9, [sp, #GB_MS4]
+        add     x25, x25, x9                    // scores of h + 1
+        ldr     x9, [sp, #GB_T0]
+        add     x0, x25, x9, lsl #2
+        sub     x1, x26, x9
+        add     x1, x1, #1
+        add     x10, sp, #GB_OB
+        ldr     x2, [x10, x28, lsl #3]
+        add     x2, x2, x20
+        cmp     x22, #1
+        csel    x2, xzr, x2, eq
+        bl      softmax_ml_avx2
+9:
+        add     x27, x27, #1
+        b       .Lgb_sm
+.Lgb_smdone:
+
+        // out_h, out_{h+1} = sum_t p_t * v_t, 32 columns at a time, t ascending:
+        // V in blocks of GB_VBLK rows, each row's accumulators kept in its
+        // outputs between blocks
+        ldr     x26, [sp, #GB_T0]               // block start
+.Lgb_vb:
+        ldr     x9, [sp, #GB_TL]
+        cmp     x26, x9
+        b.hi    .Lgb_vdone
+        add     x10, x26, #(GB_VBLK - 1)
+        cmp     x10, x9
+        csel    x10, x10, x9, ls
+        str     x10, [sp, #GB_VB1]
+        mov     x22, #0                         // column byte offset
+.Lgb_vc:
+        ldr     x27, [sp, #GB_R0]
+.Lgb_vr:
+        ldr     x9, [sp, #GB_R1]
+        cmp     x27, x9
+        b.hs    .Lgb_vcnext
+        and     x28, x27, #(GB_ROWS - 1)
+        add     x9, sp, #GB_T1
+        ldr     x12, [x9, x28, lsl #3]
+        cmp     x12, x26
+        b.lo    .Lgb_vrnext                     // the row ends before the block
+        ldr     x9, [sp, #GB_VB1]
+        cmp     x12, x9
+        csel    x12, x12, x9, lo                // last t of the row in the block
+        add     x9, sp, #GB_SC
+        ldr     x25, [x9, x28, lsl #3]
+        ldr     x14, [sp, #GB_MS4]
+        add     x14, x25, x14
+        add     x9, sp, #GB_OA
+        ldr     x23, [x9, x28, lsl #3]
+        add     x23, x23, x22
+        add     x9, sp, #GB_OB
+        ldr     x15, [x9, x28, lsl #3]
+        add     x15, x15, x22
+        ldr     x9, [sp, #GB_PAIR]
+        cbz     x9, .Lgb_v1
+        ldr     x9, [sp, #GB_T0]
+        cmp     x26, x9
+        b.ne    7f
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        movi    v24.2d, #0
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        movi    v28.2d, #0
+        movi    v29.2d, #0
+        movi    v30.2d, #0
+        movi    v31.2d, #0
+        b       8f
+7:
+        ldp     q16, q17, [x23]
+        ldp     q18, q19, [x23, #32]
+        ldp     q20, q21, [x23, #64]
+        ldp     q22, q23, [x23, #96]
+        ldp     q24, q25, [x15]
+        ldp     q26, q27, [x15, #32]
+        ldp     q28, q29, [x15, #64]
+        ldp     q30, q31, [x15, #96]
+8:
+        ldr     x24, [sp, #GB_VS]
+        madd    x24, x26, x20, x24
+        add     x24, x24, x22                   // V of the block's first row, this column
+        mov     x13, x26
+.Lgb_vt:
+        ldp     q0, q1, [x24]
+        ldp     q2, q3, [x24, #32]
+        ldp     q4, q5, [x24, #64]
+        ldp     q6, q7, [x24, #96]
+        ldr     s8, [x25, x13, lsl #2]
+        ldr     s9, [x14, x13, lsl #2]
+        fmla    v16.4s, v0.4s, v8.s[0]
+        fmla    v17.4s, v1.4s, v8.s[0]
+        fmla    v18.4s, v2.4s, v8.s[0]
+        fmla    v19.4s, v3.4s, v8.s[0]
+        fmla    v20.4s, v4.4s, v8.s[0]
+        fmla    v21.4s, v5.4s, v8.s[0]
+        fmla    v22.4s, v6.4s, v8.s[0]
+        fmla    v23.4s, v7.4s, v8.s[0]
+        fmla    v24.4s, v0.4s, v9.s[0]
+        fmla    v25.4s, v1.4s, v9.s[0]
+        fmla    v26.4s, v2.4s, v9.s[0]
+        fmla    v27.4s, v3.4s, v9.s[0]
+        fmla    v28.4s, v4.4s, v9.s[0]
+        fmla    v29.4s, v5.4s, v9.s[0]
+        fmla    v30.4s, v6.4s, v9.s[0]
+        fmla    v31.4s, v7.4s, v9.s[0]
+        add     x24, x24, x20
+        add     x13, x13, #1
+        cmp     x13, x12
+        b.ls    .Lgb_vt
+        stp     q16, q17, [x23]
+        stp     q18, q19, [x23, #32]
+        stp     q20, q21, [x23, #64]
+        stp     q22, q23, [x23, #96]
+        stp     q24, q25, [x15]
+        stp     q26, q27, [x15, #32]
+        stp     q28, q29, [x15, #64]
+        stp     q30, q31, [x15, #96]
+        b       .Lgb_vrnext
+.Lgb_v1:                                        // one head: saxpy_f32_avx2 per t
+        ldr     x9, [sp, #GB_T0]
+        cmp     x26, x9
+        b.ne    7f
+        movi    v1.2d, #0
+        movi    v2.2d, #0
+        movi    v3.2d, #0
+        movi    v4.2d, #0
+        movi    v5.2d, #0
+        movi    v6.2d, #0
+        movi    v7.2d, #0
+        movi    v16.2d, #0
+        b       8f
+7:
+        ldp     q1, q2, [x23]
+        ldp     q3, q4, [x23, #32]
+        ldp     q5, q6, [x23, #64]
+        ldp     q7, q16, [x23, #96]
+8:
+        ldr     x24, [sp, #GB_VS]
+        madd    x24, x26, x20, x24
+        add     x24, x24, x22
+        mov     x13, x26
+.Lgb_vt1:
+        ldp     q24, q25, [x24]
+        ldp     q26, q27, [x24, #32]
+        ldp     q28, q29, [x24, #64]
+        ldp     q30, q31, [x24, #96]
+        ldr     s0, [x25, x13, lsl #2]
+        fmla    v1.4s, v24.4s, v0.s[0]
+        fmla    v2.4s, v25.4s, v0.s[0]
+        fmla    v3.4s, v26.4s, v0.s[0]
+        fmla    v4.4s, v27.4s, v0.s[0]
+        fmla    v5.4s, v28.4s, v0.s[0]
+        fmla    v6.4s, v29.4s, v0.s[0]
+        fmla    v7.4s, v30.4s, v0.s[0]
+        fmla    v16.4s, v31.4s, v0.s[0]
+        add     x24, x24, x20
+        add     x13, x13, #1
+        cmp     x13, x12
+        b.ls    .Lgb_vt1
+        stp     q1, q2, [x23]
+        stp     q3, q4, [x23, #32]
+        stp     q5, q6, [x23, #64]
+        stp     q7, q16, [x23, #96]
+.Lgb_vrnext:
+        add     x27, x27, #1
+        b       .Lgb_vr
+.Lgb_vcnext:
+        add     x22, x22, #128
+        cmp     x22, x20
+        b.lo    .Lgb_vc
+        ldr     x26, [sp, #GB_VB1]
+        add     x26, x26, #1
+        b       .Lgb_vb
+.Lgb_vdone:
+
+        // each row's two heads: merge when this was their last chunk
+        ldr     x27, [sp, #GB_R0]
+.Lgb_dn:
+        ldr     x9, [sp, #GB_R1]
+        cmp     x27, x9
+        b.hs    .Lgb_next
+        and     x28, x27, #(GB_ROWS - 1)
+        add     x9, sp, #GB_NCH
+        ldr     x22, [x9, x28, lsl #3]
+        cmp     x22, #1
+        b.eq    .Lgb_dnnext
+        ldr     x26, [sp, #GB_H]
+        GB_DONE x26
+        ldr     x9, [sp, #GB_PAIR]
+        cbz     x9, .Lgb_dnnext
+        add     x26, x26, #1
+        GB_DONE x26
+.Lgb_dnnext:
+        add     x27, x27, #1
+        b       .Lgb_dn
+.Lgb_next:
+        add     x21, x21, #1
+        b       .Lgb_item
+.Lgb_done:
+        ldp     d8, d9, [sp, #96]
+        ldp     d10, d11, [sp, #112]
+        ldp     d12, d13, [sp, #128]
+        ldp     d14, d15, [sp, #144]
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #GB_FRAME
+        ret
+        .size ga_block_range, . - ga_block_range
+
+// ----------------------------------------------------------------------------
 // void ga_attend(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
 //                uint64 units)
 // Attention of every head over positions 0..pos on the thread pool: units
@@ -3766,8 +4434,33 @@ ga_attend:
         str     x19, [x9]
         ldp     x0, x1, [sp, #32]
         ldp     x2, x3, [sp, #48]
+        // a prompt chunk (tfb_prefill): items are (pair of heads or head,
+        // chunk, group of GB_ROWS tokens), ga_block_range
+        ADDR    x9, tfb_mode
+        ldr     x9, [x9]
+        cbz     x9, 7f
+        ADDR    x9, tfb_nolm
+        ldr     x9, [x9]
+        cbz     x9, 7f
+        ADDR    x10, ga_pair
+        ldr     x10, [x10]
+        ADDR    x9, g_ctx
+        ldr     x3, [x9, #CTX_N_HEADS]
+        lsr     x3, x3, x10                     // pairs, or heads
+        ADDR    x9, tfb_n
+        ldr     x9, [x9]
+        add     x9, x9, #(GB_ROWS - 1)
+        lsr     x9, x9, #GB_ROWS_SHIFT
+        mul     x3, x3, x9                      // x groups
+        mov     x9, #2
+        sub     x10, x9, x10                    // ga_blk: 1 pairs, 2 heads
+        ADDR    x9, ga_blk
+        str     x10, [x9]
+7:
         mul     x3, x3, x19
         bl      tp_gqa_attn
+        ADDR    x9, ga_blk
+        str     xzr, [x9]
         ADDR    x9, ga_nchunk
         str     xzr, [x9]
         ldp     x19, x20, [sp, #16]
