@@ -30,7 +30,7 @@ variants:
     recipe: mistral-7b-q4
     status: source
     size: 4.37 GB
-    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.03 to 1.15x llama.cpp on c7i and 0.76 to 0.84x on c7a; reads prompts at 0.3 to 0.6x."
+    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.24x llama.cpp on c7i and 0.92x on c7a; reads prompts at 0.4 to 0.7x."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
@@ -102,7 +102,7 @@ sizing:
   - model: Mistral-7B-Instruct-v0.3, Q4_K_M
     memory: 6 GB
     cpus: 16 or more
-    notes: "4.8 GB for the model (its 6-bit parts become 8-bit at load; 5.6 GB on x86, which makes more of it 8-bit), plus the context. Writes 46 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU), against 33.7 for the 8-bit file; 16.3 on c7i.4xlarge and 13.6 on c7a.4xlarge."
+    notes: "4.8 GB for the model (its 6-bit parts become 8-bit at load; 4.9 GB on x86, which makes more of it 8-bit), plus the context. Writes 46 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU), against 33.7 for the 8-bit file; 19.2 on c7i.4xlarge and 15.7 on c7a.4xlarge."
 speed:
   - model: Mistral-7B-Instruct-v0.3, Q8_0
     where: Azure Standard_D4ps_v5 (Ampere Altra, 4 vCPU), 4 threads
@@ -127,11 +127,11 @@ speed:
   - model: Mistral-7B-Instruct-v0.3, Q4_K_M
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
     vcpu: 16
-    tok_s: 16.3
+    tok_s: 19.2
   - model: Mistral-7B-Instruct-v0.3, Q4_K_M
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
     vcpu: 16
-    tok_s: 13.6
+    tok_s: 15.7
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
     value: 1.30 to 1.52x as fast
@@ -164,14 +164,14 @@ numbers:
     value: 0.93 to 0.95x on c7a; 0.39 to 0.43x on c7i (0.92 to 1.13x with --fast-prompt), where llama.cpp uses AMX
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 596 and 2,324 tokens
   - what: x86, 4-bit file (Q4_K_M), vs llama.cpp
-    value: "writing 1.03 to 1.15x on c7i, 0.76 to 0.84x on c7a; reading a prompt 0.57 to 0.62x on c7a, 0.29 to 0.32x on c7i"
-    where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads, before the faster 4-bit prompt kernel for these CPUs
+    value: "writing 1.24 to 1.25x on c7i, 0.92 to 0.93x on c7a; reading a prompt 0.72 to 0.74x on c7a, 0.40 to 0.44x on c7i (0.64 to 0.67x with --fast-prompt)"
+    where: c7i.4xlarge and c7a.4xlarge, writing at 8 and 16 threads, prompts at 16 threads of about 600 and 2,300 tokens
 how: [terms, threads, chunks, context, decide, tiers]
 licence:
   - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "On x86 prompts are read more slowly than llama.cpp, much more slowly on Intel CPUs with AMX unless `--fast-prompt` is on (8-bit file only). On AMD EPYC the 4-bit file writes at about 0.8x llama.cpp's speed."
+  - "On x86 prompts are read more slowly than llama.cpp, much more slowly on Intel CPUs with AMX unless `--fast-prompt` is on (8-bit file only). On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp's speed."
   - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
   - "Tested on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa) only, not on Graviton2, 3 or 5 or other x86 CPUs."
   - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). `ENGINE_ARGS=--no-q4k-batch` gives the exact bytes of one at a time, at a little over half the prompt speed."

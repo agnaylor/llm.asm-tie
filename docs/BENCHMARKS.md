@@ -473,7 +473,7 @@ bartowski's Mistral-7B-Instruct-v0.3 Q8_0 and Q4_K_M files on the x86 engine (de
 | c7i | Q4_K_M, `--fast-prompt` | 8 | 49.7 / 135 | 46.7 / 120 | 14.9 / 13.1 | 12.6 / 11.2 |
 | c7i | Q4_K_M, `--fast-prompt` | 16 | 50.5 / 150 | 48.0 / 134 | 16.2 / 15.7 | 13.6 / 13.0 |
 
-Writing a 7B model is limited by memory bandwidth: the Q8_0 file writes about 10 tok/s on the c7a and 12 on the c7i, the Q4_K_M file 13.5 and 16. On the c7a the Q4_K_M file writes at 0.76 to 0.84 of llama.cpp's speed. Prompts on the c7i are 0.29 to 0.43 of llama.cpp's AMX speed with the exact kernels; `--fast-prompt` brings the Q8_0 file to 0.92 to 1.13, and does little for the Q4_K_M file (no Q4_K kernel). These Q4_K_M runs predate the [Q4_K prompt chunks on AVX-512 VNNI](#x86-q4_k-prompt-chunks-on-avx-512-vnni). The checks: [MODELS.md](MODELS.md#mistral-v03-on-the-x86-64-engine).
+Writing a 7B model is limited by memory bandwidth: the Q8_0 file writes about 10 tok/s on the c7a and 12 on the c7i, the Q4_K_M file 13.5 and 16. On the c7a the Q4_K_M file writes at 0.76 to 0.84 of llama.cpp's speed. Prompts on the c7i are 0.29 to 0.43 of llama.cpp's AMX speed with the exact kernels; `--fast-prompt` brings the Q8_0 file to 0.92 to 1.13, and does little for the Q4_K_M file (no Q4_K kernel). These Q4_K_M runs predate the [Q4_K prompt chunks on AVX-512 VNNI](#x86-q4_k-prompt-chunks-on-avx-512-vnni). The Q4_K_M file now writes at 15.7 tok/s on the c7a and 19.2 on the c7i ([Q4_K rows per layer](#x86-q4_k_m-files-q4_k-rows-per-layer)). The checks: [MODELS.md](MODELS.md#mistral-v03-on-the-x86-64-engine).
 
 ## Graviton, Qwen3 with Q4 weights
 
@@ -1059,6 +1059,29 @@ c7i.4xlarge (Xeon Platinum 8488C, 8 cores, 16 vCPU, automatic count 15) and c7a.
 At 8 threads nothing moves by more than 1% except Phi-4-mini with 2048 in the cache (+2 to 3%). Output is unchanged: `test-threads-x86` and `test-slots-x86` pass; the e2e cases match the build before the change except those the harness checks against the ARM engine's values (usage text, and on the c7i the automatic thread count); and Qwen3-0.6B, Phi-4-mini and Granite 8B answers to a 2,000-token prompt are byte-identical before and after at thread counts from 1 to 16 on both machines.
 
 Still behind on the c7a: Qwen3-0.6B with an empty context at 16 threads (0.96x; at 8 threads 1.09x), SmolLM2 (0.95 to 0.96x), and Granite 8B with 2048 in the cache (0.83x). Granite 8B with an empty context reads its 8.7 GB of weights at 8.6 tok/s, about 74 GB/s, as llama.cpp does; on a c7a.4xlarge neither gets past that, and it stays under 10 tok/s.
+
+### x86, Q4_K_M files: Q4_K rows per layer
+
+A Q4_K_M file keeps `attn_v` and `ffn_down` at 6 bits in some layers. The x86 loader used to make each such group 8-bit in every layer, so Mistral-7B read 5.6 GB per token where the file holds 4.4. Now a group that is Q4_K in some layers only keeps 4-bit rows in those layers and is 8-bit only where the file is not 4-bit ([MODELS.md](MODELS.md#on-the-x86-64-engine)). Resident size: Mistral-7B Q4_K_M 5.55 to 4.90 GB, Qwen3-1.7B Q4_K_M 1.42 to 1.28 GB.
+
+c7a.4xlarge (EPYC 9R14) and c7i.4xlarge (Xeon Platinum 8488C), fork main 7a74b1f before and after, same instance, best of 3; 2048: after a prompt of about 2,150 tokens. bartowski's Mistral-7B-Instruct-v0.3 Q4_K_M, unsloth's Qwen3-1.7B Q4_K_M. llama.cpp b12855 `llama-bench -n 64 -d N -r 3`, the faster of flash attention off and on. Decode tok/s, before / after / llama.cpp:
+
+| machine | model | threads | context | before | after | llama.cpp |
+|---|---|---:|---:|---:|---:|---:|
+| c7a | Mistral-7B | 8 | 0 | 13.5 | 15.4 | 16.8 |
+| c7a | Mistral-7B | 16 | 0 | 13.8 | 15.7 | 16.9 |
+| c7a | Mistral-7B | 16 | 2048 | 12.2 | 13.6 | 14.7 |
+| c7a | Qwen3-1.7B | 16 | 0 | 50.2 | 55.7 | 59.4 |
+| c7a | Qwen3-1.7B | 16 | 2048 | 38.2 | 41.7 | 45.3 |
+| c7i | Mistral-7B | 8 | 0 | 14.7 | 15.9 | 12.9 |
+| c7i | Mistral-7B | 16 | 0 | 17.1 | 19.2 | 15.3 |
+| c7i | Mistral-7B | 16 | 2048 | 14.4 | 16.0 | 12.8 |
+| c7i | Qwen3-1.7B | 16 | 0 | 61.8 | 67.6 | 54.2 |
+| c7i | Qwen3-1.7B | 16 | 2048 | 45.5 | 48.7 | 40.5 |
+
+Decode is 11 to 16% faster on the c7a and 7 to 13% on the c7i. On the c7a it is still 0.92 to 0.94 of llama.cpp's: the 6-bit layers and the 6-bit LM head are still 8-bit here. Prompts are 1 to 2% slower, and 7% slower on the c7i with `--fast-prompt` (Mistral, 16 threads: 115 to 106 tok/s at about 600 tokens, 106 to 99 at about 2,300), where the 4-bit layers now go through the VNNI kernel instead of the 8-bit AMX one.
+
+Checks on both machines: `test-gguf-x86` (the image the loader builds equals `gguf_to_asmbin.py --widen`'s file byte for byte, with `GGUF_IMAGE=1` on the development host; the files whose types change by layer agree with `scripts/gguf_ref.py`), `test-threads-x86`; Mistral `test-arch-x86`: top token same, KL 4.1e-7 against `scripts/arch_ref.py`; Qwen3-1.7B against `gguf_ref.py`: top token same at every position, KL 0.0006 to 0.0013 (0.0011 to 0.0012 before); `test_gguf.py --real`: the GGUF and its `.asmbin` give the same output. The ARM64 engine refuses such an `.asmbin` (its layout is the x86 engine's) and runs the GGUF file as before.
 
 ## Where llama.cpp wins or ties, and other caveats
 

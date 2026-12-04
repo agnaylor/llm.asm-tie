@@ -252,7 +252,7 @@ On Graviton3, against llama.cpp on the same file: perplexity within 0.1% ([VERIF
 
 Types per layer: the engine runs q, k and v as one matrix and gate and up as one. In a file where attn_v has another type than attn_q and attn_k in some layer, that layer's v projection is a matrix of its own with its own kernel. This is decided by the type in the engine, not in the file: tensors that all become Q8_0 (Q5_K with Q6_K, as in a Q5_K_M file) are one matrix. attn_q and attn_k of a layer must have one type in the engine (both Q4_K, or neither), and so must ffn_gate and ffn_up; a Q4_K embedding is refused. Each with one line.
 
-Such a file has no `.asmbin` form (an `.asmbin` has one type per projection for all layers), so `scripts/gguf_to_asmbin.py` refuses it, and the check is `scripts/gguf_ref.py`: a numpy forward pass on the weights the loader makes, compared with the engine's logits. The x86 engine runs such a file with the groups whose type changes widened to Q8_0 ([On the x86-64 engine](#on-the-x86-64-engine)).
+Such a file has no `.asmbin` form for the ARM64 engine, so `scripts/gguf_to_asmbin.py` refuses it, and the check is `scripts/gguf_ref.py`: a numpy forward pass on the weights the loader makes, compared with the engine's logits. The x86 engine runs such a file with Q4_K rows in the layers where a group is all Q4_K, and Q8_0 where it is not ([On the x86-64 engine](#on-the-x86-64-engine)).
 
 Memory: Q6_K tensors grow from 210 to 272 bytes per 256 weights when they become Q8_0.
 
@@ -294,12 +294,12 @@ Stock files of the types the loader converts or mixes, each loaded as published 
 
 `-m model.gguf` works on the x86 engine as on the ARM64 engine: the default build takes Qwen3 files (and Llama 3.x and Qwen2 files, [below](#llama-3x-and-qwen25-on-the-x86-64-engine)), the Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) Qwen3.5 files, and each refuses a file for the other build with the line it gives for the `.asmbin` of it. `shared/gguf.asm` builds, in memory, the `.asmbin` of the model that `scripts/gguf_to_asmbin.py --widen` writes for the file, byte for byte, and the engine runs that image as it runs a mapped `.asmbin`: the same checks, the same kernels, the same output as for the `.asmbin`.
 
-The keys, the tensor names, the known chat templates, the tokenizer tables, the conversions of each type and every error line are those of the ARM64 loader. One thing differs. An `.asmbin` has one weight type per projection group (q|k|v, o, gate|up, down) for all layers, and so does the x86 forward pass, so:
+The keys, the tensor names, the known chat templates, the tokenizer tables, the conversions of each type and every error line are those of the ARM64 loader. One thing differs. The x86 forward pass runs q|k|v and gate|up as one matmul each, so a group (q|k|v, o, gate|up, down) has one weight type in a layer:
 
 | File | ARM64 engine | x86-64 engine |
 |---|---|---|
 | Q8_0, or one type in all matrices, or Q4_K in all matrices of a group | | the same weights as the ARM64 engine |
-| a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K where the file has Q4_K, per layer | that group Q8_0 in every layer: its Q4_K tensors go through float32 as Q5_K does ([tensor types](#tensor-types)) |
+| a group that is Q4_K in some layers only, or `attn_v` of another type than `attn_q` and `attn_k` (Q4_K_M, Q4_K_S) | Q4_K where the file has Q4_K, per layer | Q4_K in the layers where all the group's tensors are Q4_K; in the others that group is Q8_0, its Q4_K tensors through float32 as Q5_K does ([tensor types](#tensor-types)). The group keeps a Q8_0-sized slot in every layer (memory that a Q4_K layer leaves untouched is not used), and a word at the end of each layer says which groups are Q4_K there (`.asmbin` header flag 128, which the ARM64 engine refuses) |
 | Qwen3.5 with Q4_K matrices | Q4_K where the file has Q4_K | every matrix Q8_0 (the x86 Qwen3.5 build has no Q4 kernels) |
 
 The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file is a llama-family file with its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file). For a file of the first kind the x86 engine and the exact ARM64 build give the same bytes, as for an `.asmbin`; for the other two they run different weights.
@@ -445,9 +445,9 @@ On c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 8 cores, 16 vCPU) and c7a.
 - `make test-arch-x86` (16 threads): prompt and chat ids match `scripts/arch_ref.py`; logits have the same top token, KL 7.4e-6 (Q8_0) and 9.5e-6 (Q4_K_M) on both machines; the greedy answer is "The capital of France is Paris." and stops at the end-of-turn token. On the c7i, `--fast-prompt` gives the same answer.
 - Prompt ids match llama.cpp b12855's `llama-tokenize` on 30 raw texts and 6 chat renders.
 - `test-server-arch-x86`: the server, one slot and two slots with streaming, gives the same answer as the CLI.
-- Resident memory 7.7 GB (Q8_0) and 5.6 GB (Q4_K_M) for the model.
+- Resident memory 7.7 GB (Q8_0) and 4.9 GB (Q4_K_M; 5.6 GB before [Q4_K rows per layer](BENCHMARKS.md#x86-q4_k_m-files-q4_k-rows-per-layer)) for the model.
 
-Speed against llama.cpp b12855: [BENCHMARKS.md](BENCHMARKS.md#x86-mistral-v03). Q8_0: decode 0.94 to 1.10 of llama.cpp's speed; prompts 0.93 to 0.95 on the c7a and 0.39 to 0.43 on the c7i, where llama.cpp reads prompts with AMX (0.92 to 1.13 with `--fast-prompt`). Q4_K_M: decode 1.03 to 1.15 on the c7i and 0.76 to 0.84 on the c7a; prompts 0.57 to 0.62 on the c7a and 0.29 to 0.32 on the c7i (0.34 to 0.39 with `--fast-prompt`, which has no Q4_K kernel). The Q4_K_M runs predate the Q4_K prompt chunks on AVX-512 VNNI ([BENCHMARKS.md](BENCHMARKS.md#x86-q4_k-prompt-chunks-on-avx-512-vnni)), which made Qwen3 Q4_K_M prompts 1.26 to 1.39 times as fast on these machines; Mistral was not run again.
+Speed against llama.cpp b12855: [BENCHMARKS.md](BENCHMARKS.md#x86-mistral-v03). Q8_0: decode 0.94 to 1.10 of llama.cpp's speed; prompts 0.93 to 0.95 on the c7a and 0.39 to 0.43 on the c7i, where llama.cpp reads prompts with AMX (0.92 to 1.13 with `--fast-prompt`). Q4_K_M: decode 1.24 to 1.25 on the c7i and 0.92 to 0.93 on the c7a ([Q4_K rows per layer](BENCHMARKS.md#x86-q4_k_m-files-q4_k-rows-per-layer); 1.03 to 1.15 and 0.76 to 0.84 before); prompts at 16 threads 0.72 to 0.74 on the c7a and 0.40 to 0.44 on the c7i (0.64 to 0.67 with `--fast-prompt`).
 
 Not run on x86: other CPUs, contexts past 2,400 tokens.
 
