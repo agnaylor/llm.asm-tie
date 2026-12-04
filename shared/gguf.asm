@@ -77,6 +77,9 @@ extern g_arch_logit
 %endif
 
 global gguf_load
+%ifdef QWEN35
+extern q35_lt
+%endif
 
 %define GG_MAX_STR      0x100000        ; longest string taken from the file
 %define GG_SYS_MADVISE  28              ; Linux x86-64 (gg_unmap)
@@ -2034,8 +2037,10 @@ gg_walk:
     lea     rbx, [rel gg_hdr]
     mov     r14d, [rbx + GH_DIM]
     mov     r15d, [rbx + GH_HIDDEN]
+%ifdef QWEN35
     cmp     qword [rel gg_arch], 2
     je      gg_walk35
+%endif
     mov     qword [rel gg_wpos], 128
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
@@ -2228,6 +2233,7 @@ gg_walk_ret:
     pop     rbx
     ret
 
+%ifdef QWEN35
 ; Qwen3.5 layers (convert_q35). [rsp] = q_dim, r13 = layer table entry.
 gg_walk35:
     mov     eax, [rbx + GH_LAYERS]
@@ -2256,6 +2262,15 @@ gg_walk35:
     cmp     ebp, [rbx + GH_LAYERS]
     jae     .layers_done
     imul    r12d, ebp, TN_PER_LAYER
+    imul    eax, ebp, LT_SZ             ; this layer's weight types, from zero
+    lea     rdi, [rel q35_lt]
+    add     rdi, rax
+    mov     [rel gg_lt_cur], rdi
+    xor     eax, eax
+    mov     ecx, LT_SZ / 8
+    rep     stosq
+    mov     dword [rel gg_run_t], -1
+    mov     dword [rel gg_run_rows], 0
     PAD64
     WPOS_TO [r13 + 8 + 0*8]             ; slot 0 in_norm
     REC     K_ATTN_NORM
@@ -2321,23 +2336,28 @@ gg_walk35:
     mov     ecx, [rsp]
     add     ecx, ecx
     call    gg_tensor
-.q_write:
+.q_write:                               ; (each run in attn_q's, attn_k's, attn_v's weight type)
+    REC     K_Q
+    call    gg_et35
+    mov     [rel gg_qh_t], ecx
+    mov     edi, ecx
+    mov     esi, [rsp]
+    call    gg_run
     xor     esi, esi                    ; q rows: blocks 0, 2, 4, ...
     call    gg_e_qhalf
     REC     K_K
     mov     esi, [rbx + GH_KV_HEADS]
     imul    esi, [rbx + GH_HEAD_DIM]
     mov     edx, r14d
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_run
     REC     K_V
     mov     esi, [rbx + GH_KV_HEADS]
     imul    esi, [rbx + GH_HEAD_DIM]
     mov     edx, r14d
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_run
+    mov     edi, [rel gg_qh_t]
+    mov     esi, [rsp]
+    call    gg_run
     mov     esi, [rbx + GH_HEAD_DIM]    ; gate rows: blocks 1, 3, 5, ...
     call    gg_e_qhalf
     cmp     byte [rel gg_dry], 0
@@ -2350,9 +2370,8 @@ gg_walk35:
     REC     K_O
     mov     esi, r14d
     mov     edx, [rsp]
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    mov     ecx, 3
+    call    gg_e_slot
     jmp     .ffn
 .lin_proj:                              ; qkv | z, then out_proj
     REC     K_QKV
@@ -2363,38 +2382,42 @@ gg_walk35:
     imul    eax, [rbx + GH_LIN_VD]
     add     esi, eax                    ; conv channels
     mov     edx, r14d
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_run
     REC     K_AGATE
     mov     esi, [rbx + GH_LIN_VH]
     imul    esi, [rbx + GH_LIN_VD]
     mov     edx, r14d
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_run
     PAD64
     WPOS_TO [r13 + 8 + 3*8]
     REC     K_SSM_OUT
     mov     esi, r14d
     mov     edx, [rbx + GH_LIN_VH]
     imul    edx, [rbx + GH_LIN_VD]
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    mov     ecx, 3
+    call    gg_e_slot
 .ffn:
     PAD64
-    WPOS_TO [r13 + 8 + 4*8]             ; slot 4 gate | up
+    WPOS_TO [r13 + 8 + 4*8]             ; slot 4 gate | up: Q4_K when both are
+    REC     K_GATE
+    call    gg_et35
+    push    rcx
+    REC     K_UP
+    call    gg_et35
+    pop     rax
+    and     ecx, eax
+    mov     rax, [rel gg_lt_cur]
+    mov     [rax + LT_WT + 2], cl
     REC     K_GATE
     mov     esi, r15d
     mov     edx, r14d
-    mov     ecx, ET_Q8
     mov     r8d, 1
     call    gg_e_mat
+    mov     rax, [rel gg_lt_cur]
+    movzx   ecx, byte [rax + LT_WT + 2]
     REC     K_UP
     mov     esi, r15d
     mov     edx, r14d
-    mov     ecx, ET_Q8
     mov     r8d, 1
     call    gg_e_mat
     PAD64
@@ -2402,9 +2425,8 @@ gg_walk35:
     REC     K_DOWN
     mov     esi, r14d
     mov     edx, r15d
-    mov     ecx, ET_Q8
-    mov     r8d, 1
-    call    gg_e_mat
+    mov     ecx, 5
+    call    gg_e_slot
     PAD64
     add     r13, GG_DESC
     inc     ebp
@@ -2419,6 +2441,7 @@ gg_walk35:
     PAD64
     WPOS_TO [rbx + GH_SIZE]
     jmp     gg_walk_ret
+%endif
 
 ; gg_check_emb: the embedding, checked once the layers are (pass 1); a Q4_K
 ; one becomes Q8_0 rows in a llama-family file whose untied output.weight is
@@ -2542,6 +2565,112 @@ gg_e_vec:
     pop     rbx
     ret
 
+%ifdef QWEN35
+; gg_et35(edi = record) -> ecx = its weight type in the engine (Qwen3.5): Q4_K
+; rows stay Q4_K, every other type becomes Q8_0, as on aarch64
+gg_et35:
+    call    gg_rec
+    xor     ecx, ecx
+    cmp     qword [rax + TN_TYPE], GT_Q4_K
+    jne     .ret
+    mov     ecx, ET_Q4K
+.ret:
+    ret
+
+; gg_run(edi = weight type, esi = rows): the next rows of W_proj (gg_lt_cur).
+; Rows of the last run's type extend it; another type starts a piece, a
+; matrix of its own from a 64-byte boundary.
+gg_run:
+    mov     rdx, [rel gg_lt_cur]
+    mov     eax, [rel gg_run_t]
+    cmp     eax, -1
+    jne     .more
+    mov     [rdx + LT_WT], dil          ; the first run: slot 2's type
+    jmp     .set
+.more:
+    cmp     eax, edi
+    je      .add
+    PAD64
+    mov     eax, [rdx + LT_NPC]
+    test    eax, eax
+    jnz     .pc
+    mov     ecx, [rel gg_run_rows]
+    mov     [rdx + LT_PROJM], ecx       ; slot 2's rows: those so far
+.pc:
+    mov     [rdx + LT_PCWT + rax], dil
+    inc     dword [rdx + LT_NPC]
+    shl     eax, 4
+    lea     rax, [rdx + rax + LT_PC]
+    mov     rcx, [rel gg_wpos]
+    mov     [rax + PC_OFF], rcx
+    mov     ecx, [rel gg_run_rows]
+    mov     [rax + PC_ROW], ecx
+.set:
+    mov     [rel gg_run_t], edi
+.add:
+    add     [rel gg_run_rows], esi
+    mov     eax, [rdx + LT_NPC]
+    test    eax, eax
+    jz      .ret
+    dec     eax
+    shl     eax, 4
+    add     [rdx + rax + LT_PC + PC_M], esi
+.ret:
+    ret
+
+; gg_e_run(edi = record, esi = rows, edx = K): a W_proj run in its weight type
+gg_e_run:
+    push    rbx
+    push    rbp
+    push    r12
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    call    gg_et35
+    push    rcx
+    mov     edi, ecx
+    mov     esi, ebp
+    call    gg_run
+    pop     rcx
+    mov     edi, ebx
+    mov     esi, ebp
+    mov     edx, r12d
+    mov     r8d, 1
+    call    gg_e_mat
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_slot(edi = record, esi = rows, edx = K, ecx = layer slot 3 or 5): a
+; matrix in its weight type, noted for the slot
+gg_e_slot:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    mov     r13d, ecx
+    call    gg_et35
+    mov     rax, [rel gg_lt_cur]
+    mov     [rax + r13 + LT_WT - 2], cl
+    mov     edi, ebx
+    mov     esi, ebp
+    mov     edx, r12d
+    mov     r8d, 1
+    call    gg_e_mat
+    add     rsp, 8
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+%endif
+
 ; gg_e_mat(edi = record, esi = rows, edx = K, ecx = engine type, r8d = 1: check in pass 1)
 gg_e_mat:
     push    rbx
@@ -2615,7 +2744,8 @@ gg_unmap:
     ret
 
 ; gg_e_qhalf(esi = 0 for the q rows, head_dim for the gate rows) of attn_q (Qwen3.5,
-; record r12 + K_Q): per head, head_dim rows from row 2 * head_dim * h + esi
+; record r12 + K_Q): per head, head_dim rows from row 2 * head_dim * h + esi, in
+; weight type gg_qh_t
 gg_e_qhalf:
     push    rbx
     push    rbp
@@ -2638,12 +2768,16 @@ gg_e_qhalf:
     add     esi, r13d
     mov     edx, ebp
     mov     ecx, [rel gg_hdr + GH_DIM]
-    xor     r8d, r8d
+    mov     r8d, [rel gg_qh_t]
     call    gg_rows
 .adv:
     mov     eax, [rel gg_hdr + GH_DIM]
     mov     ecx, eax
     shr     ecx, 4
+    cmp     dword [rel gg_qh_t], 0
+    je      .q8
+    shr     eax, 1
+.q8:
     add     eax, ecx
     imul    eax, ebp
     add     [rel gg_wpos], rax
@@ -5224,6 +5358,12 @@ gg_q4:          resq 1                  ; GQ_* groups kept as Q4_K
 gg_q4pl:        resq 1                  ; GQ_* groups Q4_K in some layers only (HDR_FLAG_Q4_PL)
 gg_pldef:       resq 1                  ; bytes of a gg_q4pl group's slots still to skip (PLFLUSH)
 gg_wpos:        resq 1                  ; layout position
+%ifdef QWEN35
+gg_lt_cur:      resq 1                  ; the layer's q35_lt entry (gg_walk35)
+gg_run_t:       resd 1                  ; W_proj: weight type of the last run, -1 none
+gg_run_rows:    resd 1                  ; W_proj: rows so far
+%endif
+gg_qh_t:        resd 1                  ; gg_e_qhalf: weight type
 gg_img:         resq 1
 gg_imgsz:       resq 1
 gg_tmp:         resq 1                  ; working memory: hash, pointer per token

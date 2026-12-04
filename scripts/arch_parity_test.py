@@ -49,7 +49,7 @@ def main():
     ap.add_argument("--x86-q35", help="the x86 Qwen3.5 build: used where the default x86 build sends a file there")
     ap.add_argument("--run", default="qemu-aarch64 -cpu max")
     ap.add_argument("--timeout", type=float, default=600.0)
-    ap.add_argument("--gguf-dir", help="aarch64/tests/gen_gguf.py's files: Qwen3 GGUFs and their "
+    ap.add_argument("--gguf-dir", help="aarch64/tests/gen_gguf.py's files: the GGUFs and their "
                     "gguf_to_asmbin.py --widen .asmbin, exact mode on both engines")
     a = ap.parse_args()
     X = [a.x86]
@@ -107,19 +107,21 @@ def main():
         import gguf_to_asmbin
         files = json.load(open(os.path.join(a.gguf_dir, "gguf.json")))
         with tempfile.TemporaryDirectory() as d:
-            for name in files["good"] + files.get("mixed", []):
+            for name in files["good"] + files.get("mixed", []) + files.get("mixed35", []):
                 g = os.path.join(a.gguf_dir, name)
                 gf = gguf_to_asmbin.GGUF(g)
                 xb = X
+                models = [(g, name)]
                 if gf.kv.get("general.architecture") == b"qwen35":
-                    # the x86 Qwen3.5 build has no Q4 kernels: a file with Q4_K matrices runs other weights
-                    if not a.x86_q35 or any(t[1] == gguf_to_asmbin.T_Q4_K for t in gf.tensors.values()):
-                        print("  SKIP %s: Qwen3.5 with Q4_K matrices, or no --x86-q35" % name)
+                    if not a.x86_q35:
+                        print("  SKIP %s: Qwen3.5, no --x86-q35" % name)
                         continue
                     xb = [a.x86_q35]
-                w = os.path.join(d, "w.asmbin")
-                gguf_to_asmbin.convert(gf, w, widen=True)
-                for m, what in ((g, name), (w, name + " --widen .asmbin")):
+                if name not in files.get("mixed35", []):  # (Qwen3.5 with Q4_K matrices: no .asmbin)
+                    w = os.path.join(d, "w.asmbin")
+                    gguf_to_asmbin.convert(gf, w, widen=True)
+                    models.append((w, name + " --widen .asmbin"))
+                for m, what in models:
                     outs = []
                     for b in (xb, A):
                         lf = os.path.join(d, "l")

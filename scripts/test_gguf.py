@@ -10,12 +10,15 @@ writes the .asmbin the loader builds in memory, and the engine must print the
 same stdout (text, prompt and generated token ids), the same stderr (timing
 masked) and write the same logits file (--dump-all-logits) for the GGUF as
 for that .asmbin, over several prompts and thread counts. That covers the
-files the ARM64 test compares with the numpy reference (types that change by
-layer, Qwen3.5 with Q4_K matrices): on x86 they have an .asmbin form (a
-group Q4_K in some layers only holds Q4_K rows in those layers; Qwen3.5's
-Q4_K matrices widened to Q8_0). Qwen3 files run on --bin, Qwen3.5 files on
---bin35. Every bad file must end the engine with exit status 2 and its one
-line, the line the ARM64 engine prints.
+files with types that change by layer: on x86 they have an .asmbin form (a
+group Q4_K in some layers only holds Q4_K rows in those layers). Qwen3.5
+files with Q4_K matrices ("mixed35") run them as Q4_K, as ARM64 does, so they
+have no .asmbin either: five prompts against the numpy forward pass, as in
+aarch64/tests/gguf_test.py, and with --a64 BINARY (--a64-run "qemu-aarch64
+-cpu max" on x86) the same stdout and logits bytes as the ARM64 engine.
+Qwen3 files run on --bin, Qwen3.5 files on --bin35. Every bad file must end
+the engine with exit status 2 and its one line, the line the ARM64 engine
+prints.
 
 Untied LM heads ("untied") are also compared with the numpy forward pass of
 scripts/gguf_ref.py, which reads output.weight itself; "untied_same" (the head is the
@@ -50,11 +53,11 @@ PROMPTS = ["hello world", "The quick brown fox\n\njumps over the lazy dog.",
            "def f(x):\n    return x  # café ☕"]
 
 
-def run(binary, model, prompt, n, t, tmp, tag, extra=()):
+def run(binary, model, prompt, n, t, tmp, tag, extra=(), runner=()):
     dump = os.path.join(tmp, "logits-" + tag)
     if os.path.exists(dump):
         os.unlink(dump)
-    cmd = [binary, "-m", model, "-p", prompt, "-n", str(n), "-t", str(t), "--print-tokens",
+    cmd = list(runner) + [binary, "-m", model, "-p", prompt, "-n", str(n), "-t", str(t), "--print-tokens",
            "--dump-all-logits", dump] + list(extra)
     p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=3600)
     logits = open(dump, "rb").read() if os.path.exists(dump) else b""
@@ -83,6 +86,13 @@ def is_q35(path):
     return gguf_to_asmbin.GGUF(path).kv.get("general.architecture") == b"qwen35"
 
 
+def q35_q4k(path):
+    """A Qwen3.5 file with Q4_K matrices: run as Q4_K, no .asmbin of it."""
+    g = gguf_to_asmbin.GGUF(path)
+    return g.kv.get("general.architecture") == b"qwen35" and any(
+        t[1] == gguf_to_asmbin.T_Q4_K for n, t in g.tensors.items() if n != "token_embd.weight")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir")
@@ -91,6 +101,8 @@ def main():
     ap.add_argument("--real")
     ap.add_argument("--real-asmbin")
     ap.add_argument("--image", action="store_true")
+    ap.add_argument("--a64", help="ARM64 engine (exact build): mixed35 files byte for byte against it")
+    ap.add_argument("--a64-run", default="", help="its runner, e.g. 'qemu-aarch64 -cpu max'")
     ap.add_argument("-n", type=int, default=8)
     a = ap.parse_args()
     fails = []
@@ -132,6 +144,25 @@ def main():
                     yield binary, prompt, g
             os.unlink(ref)
 
+        def q4k35(gguf, ref_args, prompts, threads, n):
+            """Qwen3.5 with Q4_K matrices: the numpy forward pass on the weights the loader makes,
+            then (--a64) the ARM64 engine's stdout and logits bytes"""
+            name = os.path.basename(gguf)
+            p = subprocess.run([sys.executable, os.path.join(HERE, "gguf_ref.py"), "--gguf", gguf, "--bin", a.bin35,
+                                "--threads", "2", "--act-quant"] + ref_args, capture_output=True, timeout=7200)
+            check("%s: logits agree with the numpy reference on the weights the loader makes" % name,
+                  p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
+            if not a.a64:
+                return
+            for prompt in prompts:
+                for t in threads:
+                    g = run(a.bin35, gguf, prompt, n, t, tmp, "x")
+                    r = run(a.a64, gguf, prompt, n, t, tmp, "a", runner=a.a64_run.split())
+                    check("%s -t %d %r: stdout and logits bytes of the ARM64 engine (%d bytes)"
+                          % (name, t, prompt[:24], len(g[3])),
+                          g[0] == 0 and r[0] == 0 and g[1] == r[1] and g[3] == r[3] and len(g[3]) > 0,
+                          (g[2] + r[2]).decode(errors="replace"))
+
         if a.dir:
             files = json.load(open(os.path.join(a.dir, "gguf.json")))
             for f in files["good"]:
@@ -139,9 +170,15 @@ def main():
                     pass
             # converted at load, or widened (types changing from layer to layer, Qwen3.5 with Q4_K):
             # the conversion does not depend on the prompt or the thread count
-            for f in files.get("conv", []) + files.get("mixed", []) + files.get("mixed35", []):
+            for f in files.get("conv", []) + files.get("mixed", []):
                 for _ in pair(os.path.join(a.dir, f), PROMPTS[1:2], (2,), a.n):
                     pass
+            # Qwen3.5 with Q4_K matrices: the numpy forward pass (all within 5% of the spread, three
+            # within 1e-5), then the ARM64 engine's bytes
+            for f in files.get("mixed35", []) if a.bin35 else []:
+                q4k35(os.path.join(a.dir, f), ["--tol", "0.05", "--tight", "1e-5", "--min-tight", "3"]
+                      + [x for t in ("17", "42,7", "900,33,5", "17,42,7,900,33", "5,1000,2000,3,77,4000,9,12")
+                         for x in ("--tokens", t)], PROMPTS[:2], (1, 3), a.n)
             # untied LM heads: the numpy forward pass (wide files: see aarch64/tests/gguf_test.py)
             for f in files.get("untied", []):
                 tol = "0.02" if f in files.get("wide", []) else "5e-3"
@@ -200,7 +237,9 @@ def main():
                                                                   p.stderr.decode(errors="replace").strip()),
                       p.returncode != 0 and (p.returncode, p.stdout, p.stderr) == (q.returncode, q.stdout, q.stderr))
 
-        if a.real:
+        if a.real and a.bin35 and q35_q4k(a.real):
+            q4k35(a.real, [], ["What is the capital of France?", PROMPTS[2]], (2,), 12)
+        elif a.real:
             exp = a.real_asmbin
             if exp:
                 ref = os.path.join(tmp, "tok.asmbin")

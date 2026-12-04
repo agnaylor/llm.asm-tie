@@ -176,6 +176,22 @@
 ; type 1 (DeltaNet) slots: 2 W_proj = [qkv|z] rows, 6 conv_w f32[4][C], 7 negExpA f32[H], 8 dt_bias f32[H],
 ; 9 gnorm_w f32[Dv], 10 W_b f32[H][dim], 11 W_a f32[H][dim]   (see scripts/ASMBIN_V3.md)
 %define N_DESC_SLOTS        12
+; Weight types of a layer's matrices (q35_lt, one entry per layer, filled by
+; gguf.asm for a GGUF file; zero, all Q8_0, for an .asmbin): Q4_K matrices of
+; the file stay Q4_K rows (K / 2 codes, K / 16 header bytes), as on aarch64.
+; W_proj runs of one type that follow each other are one matrix: the first is
+; slot 2 (LT_PROJM rows, 0: all), each further one a piece for its rows of the
+; projection buffer.
+%define LT_SZ               64
+%define LT_PROJM            0           ; u32
+%define LT_WT               4           ; u8 per slot 2..5: 0 Q8_0, 2 Q4_K
+%define LT_NPC              8           ; u32 pieces
+%define LT_PCWT             12          ; u8 per piece
+%define LT_PC               16          ; pieces of 16 bytes:
+%define PC_OFF              0           ;   u64 image offset
+%define PC_ROW              8           ;   u32 first row in the projection buffer
+%define PC_M                12          ;   u32 rows
+%define LT_PC_MAX           3
 
 %endif
 ; --- Tokenizer Section Header Offsets (relative to base + off_tokenizer) ---

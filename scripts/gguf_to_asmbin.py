@@ -40,9 +40,9 @@ loader (shared/gguf.asm) makes of such a file: a group that is Q4_K in
 some layers only gets the Q8_0 slot in every layer, with Q4_K rows from the
 slot's start in the layers where all its tensors are Q4_K and Q8_0 in the
 others; a word at the start of each layer's last 64 bytes says which
-(header flag 128). A Qwen3.5 file is all Q8_0. Neither has a Qwen3.5 file with Q4_K matrices
-(the version 3 layout of Qwen3.5 holds Q8_0 only; the engine runs such a
-file from the GGUF). rows_for() still gives any tensor's engine rows,
+(header flag 128). Neither has a Qwen3.5 file with Q4_K matrices (the
+version 3 layout of Qwen3.5 holds Q8_0 only; both engines run such a file
+from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
 import struct
@@ -384,8 +384,8 @@ def f32_vec(g, name, n):
 def convert(g, out_path, widen=False):
     """widen: the rule of the x86 engine's loader (shared/gguf.asm). A projection group (q|k|v, o, gate|up,
     down) that is not Q4_K in every layer becomes Q8_0 in every layer, its Q4_K tensors through float32 as
-    above, so every file of the types listed has an .asmbin form; in a Qwen3.5 file every Q4_K matrix
-    becomes Q8_0. Without it, such files are refused (the ARM64 engine runs them from the GGUF file)."""
+    above, so every Qwen3 file of the types listed has an .asmbin form. Without it, such files are refused
+    (the ARM64 engine runs them from the GGUF file). A Qwen3.5 file with Q4_K matrices is refused either way."""
     kv = g.kv
     if kv.get("general.architecture") == b"qwen35":
         return convert_q35(g, out_path, widen)
@@ -522,7 +522,7 @@ def f32_matrix(g, name, M, K):
     return file_weights(g, name, M, K).astype("<f4").tobytes()
 
 
-def convert_q35(g, out_path, widen=False):
+def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every matrix is Q8_0 or refused)
     """Qwen3.5 (general.architecture qwen35) -> .asmbin v3 with a layer table (scripts/ASMBIN_V3.md)."""
     kv = g.kv
     dim, hidden, n_layers = kv["qwen35.embedding_length"], kv["qwen35.feed_forward_length"], kv["qwen35.block_count"]
@@ -556,7 +556,7 @@ def convert_q35(g, out_path, widen=False):
             (version 3, Qwen3.5 layout) cannot hold; only a Q4_K embedding becomes Q8_0 there as here."""
             off = pad64()
             for name, M, K, ranges in parts:
-                if g.tensors[name][1] == T_Q4_K and name != "token_embd.weight" and not widen:
+                if g.tensors[name][1] == T_Q4_K and name != "token_embd.weight":
                     raise SystemExit("%s is Q4_K: a Qwen3.5 file with Q4_K matrices has no .asmbin form "
                                      "(the engine runs it from the GGUF file; scripts/gguf_ref.py checks it)" % name)
                 step = max(4, (1 << 24) // (K + K // 16) // 4 * 4)

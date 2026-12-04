@@ -2281,17 +2281,18 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 # against the .asmbin `scripts/gguf_to_asmbin.py --widen` makes of it (the default build on the
 # Qwen3 files, the Qwen3.5 build on the Qwen3.5 ones), and the refusals with the ARM64 engine's
 # lines. GGUF_IMAGE=1 (needs gdb) also compares the image the loader builds with that .asmbin.
-#   make test-gguf-x86 [GGUF_IMAGE=1]
+#   make test-gguf-x86 [GGUF_IMAGE=1] [GGUF_A64=1: Qwen3.5 Q4_K files byte for byte against the ARM64 exact build]
 #   make test-gguf-real-x86 GGUF=x.gguf [GGUF_ASMBIN=export.asmbin] [GGUF_IMAGE=1]
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(P1_OBJS) -o $@
 $(Q35_TARGET)-dbg: $(Q35_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(Q35_OBJS) -o $@
-GGUF_X86_DEP = $(TARGET) $(Q35_TARGET) $(if $(GGUF_IMAGE),$(TARGET)-dbg $(Q35_TARGET)-dbg)
+GGUF_X86_DEP = $(TARGET) $(Q35_TARGET) $(if $(GGUF_IMAGE),$(TARGET)-dbg $(Q35_TARGET)-dbg) \
+	$(if $(GGUF_A64),$(A64_EXACT_TARGET))
 test-gguf-x86: $(GGUF_X86_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_gguf.py --dir $(GGUF_DIR) --bin $(TARGET) --bin35 $(Q35_TARGET) \
-		$(if $(GGUF_IMAGE),--image)
+		$(if $(GGUF_IMAGE),--image) $(if $(GGUF_A64),--a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)")
 
 # Llama 3.x and Qwen2 / Qwen2.5 GGUF files on the x86 engine (default build): the checks of
 # test-arch-a64 (aarch64/tests/arch_test.py against scripts/arch_ref.py), native.

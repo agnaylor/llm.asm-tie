@@ -91,6 +91,10 @@ extern conv4_step_avx2
 extern deltanet_head_avx2
 extern exp_f64
 extern log_f64
+%if FAST_Q8
+extern matmul_set_wq4
+%endif
+global q35_lt
 %endif
 
 extern matmul_set_fp16
@@ -1741,6 +1745,24 @@ model_check:
     lea     rax, [rel me_slot]
     test    rdx, rdx
     jz      .mc_ret
+    lea     eax, [r13 - 2]
+    cmp     eax, 3
+    ja      .mc_slot_q8
+    ; a matrix of a GGUF file's image with Q4_K rows or pieces (gguf.asm
+    ; lays them out; their lengths are not the Q8_0 ones checked here)
+    mov     ecx, [rdi + HDR_N_LAYERS]
+    sub     rcx, r12
+    imul    rcx, rcx, LT_SZ
+    lea     rsi, [rel q35_lt]
+    add     rcx, rsi
+    cmp     byte [rcx + LT_WT + rax], 0
+    jne     .mc_slot_next
+    test    eax, eax
+    jnz     .mc_slot_q8
+    cmp     dword [rcx + LT_NPC], 0
+    jne     .mc_slot_next
+.mc_slot_q8:
+    mov     rsi, [rbx + r13*8]
     lea     rax, [rel me_range]
     call    .mc_in_file
 .mc_slot_next:
@@ -2315,6 +2337,7 @@ transformer_forward:
 
 %ifdef QWEN35
     ; Load the layer's tensor pointers from its v3 descriptor (absolute = file base + offset)
+    mov     [rel q35_l], rax
     imul    rax, rax, DESC_STRIDE
     add     rax, [rbx + CTX_LAYER_TABLE]
     mov     rdx, [rbx + CTX_MMAP_BASE]
@@ -2376,7 +2399,12 @@ transformer_forward:
     add     rcx, [rbx + CTX_KV_DIM]     ; M = q_dim + 2*kv_dim (4096)
 %endif
     mov     r8,  [rbx + CTX_DIM]        ; K = dim (1024)
+%ifdef QWEN35
+    mov     r9d, 2
+    call    q35_mm
+%else
     call    tp_matmul_q8_0
+%endif
 
 %if ARCH_GG
     ; Llama 3, Qwen2 (GGUF): no QK-Norm; biases, RoPE of the family (arch.asm)
@@ -2690,7 +2718,12 @@ transformer_forward:
     mov     rdx, [rbx + CTX_BUF_XB]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_Q_DIM]
+%ifdef QWEN35
+    mov     r9d, 3
+    call    q35_mm
+%else
     call    tp_matmul_q8_0
+%endif
 
 %ifdef QWEN35
 .attn_residual:
@@ -2724,7 +2757,12 @@ transformer_forward:
     mov     rcx, [rbx + CTX_HIDDEN_DIM]
     add     rcx, rcx                    ; M = 2 * hidden_dim (6144)
     mov     r8,  [rbx + CTX_DIM]        ; K = dim (1024)
+%ifdef QWEN35
+    mov     r9d, 4
+    call    q35_mm
+%else
     call    tp_matmul_q8_0
+%endif
 
     ; SwiGLU: buf_gate = silu(buf_gate) * buf_up
     mov     rdi, [rbx + CTX_BUF_GATE]
@@ -2743,7 +2781,12 @@ transformer_forward:
     mov     rdx, [rbx + CTX_BUF_XB]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_HIDDEN_DIM]
+%ifdef QWEN35
+    mov     r9d, 5
+    call    q35_mm
+%else
     call    tp_matmul_q8_0
+%endif
 
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
@@ -4064,6 +4107,83 @@ l2norm128:
 ; Gated DeltaNet mixer, BSP only. In: BUF_XB = normed input. Out: BUF_XB = out_proj result
 ; (residual not added). Slots: 2 W_proj[qkv|z] 3 W_out 6 conv_w 7 negExpA 8 dt_bias 9 gnorm_w 10 W_b 11 W_a.
 ; ----------------------------------------------------------------------------
+; ----------------------------------------------------------------------------
+; q35_mm(W rdi, x rsi, out rdx, M rcx, K r8, slot r9 = 2..5): tp_matmul_q8_0 of
+; a matrix of layer q35_l by its weight types (q35_lt): W_proj's first run,
+; then its pieces, each for its rows of out
+; ----------------------------------------------------------------------------
+q35_mm:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24                     ; 6 pushes + 24 + ret = 80
+    mov     rax, [rel q35_l]
+    imul    rax, rax, LT_SZ
+    lea     rbx, [rel q35_lt]
+    add     rbx, rax                    ; the layer's entry
+    mov     r14, rdi
+    mov     rbp, rsi
+    mov     r12, rdx
+    mov     r15, rcx
+    mov     r13, r8
+    mov     [rsp], r9
+    cmp     r9d, 2
+    jne     .one
+    mov     eax, [rbx + LT_PROJM]
+    test    eax, eax
+    cmovnz  r15, rax                    ; W_proj's own rows
+.one:
+%if FAST_Q8
+    movzx   edi, byte [rbx + LT_WT + r9 - 2]
+    call    matmul_set_wq4
+%endif
+    mov     rdi, r14
+    mov     rsi, rbp
+    mov     rdx, r12
+    mov     rcx, r15
+    mov     r8, r13
+    call    tp_matmul_q8_0
+    cmp     qword [rsp], 2
+    jne     .done
+    xor     r14d, r14d                  ; piece
+.pc:
+    cmp     r14d, [rbx + LT_NPC]
+    jae     .done
+    mov     r15, r14
+    shl     r15, 4
+    lea     r15, [rbx + r15 + LT_PC]
+%if FAST_Q8
+    movzx   edi, byte [rbx + LT_PCWT + r14]
+    call    matmul_set_wq4
+%endif
+    lea     rax, [rel g_ctx]
+    mov     rdi, [r15 + PC_OFF]
+    add     rdi, [rax + CTX_MMAP_BASE]
+    mov     rsi, rbp
+    mov     edx, [r15 + PC_ROW]
+    lea     rdx, [r12 + rdx*4]
+    mov     ecx, [r15 + PC_M]
+    mov     r8, r13
+    call    tp_matmul_q8_0
+    inc     r14d
+    jmp     .pc
+.done:
+%if FAST_Q8
+    xor     edi, edi
+    call    matmul_set_wq4
+%endif
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
 deltanet_layer:
     push    rbx
     push    rbp
@@ -4092,7 +4212,8 @@ deltanet_layer:
     mov     rcx, [rbx + CTX_CONV_DIM]
     add     rcx, [rbx + CTX_VAL_DIM]
     mov     r8,  [rbx + CTX_DIM]
-    call    tp_matmul_q8_0
+    mov     r9d, 2
+    call    q35_mm
 
     ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[128..]
     mov     r14, [rbp + 8*11]           ; W_a row ptr
@@ -4190,7 +4311,8 @@ deltanet_layer:
     mov     rdx, [rbx + CTX_BUF_XB]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_VAL_DIM]
-    call    tp_matmul_q8_0
+    mov     r9d, 3
+    call    q35_mm
 
     add     rsp, 56
     pop     r15
@@ -5468,6 +5590,11 @@ g_kv_free_head:   resq 1               ; free-list head (0 = empty)
 g_kv_pool_blocks: resq 1               ; blocks ever carved from the arena
 g_kv_free_blocks: resq 1               ; blocks currently on the free list
 pf_q8prev: resd 1                       ; transformer_prefill: q8_prompt's previous state
+%ifdef QWEN35
+alignb 8
+q35_l:  resq 1                          ; the layer transformer_forward runs (q35_mm)
+q35_lt: resb MODEL_MAX_LAYERS * LT_SZ   ; weight types per layer (constants.inc)
+%endif
 bb_n:  resq 1                           ; tokens in the current batched forward
 bb_pos: resq 1                          ; transformer_decode_batch: positions per row
 bb_kv: resq 1                           ; ... KV block tables per row
