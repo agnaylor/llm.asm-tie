@@ -13,6 +13,24 @@ Machines:
 | M5 | Apple M5 MacBook, Linux arm64 VM under Docker Desktop |
 | development host | x86-64, 2 cores, AVX2; A64 binaries under `qemu-aarch64 -cpu max`, the bare-metal image under `qemu-system-aarch64` |
 
+## What exact means
+
+Exact mode gives the same output bytes on every machine and at every thread count, ARM and x86. It is not unrounded arithmetic: activations are rounded to 8 bits per block of 32 values (`xs = max|x| / 127`), as in llama.cpp's Q8_0, and the float steps round as IEEE single precision does. What makes it exact is that every kernel, on every CPU, does the same operations in the same order.
+
+The order, per output row and token:
+
+- Q8_0 weights (and the 8-bit rows that F16, BF16, F32, Q5_K and Q6_K weights become at load): per block b of 32, the exact integer total `T_b` of the 32 products, then `F[b % 4] += float(T_b) * fl(ws_b * xs_b)` (one fused multiply-add) for the blocks of whole 128-value groups and `t += ...` for the tail blocks in order; the result is `((F0 + F1) + (F2 + F3)) + t`.
+- Q4_0: the same, with `T_b` the integer total of `(code - 8) * x`; a 64-value tail's two blocks go into `t` in order.
+- Q4_K: per sub-block j, `S_j = fl(fl(float(sc_j) * d) * xs_j)`, `F[j % 4] += float(T_j) * S_j` with `T_j` the integer total of `code * x`, and `G[j % 4] += fl(float(m_j) * dmin) * xsum_j`; the result is `((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3))`.
+
+Integer totals are exact on every instruction set (AVX2 `vpmaddubsw`/`vpmaddwd`, AVX-512 VNNI `vpdpbusd`, AMX `tdpbssd`, ARM `sdot`/`smmla`), so kernels can split rows across threads, lanes and tiles freely: each row's float steps are always the ones above. One float step per block is what the fast kernels (VNNI, AMX, ARM `sdot`/`smmla`) can do, so exact mode now runs on them. The previous definition (until December 2026) converted and added every group of 4 products, eight float steps per block, which only the AVX2 and plain kernels followed; it read prompts at about half llama.cpp's speed on Intel.
+
+Accuracy: against an f64 dot product of the same 8-bit inputs (real Qwen3-0.6B rows, Gaussian and heavy-tailed activations), the mean error is 12 to 20% lower than the previous definition's, and as low or lower on 66 to 72% of rows. End to end, the KL divergence from a build with float32 activations over 48 prompts is 2.9e-3 (previously 3.2e-3), median 1.3e-3 (1.5e-3).
+
+Hashes and fingerprints recorded below before December 2026 are of the previous definition. Under the current one, the logits of 32 tokens from `--raw -p "Explain why the sky is blue, briefly." --exact` have one md5 per file on c7i, c7a, c6g, c7g and c8g at 1, 8 and 16 threads: Qwen3-0.6B Q8_0 `41844d28`, Qwen3-1.7B Q8_0 `40b9b2b0`, Qwen3-1.7B Q4_K_M `3d6ee86f`, Mistral-7B-Instruct-v0.3 Q4_K_M `cb1dcec6`, Qwen3-8B Q8_0 `5b90e1be` (first 8 hex digits).
+
+Fast mode (`--fast`, `--fast-prompt`) differs only in Q4_K prompt chunks, which it reads with activations rounded per 256 values (llama.cpp's q8_K). The AVX1 and SSE2 x86 builds have no fused multiply-add and are outside this definition.
+
 ## Same output on every machine: Qwen3
 
 | Check | Where | Result |

@@ -13,7 +13,7 @@ glance:
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
   Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
-  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) the images read prompts with the faster 8-bit path, about twice as fast (Qwen3-1.7B went from 226 to 418 tok/s on c7i.4xlarge), and on AMD from Zen 4 on (Qwen3-1.7B went from 529 to 977 tok/s on c7a.4xlarge); output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
+  Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with 8-bit AMX and VNNI kernels in exact mode, with the same output bytes as every other machine (Qwen3-1.7B at 8 threads reads 693 tok/s on c7i.4xlarge, 532 on c7a.4xlarge, against 358 and 288 for the previous exact mode).
 what:
   - >-
     Qwen3-0.6B and 1.7B are the smallest Qwen3 models. TIE converts them to its own `.asmbin` format at
@@ -255,14 +255,14 @@ numbers:
   - what: Reading a prompt on Graviton2, vs llama.cpp
     value: "0.6B: 1.01 to 1.05x. 1.7B: 1.02 to 1.04x"
     where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
-  - what: Intel, vs llama.cpp, 4 and 8 threads, faster 8-bit prompt path (the images' default on AMX)
-    value: "1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x (0.46 to 0.54x in exact mode). 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x"
+  - what: Intel, vs llama.cpp, 4 and 8 threads, every mode
+    value: "1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x. 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x"
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU)
   - what: AMD, vs llama.cpp, 4 to 16 threads
-    value: "1.7B: writing 0.95 to 1.04x; reading 1.70 to 1.78x with --fast-prompt (the images' default here), 0.97 to 1.01x in exact mode"
+    value: "1.7B: writing 0.95 to 1.04x; reading 1.70 to 1.78x in every mode"
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU)
   - what: 4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file
-    value: "1.7B: 1.63 to 1.84x on Graviton4, 1.49 to 1.83x on Graviton3; writing unchanged at 1.26 to 1.61x. x86 in exact mode: 0.51 to 0.62x on c7i, 0.77 to 0.84x on c7a; with --fast-prompt (the images' default on Intel and AMD) 1.37 to 1.48x on c7a, 0.96 to 1.12x on c7i"
+    value: "1.7B: 1.63 to 1.84x on Graviton4, 1.49 to 1.83x on Graviton3; writing unchanged at 1.26 to 1.61x. x86 with --fast (one scale per 256 values, as llama.cpp): 1.37 to 1.48x on c7a, 0.96 to 1.12x on c7i; exact mode reads these prompts 1.6 to 1.7x as fast as it did before December 2026"
     where: c8g.4xlarge and c7g.4xlarge (AWS Graviton4 and 3, 16 vCPU), c7i.4xlarge and c7a.4xlarge, 4 to 16 threads, prompts of 512 and 2,048 tokens
   - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)
@@ -277,7 +277,7 @@ numbers:
     value: "reading a prompt 1.31 / 1.20 / 1.33x, writing 1.05 / 1.02 / 1.03x (33.4, 17.1 and 7.8 tok/s). At 8 threads llama.cpp writes faster on 14B (0.90x)"
     where: c8g.4xlarge (8B) and r8g.4xlarge (14B, 32B), AWS Graviton4, 16 vCPU
   - what: Qwen3-8B / 14B vs llama.cpp on Intel, 8 and 16 threads
-    value: "writing 1.01 to 1.09x; reading a prompt 0.84 to 1.24x with the faster 8-bit path, 0.31 to 0.48x in exact mode"
+    value: "writing 1.01 to 1.09x; reading a prompt 0.84 to 1.24x"
     where: c7i.4xlarge (8B), r7i.4xlarge (14B), AWS Intel Sapphire Rapids, 16 vCPU
   - what: Qwen3-8B / 14B / 32B perplexity against llama.cpp, wikitext-2
     value: within 0.5%; the same top token as llama.cpp at 98.3 to 98.8% of positions

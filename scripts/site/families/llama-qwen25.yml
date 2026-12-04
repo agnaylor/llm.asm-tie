@@ -13,7 +13,7 @@ glance:
   Good for: Using a model you already know, or a coder or reasoning model, with TIE's server.
   Shipped: No images. GGUF files from Hugging Face, loaded as they are.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 and x86-64; both give identical output on the 0.5B to 1.5B files below in exact mode (the 7B and 8B files give the same perplexity, not compared byte for byte). On Intel with AMX and on AMD from Zen 4 on the images read prompts with the faster 8-bit path; output can differ slightly from exact mode, and `TIE_EXACT=1` forces exact.
+  Engines: ARM64 and x86-64; both give identical output on the 0.5B to 1.5B files below in exact mode (the 7B and 8B files give the same perplexity, not compared byte for byte). On Intel with AMX and on AMD from Zen 4 on, prompts are read with 8-bit AMX and VNNI kernels in exact mode, with the same output bytes.
 what:
   - >-
     TIE recognizes each file's chat format, and refuses with a one-line error any file whose chat format or
@@ -188,7 +188,7 @@ numbers:
     value: "reading a prompt 1.16 / 1.27x, writing 1.04 / 1.03x (32.7 and 31.1 tok/s)"
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
   - what: The same on Intel, 8 and 16 threads
-    value: "writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x with the faster 8-bit path, 0.35 to 0.41x in exact mode"
+    value: "writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x"
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)
 how: [terms, q8, threads, chunks, context, decide, tiers]
 licence:

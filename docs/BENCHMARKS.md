@@ -4,6 +4,45 @@ Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says 
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
 
+## Exact mode, December 2026
+
+Exact mode now does one float step per block of 32 ([What exact means](VERIFICATION.md#what-exact-means)), so it runs on the VNNI and AMX kernels on x86 and the `sdot`/`smmla` kernels on ARM. Prompt of 560 tokens, then 128 tokens written, `--exact`, best of 3, tok/s, previous exact / current exact. Every row's output is the same bytes on all three machines at 1, 8 and 16 threads.
+
+| instance | model | threads | prompt | decode |
+|---|---|---:|---:|---:|
+| c7i.4xlarge | Qwen3-0.6B Q8_0 | 8 | 952 / 1520 (1.60x) | 101.5 / 92.8 |
+| c7i.4xlarge | Qwen3-0.6B Q8_0 | 16 | 934 / 1525 (1.63x) | 103.4 / 104.7 |
+| c7i.4xlarge | Qwen3-1.7B Q8_0 | 8 | 358 / 692 (1.94x) | 42.0 / 40.6 |
+| c7i.4xlarge | Qwen3-1.7B Q8_0 | 16 | 361 / 669 (1.85x) | 43.8 / 45.1 |
+| c7i.4xlarge | Qwen3-1.7B Q4_K_M | 8 | 357 / 567 (1.59x) | 50.5 / 48.9 |
+| c7i.4xlarge | Qwen3-1.7B Q4_K_M | 16 | 361 / 595 (1.65x) | 58.2 / 58.3 |
+| c7i.4xlarge | Mistral-7B Q4_K_M | 8 | 70 / 123 (1.77x) | 15.4 / 14.9 |
+| c7i.4xlarge | Mistral-7B Q4_K_M | 16 | 66 / 124 (1.88x) | 18.2 / 17.9 |
+| c7i.4xlarge | Qwen3-8B Q8_0 | 8 | 72 / 185 (2.57x) | 11.2 / 10.4 |
+| c7i.4xlarge | Qwen3-8B Q8_0 | 16 | 69 / 171 (2.47x) | 11.6 / 11.3 |
+| c7a.4xlarge | Qwen3-0.6B Q8_0 | 8 | 790 / 1238 (1.57x) | 91.2 / 91.5 |
+| c7a.4xlarge | Qwen3-0.6B Q8_0 | 16 | 1303 / 2000 (1.54x) | 86.4 / 87.7 |
+| c7a.4xlarge | Qwen3-1.7B Q8_0 | 8 | 288 / 532 (1.85x) | 36.0 / 36.2 |
+| c7a.4xlarge | Qwen3-1.7B Q8_0 | 16 | 536 / 982 (1.83x) | 36.0 / 36.5 |
+| c7a.4xlarge | Qwen3-1.7B Q4_K_M | 8 | 282 / 473 (1.68x) | 49.0 / 49.5 |
+| c7a.4xlarge | Qwen3-1.7B Q4_K_M | 16 | 531 / 895 (1.68x) | 48.2 / 47.8 |
+| c7a.4xlarge | Mistral-7B Q4_K_M | 8 | 61 / 97 (1.58x) | 14.5 / 14.4 |
+| c7a.4xlarge | Mistral-7B Q4_K_M | 16 | 118 / 184 (1.57x) | 14.6 / 14.7 |
+| c7a.4xlarge | Qwen3-8B Q8_0 | 8 | 60 / 114 (1.89x) | 8.8 / 8.8 |
+| c7a.4xlarge | Qwen3-8B Q8_0 | 16 | 115 / 215 (1.86x) | 8.9 / 8.9 |
+| c7g.4xlarge | Qwen3-0.6B Q8_0 | 8 | 220 / 818 (3.72x) | 104.9 / 153.8 |
+| c7g.4xlarge | Qwen3-0.6B Q8_0 | 16 | 413 / 1464 (3.55x) | 167.2 / 188.8 |
+| c7g.4xlarge | Qwen3-1.7B Q8_0 | 8 | 74 / 349 (4.69x) | 45.2 / 71.2 |
+| c7g.4xlarge | Qwen3-1.7B Q8_0 | 16 | 139 / 633 (4.54x) | 73.6 / 88.4 |
+| c7g.4xlarge | Qwen3-1.7B Q4_K_M | 8 | 82 / 158 (1.92x) | 50.1 / 79.0 |
+| c7g.4xlarge | Qwen3-1.7B Q4_K_M | 16 | 157 / 298 (1.90x) | 85.2 / 111.5 |
+| c7g.4xlarge | Mistral-7B Q4_K_M | 8 | 17 / 33 (1.92x) | 13.6 / 23.3 |
+| c7g.4xlarge | Mistral-7B Q4_K_M | 16 | 33 / 62 (1.90x) | 24.2 / 35.2 |
+| c7g.4xlarge | Qwen3-8B Q8_0 | 8 | 15 / 79 (5.18x) | 9.0 / 18.2 |
+| c7g.4xlarge | Qwen3-8B Q8_0 | 16 | 28 / 142 (5.01x) | 15.9 / 23.0 |
+
+On c7i at 8 threads decode is 3 to 9% slower than before (the previous exact mode read one token with a VNNI kernel of its own order); at 16 threads it is level or faster. In the sections below, `--fast-prompt` rows for 8-bit files are what exact mode now gives, and "exact" columns are the previous definition.
+
 ## Graviton, Qwen3
 
 `.16xlarge` instances (64 vCPU).

@@ -225,7 +225,7 @@ The server listens on port 8080 (`LISTEN`, default `:8080`). Every setting
 is a flag or an environment variable; the ones most often changed are
 `THREADS` (0 = automatic), `CTX_LEN` (2048), `QUEUE_SIZE` (4),
 `REQUEST_TIMEOUT` (5m), `DEFAULT_MAX_TOKENS` (512), `MODEL_NAME`
-(`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. On Intel CPUs with AMX (Sapphire Rapids and later) and AMD CPUs from Zen 4 on the server image reads prompts with the faster 8-bit path (`--fast-prompt`); output can differ slightly from exact mode, and `TIE_EXACT=1` keeps exact mode ([server/README.md](../server/README.md#engine-mode)). The `linux/arm64` image starts the engine with `--fast`, which can also differ slightly from exact mode; `TIE_EXACT=1` keeps exact mode there too. Keep `QUEUE_SIZE` short
+(`qwen3-0.6b`), `LOG_FORMAT` (`text` or `json`), `ENGINE_ARGS` (extra engine flags) and `TIE_EXACT`. The engine's mode flags change only how prompt chunks read Q4_K weights; with the Q8_0 weights of the released images every mode gives exact output ([server/README.md](../server/README.md#engine-mode)). `TIE_EXACT=1` keeps exact mode for Q4_K weights. Keep `QUEUE_SIZE` short
 behind a load balancer and make it long for a single instance:
 [server/README.md](../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The image sets
 `ENGINE_PATH=/asm-llm` and `MODEL_PATH=/model/model.asmbin`. Full table:

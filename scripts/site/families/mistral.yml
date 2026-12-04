@@ -30,7 +30,7 @@ variants:
     recipe: mistral-7b-q4
     status: source
     size: 4.37 GB
-    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.24x llama.cpp on c7i and 0.92x on c7a; reads prompts at 0.4 to 0.7x by default, and with `--fast-prompt` (the images' default on Intel) at 0.98 to 1.17x on c7i and 1.29 to 1.32x on c7a."
+    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts at about half llama.cpp's speed. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.24x llama.cpp on c7i and 0.92x on c7a; reads prompts with `--fast` at 0.98 to 1.17x on c7i and 1.29 to 1.32x on c7a; exact mode reads them 1.6 to 1.9x as fast as it did before December 2026."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
@@ -161,20 +161,20 @@ numbers:
     value: 1.06 to 1.10x on c7i, 0.97 to 1.02x on c7a
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
   - what: x86 reading the prompt, 8-bit file, vs llama.cpp
-    value: "with --fast-prompt (the images' default on both): 1.55 to 1.62x on c7a, 1.16 to 1.23x on c7i at 8 threads and 0.96 to 0.99x at 16; in exact mode 0.92 to 0.95x on c7a, 0.40 to 0.49x on c7i, where llama.cpp uses AMX"
+    value: "1.55 to 1.62x on c7a, 1.16 to 1.23x on c7i at 8 threads and 0.96 to 0.99x at 16, in every mode"
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 596 and 2,324 tokens
   - what: x86, 4-bit file (Q4_K_M), vs llama.cpp
-    value: "writing 1.22 to 1.27x on c7i, 0.90 to 0.95x on c7a; reading a prompt with --fast-prompt (the images' default on both) 1.30 to 1.31x on c7a, 1.07 to 1.11x on c7i at 8 threads and 0.97 to 0.99x at 16; in exact mode 0.72 to 0.76x on c7a, 0.43 to 0.52x on c7i"
+    value: "writing 1.22 to 1.27x on c7i, 0.90 to 0.95x on c7a; reading a prompt with --fast 1.30 to 1.31x on c7a, 1.07 to 1.11x on c7i at 8 threads and 0.97 to 0.99x at 16; exact mode reads it 1.6x (c7a) to 1.9x (c7i) as fast as before December 2026, when it was 0.72 to 0.76x and 0.43 to 0.52x"
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads, prompts of about 600 and 2,300 tokens
 how: [terms, threads, chunks, context, decide, tiers]
 licence:
   - Mistral-7B-Instruct-v0.3 is Apache-2.0 (Mistral AI). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "On x86 prompts are read more slowly than llama.cpp, much more slowly on Intel CPUs with AMX unless `--fast-prompt` is on (8-bit file only). On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp's speed."
+  - "On Intel CPUs with AMX at 16 threads prompts are read at about llama.cpp's speed, not faster. On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp's speed."
   - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
   - "Tested on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa) only, not on Graviton2, 3 or 5 or other x86 CPUs."
-  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). `ENGINE_ARGS=--no-q4k-batch` gives the exact bytes of one at a time, at a little over half the prompt speed."
+  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (`TIE_EXACT=1`) gives the exact bytes of one at a time, at a little over half the prompt speed."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."
 docs:
   - label: Mistral v0.3 in MODELS.md

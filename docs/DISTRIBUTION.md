@@ -655,15 +655,13 @@ Container images, read from the `Dockerfile` (no image was built here):
   as well. The weights and the licences come in as named contexts that
   hold exactly those files.
 - Both engines have the same three modes (`--exact`, the default; `--fast`;
-  `--fast-prompt`). The server image picks the one measured faster on the
-  CPU at start: `--fast` on arm64, `--fast-prompt` on x86-64 CPUs with
-  AMX-INT8 (Intel Sapphire Rapids and later) and on AMD CPUs with AVX-512
-  VNNI (Zen 4 and later), exact on other x86-64 CPUs. `TIE_EXACT=1` keeps
-  exact mode on every image
-  ([server/README.md](../server/README.md#engine-mode)). The AMIs and the raw
-  images (no operating system) start the engine with `engine=--fast` from
-  their LLM.CFG; `engine=--exact` there gives exact output. The eval images
-  run the engine directly and keep its exact default.
+  `--fast-prompt`). They differ only for Q4_K matrices in prompt chunks
+  ([VERIFICATION.md](VERIFICATION.md#what-exact-means)), so the released
+  images, which hold Q8_0 weights, give exact output in every mode. The
+  server image starts the engine with `--fast` on arm64 and `--fast-prompt`
+  on x86-64 CPUs with AMX-INT8 or AVX-512 VNNI; `TIE_EXACT=1` keeps exact
+  mode ([server/README.md](../server/README.md#engine-mode)). The AMIs and
+  the raw images start the engine with `engine=--fast` from their LLM.CFG.
 - No build argument is a secret. The optional download in the weights
   stage is anonymous. A Hugging Face token must not be added as a build
   argument (arguments end up in the image history and in the provenance);

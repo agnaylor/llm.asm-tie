@@ -151,7 +151,7 @@ numbers:
     value: SmolLM2-1.7B 115 tok/s, Granite 2B 82 tok/s, Granite 8B 27.6 tok/s
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
   - what: Reading the prompt on x86, vs llama.cpp
-    value: "c7a: 0.76 to 0.99x. c7i: 0.37 to 0.51x by default, 0.58 to 1.13x with `--fast-prompt`"
+    value: "c7i: 0.58 to 1.13x in every mode. c7a: 0.76 to 0.99x, measured before December 2026, when exact mode moved to the 8-bit VNNI kernels (1.5 to 1.9x faster prompts on c7a)"
     where: c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
   - what: Writing the answer on x86, vs llama.cpp
     value: 0.83 to 1.12x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a
@@ -164,7 +164,7 @@ licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "On Intel (c7i), TIE reads prompts at about 0.4x llama.cpp unless `--fast-prompt` is on; the server images turn it on by themselves on Intel CPUs with AMX and on AMD from Zen 4 on."
+  - "On Intel (c7i) at 16 threads TIE reads prompts more slowly than llama.cpp, which uses AMX there."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
   - "Tested on Graviton4, c7i and c7a; not on Graviton2, 3 or 5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."

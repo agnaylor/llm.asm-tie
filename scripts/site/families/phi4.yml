@@ -120,7 +120,7 @@ numbers:
     value: 0.96 to 1.06x with an empty context; 0.95 to 1.07x with 2,048 tokens in the cache
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
   - what: x86 reading the prompt, vs llama.cpp
-    value: 0.88 to 0.93x on c7a; 0.35 to 0.38x on c7i (0.71 to 0.95x with --fast-prompt), where llama.cpp uses AMX
+    value: 0.71 to 0.95x on c7i, where llama.cpp uses AMX; 0.88 to 0.93x on c7a, measured before December 2026, when exact mode to the 8-bit VNNI kernels (1.5 to 1.9x faster prompts on c7a)
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 551 and 2,151 tokens
 how: [terms, threads, context, decide, tiers]
 licence:
@@ -128,7 +128,7 @@ licence:
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - "Tested on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa) only, not on Graviton2, 3 or 5 or other x86 CPUs."
-  - "On x86 prompts are read more slowly than llama.cpp, much more slowly on Intel CPUs with AMX unless `--fast-prompt` is on."
+  - "On Intel CPUs with AMX prompts are read more slowly than llama.cpp."
   - "The context is limited to 4,096 tokens, though the model supports 131,072."
 docs:
   - label: Phi-4-mini in MODELS.md

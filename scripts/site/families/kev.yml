@@ -16,7 +16,7 @@ glance:
   Shipped: Kev-4B, Q8_0, in `ghcr.io/jpr5/tie:server-kev-4b-q8_0` (linux/amd64 and linux/arm64).
   Endpoint: "`POST /v1/systemone`, in the request and response shape of Kev's own server."
   Accuracy: 0.840 on Graviton, 0.838 on AMD EPYC, 0.837 on Intel Sapphire Rapids, on Kev's test suite. Kev publishes 0.838.
-  On Intel: Exact mode on every CPU. Kev's engine reads a prompt one token at a time, so the faster 8-bit prompt path gains nothing there.
+  On Intel: Exact mode on every CPU.
   Bare metal: Not yet. See [Limits](#limits).
 what:
   - >-

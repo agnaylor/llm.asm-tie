@@ -616,32 +616,19 @@ DeltaNet state copies that are not per slot.
 
 ## Engine mode
 
-On Intel CPUs with AMX-INT8 (Sapphire Rapids and later: AWS c7i, m7i, r7i,
-Azure and Google instances of the same generation) and AMD CPUs with
-AVX-512 VNNI (Zen 4 and later: AWS c7a, c8a) the server starts the engine
-with `--fast-prompt`: prompts are read with the 8-bit fast kernels (AMX on
-Intel), and tokens are generated with the exact ones. The output can differ
-slightly from exact mode, and is the same from run to run and at any thread
-count. On other x86-64 CPUs (Intel without AMX, which is not measured, and
-CPUs without AVX-512 VNNI) and any engine run through `ENGINE_RUN` the
-engine keeps its exact default. On arm64 the server starts the engine with
-`--fast`: the Graviton fast kernels read and generate faster, with the same
-bytes at any thread count. Qwen3.5 models (Kev included) keep exact mode on
-x86-64: the x86 Qwen3.5 engine reads a prompt one token at a time, so the fast
-path gains nothing there. Both engines take the same three flags with the
-same meaning (`--exact`, the default; `--fast`; `--fast-prompt`). On arm64,
-exact mode and `--fast-prompt` run one slot per worker: the ARM engine's
-batched decode is a fast kernel (`il8mmla`).
+Exact mode is the engine's arithmetic for every Q8_0 matrix in every mode
+([VERIFICATION.md](../docs/VERIFICATION.md#what-exact-means)): the same bytes
+on every machine and at any thread count, at full speed. The mode flags only
+change how prompt chunks read Q4_K matrices (activations rounded per 256
+values, not exact). On Intel CPUs with AMX-INT8 and AMD CPUs with AVX-512
+VNNI the server starts the engine with `--fast-prompt`, on arm64 with
+`--fast`; on other x86-64 CPUs and any engine run through `ENGINE_RUN` the
+engine keeps its exact default. For the released images, which hold Q8_0
+weights, every mode gives the same bytes. Qwen3.5 models (Kev included) keep
+exact mode on x86-64. Both engines take the same three flags with the same
+meaning (`--exact`, the default; `--fast`; `--fast-prompt`).
 
-Measured on c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU), the
-server at its automatic thread count, one 1,520-token prompt, request time,
-best of 3: Qwen3-1.7B Q8_0 226 tok/s exact, 418 with `--fast-prompt`;
-Llama-3.2-1B Q8_0 323 and 634; Qwen3.5-2B 48.5 and 48.4. The engine alone,
-434-token prompt, 16 threads, best of 3, exact and `--fast-prompt`:
-Qwen3-1.7B Q8_0 529 and 977 tok/s on c7a.4xlarge (AMD Zen 4), 891 and 1,511 on
-c8a.4xlarge (Zen 5) ([BENCHMARKS.md](../docs/BENCHMARKS.md#x86-when-the-images-use---fast-prompt)).
-
-- `TIE_EXACT=1` (or `-exact`) keeps exact mode on those CPUs too.
+- `TIE_EXACT=1` (or `-exact`) keeps exact mode on those CPUs too (it matters for Q4_K weights).
 - A mode flag in `ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`, or
   `--kernel avx2`) wins over both: the server passes it as given.
 - The server reads the CPU flags from `/proc/cpuinfo` at start and logs one
