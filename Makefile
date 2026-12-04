@@ -129,6 +129,8 @@ TEST_Q4_OBJS := \
 
 TEST_Q8B := $(BUILD)/test_q8b
 TEST_Q8B_OBJS := $(BUILD)/syscalls.o $(BUILD)/math.o $(BUILD)/matmul.o $(BUILD)/test_q8b.o
+TEST_Q4KF := $(BUILD)/test_q4kf
+TEST_Q4KF_OBJS := $(BUILD)/syscalls.o $(BUILD)/math.o $(BUILD)/matmul.o $(BUILD)/test_q4kf.o
 TEST_Q8F := $(BUILD)/test_q8f
 TEST_Q8F_OBJS := $(BUILD)/syscalls.o $(BUILD)/math.o $(BUILD)/matmul.o $(BUILD)/test_q8f.o
 
@@ -218,7 +220,7 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4kf.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy)
 $(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
@@ -259,6 +261,22 @@ test-q4kv: $(TEST_Q8B)
 
 bench-q4kv: $(TEST_Q8B)
 	$(PYTHON) scripts/test_q4kv.py --bin $(TEST_Q8B) --bench
+
+# Fast Q4_K prompt chunks (q4kf, --fast / --fast-prompt) against a reference
+# of their arithmetic, and the exact kernel for the tokens after q4kf_nf;
+# make bench-q4kf times q4kf against the exact batched kernel.
+$(BUILD)/test_q4kf.o: $(P1_DIR)/test_q4kf.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
+	$(NASM) $(AFLAGS) $< -o $@
+
+$(TEST_Q4KF): $(TEST_Q4KF_OBJS) | q4-avx-guard
+	$(LD) $(LDFLAGS) $(TEST_Q4KF_OBJS) -o $@
+
+.PHONY: test-q4kf bench-q4kf
+test-q4kf: $(TEST_Q4KF)
+	$(PYTHON) scripts/test_q4kf.py --bin $(TEST_Q4KF) $(Q8B_FLAGS)
+
+bench-q4kf: $(TEST_Q4KF)
+	$(PYTHON) scripts/test_q4kf.py --bin $(TEST_Q4KF) --bench
 
 # Fast-mode kernels (--fast, shared/matmul_fast.inc) byte for byte: the batched
 # kernel (AMX where the CPU has AMX-INT8, and VNNI) and the 1-token kernel

@@ -23,7 +23,8 @@
 ; Q4KV_RB, token groups of 4 inside a block (activations stay in L1/L2, the
 ; block's rows in L2). A token group past q8b_n reads the next batch slots
 ; (inside the buffers: PREFILL_BATCH_MAX is a multiple of 4) and does not
-; store them.
+; store them. The first token is q4k_tstart (0, or q4kf_nf while q4kf reads
+; the tokens before it, matmul_q4kf.inc).
 ; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1.
 ; ============================================================================
 
@@ -116,7 +117,8 @@ q4kv_batch_range:
     cmp     rcx, [rsp + 32]
     cmova   rcx, [rsp + 32]
     mov     [rsp + 48], rcx             ; block end
-    mov     qword [rsp + 56], 0         ; t0
+    mov     rax, [rel q4k_tstart]
+    mov     [rsp + 56], rax             ; t0: 0, or q4kf's first token after it
 
 .group:
     mov     rax, [rsp + 56]

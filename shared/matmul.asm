@@ -90,6 +90,11 @@ global matmul_set_fp16
 %if FAST_Q8
 global quantize_x_q8_0
 global matmul_set_wq4
+global g_q4kf_off
+%if Q8V
+global matmul_q4kf_set
+global g_q4kf_on
+%endif
 %if !AVX1
 global dequant_row_q4_0
 global matmul_q4_0_range
@@ -1087,7 +1092,10 @@ q4_batch_range:
     cmp     dword [rel g_q8vnni], 0
     je      .avx2
     test    ecx, 255
-    jz      q4kv_batch_range            ; AVX-512 VNNI, the same bytes
+    jnz     .avx2
+    cmp     dword [rel g_q4kf_on], 0
+    jne     q4kf_split                  ; --fast-prompt chunks: q4kf
+    jmp     q4kv_batch_range            ; AVX-512 VNNI, the same bytes
 .avx2:
 %endif
     push    rbx
@@ -1904,7 +1912,7 @@ q8v_quant:
     push    r12
     push    r13
     push    r14
-    sub     rsp, 8
+    push    rdi                         ; x (q4kf_quant)
     mov     r12, rsi                    ; K
     mov     r13, rdx                    ; b
     imul    rcx, rdx, Q8B_XS_STRIDE
@@ -1940,7 +1948,16 @@ q8v_quant:
     mov     rcx, r12
     call    q8f_amx_prep
 .done:
-    add     rsp, 8
+    cmp     dword [rel g_q4kf_on], 0
+    je      .ret
+    cmp     r13, [rel q4kf_nf]
+    jae     .ret
+    mov     rdi, [rsp]
+    mov     rsi, r12
+    mov     rdx, r13
+    call    q4kf_quant                  ; --fast-prompt chunks: the q4kf inputs too
+.ret:
+    pop     rdi
     pop     r14
     pop     r13
     pop     r12
@@ -1951,6 +1968,7 @@ q8v_quant:
 %if Q8V
 %include "matmul_fast.inc"
 %include "matmul_q4kv.inc"
+%include "matmul_q4kf.inc"
 %endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
@@ -2469,6 +2487,14 @@ q4kv_idx:     times 8 dd 0
               times 8 dd 5
               times 8 dd 6
               times 8 dd 7
+%if Q8V
+q4kf_iota:    dd 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+q4kf_abs:     dd 0x7FFFFFFF
+q4kf_m127:    dd -127
+q4kf_p127:    dd 127
+q4kf_inv127:  dd 0x3C010204             ; fl(1/127)
+q4kf_f127:    dd 127.0
+%endif
 align 8
 q8_xq_ptr:    dq q8_xq                  ; for unit tests (test_q4)
 q8_xs_ptr:    dq q8_xs
@@ -2518,6 +2544,12 @@ alignb 64
 q8v_xc1:      resb Q8_MAX_K             ; the 1-token vector's (q8v_quant1)
 alignb 64
 q8v_se1:      resb Q8_MAX_K
+alignb 4096
+q4kf_xq:      resb Q8B_MAX_N * Q8B_XQ_STRIDE        ; q4kf inputs (matmul_q4kf.inc)
+alignb 64
+q4kf_s:       resb (Q8B_MAX_N / 16) * PREFILL_MAX_K
+alignb 64
+q4kf_xs:      resb (Q8B_MAX_N / 16) * (PREFILL_MAX_K / 256) * 64
 %endif
 %endif
 alignb 8
@@ -2531,4 +2563,9 @@ g_q8f_on:       resd 1                  ; 1: the Q8_0 matmuls on the fast kernel
 g_q8freq:       resd 1                  ; matmul_isa_init's fast argument
 g_q8prep1:      resd 1                  ; 1: quantize_x_q8_0 also writes q8v_xc1 / q8v_se1
 g_q8amx:        resd 1                  ; 1: fast batched kernel on AMX
+g_q4kf_on:      resd 1                  ; 1: Q4_K chunks through q4kf (matmul_q4kf_set)
+alignb 8
+q4kf_nf:        resq 1                  ; its tokens: 0 .. q4kf_nf - 1
 %endif
+q4k_tstart:     resq 1                  ; q4kv_batch_range's first token
+g_q4kf_off:     resd 1                  ; 1: --no-q4k-batch (no q4kf)

@@ -160,6 +160,8 @@ extern g_prefill_batch
 extern matmul_isa_init
 %if WS_ON
 extern transformer_forward_batch
+extern transformer_q4kf_ok
+extern g_q4kf_off
 extern transformer_decode_batch
 extern kv_reserve
 extern kv_discard
@@ -513,8 +515,18 @@ _start:
     lea     rsi, [rel flg_exact]
     call    str_eq
     test    eax, eax
-    jz      .chk_kernel
+    jz      .chk_noq4kb
     mov     dword [rel opt_fast], 0
+    jmp     .arg_next
+.chk_noq4kb:
+    ; --no-q4k-batch: prompt chunks read Q4_K matrices with the exact kernels
+    ; (the bytes of one token at a time) also with --fast / --fast-prompt
+    mov     rdi, r14
+    lea     rsi, [rel flg_noq4kb]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_kernel
+    mov     dword [rel g_q4kf_off], 1
     jmp     .arg_next
 
 .chk_kernel:
@@ -3691,10 +3703,14 @@ ws_step:
     jbe     .pf_c
     mov     r14, r13
 .pf_c:
-    cmp     r14, 2
-    jb      .pf_one
     cmp     dword [rel g_prefill_batch], 1  ; --no-batch: one at a time
     je      .pf_one
+    cmp     r14, 2
+    jae     .pf_b
+    call    transformer_q4kf_ok         ; q4kf: a lone token as a chunk too,
+    test    eax, eax                    ; so the bytes do not depend on how
+    jz      .pf_one                     ; the prompt was split
+.pf_b:
     mov     rdi, [rbx + SL_PROMPT]
     mov     rax, [rbx + SL_DONEP]
     lea     rdi, [rdi + rax*4]
@@ -3884,6 +3900,7 @@ kn_vnni:        db "vnni", 0
 flg_fast:       db "--fast", 0
 flg_fastp:      db "--fast-prompt", 0
 flg_exact:      db "--exact", 0
+flg_noq4kb:     db "--no-q4k-batch", 0
 msg_err_fast:   db "error: --fast and --fast-prompt need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0

@@ -118,6 +118,9 @@ extern quantize_x_q8_0_to
 %undef Q8V_QUANT
 %define Q8V_QUANT 1
 extern q8v_quant
+extern matmul_q4kf_set
+extern g_q8f_on
+extern g_q4kf_off
 %endif
 %endif
 extern q8b_xq
@@ -150,6 +153,7 @@ global transformer_forward_batch
 global transformer_decode_batch
 %endif
 global transformer_prefill
+global transformer_q4kf_ok
 global g_prefill_batch
 global kv_reserve
 global kv_trim
@@ -2802,6 +2806,30 @@ rope_heads:
     ret
 
 ; ----------------------------------------------------------------------------
+; uint32 transformer_q4kf_ok(void): 1 when prompt chunks read g_ctx's Q4_K
+; matrices through q4kf (matmul_q4kf.inc): fast kernels on (--fast, or
+; --fast-prompt while a prompt is read), Q4_K projections, no
+; --no-q4k-batch; 0 in builds without it. Leaf.
+; ----------------------------------------------------------------------------
+transformer_q4kf_ok:
+    xor     eax, eax
+%if PREFILL_BATCHED
+%if Q8V_QUANT
+    cmp     dword [rel g_q8f_on], 0
+    je      .r
+    cmp     dword [rel g_q4kf_off], 0
+    jne     .r
+    cmp     dword [rel g_ctx + CTX_Q4_TYPE], 2
+    jne     .r
+    cmp     dword [rel g_ctx + CTX_Q4_LAYERS], 0
+    je      .r
+    mov     eax, 1
+.r:
+%endif
+%endif
+    ret
+
+; ----------------------------------------------------------------------------
 ; void transformer_prefill(const uint32 *tokens, uint64 n, uint64 pos0)
 ; Prefills n prompt tokens at positions pos0 .. pos0+n-1 and computes the
 ; logits of the last one. Uses transformer_forward_batch in chunks of
@@ -3305,6 +3333,7 @@ ga_rows:
     BB_JOB_LEAVE 8
 
 
+
 ; ----------------------------------------------------------------------------
 ; void transformer_forward_batch(const uint32 *tokens, uint64 pos0, uint64 B,
 ;                                int compute_logits)
@@ -3359,6 +3388,24 @@ transformer_forward_batch:
     mov     [rsp + 240], rax
     mov     rax, [rel bb_att_items]
     mov     [rsp + 248], rax
+%if Q8V_QUANT
+    ; A prompt chunk of one sequence with Q4_K matrices under --fast /
+    ; --fast-prompt: its rows through q4kf but the one whose logits are taken
+    ; (matmul_q4kf.inc)
+    cmp     qword [rsp + 208], 0
+    jne     .kf_set
+    call    transformer_q4kf_ok
+    test    eax, eax
+    jz      .kf_set
+    mov     rsi, [rsp + 136]
+    cmp     qword [rsp + 8], 0
+    je      .kf_n
+    dec     rsi
+.kf_n:
+    mov     edi, 1
+    call    matmul_q4kf_set
+.kf_set:
+%endif
 %if SSE2 == 0
 %ifndef BARE_METAL
     ; A prompt chunk (positions pos0 .. pos0+B-1 of g_ctx's sequence) gets
@@ -3716,6 +3763,11 @@ transformer_forward_batch:
 %endif
 
 .done:
+%if Q8V_QUANT
+    xor     edi, edi
+    xor     esi, esi
+    call    matmul_q4kf_set
+%endif
     add     rsp, 296
     pop     r15
     pop     r14
