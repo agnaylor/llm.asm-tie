@@ -38,6 +38,8 @@ cp -R "$HERE" "$R/scripts/dist"
 rm -f "$R/scripts/dist/config.local.sh"
 cp -R "$SRC/licenses" "$R/licenses"
 cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
+mkdir -p "$R/scripts/site/families"
+cp "$SRC/scripts/site/families/release.yml" "$R/scripts/site/families/"
 git -C "$R" init -q
 git -C "$R" add -A
 git -C "$R" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm test
@@ -752,7 +754,7 @@ check "smoke kev: asked /v1/models" calls_have "http://h:8080/v1/models"
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \
 	server-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-0.6b-q8_0-v0.10.0 eval-qwen3-0.6b-q8_0 \
 	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 server-qwen3-embedding-0.6b-q8_0-v0.5.7 \
-	server-qwen3-reranker-0.6b-q8_0-v0.5.7 hand-pushed > "$T/tags"
+	server-qwen3-reranker-0.6b-q8_0-v0.5.7 import-v0.5.6 import-v0.5.10 hand-pushed > "$T/tags"
 reset; runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
 check "images: built" rc_is 0
 check "images: one-line header" sh -c "head -n 1 '$T/out' | grep -q '^TIE container images' && sed -n 2p '$T/out' | grep -qx ''"
@@ -769,13 +771,26 @@ check "images: a Kev row says so" grep -qx "  server image, kev-4b, Q8_0, Kev de
 check "images: rows not published are left out" sh -c "! grep -q 'qwen3-1.7b' '$T/out'"
 check "images: a tag of no row is still listed" grep -q "^Other tags in ghcr.io/jpr5/tie: hand-pushed\$" "$T/out"
 check "images: the mirror" grep -q "^Mirrors (same tags, same digests): public.ecr.aws/alias/tie\$" "$T/out"
-check "images: footer with the package page" sh -c "tail -n 1 '$T/out' | grep -qx 'All tags: https://github.com/jpr5/llm.asm/pkgs/container/tie'"
+check "images: footer with the package page" grep -qx "All tags: https://github.com/jpr5/llm.asm/pkgs/container/tie" "$T/out"
 check "images: server entries before eval" sh -c "[ \$(grep -n 'server-kev-4b' '$T/out' | head -n 1 | cut -d: -f1) -lt \$(grep -n '^ghcr.io/jpr5/tie:eval-' '$T/out' | cut -d: -f1) ]"
+check "images: the import image at its newest version" grep -qx "ghcr.io/jpr5/tie:import-v0.5.10" "$T/out"
+check "images: import versions in version order" grep -qx "  versions v0.5.6 v0.5.10" "$T/out"
+check "images: the import image is not an other tag" sh -c "! grep -q '^Other tags.*import-' '$T/out'"
+check "images: public_amis limited: the AMI limit note" out_has "only 5 AMIs public per region"
 cp "$T/out" "$T/images.1"
 sort -r "$T/tags" > "$T/tags.r"; runs env TAGS_FILE="$T/tags.r" sh "$D/images.sh"
 check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/images.1"
 runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"
 check "images: no mirror line without mirrors" sh -c "! grep -q '^Mirrors' '$T/out'"
+sed 's/^public_amis:.*/public_amis: open/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
+runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
+check "images: public_amis open: no AMI limit note" sh -c "! grep -q 'AMIs public' '$T/out'"
+check "images: public_amis open: the footer last" sh -c "tail -n 1 '$T/out' | grep -qx 'All tags: https://github.com/jpr5/llm.asm/pkgs/container/tie'"
+rm "$R/scripts/site/families/release.yml"
+runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
+check "images: without the site's settings: built" rc_is 0
+check "images: without the site's settings: no AMI limit note" sh -c "! grep -q 'AMIs public' '$T/out'"
+cp "$SRC/scripts/site/families/release.yml" "$R/scripts/site/families/"
 reset; runs sh "$D/images.sh" --dry-run
 check "images --dry-run: lists nothing" rc_is 0
 check "images --dry-run: shows the crane call" out_has "crane ls ghcr.io/jpr5/tie"

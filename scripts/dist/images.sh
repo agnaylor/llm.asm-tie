@@ -31,7 +31,11 @@ else
 	TAGS=$(crane ls "$IMAGE_REPO") || die "crane ls $IMAGE_REPO failed"
 fi
 : "${PACKAGE_URL:=$SOURCE_URL/pkgs/container/$IMAGE_NAME}"
-PUBLIC_AMIS=$(sed -n 's/^public_amis: *\([a-z]*\).*/\1/p' "$REPO/scripts/site/families/release.yml")
+# open (no note) where the site's settings are not there, as in a copy of
+# scripts/dist alone
+SITE_RELEASE=$REPO/scripts/site/families/release.yml
+PUBLIC_AMIS=
+[ ! -f "$SITE_RELEASE" ] || PUBLIC_AMIS=$(sed -n 's/^public_amis: *\([a-z]*\).*/\1/p' "$SITE_RELEASE")
 printf '%s\n' "$TAGS" | python3 -c '
 import csv, re, sys
 repo, mirrors, pkg, src, project, tsv, public_amis = sys.argv[1:8]
