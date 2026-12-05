@@ -35,10 +35,8 @@ Comparison rules (the ONLY transformations applied; see DESIGN.md):
      "-t" element in argv, or the last -t value parses to 0, as parse_u64
      does): both binaries pick one thread per usable CPU U (affinity mask
      capped by the cgroup CPU quota), at most 64, so the value depends
-     on the machine (and on several L3 domains without SMT the x86 pool
-     leaves a core per domain free: x86_pool_threads). The recording stores
-     the default of the recording binary on the recording host in MANIFEST
-     "x86_default_threads"
+     on the machine. The recording stores the
+     x86 default of the recording host in MANIFEST "x86_default_threads"
      (recordings without it are refused). In the golden stderr, each
      decode statistics line's "threads=<that value>" is rewritten to
      "threads=<D>", D = a64_default_threads() of this harness process (the
@@ -228,44 +226,7 @@ def a64_default_threads(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
     return auto_threads(a64_usable_cpus(root, proc))
 
 
-def x86_pool_threads(n, sysfs="/sys/devices/system/cpu"):
-    """The x86 pool for -t n (after the clamp to 1..64), as tp_plan: when n
-    is every CPU of the affinity mask, on several L3 domains without SMT,
-    one core per domain is left free (n - domains, if n > domains)."""
-    try:
-        cpus = sorted(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        return n
-    if n != len(cpus):
-        return n
-    l3, cores = set(), set()
-    try:
-        for c in cpus:
-            d = "%s/cpu%d/" % (sysfs, c)
-            l3.add(int(open(d + "cache/index3/id").read()))
-            cores.add((int(open(d + "topology/physical_package_id").read()) << 20)
-                      | int(open(d + "topology/core_id").read()))
-    except (OSError, ValueError):
-        return n
-    if len(l3) > 1 and len(cores) == len(cpus) and n > len(l3):
-        return n - len(l3)
-    return n
-
-
-def elf_machine(path):
-    """e_machine of an ELF file (0x3E x86-64, 0xB7 AArch64), or 0."""
-    try:
-        with open(path, "rb") as f:
-            h = f.read(20)
-        return int.from_bytes(h[18:20], "little") if h[:4] == b"\x7fELF" and len(h) == 20 else 0
-    except OSError:
-        return 0
-
-
-def x86_default_threads(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
-    """The automatic -t of the x86 engine: both engines' count, then the
-    pool rule of x86_pool_threads."""
-    return x86_pool_threads(auto_threads(a64_usable_cpus(root, proc)))
+x86_default_threads = a64_default_threads
 
 
 def parse_u64(s):
@@ -963,8 +924,7 @@ def cmd_record(a):
         out_cases.append(oc)
     check_groups_identical(cases, results)
     man = dict(format=FORMAT, matrix=a.matrix, reference_binary=os.path.basename(a.bin),
-               x86_default_threads=(x86_default_threads() if elf_machine(a.bin) == 0x3E
-                                    else a64_default_threads()),
+               x86_default_threads=x86_default_threads(),
                reference_sha256=sha(open(a.bin, "rb").read()),
                models=json.load(open(os.path.join(models_dir, "models.json"))),
                n_cases=len(out_cases), cases=out_cases)

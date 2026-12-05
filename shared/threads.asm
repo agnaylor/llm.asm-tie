@@ -7,13 +7,14 @@
 ;   - Lock-free cache-line-isolated completion array (tp_done_arr[tid * 64]):
 ;     each worker signals completion with a plain TSO release store to its own
 ;     64-byte cache line — eliminating cross-CCX atomic contention on EPYC!
-;     The dword after it is the generation the worker started (contention
-;     latch, .yield_tid).
+;     FAST_Q8=1: the slot holds rows << 32 | generation (the rows the
+;     worker ran of that job); +32 the generation it started (contention
+;     latch).
 ;   - Hybrid spin-then-futex wakeup with Dekker fence: zero kernel syscalls
 ;     during active generation, zero idle CPU burn when paused.
-;   - FAST_Q8=1: rows / items claimed in chunks from a shared counter
-;     (TP_SET_CHUNK); a 1-token matmul gives each thread a static share of
-;     most of its rows first and hands out only the rest in claims;
+;   - FAST_Q8=1: each thread owns a range of a job's rows / items, takes it
+;     in chunks, then takes what is left of its neighbours' (TP_SET_JOB,
+;     tp_work); the job is done when the rows reported add up to its rows;
 ;     FAST_Q8=0: deterministic 4-row-aligned static slices.
 ;     Rows are independent, so outputs are BIT-FOR-BIT identical across
 ;     1T..64T either way.
@@ -71,7 +72,6 @@ extern q8b_n
 %define TP_W_DOM            720720      ; divisible by 1 .. 16: per L3 domain
 %if FAST_Q8
 extern quantize_x_q8_0
-extern g_wq4
 %ifdef QWEN35
 %ifndef BARE_METAL
 extern q35_kf_prep
@@ -112,44 +112,71 @@ global tp_run
 %endif
 
 %if FAST_Q8
-; TP_SET_CHUNK (rbx = threads; tp_M, tp_K set): before a job is published,
-; how the rows / items [0, M) are handed out (tp_static):
-;   1  1-token matmuls, and 1-token attention on a pool whose threads do not
-;      share cores: static shares by weight (tp_S = M). Thread t takes
-;      [ceil(P[t]*S/W), ceil(P[t+1]*S/W)), P the prefix sums of the threads'
-;      weights and W their total (tp_wpre, set by tp_plan). Decode is
-;      memory-bound: a thread that shares its core with another of the
-;      pool's threads gets 3 parts to a lone thread's 5 (it runs at about
-;      0.6 of its speed), and each L3 domain (an AMD CCD, with its own link
-;      to memory) gets an equal part of the rows whatever number of the
-;      pool's threads it holds. Equal shares made every thread wait on the
-;      slowest: 9 threads on 8 cores ran at 0.7 of 8.
-;   2  1-token attention on a pool whose threads share cores (tp_shared): the
-;      same shares of the first tp_S = M - M / 2^TP_ATAIL items, then claims
-;      of ceil(T / N) of the rest (T = M - S), which the threads that finish
-;      first take: an item's cost is not the weights' guess on a shared core.
-;      (TP_TAIL > 0 builds: 1-token matmuls the same, with M / 2^TP_TAIL.)
-;   0  claims: every thread (the caller too) claims [r0, r0 + tp_chunk) from
-;      tp_next until it passes M, so a thread slowed down by an SMT sibling,
-;      another process or an interrupt takes fewer chunks instead of holding
-;      up the job. tp_run items: ceil(M / 4N), rounded up to a multiple of
-;      tp_chunk_align when that is set (transformer_prefill's jobs that
-;      quantize tokens, while 16-token tables are written); batched matmuls:
-;      ceil(M / 4N), at most TP_CHUNK_BYTES / K rows (L2).
+; How a job's rows / items [0, M) are handed out (TP_SET_JOB, tp_work):
+; every thread owns a range of them, [ceil(P[r]*S/W), ceil(P[r+1]*S/W)) in
+; units of tp_unit rows, P the prefix sums of the threads' weights taken in
+; rank order (tp_rtid) and W their total (tp_wpre2, tp_wsum2 per kind). The
+; ranks list the threads L3 domain by domain, so each domain (an AMD CCD,
+; with its own link to memory) gets one contiguous part of the job: with
+; prefix sums in thread-id order, and the placement putting thread t on
+; domain t mod D, the 40 attention items of Qwen3-0.6B after 2,000 tokens
+; went to 5 of the 8 CCDs of the c7a.16xlarge at 64 threads, and attention
+; ran at 0.63 of its speed. Weights: a thread that shares its core with
+; another of the pool's threads gets 3 parts to a lone thread's 5 (it runs
+; at about 0.6 of its speed), each L3 domain an equal part whatever number
+; of the pool's threads it holds, and on pools with SMT pairs 1-token
+; matmuls follow the measured speed (tp_adapt).
+; A thread takes its range in 2^TP_NCH_SHIFT chunks (claims on a word in
+; its own cache line, tp_rng: generation << 32 | next unit), then the shared
+; tail, if any, then the rest of the ranges of the next TP_STEAL_WIN - 1
+; ranks; a thread that is preempted, or slowed down by an SMT sibling,
+; another process or an interrupt, leaves the chunks it has not started to
+; the others instead of holding up the job, and a thread that has not even
+; seen the job leaves all of its range. The job is done when the rows that
+; the threads report (tp_done_arr: rows << 32 | generation) add up to M, not
+; when every thread has reported; a caller still waiting long after its own
+; range (twice its time) takes whatever is left anywhere (tp_work mode 1).
+; Kinds (weights): 0 matmuls and tp_run items, 1 attention, 2 attention with
+; fewer items than threads on a pool whose threads share cores (tp_shared):
+; only the first thread of each core takes items, so a core runs its items
+; one after the other rather than two at once on its two threads (c7i.16xlarge,
+; Qwen3-0.6B after 2,000 tokens, 40 items on 64 threads: 170 tok/s against
+; 153); with as many items as threads or more, both threads gain (c7i.4xlarge:
+; 83 against 76). A thread with no weight in a kind takes no part in its jobs.
+; Attention on a pool whose threads share cores keeps its last M / 2^TP_ATAIL items as a
+; shared tail range (index MAX_THREADS) claimed ceil(T / N) at a time: an
+; item's cost is not the weights' guess on a shared core. Batched matmuls
+; claim at most TP_CHUNK_BYTES / K rows at a time (L2); tp_run items come in
+; whole groups of tp_chunk_align when that is set (transformer_prefill's
+; jobs that quantize tokens, while 16-token tables are written).
 ; Rows and items are independent and an attention head's chunks are merged
 ; in a fixed order (ga_combine), so the output does not depend on who runs
-; what. Clobbers rax, rcx, rdx.
+; what.
+; A thread learns the job from tp_gen and checks after every claim that the
+; descriptor is still that job's (tp_dgen: the caller sets it to another
+; value before it writes the next job's), so a thread that saw a job late
+; runs nothing of a later one.
 %define TP_CHUNK_BYTES      262144
-%ifndef TP_TAIL
-%define TP_TAIL             0
-%endif
 %ifndef TP_ATAIL
 %define TP_ATAIL            2
 %endif
+%ifndef TP_NCH_SHIFT
+%define TP_NCH_SHIFT        2           ; chunks per range: 2^TP_NCH_SHIFT
+%endif
+%ifndef TP_STEAL_WIN
+%define TP_STEAL_WIN        8           ; ranks a thread takes leftovers from (itself included)
+%endif
+%ifndef TP_SLOW_SLACK
+%define TP_SLOW_SLACK       4096        ; cycles past twice the caller's time before it takes leftovers
+%endif
+%ifndef TP_GROUP
+%define TP_GROUP            4           ; ranks of an L3 domain sharing one range (pools on several domains)
+%endif
+%define TP_DGEN_BUSY        0x80000000  ; tp_dgen = gen + this: no job's descriptor
 ; Adaptive shares, on pools whose threads share cores: tp_plan's weights are
 ; the start, and every TP_ADAPT_JOBS 1-token matmuls each thread's measured
-; rows per cycle of its share sets its weight (moving 1/2^TP_ADAPT_SHIFT of
-; the way, within [TP_WS / 8, TP_WS * 8]), so the threads finish together
+; rows per cycle of its own range sets its weight (moving 1/2^TP_ADAPT_SHIFT
+; of the way, within [TP_WS / 8, TP_WS * 8]), so the threads finish together
 ; however much an SMT sibling slows a thread: 3:5 is a guess, and 9 threads on
 ; 8 cores ran below 8. Attention keeps tp_plan's weights (few items, so a
 ; share is a coarse step and its rate noisy); without SMT the plan's weights
@@ -162,129 +189,79 @@ global tp_run
 %ifndef TP_ADAPT_SHIFT
 %define TP_ADAPT_SHIFT      2
 %endif
-; TP_SHARE_START tid / TP_SHARE_END tid: a thread's share [r14, r15) rows and
-; its cycles, in its done slot (+16 rows, +8 cycles, +24 start). Clobber rax,
-; rcx, rdx, r8.
-%macro TP_SHARE_START 1
-    mov     rcx, %1
-    shl     rcx, 6
-    lea     r8, [rel tp_done_arr]
-    add     r8, rcx
-    mov     rcx, r15
-    sub     rcx, r14
-    mov     [r8 + 16], rcx
-    rdtsc
-    shl     rdx, 32
-    or      rax, rdx
-    mov     [r8 + 24], rax
-%endmacro
-%macro TP_SHARE_END 1
-    mov     rcx, %1
-    shl     rcx, 6
-    lea     r8, [rel tp_done_arr]
-    add     r8, rcx
-    rdtsc
-    shl     rdx, 32
-    or      rax, rdx
-    sub     rax, [r8 + 24]
-    mov     [r8 + 8], rax
-%endmacro
-; TP_SHARE_BASE: r10 = the job kind's prefix sums, r8 = their total (rax).
-; Kinds: 0 1-token matmuls, 1 attention, 2 1-token matmuls of Q8_0 rows on a
-; pool that caps them (tp_q8cap)
-%macro TP_SHARE_BASE 0
+; TP_SET_JOB (rbx = threads; tp_M, tp_K set; tp_dgen not this job's):
+; the job's kind, unit, units, chunk cap and shared tail (see above), and
+; the tail range's word for the next generation. Clobbers rax, rcx, rdx.
+%macro TP_SET_JOB 0
     xor     eax, eax
     cmp     qword [rel tp_K], 0
-    sete    al
-    jz      %%kind
-    cmp     dword [rel tp_q8cap], 0
-    je      %%kind
-    cmp     dword [rel g_wq4], 0
-    jne     %%kind
-    mov     eax, 2
-%%kind:
-    lea     r10, [rel tp_wsum2]
-    mov     r8, [r10 + rax * 8]
-    imul    rax, rax, (MAX_THREADS + 1) * 8
-    lea     r10, [rel tp_wpre2]
-    add     r10, rax
-%endmacro
-%macro TP_SET_CHUNK 0
-    mov     rax, [rel tp_M]
-    mov     [rel tp_S], rax
-    mov     qword [rel tp_next], 0
-    mov     rcx, [rel tp_K]
-    test    rcx, rcx
-    jz      %%attn
-    cmp     rcx, TP_JOB_FN
-    jbe     %%items                     ; tp_run (1)
-    cmp     qword [rel q8b_n], 0
-    jne     %%items
-%if TP_TAIL
-    mov     rdx, rax
-    shr     rdx, TP_TAIL
-    jmp     %%share
-%else
-    mov     dword [rel tp_static], 1
-    jmp     %%done
-%endif
-%%attn:
+    jne     %%kd
+    mov     eax, 1                      ; attention
     cmp     dword [rel tp_shared], 0
-    jne     %%atail
-    mov     dword [rel tp_static], 1
-    jmp     %%done
-%%atail:
+    je      %%kd
+    cmp     [rel tp_M], rbx
+    jae     %%kd
+    mov     eax, 2                      ; fewer items than threads, SMT: a thread per core
+%%kd:
+    mov     [rel tp_kind], eax
+    mov     eax, 1
+    cmp     qword [rel tp_K], TP_JOB_FN
+    jne     %%u
+    mov     rcx, [rel tp_chunk_align]
+    test    rcx, rcx
+    jz      %%u
+    mov     rax, rcx
+%%u:
+    mov     [rel tp_unit], rax
+    mov     rcx, rax
+    mov     rax, [rel tp_M]
+    lea     rax, [rax + rcx - 1]
+    xor     edx, edx
+    div     rcx
+    mov     [rel tp_U], rax
+    mov     [rel tp_S], rax
+    xor     ecx, ecx                    ; chunk cap (units), 0 = none
+    cmp     qword [rel tp_K], TP_JOB_FN
+    jbe     %%cap
+    cmp     qword [rel q8b_n], 0
+    je      %%cap
+    mov     eax, TP_CHUNK_BYTES
+    xor     edx, edx
+    div     qword [rel tp_K]
+    mov     ecx, 1
+    test    rax, rax
+    cmovnz  rcx, rax
+%%cap:
+    mov     [rel tp_capu], rcx
+    mov     qword [rel tp_tch], 0
+    cmp     qword [rel tp_K], 0
+    jne     %%notail
+    cmp     dword [rel tp_shared], 0
+    je      %%notail
+    mov     rax, [rel tp_U]
     mov     rdx, rax
     shr     rdx, TP_ATAIL               ; T
-%%share:
+    test    rdx, rdx
+    jz      %%notail
     sub     rax, rdx
     mov     [rel tp_S], rax
-    mov     [rel tp_next], rax
     lea     rax, [rdx + rbx - 1]
     xor     edx, edx
     div     rbx                         ; ceil(T / N)
-    test    rax, rax
-    jnz     %%tail
-    mov     eax, 1
-%%tail:
-    mov     [rel tp_chunk], rax
-    mov     dword [rel tp_static], 2
-    jmp     %%done
-%%items:
-    lea     rcx, [rbx * 4]
-    lea     rax, [rax + rcx - 1]
-    xor     edx, edx
-    div     rcx                         ; ceil(M / 4N)
-    test    rax, rax
-    jnz     %%cap
-    mov     eax, 1
-%%cap:
-    mov     rcx, [rel tp_K]
-    cmp     rcx, TP_JOB_FN
-    jbe     %%set
-    push    rax
-    mov     eax, TP_CHUNK_BYTES
-    xor     edx, edx
-    div     rcx                         ; rows of about TP_CHUNK_BYTES
-    mov     rcx, rax
-    pop     rax
-    test    rcx, rcx
-    jz      %%set
-    cmp     rax, rcx
-    cmova   rax, rcx
-%%set:
-    cmp     qword [rel tp_K], TP_JOB_FN
-    jne     %%store
-    mov     rcx, [rel tp_chunk_align]   ; tp_run items in whole groups of this
-    test    rcx, rcx                    ; many (a power of 2), when set
-    jz      %%store
-    lea     rax, [rax + rcx - 1]
-    neg     rcx
-    and     rax, rcx
-%%store:
-    mov     [rel tp_chunk], rax
-    mov     dword [rel tp_static], 0
-%%done:
+    mov     [rel tp_tch], rax
+    mov     ecx, [rel tp_gen]
+    inc     ecx                         ; this job's generation
+    shl     rcx, 32
+    lea     rdx, [rel tp_rng + MAX_THREADS * 64]
+    mov     rax, [rel tp_tch]
+    mov     [rdx + 16], rax
+    mov     rax, rcx
+    or      rax, [rel tp_U]
+    mov     [rdx + 8], rax              ; generation | end
+    mov     rax, rcx
+    or      rax, [rel tp_S]
+    mov     [rdx], rax                  ; generation | next
+%%notail:
 %endmacro
 %endif
 
@@ -335,9 +312,12 @@ tp_init:
     jle     .store_n
     mov     rdi, MAX_THREADS
 .store_n:
-    call    tp_plan
-    mov     rdi, rax                    ; the pool's threads (tp_plan)
     mov     [rel tp_n_threads], rdi
+    push    rdi
+    sub     rsp, 8
+    call    tp_plan
+    add     rsp, 8
+    pop     rdi
     mov     eax, [rel tp_shared]
     mov     [rel g_q8v1_paired], eax    ; matmul_q8_0_range: AVX2 rows on SMT pairs
     mov     dword [rel tp_gen], 0
@@ -346,8 +326,11 @@ tp_init:
     mov     dword [rel tp_yields], 0
     mov     dword [rel tp_ywin], 0
     mov     dword [rel tp_latched], 0
+%if FAST_Q8
+    mov     dword [rel tp_dgen], TP_DGEN_BUSY
+%endif
 
-    ; Clear per-worker completion slots
+    ; Clear per-worker completion slots (and the job ranges' words)
     lea     rax, [rel tp_done_arr]
     xor     ecx, ecx
 .clr_lp:
@@ -355,10 +338,21 @@ tp_init:
     jae     .clr_done
     mov     rdx, rcx
     shl     rdx, 6                      ; tid * 64 bytes
-    mov     qword [rax + rdx], 0        ; done and started generations
+    mov     qword [rax + rdx], 0        ; done
+    mov     dword [rax + rdx + 32], 0   ; started
+%if FAST_Q8
+    lea     r8, [rel tp_rng]
+    mov     qword [r8 + rdx], 0
+    mov     qword [r8 + rdx + 8], 0
+%endif
     inc     rcx
     jmp     .clr_lp
 .clr_done:
+%if FAST_Q8
+    lea     r8, [rel tp_rng + MAX_THREADS * 64]
+    mov     qword [r8], 0
+    mov     qword [r8 + 8], 0
+%endif
 
     cmp     rdi, 1
     jle     .set_spin
@@ -470,61 +464,33 @@ tp_init:
     mov     [rax + rdx], rcx
     mov     eax, r13d
 %endif
-    lea     rcx, [rel tp_done_arr]      ; started: next to its done slot
+    lea     rcx, [rel tp_done_arr]      ; started (contention latch)
     mov     rdx, r12
     shl     rdx, 6
-    mov     [rcx + rdx + 4], eax
+    mov     [rcx + rdx + 32], eax
 
 %if FAST_Q8
-    xor     ebx, ebx                    ; 0 share not taken, 1 running, 2 done
-.claim:
-    mov     eax, [rel tp_static]
-    test    eax, eax
-    jz      .dyn
-    cmp     ebx, 1
-    jb      .share
-    ja      .after_share
-    TP_SHARE_END r12
-    mov     ebx, 2
-    mov     eax, [rel tp_static]
-.after_share:
-    cmp     eax, 2                      ; share done: the tail, or nothing
-    je      .dyn
-    jmp     .job_done
-.share:
-    mov     ebx, 1
-    ; this thread's static share of [0, S), by weight:
-    ; r0 = ceil(P[tid] * S / W), r1 = ceil(P[tid + 1] * S / W)
-    TP_SHARE_BASE
-    mov     rcx, [rel tp_S]
-    lea     r9, [r8 - 1]
-    mov     rax, [r10 + r12 * 8]
-    imul    rax, rcx
-    add     rax, r9
+    mov     edi, r12d
+    mov     esi, r13d
     xor     edx, edx
-    div     r8
-    mov     r14, rax                    ; r0
-    mov     rax, [r10 + r12 * 8 + 8]
-    imul    rax, rcx
-    add     rax, r9
-    xor     edx, edx
-    div     r8
-    mov     r15, rax                    ; r1
-    TP_SHARE_START r12
-    cmp     r15, r14
-    jbe     .claim                      ; empty share
-    jmp     .run_slice
-.dyn:
-    mov     rax, [rel tp_chunk]
-    mov     r14, rax
-    lock xadd [rel tp_next], r14        ; r0
-    mov     rcx, [rel tp_M]
-    cmp     r14, rcx
-    jae     .job_done
-    lea     r15, [r14 + rax]            ; r1
-    cmp     r15, rcx
-    cmova   r15, rcx
-    jmp     .run_slice
+    call    tp_work                     ; rax = rows it ran
+%ifdef TP_PROF
+    mov     r9, rax
+    PROF_TSC rcx
+    mov     rdx, r12
+    shl     rdx, 6
+    lea     r8, [rel tp_prof_fin]
+    mov     [r8 + rdx], rcx
+    mov     rax, r9
+%endif
+    ; Lock-free TSO release store to the worker's own 64B cache line
+    lea     rcx, [rel tp_done_arr]
+    mov     rdx, r12
+    shl     rdx, 6
+    shl     rax, 32
+    or      rax, r13
+    mov     [rcx + rdx], rax            ; rows << 32 | generation
+    jmp     .worker_wait
 %else
     ; Deterministic balanced row slice [r0, r1) for tid = r12 (4-row blocks)
     mov     rcx, [rel tp_M]
@@ -548,7 +514,6 @@ tp_init:
     shl     rax, 2
     mov     r15, rax                    ; r1
     jmp     .run_slice
-%endif
 .last_slice:
     mov     r15, rcx                    ; r1 = M
 
@@ -560,55 +525,18 @@ tp_init:
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
     mov     rcx, [rel tp_K]
-%if FAST_Q8
-    test    rcx, rcx
-    jz      .run_attn
-    cmp     rcx, TP_JOB_FN
-    je      .run_fn
-%endif
     mov     r8,  r14                    ; r0
     mov     r9,  r15                    ; r1
-%if FAST_Q8
-    lea     rax, [rel tp_alone]
-    cmp     dword [rax + r12 * 4], 0
-    jne     .wmm_lone
     call    matmul_q8_0_range_any
-    jmp     .claim
-.wmm_lone:
-    call    matmul_q8_0_range_any_lone
-%else
-    call    matmul_q8_0_range_any
-%endif
-%if FAST_Q8
-    jmp     .claim
-.run_attn:
-    mov     rcx, r14                    ; h0
-    mov     r8,  r15                    ; h1
-    call    gqa_attn_range
-    jmp     .claim
-.run_fn:
-    mov     rdi, r14                    ; i0
-    mov     rsi, r15                    ; i1
-    call    [rel tp_W]
-    jmp     .claim
-%else
-    jmp     .job_done
-%endif
 
 .job_done:
-%ifdef TP_PROF
-    PROF_TSC rcx
-    mov     rdx, r12
-    shl     rdx, 6
-    lea     rax, [rel tp_prof_fin]
-    mov     [rax + rdx], rcx
-%endif
     ; Lock-free TSO release store to worker's private 64B cache line!
     lea     rax, [rel tp_done_arr]
     mov     rcx, r12
     shl     rcx, 6                      ; tid * 64
     mov     [rax + rcx], r13d
     jmp     .worker_wait
+%endif
 
 .worker_exit:
     xor     edi, edi
@@ -711,6 +639,40 @@ tp_prof_report:
     PROF_PUT pr_latch, r13
     mov     r13d, [rel tp_latched]
     PROF_PUT pr_latched, r13
+    mov     r13d, [rel tp_nsteal]
+    PROF_PUT pr_steal, r13
+    mov     r13d, [rel tp_nslow]
+    PROF_PUT pr_slow, r13
+    mov     edi, 2
+    lea     rsi, [rel pr_nl]
+    call    write_cstr
+    xor     r12d, r12d                  ; per kind: cycles and rows over threads
+.rck:
+    cmp     r12d, 3
+    jae     .rcd
+    xor     ebx, ebx
+    xor     r13d, r13d
+    xor     ecx, ecx
+.rct:
+    cmp     rcx, [rel tp_n_threads]
+    jae     .rcp
+    mov     rdx, rcx
+    shl     rdx, 6
+    mov     rax, r12
+    shl     rax, 4
+    add     rdx, rax
+    lea     rax, [rel tp_prof_rc]
+    add     rbx, [rax + rdx]
+    add     r13, [rax + rdx + 8]
+    inc     rcx
+    jmp     .rct
+.rcp:
+    PROF_PUT pr_rck, r12
+    PROF_PUT pr_rcc, rbx
+    PROF_PUT pr_rcr, r13
+    inc     r12d
+    jmp     .rck
+.rcd:
     mov     edi, 2
     lea     rsi, [rel pr_nl]
     call    write_cstr
@@ -837,7 +799,10 @@ tp_matmul_q8_0:
 
     ; Release barrier: atomically increment generation and capture new gen in r12d
 %if FAST_Q8
-    TP_SET_CHUNK
+    TP_SET_JOB
+    mov     eax, [rel tp_gen]
+    inc     eax
+    mov     [rel tp_dgen], eax          ; the descriptor is this job's
 %endif
 %ifdef TP_PROF
     PROF_TSC [rel tp_prof_pub]
@@ -859,88 +824,172 @@ tp_matmul_q8_0:
 
 .run_main_slice:
 %if FAST_Q8
-    ; claim chunks as the workers do, or take slice 0 [0, ceil(M / N)) when
-    ; tp_static (r12, rbx hold the job; r13..r15 free after saving them;
-    ; r13d = slice taken)
+    ; the caller's part, as a worker's (r12d = generation, rbx = threads),
+    ; then wait until the rows the workers report add up to M
+    xor     edi, edi
+    mov     esi, r12d
+    xor     edx, edx
+    call    tp_work
+%ifdef TP_PROF
+    mov     r9, rax
+    PROF_TSC [rel tp_prof_fin]          ; tid 0
+    mov     rax, r9
+%endif
     push    r13
     push    r14
     push    r15
-    sub     rsp, 8
-    xor     r13d, r13d
-.main_claim:
-    mov     eax, [rel tp_static]
-    test    eax, eax
-    jz      .main_dyn
-    cmp     r13d, 1
-    jb      .main_share
-    ja      .main_after
-    TP_SHARE_END 0
-    mov     r13d, 2
-    mov     eax, [rel tp_static]
-.main_after:
-    cmp     eax, 2                      ; share done: the tail, or nothing
-    je      .main_dyn
-    jmp     .main_done
-.main_share:
-    mov     r13d, 1
-    xor     r14d, r14d
-    TP_SHARE_BASE
-    mov     rax, [rel tp_S]
-    imul    rax, [r10 + 8]
-    lea     rax, [rax + r8 - 1]
-    xor     edx, edx
-    div     r8                          ; ceil(P[1] * S / W)
-    mov     r15, rax
-    TP_SHARE_START 0
-    test    r15, r15
-    jz      .main_claim
-    jmp     .main_run
-.main_dyn:
-    mov     rax, [rel tp_chunk]
-    mov     r14, rax
-    lock xadd [rel tp_next], r14        ; r0
-    mov     rcx, [rel tp_M]
-    cmp     r14, rcx
-    jae     .main_done
-    lea     r15, [r14 + rax]            ; r1
-    cmp     r15, rcx
-    cmova   r15, rcx
-.main_run:
-    mov     rdi, [rel tp_W]
-    mov     rsi, [rel tp_x]
-    mov     rdx, [rel tp_out]
-    mov     rcx, [rel tp_K]
-    test    rcx, rcx
-    jz      .main_attn
-    cmp     rcx, TP_JOB_FN
-    je      .main_fn
-    mov     r8,  r14
-    mov     r9,  r15
-    cmp     dword [rel tp_alone], 0
-    jne     .mmm_lone
-    call    matmul_q8_0_range_any
-    jmp     .main_claim
-.mmm_lone:
-    call    matmul_q8_0_range_any_lone
-    jmp     .main_claim
-.main_attn:
-    mov     rcx, r14                    ; h0
-    mov     r8,  r15                    ; h1
-    call    gqa_attn_range
-    jmp     .main_claim
-.main_fn:
-    mov     rdi, r14                    ; i0
-    mov     rsi, r15                    ; i1
-    call    [rel tp_W]
-    jmp     .main_claim
-.main_done:
+    push    rbp
+    mov     r13, rax                    ; rows done
+    xor     r14d, r14d                  ; workers counted (a bit per tid)
+    xor     r15d, r15d                  ; 1: leftovers taken, 2: counted toward the latch
+    rdtsc                               ; leftovers after twice the caller's time
+    shl     rdx, 32
+    or      rax, rdx
+    mov     rbp, rax
+    sub     rax, [rel tp_done_arr + 24] ; its start (tp_work)
+    add     rbp, rax
+    add     rbp, TP_SLOW_SLACK
+    ; A pool latched into the contended mode (below) tries spinning again
+    ; CONTEND_RETRY_JOBS jobs later: the other process may have gone; if
+    ; not, the misses latch it again within CONTEND_WINDOW jobs
+    cmp     dword [rel tp_latched], 0
+    je      .w_start
+    mov     eax, r12d
+    sub     eax, [rel tp_ywin]
+    cmp     eax, CONTEND_RETRY_JOBS
+    jb      .w_start
+    mov     dword [rel tp_latched], 0
+    mov     dword [rel tp_yields], 0
+    mov     [rel tp_ywin], r12d
+    mov     dword [rel tp_worker_spin], SPIN_LIMIT_FAST
+    mov     dword [rel tp_wait_spin], WAIT_SPIN_FAST
+.w_start:
+    mov     r9d, [rel tp_wait_spin]
+.w_scan:
+    lea     rdi, [rel tp_done_arr]
+    mov     ecx, 1
+.w_lp:
+    cmp     rcx, rbx
+    jae     .w_sum
+    bt      r14, rcx
+    jc      .w_next
+    mov     rdx, rcx
+    shl     rdx, 6
+    mov     rax, [rdi + rdx]
+    cmp     eax, r12d
+    jne     .w_next
+    shr     rax, 32
+    add     r13, rax
+    bts     r14, rcx
+.w_next:
+    inc     ecx
+    jmp     .w_lp
+.w_sum:
+    cmp     r13, [rel tp_M]
+    jae     .w_done
+    test    r15d, 1
+    jnz     .w_spin
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    cmp     rax, rbp
+    jb      .w_spin
+    or      r15d, 1
 %ifdef TP_PROF
-    PROF_TSC [rel tp_prof_fin]          ; tid 0
+    inc     dword [rel tp_nslow]
 %endif
+    push    r9
+    sub     rsp, 8
+    xor     edi, edi
+    mov     esi, r12d
+    mov     edx, 1
+    call    tp_work                     ; what is left anywhere
     add     rsp, 8
+    pop     r9
+    add     r13, rax
+    jmp     .w_scan
+.w_spin:
+    pause
+    dec     r9d
+    jnz     .w_scan
+    ; Contended mode latches after CONTEND_LATCH_YIELDS jobs within
+    ; CONTEND_WINDOW in which a worker had not even started when the spin
+    ; ran out (it was not scheduled: more busy threads than CPUs). A worker
+    ; that is running and only slower than this thread (long batched
+    ; matmuls, an SMT sibling) does not count: latching then would put every
+    ; worker to sleep on the futex between all later jobs. Nor do misses far
+    ; apart: now and then a worker misses a job on an idle machine too (a
+    ; daemon on its CPU, a slow wake-up), and counted over the whole run
+    ; those latched decodes after a long prompt on the c7i.16xlarge at 0.2
+    ; to 0.6 of their speed. A latched pool tries spinning again later.
+    cmp     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
+    je      .w_yield
+    test    r15d, 2
+    jnz     .w_yield
+    lea     rdi, [rel tp_done_arr]
+    mov     ecx, 1
+.w_ls:
+    cmp     rcx, rbx
+    jae     .w_yield                    ; every worker started: only slower
+    bt      r14, rcx
+    jc      .w_lsn
+    mov     rdx, rcx
+    shl     rdx, 6
+    cmp     [rdi + rdx + 32], r12d
+    jne     .w_miss
+.w_lsn:
+    inc     ecx
+    jmp     .w_ls
+.w_miss:
+    or      r15d, 2
+    mov     eax, r12d
+    sub     eax, [rel tp_ywin]
+    cmp     eax, CONTEND_WINDOW
+    jb      .w_in
+    mov     [rel tp_ywin], r12d         ; a new window from this job
+    mov     dword [rel tp_yields], 0
+.w_in:
+    inc     dword [rel tp_yields]
+    cmp     dword [rel tp_yields], CONTEND_LATCH_YIELDS
+    jb      .w_yield
+    mov     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
+    mov     dword [rel tp_wait_spin], WAIT_SPIN_CONTEND
+    mov     dword [rel tp_latched], 1
+    mov     [rel tp_ywin], r12d         ; when (CONTEND_RETRY_JOBS)
+%ifdef TP_PROF
+    inc     dword [rel tp_nlatch]
+%endif
+.w_yield:
+    mov     eax, SYS_sched_yield
+    syscall
+    mov     r9d, WAIT_SPIN_RETRY
+    jmp     .w_scan
+.w_done:
+    lfence
+    mov     eax, r12d
+    add     eax, TP_DGEN_BUSY
+    mov     [rel tp_dgen], eax          ; no job's descriptor until the next publish
+    pop     rbp
     pop     r15
     pop     r14
     pop     r13
+%ifdef TP_PROF
+    call    tp_prof_job
+%endif
+    cmp     dword [rel tp_shared], 0    ; pools with SMT pairs only: where
+    je      .no_adapt                   ; the plan's 3:5 guess is off
+    cmp     qword [rel tp_K], TP_JOB_FN ; 1-token matmuls only: attention
+    jbe     .no_adapt                   ; items are few, so a share is a
+    cmp     qword [rel q8b_n], 0        ; coarse step and its rate noisy
+    jne     .no_adapt
+    mov     rdi, rbx
+    mov     esi, r12d
+    call    tp_adapt
+.no_adapt:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
 %else
     mov     rax, [rel tp_M]
     shr     rax, 2                      ; blocks4
@@ -957,12 +1006,10 @@ tp_matmul_q8_0:
     xor     r8d, r8d                    ; r0 = 0
     mov     r9,  rax                    ; r1
     call    matmul_q8_0_range_any
-%endif
 
 .wait_workers:
     ; A pool latched into the contended mode (below) tries spinning again
-    ; CONTEND_RETRY_JOBS jobs later: the other process may have gone; if
-    ; not, the misses latch it again within CONTEND_WINDOW jobs
+    ; CONTEND_RETRY_JOBS jobs later
     cmp     dword [rel tp_latched], 0
     je      .wait_start
     mov     eax, r12d
@@ -994,28 +1041,19 @@ tp_matmul_q8_0:
     dec     r9d
     jmp     .spin_tid
 .yield_tid:
-    ; Contended mode latches after CONTEND_LATCH_YIELDS jobs within
-    ; CONTEND_WINDOW in which a worker had not even started when the spin
-    ; ran out (it was not scheduled: more busy threads than CPUs). A worker
-    ; that is running and only slower than this thread (long batched
-    ; matmuls, an SMT sibling) does not count: latching then would put every
-    ; worker to sleep on the futex between all later jobs. Nor do misses far
-    ; apart: now and then a worker misses a job on an idle machine too (a
-    ; daemon on its CPU, a slow wake-up), and counted over the whole run
-    ; those latched decodes after a long prompt on the c7i.16xlarge at 0.2
-    ; to 0.6 of their speed. A latched pool tries spinning again later.
+    ; contended mode: as in the FAST_Q8 wait above
     cmp     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     je      .do_yield
     test    r10d, r10d
     jnz     .do_yield
-    cmp     dword [rdi + rdx + 4], r12d
+    cmp     dword [rdi + rdx + 32], r12d
     je      .do_yield
     mov     r10d, 1
     mov     eax, r12d
     sub     eax, [rel tp_ywin]
     cmp     eax, CONTEND_WINDOW
     jb      .in_window
-    mov     [rel tp_ywin], r12d         ; a new window from this job
+    mov     [rel tp_ywin], r12d
     mov     dword [rel tp_yields], 0
 .in_window:
     inc     dword [rel tp_yields]
@@ -1024,10 +1062,7 @@ tp_matmul_q8_0:
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     mov     dword [rel tp_wait_spin], WAIT_SPIN_CONTEND
     mov     dword [rel tp_latched], 1
-    mov     [rel tp_ywin], r12d         ; when (CONTEND_RETRY_JOBS)
-%ifdef TP_PROF
-    inc     dword [rel tp_nlatch]
-%endif
+    mov     [rel tp_ywin], r12d
 .do_yield:
     mov     eax, SYS_sched_yield
     syscall
@@ -1042,21 +1077,11 @@ tp_matmul_q8_0:
 %ifdef TP_PROF
     call    tp_prof_job
 %endif
-%if FAST_Q8
-    cmp     dword [rel tp_shared], 0      ; pools with SMT pairs only: where
-    je      .no_adapt                     ; the plan's 3:5 guess is off
-    cmp     dword [rel tp_static], 0      ; 1-token matmuls only: attention
-    je      .no_adapt                     ; items are few, so a share is a
-    cmp     qword [rel tp_K], 0           ; coarse step and its rate noisy
-    je      .no_adapt
-    mov     rdi, rbx
-    call    tp_adapt
-.no_adapt:
-%endif
     add     rsp, 8
     pop     r12
     pop     rbx
     ret
+%endif
 
 .single_thread:
     mov     r9,  rcx                    ; r1 = M
@@ -1087,7 +1112,10 @@ tp_gqa_attn:
     mov     qword [rel tp_K], 0         ; K == 0 -> gqa_attn_range job
 
 %if FAST_Q8
-    TP_SET_CHUNK
+    TP_SET_JOB
+    mov     eax, [rel tp_gen]
+    inc     eax
+    mov     [rel tp_dgen], eax          ; the descriptor is this job's
 %endif
 %ifdef TP_PROF
     PROF_TSC [rel tp_prof_pub]
@@ -1133,7 +1161,10 @@ tp_run:
     mov     qword [rel tp_K], TP_JOB_FN
 
 %if FAST_Q8
-    TP_SET_CHUNK
+    TP_SET_JOB
+    mov     eax, [rel tp_gen]
+    inc     eax
+    mov     [rel tp_dgen], eax          ; the descriptor is this job's
 %endif
 %ifdef TP_PROF
     PROF_TSC [rel tp_prof_pub]
@@ -1166,8 +1197,498 @@ tp_run:
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------
-; tp_adapt(rdi = threads): after a static job, add each thread's share rows and
-; cycles to its kind's totals; every TP_ADAPT_JOBS jobs of the kind, move each
+; uint64 tp_work(edi = tid, esi = generation, edx = mode): thread tid's part
+; of the job (see TP_SET_JOB). Mode 0: its own range in chunks, then the
+; shared tail, then what is left in the ranges of the next TP_STEAL_WIN - 1
+; ranks; mode 1 (the caller, waiting long): what is left in the tail and in
+; every other range. Returns the rows (items) it ran. Mode 0 writes its own
+; range's rows and cycles to the thread's done slot (+16, +8; its start
+; +24) for tp_adapt.
+; ----------------------------------------------------------------------------
+tp_work:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 72
+    ; [rsp + 0 / 8 / 16] own start, end, chunk (units); [rsp + 24] ranks
+    ; left to look at; [rsp + 32 / 40 / 48] a victim's start, end, chunk;
+    ; [rsp + 56 / 64] the ranks looked at: [lo, end)
+    mov     r12d, edi
+    mov     r13d, esi
+    xor     ebx, ebx                    ; rows run
+    lea     rax, [rel tp_rank]
+    mov     ebp, [rax + r12 * 4]        ; own rank
+    lea     rax, [rel tp_rgrp]
+    mov     ebp, [rax + rbp * 4]        ; its group: the range it owns
+    mov     r15d, ebp                   ; cursor over the other ranges
+    mov     eax, [rel tp_ngrp]
+    mov     qword [rsp + 56], 0
+    mov     [rsp + 64], rax
+    dec     rax
+    mov     [rsp + 24], rax             ; mode 1: every other range
+    test    edx, edx
+    jnz     .tail
+    ; mode 0: the ranges of its own L3 domain only (a thread that takes
+    ; another domain's rows unbalances the domains' links to memory)
+    lea     rcx, [rel tp_gdlo]
+    mov     eax, [rcx + rbp * 4]
+    mov     [rsp + 56], rax
+    lea     rcx, [rel tp_gdn]
+    mov     ecx, [rcx + rbp * 4]
+    add     rax, rcx
+    mov     [rsp + 64], rax
+    lea     rax, [rcx - 1]
+    cmp     rax, TP_STEAL_WIN - 1
+    jbe     .win
+    mov     eax, TP_STEAL_WIN - 1
+.win:
+    mov     [rsp + 24], rax
+    mov     r14, r12
+    shl     r14, 6
+    lea     rax, [rel tp_done_arr]
+    add     r14, rax                    ; own done slot
+    mov     qword [r14 + 16], 0         ; no own rows yet (tp_adapt)
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     [r14 + 24], rax
+    mov     edi, ebp
+    call    tp_bounds
+    mov     [rsp + 0], r8
+    mov     [rsp + 8], r9
+    mov     [rsp + 16], r10
+    mov     edi, ebp
+    mov     esi, r13d
+    call    tp_init_range
+    cmp     ecx, 2
+    je      .out
+    mov     eax, [rel tp_kind]          ; a thread with no weight in this kind
+    imul    rax, rax, MAX_THREADS * 8   ; (kind 2 on a core's second thread)
+    lea     rcx, [rel tp_wt]            ; takes no part, not even in a range
+    add     rcx, rax                    ; its group shares
+    cmp     qword [rcx + r12 * 8], 0
+    je      .out
+.own:
+    mov     edi, ebp
+    mov     esi, r13d
+    mov     r8, [rsp + 0]
+    mov     r9, [rsp + 8]
+    mov     r10, [rsp + 16]
+    call    tp_claim
+    test    ecx, ecx
+    jnz     .own_end
+    call    .run
+    jmp     .own
+.own_end:
+    cmp     ecx, 2
+    je      .out
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    sub     rax, [r14 + 24]
+    mov     [r14 + 8], rax              ; own range: cycles
+    mov     [r14 + 16], rbx             ; and rows
+.tail:
+    mov     eax, [rel tp_kind]          ; a thread with no weight in this kind
+    imul    rax, rax, MAX_THREADS * 8   ; (kind 2 on a core's second thread)
+    lea     rcx, [rel tp_wt]            ; takes no part
+    add     rcx, rax
+    cmp     qword [rcx + r12 * 8], 0
+    je      .out
+    cmp     qword [rel tp_tch], 0
+    je      .steal
+.tail_lp:
+    mov     edi, MAX_THREADS
+    call    tp_bounds
+    mov     edi, MAX_THREADS
+    mov     esi, r13d
+    call    tp_claim
+    test    ecx, ecx
+    jnz     .tail_end
+    call    .run
+    jmp     .tail_lp
+.tail_end:
+    cmp     ecx, 2
+    je      .out
+.steal:
+.st_next:
+    dec     qword [rsp + 24]
+    js      .out
+    inc     r15d
+    cmp     r15, [rsp + 64]
+    jb      .st_v
+    mov     r15, [rsp + 56]
+.st_v:
+    ; one look: a range set up for this job and used up is skipped
+    mov     r14, r15
+    shl     r14, 6
+    lea     rax, [rel tp_rng]
+    add     r14, rax
+    mov     rax, [r14]
+    mov     rdx, rax
+    shr     rdx, 32
+    sub     edx, r13d
+    test    edx, edx
+    jg      .out                        ; a later job's: this one is over
+    jl      .st_b                       ; not started: work out its bounds
+    mov     rcx, [r14 + 8]
+    mov     rdx, rcx
+    shr     rdx, 32
+    cmp     edx, r13d
+    jne     .st_b
+    mov     r9d, ecx                    ; end
+    cmp     eax, r9d
+    jae     .st_next
+    xor     r8d, r8d
+    mov     r10, [r14 + 16]
+    jmp     .st_c
+.st_b:
+    mov     edi, r15d
+    call    tp_bounds
+.st_c:
+    mov     [rsp + 32], r8
+    mov     [rsp + 40], r9
+    mov     [rsp + 48], r10
+.st_lp:
+    mov     edi, r15d
+    mov     esi, r13d
+    mov     r8, [rsp + 32]
+    mov     r9, [rsp + 40]
+    mov     r10, [rsp + 48]
+    call    tp_claim
+    cmp     ecx, 1
+    je      .st_next
+    ja      .out
+%ifdef TP_PROF
+    lock inc dword [rel tp_nsteal]
+%endif
+    call    .run
+    jmp     .st_lp
+.out:
+    mov     rax, rbx
+    add     rsp, 72
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.run:                                   ; rows [rax, rdx) of the job; rbx += them
+    mov     rcx, rdx
+    sub     rcx, rax
+    add     rbx, rcx
+%ifdef TP_PROF
+    push    rcx                         ; rows
+    push    rax
+    push    rdx
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    push    rax
+    mov     rdi, [rsp + 16]
+    mov     rsi, [rsp + 8]
+    mov     edx, r12d
+    sub     rsp, 8
+    call    tp_run_rows
+    add     rsp, 8
+    rdtsc                               ; per thread and kind: cycles, rows
+    shl     rdx, 32
+    or      rax, rdx
+    sub     rax, [rsp]
+    mov     ecx, [rel tp_kind]
+    shl     ecx, 4
+    mov     rdx, r12
+    shl     rdx, 6
+    add     rdx, rcx
+    lea     rcx, [rel tp_prof_rc]
+    add     [rcx + rdx], rax
+    mov     rax, [rsp + 24]
+    add     [rcx + rdx + 8], rax
+    add     rsp, 32
+    ret
+%else
+    mov     rdi, rax
+    mov     rsi, rdx
+    mov     edx, r12d
+    sub     rsp, 8
+    call    tp_run_rows
+    add     rsp, 8
+    ret
+%endif
+
+; tp_run_rows(rdi = r0, rsi = r1, edx = tid): run rows / items [r0, r1) of
+; the job: matmul rows (the lone-core kernel for a thread alone on its core),
+; attention items, or tp_run's function
+tp_run_rows:
+    sub     rsp, 8
+    mov     r8, rdi
+    mov     r9, rsi
+    mov     rcx, [rel tp_K]
+    test    rcx, rcx
+    jz      .attn
+    cmp     rcx, TP_JOB_FN
+    je      .fn
+    mov     eax, edx
+    lea     r10, [rel tp_alone]
+    mov     r10d, [r10 + rax * 4]
+    mov     rdi, [rel tp_W]
+    mov     rsi, [rel tp_x]
+    mov     rdx, [rel tp_out]
+    test    r10d, r10d
+    jnz     .lone
+    call    matmul_q8_0_range_any
+    add     rsp, 8
+    ret
+.lone:
+    call    matmul_q8_0_range_any_lone
+    add     rsp, 8
+    ret
+.attn:
+    mov     rdi, [rel tp_W]
+    mov     rsi, [rel tp_x]
+    mov     rdx, [rel tp_out]
+    mov     rcx, r8                     ; h0
+    mov     r8, r9                      ; h1
+    call    gqa_attn_range
+    add     rsp, 8
+    ret
+.fn:
+    mov     rdi, r8                     ; i0
+    mov     rsi, r9                     ; i1
+    call    [rel tp_W]
+    add     rsp, 8
+    ret
+
+; tp_bounds(edi = range index): r8 = its first unit, r9 = its end, r10 = its
+; chunk (units) for the current job; index MAX_THREADS is the shared tail.
+; A range belongs to a group of ranks (tp_groups). Clobbers rax, rcx, rdx,
+; rsi, r11.
+tp_bounds:
+    cmp     edi, MAX_THREADS
+    je      .tail
+    mov     edi, edi
+    lea     rax, [rel tp_gn]
+    mov     esi, [rax + rdi * 4]        ; ranks in the group
+    lea     rax, [rel tp_glo]
+    mov     edi, [rax + rdi * 4]        ; its first rank
+    mov     eax, [rel tp_kind]
+    lea     rcx, [rel tp_wsum2]
+    mov     rcx, [rcx + rax * 8]        ; W
+    imul    rax, rax, (MAX_THREADS + 1) * 8
+    lea     r11, [rel tp_wpre2]
+    add     r11, rax                    ; P, in rank order
+    xor     r8d, r8d
+    xor     r9d, r9d
+    mov     r10d, 1
+    test    rcx, rcx
+    jz      .ret
+    mov     rax, [r11 + rdi * 8]
+    imul    rax, [rel tp_S]
+    add     rax, rcx
+    dec     rax
+    xor     edx, edx
+    div     rcx
+    mov     r8, rax
+    lea     rax, [rdi + rsi]
+    mov     rax, [r11 + rax * 8]
+    imul    rax, [rel tp_S]
+    add     rax, rcx
+    dec     rax
+    xor     edx, edx
+    div     rcx
+    mov     r9, rax
+    mov     rcx, rsi                    ; chunk: ceil(len / (ranks << TP_NCH_SHIFT))
+    shl     rcx, TP_NCH_SHIFT
+    mov     rax, r9
+    sub     rax, r8
+    add     rax, rcx
+    dec     rax
+    xor     edx, edx
+    div     rcx
+    test    rax, rax
+    cmovnz  r10, rax
+    mov     rax, [rel tp_capu]
+    test    rax, rax
+    jz      .ret
+    cmp     r10, rax
+    cmova   r10, rax
+.ret:
+    ret
+.tail:
+    mov     r8, [rel tp_S]
+    mov     r9, [rel tp_U]
+    mov     r10, [rel tp_tch]
+    ret
+
+; tp_groups(rdi = threads): the job ranges: one per group of TP_GROUP
+; consecutive ranks of an L3 domain when the pool spans several domains, one
+; per rank otherwise (the last group of a domain may be smaller): tp_rgrp per
+; rank; tp_glo, tp_gn (first rank, ranks), tp_gdlo, tp_gdn (the domain's
+; first group, groups) per group; tp_ngrp. The ranks of a group take their
+; range in chunks together, so 4 cores of a CCD read one region of the
+; weights rather than one each (c7a.16xlarge, Qwen3-1.7B Q4_K_M: 184 tok/s
+; against 176 empty, 135 against 128 after 2,000 tokens).
+tp_groups:
+    mov     dword [rel tp_gsz], TP_GROUP
+    lea     rax, [rel tp_rdn]
+    cmp     [rax], edi
+    jb      .sz                         ; one L3 domain: a range per rank (on the
+    mov     dword [rel tp_gsz], 1       ; c7i.16xlarge groups lost 1 to 2%)
+.sz:
+    xor     ecx, ecx                    ; rank
+    xor     r8d, r8d                    ; groups so far
+.dom:
+    cmp     rcx, rdi
+    jae     .done
+    lea     rax, [rel tp_rdn]
+    mov     r9d, [rax + rcx * 4]
+    lea     r10, [rcx + r9]             ; the domain's ranks [rcx, r10)
+    mov     r11, r8                     ; its first group
+.grp:
+    cmp     rcx, r10
+    jae     .dend
+    lea     rax, [rel tp_glo]
+    mov     [rax + r8 * 4], ecx
+    mov     rdx, r10
+    sub     rdx, rcx
+    cmp     edx, [rel tp_gsz]
+    jbe     .gn
+    mov     edx, [rel tp_gsz]
+.gn:
+    lea     rax, [rel tp_gn]
+    mov     [rax + r8 * 4], edx
+    lea     rsi, [rcx + rdx]
+.rk:
+    cmp     rcx, rsi
+    jae     .gnext
+    lea     rax, [rel tp_rgrp]
+    mov     [rax + rcx * 4], r8d
+    inc     rcx
+    jmp     .rk
+.gnext:
+    inc     r8
+    jmp     .grp
+.dend:
+    mov     rax, r11
+.bd:
+    cmp     rax, r8
+    jae     .dom
+    lea     rsi, [rel tp_gdlo]
+    mov     [rsi + rax * 4], r11d
+    mov     rdx, r8
+    sub     rdx, r11
+    lea     rsi, [rel tp_gdn]
+    mov     [rsi + rax * 4], edx
+    inc     rax
+    jmp     .bd
+.done:
+    mov     [rel tp_ngrp], r8d
+    ret
+
+; tp_claim(edi = range index, esi = generation, r8 / r9 / r10 = the range's
+; start, end and chunk in units): the range's next chunk, setting the range
+; up for this generation when nobody has. ecx = 0: rows [rax, rdx); 1:
+; nothing left; 2: a later job's word, or the descriptor is no longer this
+; job's (the job is over). Clobbers rdi, r11.
+tp_claim:
+    cmp     r8, r9
+    jae     .empty
+    mov     r11d, edi
+    shl     r11, 6
+    lea     rax, [rel tp_rng]
+    add     r11, rax
+    mov     rax, [r11]
+.an:
+    mov     rdx, rax
+    shr     rdx, 32
+    sub     edx, esi
+    test    edx, edx
+    jg      .stale
+    jl      .init
+    mov     ecx, eax                    ; next
+    cmp     rcx, r9
+    jae     .empty
+    lea     rdx, [rcx + r10]
+    cmp     rdx, r9
+    cmova   rdx, r9
+    mov     edi, esi
+    shl     rdi, 32
+    or      rdi, rdx
+    lock cmpxchg [r11], rdi
+    jne     .an
+    cmp     [rel tp_dgen], esi
+    jne     .stale
+    mov     rax, rcx
+    imul    rax, [rel tp_unit]
+    imul    rdx, [rel tp_unit]
+    cmp     rdx, [rel tp_M]
+    cmova   rdx, [rel tp_M]
+    xor     ecx, ecx
+    ret
+.init:
+    mov     edi, esi
+    shl     rdi, 32
+    or      rdi, r8
+    lock cmpxchg [r11], rdi
+    jne     .an
+    mov     [r11 + 16], r10
+    mov     ecx, esi
+    shl     rcx, 32
+    or      rcx, r9
+    mov     [r11 + 8], rcx              ; generation | end, for one-look skips
+    mov     rax, rdi
+    jmp     .an
+.empty:
+    mov     ecx, 1
+    ret
+.stale:
+    mov     ecx, 2
+    ret
+
+; tp_init_range(edi = range index, esi = generation, r8 / r9 / r10 = start,
+; end, chunk): the range's word for this generation, by its owner at the
+; start of a job, even when empty, so that the others skip it with one look.
+; ecx = 0, or 2 when the word is a later job's. Clobbers rax, rdx, rdi, r11.
+tp_init_range:
+    mov     r11d, edi
+    shl     r11, 6
+    lea     rax, [rel tp_rng]
+    add     r11, rax
+    mov     rax, [r11]
+.l:
+    mov     rdx, rax
+    shr     rdx, 32
+    sub     edx, esi
+    test    edx, edx
+    jg      .stale
+    jz      .ok
+    mov     edi, esi
+    shl     rdi, 32
+    or      rdi, r8
+    lock cmpxchg [r11], rdi
+    jne     .l
+    mov     [r11 + 16], r10
+    mov     edx, esi
+    shl     rdx, 32
+    or      rdx, r9
+    mov     [r11 + 8], rdx
+.ok:
+    xor     ecx, ecx
+    ret
+.stale:
+    mov     ecx, 2
+    ret
+%endif
+
+%if FAST_Q8
+; ----------------------------------------------------------------------------
+; tp_adapt(rdi = threads, esi = generation): after a 1-token matmul, add the
+; rows and cycles of each thread's own range (the threads that ran this job)
+; to its kind's totals; every TP_ADAPT_JOBS jobs of the kind, move each
 ; weight toward the thread's measured rate (rows per cycle), scaled so the
 ; weights keep their total, and redo the prefix sums. Only the split moves:
 ; rows and attention items are independent, so the output bytes do not.
@@ -1179,6 +1700,7 @@ tp_adapt:
     push    r14
     push    r15
     mov     r12, rdi                    ; threads
+    mov     r15d, esi                   ; generation
     xor     eax, eax
     cmp     qword [rel tp_K], 0
     sete    al
@@ -1193,6 +1715,11 @@ tp_adapt:
     jae     .acc_done
     mov     rdx, rcx
     shl     rdx, 6
+    test    rcx, rcx
+    jz      .acc_me
+    cmp     [r8 + rdx], r15d            ; reported this job
+    jne     .acc_n
+.acc_me:
     mov     rax, [r8 + rdx + 16]        ; rows
     test    rax, rax
     jz      .acc_n
@@ -1283,7 +1810,8 @@ tp_adapt:
     pop     rbx
     ret
 
-; tp_wt_prefix(rdi = kind, rsi = threads): tp_wpre2[kind], tp_wsum2[kind]
+; tp_wt_prefix(rdi = kind, rsi = threads): tp_wpre2[kind] (prefix sums in
+; rank order, tp_rtid), tp_wsum2[kind]
 tp_wt_prefix:
     imul    rax, rdi, MAX_THREADS * 8
     lea     r8, [rel tp_wt]
@@ -1297,7 +1825,9 @@ tp_wt_prefix:
     mov     [r9 + rcx * 8], rdx
     cmp     rcx, rsi
     jae     .d
-    add     rdx, [r8 + rcx * 8]
+    lea     rax, [rel tp_rtid]
+    mov     eax, [rax + rcx * 4]
+    add     rdx, [r8 + rax * 8]
     inc     rcx
     jmp     .l
 .d:
@@ -1329,10 +1859,10 @@ tp_wt_init:
 .s:
     mov     [r10 + rcx * 8], rax
     mov     [r10 + rcx * 8 + MAX_THREADS * 8], rax
-    mov     edx, [rel tp_q8cap]
-    cmp     rcx, rdx
-    jb      .c
-    xor     eax, eax                    ; past the cap: no Q8_0 rows
+    lea     rdx, [rel tp_second]        ; kind 2: none for a core's second thread
+    cmp     dword [rdx + rcx * 4], 0
+    je      .c
+    xor     eax, eax
 .c:
     mov     [r10 + rcx * 8 + 2 * MAX_THREADS * 8], rax
     inc     rcx
@@ -1357,20 +1887,22 @@ tp_wt_init:
 %endif
 
 ; ----------------------------------------------------------------------------
-; Thread placement. When the pool has fewer threads than the CPUs it may run
-; on, the threads are pinned to CPUs chosen round-robin over the L3 cache
+; Thread placement. When the pool has no more threads than the CPUs it may
+; run on, the threads are pinned to CPUs chosen round-robin over the L3 cache
 ; domains, one per physical core before any second hardware thread of a core:
 ; on chips with several L3 domains (AMD CCDs) or SMT, the scheduler can
-; otherwise stack the threads on one domain or one core. Topology comes from
+; otherwise stack the threads on one domain or one core, and the job ranges
+; (TP_SET_JOB) need each thread's domain and core: ranks go domain by domain
+; and, within a domain, core by core, so a job with fewer items than threads
+; (attention) gets one thread per core before it doubles up on a core (in
+; thread-id order, with Linux numbering CPU n and n + cores as siblings,
+; every other thread's item lands on both threads of half the cores).
+; Topology comes from
 ; /sys/devices/system/cpu/cpuN/{cache/index3/id, topology/core_id,
 ; topology/physical_package_id}; without it, or with one L3 domain and no SMT,
-; or with --cpus, nothing is pinned. A pool of one thread per CPU on several
-; L3 domains without SMT gets one thread less per domain, pinned, so that
-; each domain keeps a core for the rest of the system.
+; or with --cpus, or with more threads than CPUs, nothing is pinned.
 ; ----------------------------------------------------------------------------
-; uint64 tp_plan(uint64 n_threads): tp_place[0..n) and tp_pin = 1, or tp_pin
-; = 0; returns the pool's threads n (n_threads, or fewer: one core per L3
-; domain left free when n_threads is every CPU of several domains, no SMT)
+; void tp_plan(uint64 n_threads): tp_place[0..n) and tp_pin = 1, or tp_pin = 0
 tp_plan:
     push    rbx
     push    rbp
@@ -1381,7 +1913,6 @@ tp_plan:
     sub     rsp, 8
     mov     r12, rdi
     mov     dword [rel tp_pin], 0
-    mov     dword [rel tp_q8cap], 0
     ; share weights: all equal (tp_wpre[i] = i) unless the plan pins threads
     ; on SMT or on several L3 domains (.placed)
     xor     eax, eax
@@ -1394,6 +1925,23 @@ tp_plan:
     jmp     .w_eq
 .w_eq_done:
     mov     [rel tp_wsum], r12
+    lea     rdi, [rel tp_second]
+    xor     eax, eax
+    mov     ecx, MAX_THREADS
+    rep stosd
+    xor     eax, eax                    ; ranks: thread ids, unless placed
+.rk_id:
+    lea     rcx, [rel tp_rank]
+    mov     [rcx + rax * 4], eax
+    lea     rcx, [rel tp_rtid]
+    mov     [rcx + rax * 4], eax
+    lea     rcx, [rel tp_rdlo]
+    mov     dword [rcx + rax * 4], 0
+    lea     rcx, [rel tp_rdn]
+    mov     [rcx + rax * 4], r12d
+    inc     eax
+    cmp     eax, MAX_THREADS
+    jb      .rk_id
     mov     dword [rel tp_shared], 0
     mov     qword [rsp], 0              ; 1: as many threads as CPUs (no pinning)
     cmp     qword [rel tp_place_test], 0
@@ -1492,23 +2040,9 @@ tp_plan:
     cmp     qword [rsp], 0
     je      .choose
     mov     [rel tp_shared], r14d       ; every CPU: threads share cores on SMT
-    cmp     r13, r12                    ; one thread per CPU of several L3
-    jne     .out                        ; domains, no SMT: one core of each
-    cmp     rbp, 1                      ; domain is left to the system and
-    jbe     .out                        ; the rest pinned (tp_q8cap)
-    test    r14d, r14d
-    jnz     .out
-%ifndef TP_ALL_CORES
-    ; With every core of a domain busy, the scheduler (which looks for an
-    ; idle CPU in the waker's L3 domain) runs the system's periodic tasks on
-    ; the pool's cores, and the preempted thread holds up the job: on the
-    ; c7a.16xlarge 64 threads decoded after 2,000 tokens at 0.8 of 56
-    cmp     r12, rbp
-    jbe     .order
-    sub     r12, rbp
-%endif
-    jmp     .order
-.choose:
+    cmp     r13, r12                    ; more threads than CPUs: not pinned;
+    jne     .out                        ; one per CPU: pinned as below, so the
+.choose:                                ; ranks know the domains and cores
     cmp     rbp, 1
     ja      .order
     test    r14d, r14d
@@ -1604,6 +2138,10 @@ tp_plan:
     jne     .w_scan_next
     mov     edi, TP_W_PAIRED
     mov     dword [rel tp_shared], 1
+    cmp     r11, rcx
+    ja      .w_scan_next
+    lea     rdx, [rel tp_second]        ; an earlier thread is on its core
+    mov     dword [rdx + rcx * 4], 1
 .w_scan_next:
     inc     r11
     jmp     .w_scan
@@ -1622,28 +2160,75 @@ tp_plan:
     jmp     .w_lp
 .w_done:
     mov     [rel tp_wsum], r8
-    ; Q8_0 rows reach the memory ceiling of an AMD CCD with about 4 cores
-    ; (c7a: 4 threads per CCD 113 tok/s, 8 per CCD 107 on Qwen3-0.6B Q8_0);
-    ; more only add streams and wakeups. Without SMT, on several L3 domains,
-    ; a pool of more than 4 threads per domain runs those matmuls on its
-    ; first 4 per domain (the placement takes the domains in turn, so these
-    ; are tids 0 .. 4 * domains - 1); Q4_K rows, with more work per byte,
-    ; keep every thread.
-    cmp     dword [rel tp_shared], 0
-    jne     .out
-    mov     eax, [rel tp_ndom]
-    cmp     eax, 1
-    jbe     .out
-    shl     eax, 2
-    cmp     r12, rax
-    jbe     .out
-    mov     [rel tp_q8cap], eax
+    ; ranks: the threads L3 domain by domain (pl_dom order), so that a job's
+    ; ranges give each domain one contiguous part (TP_SET_JOB)
+    xor     r8d, r8d                    ; rank
+    xor     ecx, ecx                    ; domain index
+.rk_dom:
+    cmp     ecx, [rel tp_ndom]
+    jae     .rk_done
+    lea     rax, [rel pl_dom]
+    mov     esi, [rax + rcx * 4]
+    mov     rdi, r8                     ; the domain's first rank
+    xor     edx, edx                    ; tid
+.rk_t:
+    cmp     rdx, r12
+    jae     .rk_dn
+    lea     rax, [rel pl_tdom]
+    cmp     [rax + rdx * 4], esi
+    jne     .rk_tn
+    lea     r9, [rel pl_tcore]          ; a thread on the core of an earlier
+    mov     r10d, [r9 + rdx * 4]        ; one was ranked right after it
+    xor     r11d, r11d
+.rk_e:
+    cmp     r11, rdx
+    jae     .rk_take
+    cmp     [r9 + r11 * 4], r10d
+    je      .rk_tn
+    inc     r11
+    jmp     .rk_e
+.rk_take:
+    mov     r11, rdx                    ; this thread, then the later ones on its core
+.rk_s:
+    cmp     r11, r12
+    jae     .rk_tn
+    cmp     [r9 + r11 * 4], r10d
+    jne     .rk_sn
+    lea     rax, [rel tp_rtid]
+    mov     [rax + r8 * 4], r11d
+    lea     rax, [rel tp_rank]
+    mov     [rax + r11 * 4], r8d
+    inc     r8
+.rk_sn:
+    inc     r11
+    jmp     .rk_s
+.rk_tn:
+    inc     rdx
+    jmp     .rk_t
+.rk_dn:
+    mov     rax, rdi                    ; its ranks [rdi, r8)
+.rk_b:
+    cmp     rax, r8
+    jae     .rk_bd
+    lea     r9, [rel tp_rdlo]
+    mov     [r9 + rax * 4], edi
+    mov     r10, r8
+    sub     r10, rdi
+    lea     r9, [rel tp_rdn]
+    mov     [r9 + rax * 4], r10d
+    inc     rax
+    jmp     .rk_b
+.rk_bd:
+    inc     ecx
+    jmp     .rk_dom
+.rk_done:
 .out:
 %if FAST_Q8
     mov     rdi, r12
+    call    tp_groups
+    mov     rdi, r12
     call    tp_wt_init
 %endif
-    mov     rax, r12                    ; the pool's threads
     add     rsp, 8
     pop     r15
     pop     r14
@@ -1874,7 +2459,6 @@ tp_place_report:
 .plan:
     mov     rdi, r12
     call    tp_plan
-    mov     r12, rax                    ; the pool's threads
     mov     edi, 2
     lea     rsi, [rel s_pl_rep]
     call    write_cstr
@@ -2346,6 +2930,11 @@ pr_lat:  db " start_lat ", 0
 pr_nl:   db 10, 0
 pr_latch: db "prof latches ", 0
 pr_latched: db " latched_at_exit ", 0
+pr_steal: db " steals ", 0
+pr_slow:  db " sweeps ", 0
+pr_rck:   db " | rows kind ", 0
+pr_rcc:   db " cycles ", 0
+pr_rcr:   db " rows ", 0
 %endif
 s_pl_cpu:   db "/sys/devices/system/cpu/cpu", 0
 s_pl_l3:    db "/cache/index3/id", 0
@@ -2374,6 +2963,7 @@ tp_wait_spin:   resd 1
 tp_yields:      resd 1
 tp_ywin:        resd 1                  ; job that opened the miss window, or that latched
 tp_latched:     resd 1                  ; 1: contended mode by the latch (tried again later)
+tp_dgen:        resd 1                  ; generation whose descriptor is written (TP_SET_JOB)
 %ifdef TP_PROF
 tp_nlatch:      resd 1                  ; latches so far (tp_prof_report)
 %endif
@@ -2386,12 +2976,21 @@ tp_K:         resq 1
 
 %if FAST_Q8
 alignb 64
-tp_next:      resq 1                    ; next row / item to claim (TP_SET_CHUNK)
-alignb 64
-tp_chunk:     resq 1                    ; rows / items per claim
 tp_chunk_align: resq 1                  ; 0, or tp_run claims in multiples of this
-tp_S:         resq 1                    ; static shares cover [0, tp_S) (tp_static 1, 2)
-tp_static:    resd 1                    ; 1: static slices (1-token matmul, attention)
+tp_unit:      resq 1                    ; rows per unit of this job (TP_SET_JOB)
+tp_U:         resq 1                    ; its units
+tp_S:         resq 1                    ; the threads' ranges cover units [0, tp_S)
+tp_capu:      resq 1                    ; 0, or the most units per claim
+tp_tch:       resq 1                    ; 0, or the shared tail's units per claim
+tp_kind:      resd 1                    ; 0 matmul / tp_run, 1 attention, 2 attention, a thread per core
+%ifdef TP_PROF
+tp_nsteal:    resd 1                    ; chunks taken from another range
+tp_nslow:     resd 1                    ; jobs the caller swept for leftovers
+%endif
+alignb 64
+; per range (rank, and MAX_THREADS = the shared tail), one cache line:
+; +0 generation << 32 | next unit, +8 generation << 32 | end, +16 chunk
+tp_rng:       resb (MAX_THREADS + 1) * 64
 %endif
 alignb 64
 tp_waiters:   resd 1
@@ -2407,6 +3006,7 @@ tp_prof_fin:  resb MAX_THREADS * 64     ; per thread: tsc of its done store
 tp_prof_thr:  resb MAX_THREADS * 64     ; per thread: work, times last, start latency
 tp_prof_kind: resb 3 * 64               ; per kind: jobs, wall, caller, waiting on the last
 tp_prof_pub:  resq 1
+tp_prof_rc:   resb MAX_THREADS * 64     ; per thread and kind (16 bytes): cycles, rows run
 %endif
 
 alignb 8
@@ -2417,10 +3017,23 @@ tp_place_test: resq 1                   ; tp_place_report: fake CPU count (0 = r
 tp_place:     resd MAX_THREADS          ; CPU of each thread id
 pl_tcore:     resd MAX_THREADS          ; core key of each thread id (tp_plan)
 tp_alone:     resd MAX_THREADS          ; 1: no other pool thread on this thread's core (tp_plan)
+tp_second:    resd MAX_THREADS          ; 1: an earlier thread id is on this thread's core
 pl_tdom:      resd MAX_THREADS          ; L3 domain of each thread id
+tp_rank:      resd MAX_THREADS          ; rank of each thread id (tp_plan)
+tp_rtid:      resd MAX_THREADS          ; thread id of each rank
+tp_rdlo:      resd MAX_THREADS          ; per rank: first rank of its L3 domain
+tp_rdn:       resd MAX_THREADS          ; and the domain's ranks
+%if FAST_Q8
+tp_rgrp:      resd MAX_THREADS          ; per rank: its group (tp_groups)
+tp_glo:       resd MAX_THREADS          ; per group: first rank
+tp_gn:        resd MAX_THREADS          ; ranks
+tp_gdlo:      resd MAX_THREADS          ; first group of its domain
+tp_gdn:       resd MAX_THREADS          ; the domain's groups
+tp_ngrp:      resd 1
+tp_gsz:       resd 1                    ; ranks per group
+%endif
 tp_shared:    resd 1                    ; 1: some of the pool's threads share a core
 tp_ndom:      resd 1                    ; L3 domains of the pool's CPUs (tp_plan)
-tp_q8cap:     resd 1                    ; 0, or threads that run Q8_0 1-token matmuls
 alignb 8
 tp_wpre:      resq MAX_THREADS + 1      ; prefix sums of the share weights (tp_plan)
 tp_wsum:      resq 1                    ; their total

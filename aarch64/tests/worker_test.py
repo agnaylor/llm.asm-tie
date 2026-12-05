@@ -60,11 +60,6 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import e2e  # noqa: E402
-
-
-
 VERSION = 1
 T_GENERATE, T_CANCEL, T_SCORE, T_POINT = 0x01, 0x02, 0x03, 0x04
 T_READY, T_TOKEN, T_DONE, T_ERROR, T_SCORED, T_LOGPROBS, T_HIDDEN = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
@@ -393,8 +388,7 @@ def g_ready(cfg):
     check(w.stop() == 0, "clean EOF exit")
     # both fields are the pool size: -t clamped to 64, -t 0 = automatic (>= 1)
     w = Worker(cfg, S1, threads=100).start()
-    want = e2e.x86_pool_threads(64) if e2e.elf_machine(cfg.bin) == 0x3E else 64  # x86: tp_plan's rule
-    check(w.ready["threads"] == w.ready["pool"] == want, "ready threads with -t 100: %r, want %d" % (w.ready, want))
+    check(w.ready["threads"] == w.ready["pool"] == 64, "ready threads with -t 100: %r" % w.ready)
     check(w.stop() == 0, "clean EOF exit (-t 100)")
     w = Worker(cfg, S1, threads="0").start()
     check(w.ready["threads"] == w.ready["pool"] >= 1, "ready threads with -t 0: %r" % w.ready)

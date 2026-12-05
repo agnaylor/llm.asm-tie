@@ -37,7 +37,6 @@ def main():
     a = ap.parse_args()
     man = json.load(open(os.path.join(a.golden, e2e.MANIFEST)))
     e2e.X86_DEFAULT_THREADS = int(man["x86_default_threads"])
-    e2e.a64_default_threads = e2e.x86_default_threads  # the default -t of the binary run here
     e2e.usage_to_a64 = lambda g: e2e.strip_kernel_suffix(g)[0]
     cases = man["cases"]
     if a.filter:
