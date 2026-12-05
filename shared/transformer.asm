@@ -122,6 +122,7 @@ extern g_q35vnni
 extern g_q4kf_off
 extern g_wq4
 global g_q35b_off
+extern tp_run
 %endif
 %endif
 
@@ -4915,8 +4916,17 @@ deltanet_layer:
     call    tp_deltanet
 %else
     mov     rsi, rdi
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    je      .dn_one
+    lea     rdi, [rel deltanet_heads_range] ; prompt chunk: heads across the pool (independent, same bytes)
+    call    tp_run
+    jmp     .dn_heads_done
+.dn_one:
+%endif
     xor     edi, edi
     call    deltanet_heads_range
+.dn_heads_done:
 %endif
     mov     r14, [rbx + CTX_CONV_DIM]
     shl     r14, 2
