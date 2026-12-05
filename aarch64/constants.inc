@@ -248,7 +248,7 @@
 // --- Limits ---
 .equ MAX_THREADS,           64
 .equ DEFAULT_MAX_THREADS,   MAX_THREADS // cap of the automatic -t: every usable CPU (shared/threads.asm)
-.equ WORKER_STACK_SIZE,     65536
+.equ WORKER_STACK_SIZE,     0x50000
 .equ MAX_PROMPT_TOKENS,     8192
 .equ MAX_GEN_TOKENS,        8192
 .equ TOK_WORK_SLOTS,        131072  // BPE buffer for a piece longer than its room (shared/constants.inc)

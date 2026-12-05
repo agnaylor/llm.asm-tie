@@ -17,6 +17,9 @@
 // Fewer than 4 pairs left: the others repeat pair P (not stored).
 // q4kq8_range(x0 copy base (group 0), x3 K, x4 r0, x5 r1), r0 < r1, for the
 // q8b_n vectors of q4kb_quant. Saves x19-x28, d8-d15.
+// The scales of a tile are decoded once for all its batches into a table on
+// the stack (sc_j and m_j widened, d and dmin as floats: 288 B per group and
+// super-block).
 // ============================================================================
 
         .equ    Q4KQ8_TG, 4                     // groups of 4 rows per tile
@@ -26,6 +29,12 @@
 
         .type q4kq8_range, %function
 q4kq8_range:
+        lsr     x9, x3, #8
+        mov     x10, #288
+        mul     x10, x9, x10                    // table bytes per group
+        lsl     x12, x10, #2                    // Q4KQ8_TG groups
+        add     x12, x12, #32                   // + header
+        sub     sp, sp, x12
         sub     sp, sp, #Q4KQ8_FRAME
         stp     x29, x30, [sp]
         mov     x29, sp
@@ -38,6 +47,10 @@ q4kq8_range:
         stp     d10, d11, [sp, #112]
         stp     d12, d13, [sp, #128]
         stp     d14, d15, [sp, #144]
+        add     x9, sp, #Q4KQ8_FRAME
+        str     x12, [x9]                       // bytes
+        add     x11, x9, #32
+        stp     x10, x11, [x9, #16]             // per group, base
         mov     x19, x0                         // copy base
         mov     x20, x3                         // K
         mov     x21, x4                         // r0
@@ -59,6 +72,62 @@ q4kq8_range:
         csel    x9, x26, x9, hi
         str     x9, [sp, #160]                  // tile end
         mov     x27, #0                         // first pair of the batch
+        // the scales of the tile, once for all its batches: groups x28 .. tile end
+        add     x10, sp, #Q4KQ8_FRAME
+        ldr     x10, [x10, #24]
+        ldr     x9, [sp, #160]
+        mov     x11, x28
+20:
+        madd    x12, x11, x24, x19
+        mov     x13, x20
+21:
+        ldr     q0, [x12]                       // fp16 d rows 0..3, dmin rows 0..3
+        fcvtl   v1.4s, v0.4h
+        fcvtl2  v2.4s, v0.8h
+        stp     q1, q2, [x10, #256]
+        ldr     q0, [x12, #144]
+        uxtl    v1.8h, v0.8b                    // sc of sub-blocks 0, 1
+        uxtl2   v2.8h, v0.16b                   // m
+        uxtl    v3.4s, v1.4h
+        uxtl2   v4.4s, v1.8h
+        stp     q3, q4, [x10, #0]
+        uxtl    v3.4s, v2.4h
+        uxtl2   v4.4s, v2.8h
+        stp     q3, q4, [x10, #128]
+        ldr     q0, [x12, #288]
+        uxtl    v1.8h, v0.8b                    // sc of sub-blocks 2, 3
+        uxtl2   v2.8h, v0.16b                   // m
+        uxtl    v3.4s, v1.4h
+        uxtl2   v4.4s, v1.8h
+        stp     q3, q4, [x10, #32]
+        uxtl    v3.4s, v2.4h
+        uxtl2   v4.4s, v2.8h
+        stp     q3, q4, [x10, #160]
+        ldr     q0, [x12, #432]
+        uxtl    v1.8h, v0.8b                    // sc of sub-blocks 4, 5
+        uxtl2   v2.8h, v0.16b                   // m
+        uxtl    v3.4s, v1.4h
+        uxtl2   v4.4s, v1.8h
+        stp     q3, q4, [x10, #64]
+        uxtl    v3.4s, v2.4h
+        uxtl2   v4.4s, v2.8h
+        stp     q3, q4, [x10, #192]
+        ldr     q0, [x12, #576]
+        uxtl    v1.8h, v0.8b                    // sc of sub-blocks 6, 7
+        uxtl2   v2.8h, v0.16b                   // m
+        uxtl    v3.4s, v1.4h
+        uxtl2   v4.4s, v1.8h
+        stp     q3, q4, [x10, #96]
+        uxtl    v3.4s, v2.4h
+        uxtl2   v4.4s, v2.8h
+        stp     q3, q4, [x10, #224]
+        add     x10, x10, #288
+        add     x12, x12, #592
+        subs    x13, x13, #256
+        b.hi    21b
+        add     x11, x11, #1
+        cmp     x11, x9
+        b.lo    20b
 11:
         adrp    x0, q4kb_px
         add     x0, x0, :lo12:q4kb_px
@@ -89,6 +158,10 @@ q4kq8_range:
         b.lo    12b
         mov     x25, x28                        // group
 13:
+        add     x12, sp, #Q4KQ8_FRAME
+        ldp     x30, x12, [x12, #16]
+        sub     x17, x25, x28
+        madd    x30, x17, x30, x12              // the table of the group
         add     x12, sp, #Q4KQ8_PTR
         ldp     x0, x1, [x12]
         ldp     x2, x3, [x12, #16]
@@ -115,10 +188,7 @@ q4kq8_range:
         movi    v13.4s, #0
         movi    v14.4s, #0
         movi    v15.4s, #0
-        ldr     d0, [x16, #152]          // m of sub-blocks 0, 1, rows 0..3
-        uxtl    v0.8h, v0.8b
-        uxtl2   v1.4s, v0.8h
-        uxtl    v0.4s, v0.4h
+        ldp     q0, q1, [x30, #128]               // m of sub-blocks 0, 1
         ldp     q4, q5, [x8, #0]
         mla     v8.4s, v0.4s, v4.s[0]
         mla     v9.4s, v0.4s, v4.s[1]
@@ -139,10 +209,7 @@ q4kq8_range:
         mla     v15.4s, v0.4s, v6.s[1]
         mla     v14.4s, v1.4s, v7.s[0]
         mla     v15.4s, v1.4s, v7.s[1]
-        ldr     d0, [x16, #296]          // m of sub-blocks 2, 3, rows 0..3
-        uxtl    v0.8h, v0.8b
-        uxtl2   v1.4s, v0.8h
-        uxtl    v0.4s, v0.4h
+        ldp     q0, q1, [x30, #160]               // m of sub-blocks 2, 3
         ldp     q4, q5, [x8, #32]
         mla     v8.4s, v0.4s, v4.s[0]
         mla     v9.4s, v0.4s, v4.s[1]
@@ -163,10 +230,7 @@ q4kq8_range:
         mla     v15.4s, v0.4s, v6.s[1]
         mla     v14.4s, v1.4s, v7.s[0]
         mla     v15.4s, v1.4s, v7.s[1]
-        ldr     d0, [x16, #440]          // m of sub-blocks 4, 5, rows 0..3
-        uxtl    v0.8h, v0.8b
-        uxtl2   v1.4s, v0.8h
-        uxtl    v0.4s, v0.4h
+        ldp     q0, q1, [x30, #192]               // m of sub-blocks 4, 5
         ldp     q4, q5, [x8, #64]
         mla     v8.4s, v0.4s, v4.s[0]
         mla     v9.4s, v0.4s, v4.s[1]
@@ -187,10 +251,7 @@ q4kq8_range:
         mla     v15.4s, v0.4s, v6.s[1]
         mla     v14.4s, v1.4s, v7.s[0]
         mla     v15.4s, v1.4s, v7.s[1]
-        ldr     d0, [x16, #584]          // m of sub-blocks 6, 7, rows 0..3
-        uxtl    v0.8h, v0.8b
-        uxtl2   v1.4s, v0.8h
-        uxtl    v0.4s, v0.4h
+        ldp     q0, q1, [x30, #224]               // m of sub-blocks 6, 7
         ldp     q4, q5, [x8, #96]
         mla     v8.4s, v0.4s, v4.s[0]
         mla     v9.4s, v0.4s, v4.s[1]
@@ -329,9 +390,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #144]          // sc of sub-block 0, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #0]                  // sc of sub-block 0
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -444,9 +503,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #148]          // sc of sub-block 1, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #16]                  // sc of sub-block 1
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -559,9 +616,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #288]          // sc of sub-block 2, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #32]                  // sc of sub-block 2
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -674,9 +729,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #292]          // sc of sub-block 3, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #48]                  // sc of sub-block 3
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -789,9 +842,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #432]          // sc of sub-block 4, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #64]                  // sc of sub-block 4
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -904,9 +955,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #436]          // sc of sub-block 5, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #80]                  // sc of sub-block 5
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -1019,9 +1068,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #576]          // sc of sub-block 6, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #96]                  // sc of sub-block 6
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -1134,9 +1181,7 @@ q4kq8_range:
         sdot    v13.4s, v1.16b, v6.4b[3]
         sdot    v14.4s, v1.16b, v7.4b[1]
         sdot    v15.4s, v1.16b, v7.4b[3]
-        ldr     s3, [x16, #580]          // sc of sub-block 7, rows 0..3
-        uxtl    v3.8h, v3.8b
-        uxtl    v3.4s, v3.4h
+        ldr     q3, [x30, #112]                  // sc of sub-block 7
         mla     v16.4s, v8.4s, v3.4s
         mla     v17.4s, v9.4s, v3.4s
         mla     v18.4s, v10.4s, v3.4s
@@ -1145,9 +1190,7 @@ q4kq8_range:
         mla     v21.4s, v13.4s, v3.4s
         mla     v22.4s, v14.4s, v3.4s
         mla     v23.4s, v15.4s, v3.4s
-        ldr     q0, [x16]
-        fcvtl2  v1.4s, v0.8h                    // dmin, rows 0..3
-        fcvtl   v0.4s, v0.4h                    // d
+        ldp     q0, q1, [x30, #256]             // d, dmin rows 0..3
         ldr     q4, [x4]                // xs t0, t1, t0, t1
         ldr     q5, [x5]                // xs t0, t1, t0, t1
         ldr     q6, [x6]                // xs t0, t1, t0, t1
@@ -1205,6 +1248,7 @@ q4kq8_range:
         scvtf   v15.4s, v15.4s
         fmls    v31.4s, v15.4s, v3.4s
         add     x16, x16, #592
+        add     x30, x30, #288
         add     x0, x0, #512
         add     x4, x4, #16
         add     x8, x8, #128
@@ -1313,6 +1357,8 @@ q4kq8_range:
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp]
+        ldr     x10, [sp, #Q4KQ8_FRAME]
         add     sp, sp, #Q4KQ8_FRAME
+        add     sp, sp, x10
         ret
         .size q4kq8_range, . - q4kq8_range

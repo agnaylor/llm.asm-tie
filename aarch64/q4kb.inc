@@ -26,7 +26,8 @@
 //            [t0 c3|t1 c3] (64 bytes; c = 8 columns), the smmla operands
 //   q4kb_ps: per super-block [xs_t0, xs_t1, xs_t0, xs_t1] (f32)
 //   q4kb_pb: per block [S_t0, S_t1, S_t0, S_t1] (i32)
-// An odd B pairs its last vector with itself.
+// An odd B pairs its last vector with itself. A group's scales are widened
+// once for all its pairs (576 B per super-block on the stack).
 // ============================================================================
 
         .global q4kb_on
@@ -287,9 +288,54 @@ q4kb_range:
         lsr     x13, x3, #4                     // pair scale stride
         lsr     x14, x3, #1                     // pair sum stride
         movi    v31.16b, #0x0F
+        mov     x1, #576
+        mul     x1, x9, x1
+        sub     sp, sp, x1                      // the group's scale table
 1:
+        // the group's scales, once for all its vector pairs
+        madd    x2, x7, x6, x0
+        mov     x26, sp
+        mov     x1, x9
+71:
+        ldr     q0, [x2], #16                   // fp16 d rows 0..3, dmin rows 0..3
+        fcvtl   v1.4s, v0.4h
+        fcvtl2  v2.4s, v0.8h
+        zip1    v3.4s, v1.4s, v1.4s             // d: r0 r0 r1 r1
+        zip2    v4.4s, v1.4s, v1.4s             // d: r2 r2 r3 r3
+        zip1    v5.4s, v2.4s, v2.4s             // dmin
+        zip2    v6.4s, v2.4s, v2.4s
+        stp     q3, q4, [x26], #32
+        stp     q5, q6, [x26], #32
+        mov     x13, #4
+72:
+        ldr     q0, [x2, #128]                  // sc lo, sc hi, m lo, m hi (rows 0..3)
+        uxtl    v1.8h, v0.8b
+        uxtl2   v2.8h, v0.16b
+        zip1    v3.8h, v1.8h, v1.8h             // sc lo: r0 r0 r1 r1 r2 r2 r3 r3
+        uxtl    v4.4s, v3.4h
+        uxtl2   v5.4s, v3.8h
+        stp     q4, q5, [x26], #32
+        zip2    v3.8h, v1.8h, v1.8h             // sc hi
+        uxtl    v4.4s, v3.4h
+        uxtl2   v5.4s, v3.8h
+        stp     q4, q5, [x26], #32
+        zip1    v3.8h, v2.8h, v2.8h             // m lo
+        uxtl    v4.4s, v3.4h
+        uxtl2   v5.4s, v3.8h
+        stp     q4, q5, [x26], #32
+        zip2    v3.8h, v2.8h, v2.8h             // m hi
+        uxtl    v4.4s, v3.4h
+        uxtl2   v5.4s, v3.8h
+        stp     q4, q5, [x26], #32
+        add     x2, x2, #144
+        subs    x13, x13, #1
+        b.ne    72b
+        subs    x1, x1, #1
+        b.ne    71b
+        lsr     x13, x3, #4                     // pair scale stride
         mov     x11, #0                         // pair A
 2:
+        mov     x26, sp
         add     x24, x11, #1                    // pair B (A again past the end)
         cmp     x24, x10
         csel    x24, x11, x24, hs
@@ -312,7 +358,8 @@ q4kb_range:
         movi    v29.4s, #0
         mov     x23, x9
 3:
-        mov     x2, x15                         // super-block header
+        mov     x2, x26                         // super-block's table: d, dmin
+        add     x26, x26, #64
         add     x15, x15, #16
         movi    v20.4s, #0                      // sum m_j * S_j
         movi    v21.4s, #0
@@ -336,35 +383,25 @@ q4kb_range:
         Q4KBCHUNK 1
         Q4KBCHUNK 2
         Q4KBCHUNK 3
-        ldr     q0, [x15, #128]                 // sc lo, sc hi, m lo, m hi (rows 0..3)
-        uxtl    v1.8h, v0.8b
-        uxtl2   v2.8h, v0.16b
-        zip1    v3.8h, v1.8h, v1.8h             // sc lo: r0 r0 r1 r1 r2 r2 r3 r3
-        uxtl    v4.4s, v3.4h
-        uxtl2   v5.4s, v3.8h
+        ldp     q4, q5, [x26]                   // sc lo: r0 r0 r1 r1, r2 r2 r3 r3
         mla     v24.4s, v8.4s, v4.4s
         mla     v25.4s, v9.4s, v5.4s
         mla     v26.4s, v10.4s, v4.4s
         mla     v27.4s, v11.4s, v5.4s
-        zip2    v3.8h, v1.8h, v1.8h             // sc hi
-        uxtl    v4.4s, v3.4h
-        uxtl2   v5.4s, v3.8h
+        ldp     q4, q5, [x26, #32]              // sc hi
         mla     v24.4s, v12.4s, v4.4s
         mla     v25.4s, v13.4s, v5.4s
         mla     v26.4s, v14.4s, v4.4s
         mla     v27.4s, v15.4s, v5.4s
         ldp     q6, q7, [x21], #32              // S of pair A: low, high
         ldp     q16, q17, [x22], #32            // pair B
-        zip1    v3.8h, v2.8h, v2.8h             // m lo
-        uxtl    v4.4s, v3.4h
-        uxtl2   v5.4s, v3.8h
+        ldp     q4, q5, [x26, #64]              // m lo
         mla     v20.4s, v4.4s, v6.4s
         mla     v21.4s, v5.4s, v6.4s
         mla     v22.4s, v4.4s, v16.4s
         mla     v23.4s, v5.4s, v16.4s
-        zip2    v3.8h, v2.8h, v2.8h             // m hi
-        uxtl    v4.4s, v3.4h
-        uxtl2   v5.4s, v3.8h
+        ldp     q4, q5, [x26, #96]              // m hi
+        add     x26, x26, #128
         mla     v20.4s, v4.4s, v7.4s
         mla     v21.4s, v5.4s, v7.4s
         mla     v22.4s, v4.4s, v17.4s
@@ -375,13 +412,8 @@ q4kb_range:
         subs    x1, x1, #1
         b.ne    4b
 
-        ldr     q0, [x2]                        // fp16 d rows 0..3, dmin rows 0..3
-        fcvtl   v1.4s, v0.4h
-        fcvtl2  v2.4s, v0.8h
-        zip1    v3.4s, v1.4s, v1.4s             // d: r0 r0 r1 r1
-        zip2    v4.4s, v1.4s, v1.4s             // d: r2 r2 r3 r3
-        zip1    v5.4s, v2.4s, v2.4s             // dmin
-        zip2    v6.4s, v2.4s, v2.4s
+        ldp     q3, q4, [x2]                    // d: r0 r0 r1 r1, r2 r2 r3 r3
+        ldp     q5, q6, [x2, #32]               // dmin
         ldr     q7, [x19], #16                  // xs of pair A: t0 t1 t0 t1
         ldr     q16, [x20], #16                 // pair B
         fmul    v8.4s, v3.4s, v7.4s
@@ -442,6 +474,9 @@ q4kb_range:
         add     x7, x7, #1
         cmp     x7, x8
         b.lo    1b
+        mov     x1, #576
+        mul     x1, x9, x1
+        add     sp, sp, x1
         ldp     d14, d15, [sp, #112]
         ldp     d12, d13, [sp, #96]
         ldp     d10, d11, [sp, #80]

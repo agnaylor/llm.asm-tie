@@ -1712,7 +1712,10 @@ the sum of its activation codes. The integer sums are exact, so every kernel
 gives the same bytes whatever its loop order, tile or thread count. Four
 kernels run it, chosen by what the CPU and the weight layout allow:
 
-- `q4kb_range`: `smmla` on the q4il copy (i8mm: Graviton3 and later).
+- `q4kb_range`: `smmla` on the q4il copy (i8mm: Graviton3 and later). A
+  group's scales are widened once for all its vector pairs (sc and m as
+  32-bit lanes, d and dmin in `smmla`'s lane order; 576 B per super-block on
+  the stack).
 - `q4kpm_range`: `smmla` on the file layout (i8mm, no copy: `--fast-prompt`,
   and Graviton5 above 8 threads, whose Q4 selection is `q4r1`): q4kb's tile,
   the four rows' headers decoded once per super-block and their codes
@@ -1957,9 +1960,18 @@ vectors (rows 0,1 and 2,3, zipped from q4il's 4-byte row groups as in
 `q4kb_range`) against the 4 pair vectors: 8 `smmla` give the integer totals
 of 4 rows x 8 tokens. The float steps of each (row, token) and the G passes
 are q4ck's, and so are the bytes. Groups go in tiles of 64 rows,
-so a batch's activations stay in cache across the tile. The last batch of a
-chunk repeats its first token in the unused places and stores nothing for
-them.
+so a batch's activations stay in cache across the tile. Both kernels decode
+the tile's scales once for all its batches: fl(sc_j * d) and fl(m_j * dmin)
+of the 4 rows per group and super-block (256 B) go to a table on the stack,
+and the passes read them in place of the per-sub-block decode (in `q4cm` also
+xs_j by `ld1r`), and the G chains run in pairs (one walk of the table for
+G_c and G_c+1). The float operations of each chain are the same, in the same
+order, so the bytes are too. `q4kq8` keeps such a table per tile as well
+(sc_j and m_j widened, d and dmin as floats: 288 B per group and super-block). A
+table of up to 256 KB keeps tiles at 16 groups up to K = 16384 and at 8 or
+more up to `MODEL_MAX_K`; worker stacks are 320 KB for it (bare metal: a
+512 KB main stack). The last batch of a chunk repeats its first token in the
+unused places and stores nothing for them.
 
 ### Prompt chunks (`tfb_prefill`)
 

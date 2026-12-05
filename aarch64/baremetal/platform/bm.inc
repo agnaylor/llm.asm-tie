@@ -79,7 +79,7 @@
 .equ    CPU_DEAD,       3
 .equ    MAX_CPUS,       64
 .equ    KSTACK_SIZE,    16384
-.equ    MAIN_STACK_SIZE, 262144
+.equ    MAIN_STACK_SIZE, 0x80000
 
 // --- configuration (LLM.CFG), g_cfg: pointers to NUL-terminated values or 0 ---
 .equ    CFG_MODE,       0
