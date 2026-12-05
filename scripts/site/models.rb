@@ -225,9 +225,9 @@ class Page
           "A new project has a small vCPU quota per region; `gcloud compute regions describe us-central1` shows it.",
           "Metadata, and the token in it, is readable by anyone with read access to the instance in the project. Use Secret Manager for anything that matters.",
           "The firewall rule lets only your current address reach 8080, on the project's `default` network. Add other ranges with `gcloud compute firewall-rules update tie-8080 --source-ranges`.",
-          "An organization policy that forbids external IPs blocks this; then reach it from inside the VPC instead.",
+          "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `--no-address`, give the network Cloud NAT so the VM can install Docker and fetch the model, add `35.235.240.0/20` to the firewall rule, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
           pull
-        ],
+        ] + (g['notes'] || []),
         'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
                       'gcloud compute firewall-rules delete tie-8080 --quiet'
       }

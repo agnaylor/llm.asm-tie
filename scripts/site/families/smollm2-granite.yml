@@ -96,6 +96,8 @@ container:
     size: c4a-highcpu-16
     desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
     speed: "Not measured on Google Cloud."
+    notes:
+      - "We ran this in a project that forbids external IPs, the IAP way above, with this cloud-init and the Granite 2B file: ready about 2.5 minutes after `create`, it answered, and refused requests without the token. The external-IP commands as written have not run yet."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
