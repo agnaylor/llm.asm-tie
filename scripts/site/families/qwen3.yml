@@ -57,8 +57,8 @@ variants:
   - name: "[Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B), [14B](https://huggingface.co/Qwen/Qwen3-14B), [32B](https://huggingface.co/Qwen/Qwen3-32B)"
     recipe: qwen3-8b
     status: source
-    size: 8.71, 15.70 and 34.82 GB (Q8_0)
-    notes: "Qwen's GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B). In the engine; no prebuilt image."
+    size: 8.71, 15.70 and 34.82 GB (Q8_0); 9.00 and 19.76 GB (Q4_K_M, 14B and 32B)
+    notes: "Qwen's GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B; 32B from the Q4_K_M file). In the engine; no prebuilt image."
 images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0]
 baremetal:
   rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
@@ -93,7 +93,7 @@ source:
     - id: qwen3-8b
       title: "Qwen3-8B, 14B and 32B"
       status: tested
-      text: "Qwen's own Q8_0 files, at the revisions we ran. For 14B use `Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q8_0.gguf`, for 32B `Qwen/Qwen3-32B-GGUF/resolve/938a7432affaec9157f883a87164e2646ae17555/Qwen3-32B-Q8_0.gguf`. We ran the engine on its own, as below, on Graviton4 and on Intel (8B and 14B). The server loads these files the way it loads the 4-bit file above, but hasn't been run with them."
+      text: "Qwen's own Q8_0 files, at the revisions we ran. For 14B use `Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q8_0.gguf`, for 32B `Qwen/Qwen3-32B-GGUF/resolve/938a7432affaec9157f883a87164e2646ae17555/Qwen3-32B-Q8_0.gguf`. Qwen's `Qwen3-14B-Q4_K_M.gguf` and `Qwen3-32B-Q4_K_M.gguf` load too: on x86 from main, not release 0.5.6. We ran the engine on its own, as below, on Graviton4 and on Intel (8B and 14B, and the two Q4_K_M files). The server loads these files the way it loads the 4-bit file above, but hasn't been run with them."
       code: |-
         curl -L --create-dirs -o models/Qwen3-8B-Q8_0.gguf \
           https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf
@@ -192,11 +192,11 @@ sizing:
   - model: Qwen3-14B
     memory: 20 GB
     cpus: 16
-    notes: 15.7 GB in memory (16.6 GB on Intel), plus 320 KiB per token. Ran on r8g.4xlarge and r7i.4xlarge (128 GiB).
+    notes: 15.7 GB in memory (16.6 GB on Intel), plus 320 KiB per token. Ran on r8g.4xlarge and r7i.4xlarge (128 GiB). The Q4_K_M file takes 10.75 GB on x86.
   - model: Qwen3-32B
     memory: 40 GB
     cpus: 16
-    notes: 34.8 GB in memory, plus 512 KiB per token. Ran on r8g.4xlarge (128 GiB); about 8 tok/s at 16 threads, 11.6 at 32 threads on c8g.12xlarge (48 vCPU). The Q4_K_M file (19.8 GB) writes 10.7 tok/s on r8g.4xlarge and 17.1 on c8g.12xlarge.
+    notes: 34.8 GB in memory, plus 512 KiB per token. Ran on r8g.4xlarge (128 GiB); about 8 tok/s at 16 threads, 11.6 at 32 threads on c8g.12xlarge (48 vCPU). The Q4_K_M file (19.8 GB) writes 10.7 tok/s on r8g.4xlarge and 17.1 on c8g.12xlarge; on x86 it takes 22.3 GB.
 speed:
   - model: Qwen3-0.6B
     where: c7g.xlarge (AWS Graviton3, 4 vCPU), 4 threads
@@ -262,6 +262,30 @@ speed:
     where: r7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads
     vcpu: 16
     tok_s: 6.56
+  - model: Qwen3-14B, Q4_K_M
+    where: r8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 23.9
+  - model: Qwen3-14B, Q4_K_M
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 9.8
+  - model: Qwen3-14B, Q4_K_M
+    where: c7i.8xlarge (AWS Intel Sapphire Rapids, 32 vCPU), 32 threads
+    vcpu: 32
+    tok_s: 17.4
+  - model: Qwen3-14B, Q4_K_M
+    where: c7i.16xlarge (AWS Intel Sapphire Rapids, 64 vCPU), 32 threads
+    vcpu: 64
+    tok_s: 21.4
+  - model: Qwen3-14B, Q4_K_M
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 7.8
+  - model: Qwen3-14B, Q4_K_M
+    where: c7a.16xlarge (AWS AMD EPYC, 64 vCPU), 32 threads
+    vcpu: 64
+    tok_s: 26.6
   - model: Qwen3-32B
     where: r8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     vcpu: 16
@@ -278,6 +302,14 @@ speed:
     where: c8g.12xlarge (AWS Graviton4, 48 vCPU), 32 threads
     vcpu: 48
     tok_s: 17.1
+  - model: Qwen3-32B, Q4_K_M
+    where: c7i.16xlarge (AWS Intel Sapphire Rapids, 64 vCPU), 32 threads
+    vcpu: 64
+    tok_s: 9.6
+  - model: Qwen3-32B, Q4_K_M
+    where: c7a.16xlarge (AWS AMD EPYC, 64 vCPU), 32 threads
+    vcpu: 64
+    tok_s: 12.1
 numbers:
   - what: Writing speed vs llama.cpp, 8-bit, best thread count
     value: 0.6B 11 to 22% faster, 1.7B 6 to 11% faster
@@ -313,8 +345,14 @@ numbers:
     value: cosine similarity 0.9985 at least, mean 0.9993
     where: AWS Graviton3 and 4, c7i (Intel), c7a (AMD)
   - what: Qwen3-8B / 14B / 32B vs llama.cpp, Q8_0 GGUF, 16 threads
-    value: "reading a prompt 1.31 / 1.20 / 1.33x, writing 1.05 / 1.02 / 1.03x (33.4, 17.1 and 7.8 tok/s). At 8 threads llama.cpp writes faster on 14B (0.90x)"
+    value: "reading a prompt 1.31 / 1.20 / 1.33x, writing 1.05 / 1.02 / 1.03x (33.4, 17.1 and 7.8 tok/s). At 8 threads llama.cpp wrote faster on 14B in one run (0.90x; 1.04x in a later one)"
     where: c8g.4xlarge (8B) and r8g.4xlarge (14B, 32B), AWS Graviton4, 16 vCPU
+  - what: Qwen3-14B / 32B, Qwen's Q4_K_M files, vs llama.cpp on Graviton4
+    value: "reading a 501-token prompt 1.12 to 1.18x, writing 0.95 to 1.30x"
+    where: r8g.4xlarge (16 vCPU) and c8g.12xlarge (48 vCPU), 8 to 48 threads
+  - what: Qwen3-14B / 32B, Qwen's Q4_K_M files, vs llama.cpp on x86, writing with an empty context
+    value: 1.23 to 1.35x on Intel, 0.90 to 0.97x on AMD
+    where: c7i.4xlarge, 8xlarge and 16xlarge; c7a.4xlarge and 16xlarge; 16 to 64 threads
   - what: Qwen3-8B / 14B vs llama.cpp on Intel, 8 and 16 threads
     value: "writing 1.01 to 1.09x; reading a prompt 0.84 to 1.24x"
     where: c7i.4xlarge (8B), r7i.4xlarge (14B), AWS Intel Sapphire Rapids, 16 vCPU
@@ -332,7 +370,7 @@ limits:
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
   - "The released bare-metal images are ARM64 only. An x86-64 one, on main, boots AWS c7i.large (Intel) and c7a.large (AMD) into the same server; no release image of it yet, and it doesn't run on Azure or Google Cloud yet."
-  - "Qwen3-8B, 14B and 32B: run from Qwen's GGUF files with the engine; not yet through the server, and 32B not on x86. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance's disk, 2 to 7 s once it is in the page cache."
+  - "Qwen3-8B, 14B and 32B: run from Qwen's GGUF files with the engine; not yet through the server. On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance's disk, 2 to 7 s once it is in the page cache."
   - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:
   - label: Qwen3 in MODELS.md
