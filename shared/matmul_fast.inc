@@ -1119,13 +1119,11 @@ q8f_amx_range:
     add     qword [rsp + QA_LOC + 72], 16
     jmp     .chunk
 .reduce:
-    ; per row: ((F0+F1)+(F2+F3))+t over the tokens of the group, stored
+    ; per row: ((F0+F1)+(F2+F3))+t over the tokens of the group, row r's 16
+    ; tokens to row r of QA_C; then transposed (16 x 16) so that each token's
+    ; m outputs leave in one masked store
     lea     rsi, [rsp + QA_F]
-    mov     r8, [rsp + QA_LOC + 16]     ; out of row 0, token 0 of the tile
-    mov     rax, [rsp + QA_LOC + 40]
-    shl     rax, 4
-    imul    rax, [rsp + QA_LOC + 88]
-    add     r8, rax                     ; + group's first token
+    lea     rdi, [rsp + QA_C]
     mov     rcx, [rsp + QA_LOC + 8]
 .red:
     vmovaps zmm0, [rsi]
@@ -1134,20 +1132,83 @@ q8f_amx_range:
     vaddps  zmm1, zmm1, [rsi + 192]     ; F2 + F3
     vaddps  zmm0, zmm0, zmm1
     vaddps  zmm0, zmm0, [rsi + 256]     ; + t
-    vmovaps [rsp + QA_C], zmm0
-    xor     edx, edx
-    mov     rdi, r8
-.stn:
-    mov     eax, [rsp + QA_C + rdx*4]
-    mov     [rdi], eax
-    add     rdi, [rsp + QA_LOC + 88]
-    inc     rdx
-    cmp     rdx, [rsp + QA_LOC + 48]
-    jb      .stn
-    add     r8, 4
+    vmovaps [rdi], zmm0
     add     rsi, 320
+    add     rdi, 64
     dec     rcx
     jnz     .red
+%assign qa_i 0
+%rep 16
+    vmovaps zmm%[qa_i], [rsp + QA_C + qa_i*64]
+%assign qa_i qa_i + 1
+%endrep
+%assign qa_i 0
+%rep 8
+%assign qa_a 2*qa_i
+%assign qa_b 2*qa_i + 1
+%assign qa_c 16 + 2*qa_i
+%assign qa_d 17 + 2*qa_i
+    vunpcklps zmm%[qa_c], zmm%[qa_a], zmm%[qa_b]
+    vunpckhps zmm%[qa_d], zmm%[qa_a], zmm%[qa_b]
+%assign qa_i qa_i + 1
+%endrep
+%assign qa_j 0
+%rep 4
+%assign qa_t0 16 + 4*qa_j
+%assign qa_t1 17 + 4*qa_j
+%assign qa_t2 18 + 4*qa_j
+%assign qa_t3 19 + 4*qa_j
+%assign qa_u 4*qa_j
+%assign qa_u1 qa_u + 1
+%assign qa_u2 qa_u + 2
+%assign qa_u3 qa_u + 3
+    vunpcklpd zmm%[qa_u], zmm%[qa_t0], zmm%[qa_t2]
+    vunpckhpd zmm%[qa_u1], zmm%[qa_t0], zmm%[qa_t2]
+    vunpcklpd zmm%[qa_u2], zmm%[qa_t1], zmm%[qa_t3]
+    vunpckhpd zmm%[qa_u3], zmm%[qa_t1], zmm%[qa_t3]
+%assign qa_j qa_j + 1
+%endrep
+; zmm(4j + k): lane L holds rows 4j..4j+3 of token 4L + k
+%assign qa_k 0
+%rep 4
+%assign qa_a qa_k
+%assign qa_b 4 + qa_k
+%assign qa_c 8 + qa_k
+%assign qa_d 12 + qa_k
+    vshuff32x4 zmm16, zmm%[qa_a], zmm%[qa_b], 0x44
+    vshuff32x4 zmm17, zmm%[qa_a], zmm%[qa_b], 0xEE
+    vshuff32x4 zmm18, zmm%[qa_c], zmm%[qa_d], 0x44
+    vshuff32x4 zmm19, zmm%[qa_c], zmm%[qa_d], 0xEE
+    vshuff32x4 zmm20, zmm16, zmm18, 0x88
+    vshuff32x4 zmm21, zmm16, zmm18, 0xDD
+    vshuff32x4 zmm22, zmm17, zmm19, 0x88
+    vshuff32x4 zmm23, zmm17, zmm19, 0xDD
+    vmovaps [rsp + QA_C + (qa_k)*64], zmm20
+    vmovaps [rsp + QA_C + (4 + qa_k)*64], zmm21
+    vmovaps [rsp + QA_C + (8 + qa_k)*64], zmm22
+    vmovaps [rsp + QA_C + (12 + qa_k)*64], zmm23
+%assign qa_k qa_k + 1
+%endrep
+    mov     rcx, [rsp + QA_LOC + 8]
+    mov     edx, 1
+    shl     edx, cl
+    dec     edx
+    kmovw   k3, edx                     ; the tile's m rows
+    mov     r8, [rsp + QA_LOC + 16]     ; out of row 0, token 0 of the tile
+    mov     rax, [rsp + QA_LOC + 40]
+    shl     rax, 4
+    mov     r9, [rsp + QA_LOC + 88]
+    imul    rax, r9
+    add     r8, rax                     ; + group's first token
+    lea     rsi, [rsp + QA_C]
+    mov     rcx, [rsp + QA_LOC + 48]
+.stn:
+    vmovaps zmm0, [rsi]
+    vmovups [r8]{k3}, zmm0
+    add     rsi, 64
+    add     r8, r9
+    dec     rcx
+    jnz     .stn
     inc     qword [rsp + QA_LOC + 40]
     jmp     .grp
 .tile_next:
