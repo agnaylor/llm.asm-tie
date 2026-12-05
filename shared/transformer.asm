@@ -5412,6 +5412,33 @@ deltanet_layer:
 %if Q35B
     cmp     dword [rel q35b_on], 0
     jne     .dn_chunk
+    ; one token on the pool, as a prompt chunk's: per key head (dn_dec_kh)
+    ; the conv of its channels, SiLU, the l2norms, then its value heads (a,
+    ; b, the state update, the gated norm, silu(z) * o)
+    lea     rax, [rel g_dn_job]
+    mov     [rax + 0], r13              ; lin_ord
+    mov     rcx, [rbp + 8*7]
+    mov     [rax + 8], rcx              ; negExpA
+    mov     rcx, [rbp + 8*8]
+    mov     [rax + 16], rcx             ; dt_bias
+    mov     rcx, [rbp + 8*9]
+    mov     [rax + 24], rcx             ; gnorm_w
+    mov     ecx, [rsp + 40]
+    mov     [rax + 32], ecx             ; q scale
+    mov     rcx, [rbp + 8*11]
+    mov     [rax + 40], rcx             ; W_a
+    mov     rcx, [rbp + 8*10]
+    mov     [rax + 48], rcx             ; W_b
+    mov     rcx, [rbp + 8*6]
+    mov     [rax + 56], rcx             ; conv taps
+    lea     rdi, [rel dn_dec_kh]
+    mov     rsi, [rbx + CTX_KEY_DIM]
+    shr     rsi, 7                      ; key heads
+    call    tp_run
+    mov     r14, [rbx + CTX_CONV_DIM]
+    shl     r14, 2
+    add     r14, [rbx + CTX_BUF_Q]      ; z region (silu(z) * o done)
+    jmp     .z_done
 %endif
 
     ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[128..]
@@ -5554,6 +5581,129 @@ deltanet_layer:
     jmp     .z_done
 %endif
 
+
+%if Q35B
+; ----------------------------------------------------------------------------
+; Internal: dn_dec_kh(k0, k1) (tp_run): key heads [k0, k1) of one token, as
+; dn_chunk_range does for a chunk's tokens, on g_ctx's buffers: the causal
+; conv of the head's channels (its q and k, and the v of its value heads),
+; SiLU, the l2norm of q (then the q scale) and of k, then per value head of
+; the key head a = W_a[h] . xb, b = W_b[h] . xb, dn_head and z = silu(z) * o.
+; Every channel and head gets the operations of deltanet_layer's one-thread
+; path (all elementwise or per head), so the bytes are the same.
+; ----------------------------------------------------------------------------
+dn_dec_kh:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 56                     ; dn_chunk_range's frame (its .conv_silu calls read [rsp + 32])
+    lea     rbx, [rel g_ctx]
+    lea     rbp, [rel g_dn_job]
+    mov     r12, rdi                    ; key head
+    mov     [rsp + 0], rsi
+    mov     rax, [rbx + CTX_CONV_DIM]
+    imul    rax, [rbp + 0]
+    imul    rax, rax, 12                ; lin_ord * conv_dim * 3 rows * 4 B
+    add     rax, [rbx + CTX_BUF_DN_CONV]
+    mov     [rsp + 32], rax
+    mov     rax, [rbx + CTX_LIN_GROUP]
+    shl     rax, 7
+    mov     [rsp + 40], rax
+    mov     r15, [rbx + CTX_BUF_Q]      ; the token's q region [q | k | v | z]
+.kh:
+    cmp     r12, [rsp + 0]
+    jae     .done
+    mov     rax, r12
+    shl     rax, 9                      ; q_kh: kh * 128 * 4
+    call    dn_chunk_range.conv_silu_128
+    mov     rax, r12
+    shl     rax, 9
+    mov     rdx, [rbx + CTX_KEY_DIM]
+    lea     rax, [rax + rdx*4]          ; k_kh
+    call    dn_chunk_range.conv_silu_128
+    mov     rax, r12
+    imul    rax, [rsp + 40]
+    mov     rdx, [rbx + CTX_KEY_DIM]
+    lea     rax, [rdx*2 + rax]
+    shl     rax, 2                      ; v of its value heads
+    mov     rcx, [rsp + 40]
+    call    dn_chunk_range.conv_silu_n
+    mov     rdi, r12
+    shl     rdi, 9
+    add     rdi, r15
+    call    l2norm128
+    mov     rdi, r12
+    shl     rdi, 9
+    add     rdi, r15
+    mov     esi, 128
+    vmovss  xmm0, [rbp + 32]
+    call    scale_f32_avx2
+    mov     rdi, r12
+    shl     rdi, 9
+    mov     rax, [rbx + CTX_KEY_DIM]
+    lea     rdi, [rdi + rax*4]
+    add     rdi, r15
+    call    l2norm128
+    mov     rax, r12
+    imul    rax, [rbx + CTX_LIN_GROUP]
+    mov     [rsp + 16], rax
+    add     rax, [rbx + CTX_LIN_GROUP]
+    mov     [rsp + 24], rax
+.vh:
+    mov     rax, [rsp + 16]
+    cmp     rax, [rsp + 24]
+    jae     .khn
+    mov     rax, [rbx + CTX_DIM]
+    shl     rax, 2
+    imul    rax, [rsp + 16]             ; the head's weight row offset
+    mov     rdi, [rbp + 40]
+    add     rdi, rax
+    mov     rsi, [rbx + CTX_BUF_XB]
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    vmovss  [rsp + 8], xmm0             ; a
+    mov     rax, [rbx + CTX_DIM]
+    shl     rax, 2
+    imul    rax, [rsp + 16]
+    mov     rdi, [rbp + 48]
+    add     rdi, rax
+    mov     rsi, [rbx + CTX_BUF_XB]
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    vmovaps xmm1, xmm0                  ; b
+    vmovss  xmm0, [rsp + 8]
+    mov     rdi, [rsp + 16]
+    mov     rsi, r15
+    mov     rdx, [rbx + CTX_BUF_ATT_OUT]
+    call    dn_head
+    mov     rax, [rsp + 16]
+    shl     rax, 9
+    mov     rsi, [rbx + CTX_BUF_ATT_OUT]
+    add     rsi, rax                    ; o_h
+    mov     rdi, [rbx + CTX_CONV_DIM]
+    shl     rdi, 2
+    add     rdi, r15
+    add     rdi, rax                    ; z_h
+    mov     edx, 128
+    call    silu_mul_avx2
+    inc     qword [rsp + 16]
+    jmp     .vh
+.khn:
+    inc     r12
+    jmp     .kh
+.done:
+    add     rsp, 56
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; void deltanet_heads_range(uint64 h0 /*rdi*/, uint64 h1 /*rsi*/)   (thread-safe, heads are independent)
