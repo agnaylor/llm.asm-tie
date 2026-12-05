@@ -484,8 +484,9 @@ ARMv8.0-A. Three things change; the default build's objects do not.
   repack kernels (`sdot` and `smmla` in q8il.inc, q4il.inc) they stop the
   assembler with `.error`. The fast Q4 kernels use `Q4DOT` (two products per
   int16 lane, then `sadalp`): they add the four lanes up before the first
-  float operation, so only the total has to be sdot's. The exact Q4 kernels
-  keep `sdot`; `a64_q4_supported` is 0 in the exact build, and both loaders
+  float operation, so only the total has to be sdot's. Since the exact Q4
+  kernels are the same Q4-A5 kernels (no `sdot` in either build's objects),
+  `a64_q4_supported` is 0 in the exact build only by choice, and both loaders
   (model_load for an `.asmbin`, gg_add_mat for a GGUF file) refuse a model
   with Q4 matrices before a kernel can run.
 - `threads.s`: `ldaddal` becomes a loop of `ldaxr`, `add`, `stlxr`; `casal`

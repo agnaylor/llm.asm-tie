@@ -100,7 +100,7 @@ make inference-a64-exact inference-a64-fast A64_PORTABLE=1 BUILD=build/portable
 | Does not assemble | | `Q8_VARIANT=16` and `19`, the run-time selection build, a tunable build with `Q8T_R=4` or `Q8T_REPACK=1`: `matmul.s` stops with an error |
 
 - The exact build gives the x86 engine's bytes, as the default exact build does. The fast build gives the bytes of the same `Q8_VARIANT` in the default build.
-- The exact Q4 kernels still hold `sdot`; the refusal keeps the exact build out of them. No other instruction of a later architecture is in either binary (`make test-portable-a64` looks).
+- No instruction of a later architecture is in either binary (`make test-portable-a64` looks). The exact build's Q4 kernels are the Q4-A5 kernels of every build, without `sdot`; the exact build still refuses Q4 models.
 - One `BUILD` directory holds the objects of one setting. Changing `A64_PORTABLE` in a directory rebuilds every A64 object there.
 - The bare-metal image is not built this way: its platform code uses LSE.
 - It has run under `qemu-aarch64 -cpu cortex-a72` only ([TESTING.md](TESTING.md#armv80-build)). The contributor's measurements on a Radxa ROCK 4D, not reproduced by the project, are in [rock-4d/](../rock-4d/).

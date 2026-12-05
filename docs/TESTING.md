@@ -37,7 +37,7 @@ These targets build the `A64_PORTABLE=1` engine in `build/portable` (`PORTABLE_B
 
 | Target | Covers |
 |---|---|
-| `test-portable-a64` | both builds on Q8_0, Q4_0 and Q4_K models, `.asmbin` and GGUF, Qwen3-shaped and Qwen3.5-shaped, at one and three threads: the fast build runs all of them; the exact build runs the Q8_0 ones and refuses each Q4 model with its line and exit status 2. The objects hold no dotprod, i8mm or LSE instruction except `sdot` in the exact build's two Q4 kernels. Runs `test-portable-guard-a64` first |
+| `test-portable-a64` | both builds on Q8_0, Q4_0 and Q4_K models, `.asmbin` and GGUF, Qwen3-shaped and Qwen3.5-shaped, at one and three threads: the fast build runs all of them; the exact build runs the Q8_0 ones and refuses each Q4 model with its line and exit status 2. The objects of both builds hold no dotprod, i8mm or LSE instruction. Runs `test-portable-guard-a64` first |
 | `test-portable-guard-a64` | `matmul.s` assembles as variants 1, 2 and 15 and refuses variants 16 and 19, the run-time selection build and a tunable build with `Q8T_R=4` |
 | `test-portable-kernels-a64` | the exact kernels against the x86 recordings, byte for byte: every group of `test-kernels-a64` but the two Q4 matmul kernels |
 | `test-portable-e2e-a64` | the exact build on the e2e matrix without the Q4 models, byte for byte against the x86 recordings (`PORTABLE_E2E_EXACT` is the filter) |

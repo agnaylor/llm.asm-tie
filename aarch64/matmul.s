@@ -53,9 +53,9 @@
 // Scratch v30/v31: free in the exact kernel and in the fast kernels of one or
 // two rows per pass; the four-row kernels keep them live and are refused
 // below, as are the run-time selection and repack kernels (sdot / smmla).
-// Q4DOT is for the fast Q4 kernels, which add the four lanes up before any
-// float step: only the lane total has to match. The exact Q4 kernels keep
-// sdot (q4.inc); an exact A64_PORTABLE build refuses Q4 models at load.
+// Q4DOT is for the Q4 kernels (the Q4-A5 kernels of every build), which add
+// the four lanes up before any float step: only the lane total has to match.
+// An exact A64_PORTABLE build still refuses Q4 models at load.
         .ifdef A64_PORTABLE
         .if     A64_PORTABLE != 1
         .error  "A64_PORTABLE: define it as 1 or not at all"
@@ -1611,9 +1611,9 @@ q8b_pxi8:  .skip Q8B_MAX * (Q8_MAX_K / 32) * 4
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
 
         .ifdef  A64_PORTABLE
-// a64_q4_supported() -> x0 = 1 if this build can run Q4_0 / Q4_K matrices: the
-// fast build (Q4DOT), not the exact build, whose Q4 kernels keep sdot. The
-// loader asks before a model with Q4 matrices is accepted.
+// a64_q4_supported() -> x0 = 1 if this build runs Q4_0 / Q4_K matrices: the
+// fast build, not the exact build. The loader asks before a model with Q4
+// matrices is accepted.
         .global a64_q4_supported
         .type a64_q4_supported, %function
 a64_q4_supported:

@@ -15,11 +15,11 @@ SIGILL, which is a failure here. The checks:
    GGUF): both builds run them, at one thread and at three.
 2. Models with Q4_0 or Q4_K matrices (.asmbin v3 and v4 flags, GGUF files with
    Q4_K tensors, Qwen3-shaped and Qwen3.5-shaped): the fast build runs them;
-   the exact build, whose Q4 kernels need sdot, refuses each at load with one
-   line and exit status 2, and prints nothing else.
+   the exact build refuses each at load with one line and exit status 2, and
+   prints nothing else.
 3. With --objdump, on the objects next to the binaries: no dotprod, i8mm or
-   LSE instruction in any, except sdot in the exact build's two Q4 kernels,
-   which the refusal keeps it out of.
+   LSE instruction in any. (The exact build's two Q4 kernels held sdot until
+   300634a made them the Q4-A5 kernels of every build, which use Q4DOT.)
 """
 import argparse
 import glob
@@ -37,7 +37,6 @@ Q4 = ["synth-q0-q40e.asmbin", "synth-q2-q40.asmbin", "synth-q1-q4k.asmbin", "syn
 LATER = re.compile(r"^(sdot|udot|usdot|smmla|ummla|usmmla|cas[a-z]*|swp[a-z]*|"
                    r"ld(add|clr|eor|set|smax|smin|umax|umin)[a-z]*|"
                    r"st(add|clr|eor|set|smax|smin|umax|umin)[a-z]*)$")
-Q4_KERNELS = {"matmul_q4_0_range", "matmul_q4k_range"}
 
 
 def later_instructions(objdump, binary):
@@ -108,11 +107,9 @@ def main():
             for sym, v in later_instructions(a.objdump, o).items():
                 common[os.path.basename(o) + ":" + sym] = v
         check("objects of both builds: no dotprod, i8mm or LSE instruction", not common, repr(common))
-        got = later_instructions(a.objdump, os.path.join(os.path.dirname(os.path.abspath(a.fast)), "matmul.o"))
-        check("fast matmul.o: no dotprod or i8mm instruction", not got, repr(got))
-        got = later_instructions(a.objdump, os.path.join(os.path.dirname(os.path.abspath(a.exact)), "matmul.o"))
-        ok = set(got) == Q4_KERNELS and all(set(v) == {"sdot"} for v in got.values())
-        check("exact matmul.o: sdot in matmul_q4_0_range and matmul_q4k_range only", ok, repr(got))
+        for name, binary in (("fast", a.fast), ("exact", a.exact)):
+            got = later_instructions(a.objdump, os.path.join(os.path.dirname(os.path.abspath(binary)), "matmul.o"))
+            check("%s matmul.o: no dotprod or i8mm instruction" % name, not got, repr(got))
     print("portable_test: %s" % ("%d FAILED" % len(fails) if fails else "ALL PASS"))
     sys.exit(1 if fails else 0)
 
