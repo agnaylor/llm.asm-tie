@@ -1162,6 +1162,8 @@ Exact-mode prompt tok/s, before / now / llama.cpp b12855 on the same instance (`
 | c6g.4xlarge | Qwen3-1.7B | 16 | 212 / 311 / 258 | 190 / 267 / 223 |
 | c6g.4xlarge | Qwen3.5-2B | 8 | 118 / 166 / 126 | 115 / 162 / 122 |
 | c6g.4xlarge | Qwen3.5-2B | 16 | 229 / 319 / 249 | 225 / 312 / 242 |
+| c6g.4xlarge | Mistral-7B | 8 | 22 / 32 / 28 | 21 / 30 / 26 |
+| c6g.4xlarge | Mistral-7B | 16 | 44 / 64 / 56 | 42 / 60 / 52 |
 | c7g.4xlarge (Graviton3) | Qwen3-1.7B | 8 | 159 / 222 / 172 | 140 / 188 / 105 |
 | c7g.4xlarge | Qwen3-1.7B | 16 | 300 / 415 / 313 | 264 / 353 / 195 |
 | c7g.4xlarge | Qwen3.5-2B | 8 | 169 / 225 / 221 | 165 / 219 / 190 |
@@ -1175,7 +1177,22 @@ Exact-mode prompt tok/s, before / now / llama.cpp b12855 on the same instance (`
 | c8g.4xlarge | Mistral-7B | 8 | 41 / 59 / 49 | 38 / 53 / 37 |
 | c8g.4xlarge | Mistral-7B | 16 | 74 / 105 / 88 | 69 / 95 / 66 |
 
-Now against before: 1.31 to 1.48x. Against llama.cpp, exact Q4_K prompts were behind in 24 of these 32 cells (0.72 to 0.96x); now they are 1.20 to 1.32x on Graviton2, 1.00 to 1.81x on Graviton3 and 1.15 to 1.92x on Graviton4. The closest is Mistral-7B on c7g at 8 threads and 512 tokens (45.8 / 45.6). Mistral-7B on c6g was not measured. `--fast` is unchanged (1.01 to 2.23x llama.cpp on these rows) and still ahead of exact on Graviton3 and 4: exact is about 0.8 of fast for Mistral-7B there.
+Now against before: 1.31 to 1.48x. Against llama.cpp, exact Q4_K prompts were behind in 28 of these 36 cells (0.72 to 0.96x); now they are 1.13 to 1.32x on Graviton2, 1.00 to 1.81x on Graviton3 and 1.15 to 1.92x on Graviton4. The closest is Mistral-7B on c7g at 8 threads and 512 tokens (45.8 / 45.6). `--fast` is unchanged by this kernel and 1.18 to 2.23x llama.cpp on these rows, with the Graviton2 kernel [below](#graviton2-q4_k-fast-prompt-chunks-four-pairs-per-weight-load); it is still ahead of exact on Graviton3 and 4: exact is about 0.8 of fast for Mistral-7B there.
+
+### Graviton2, Q4_K fast prompt chunks, four pairs per weight load
+
+Without i8mm (Neoverse N1, Graviton2), `--fast` Q4_K prompt chunks ran `q4kq_range`, one pair of tokens per pass over the weights. `q4kq8_range` keeps its arithmetic and takes 4 pairs per load of the weight codes: the 4 rows of a group sit in the lanes, one 16-byte load of the pair layout holds 8 columns of both tokens of a pair, and the 4 pairs share every code load and nibble split ([aarch64/DESIGN.md](../aarch64/DESIGN.md)). Output is unchanged, and still the same bytes as `smmla` on Graviton3 and later: logits and text identical before and after for Qwen3-1.7B, Qwen3.5-2B and Mistral-7B Q4_K_M after prompts of about 300 and 1,100 tokens, in all three modes, at 3 and 16 threads on c6g; and against the i8mm kernel for Qwen3-1.7B, Qwen3.5-2B and Qwen3-0.6B Q4_K_S after about 100 and 1,100 tokens and for prompts of 2 to 40 tokens (arm64 Linux on Apple silicon, i8mm switched off in a test build). The ARM test suite gives the same results with and without it on c6g and c7g. Exact mode, Graviton3 and later, and writing are unchanged.
+
+`--fast` prompt tok/s on c6g.4xlarge (Graviton2, 16 vCPU), before / now / llama.cpp b12855 on the same instance, best of 3 interleaved rounds, run 20261204-r15:
+
+| Model, Q4_K_M | Threads | 512-token prompt | 2,048-token prompt |
+|---|---:|---:|---:|
+| Qwen3-1.7B | 8 | 130 / 168 / 130 | 109 / 135 / 113 |
+| Qwen3-1.7B | 16 | 256 / 328 / 258 | 215 / 265 / 222 |
+| Qwen3.5-2B | 8 | 141 / 177 / 125 | 138 / 172 / 122 |
+| Qwen3.5-2B | 16 | 274 / 340 / 249 | 269 / 333 / 242 |
+| Mistral-7B | 8 | 27 / 36 / 28 | 25 / 32 / 26 |
+| Mistral-7B | 16 | 54 / 72 / 56 | 50 / 64 / 52 |
 
 ### x86, reading the prompt with AVX-512 VNNI
 

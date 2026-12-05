@@ -341,7 +341,7 @@ numbers:
     value: "1.7B: writing 0.93 to 0.99x, reading 1.66 to 1.92x. 0.6B: writing 0.91 to 1.06x, reading 1.42 to 1.73x"
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU)
   - what: 4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file
-    value: "1.7B: 1.75 to 2.24x on Graviton4, 1.58 to 2.09x on Graviton3, 1.01 to 1.03x on Graviton2; in exact mode 1.46 to 1.92x, 1.29 to 1.81x and 1.20 to 1.21x; writing 1.18 to 1.70x on Graviton. x86 in the images' default mode (`--fast-prompt`, one scale per 256 values, as llama.cpp): 1.41 to 1.56x on c7a, 0.97 to 1.13x on c7i; exact mode 1.27 to 1.33x on c7a, 0.84 to 0.96x on c7i; writing 1.18 to 1.20x on c7i, 0.88 to 0.95x on c7a"
+    value: "1.7B: 1.75 to 2.24x on Graviton4, 1.58 to 2.09x on Graviton3, 1.19 to 1.29x on Graviton2; in exact mode 1.46 to 1.92x, 1.29 to 1.81x and 1.20 to 1.21x; writing 1.18 to 1.70x on Graviton. x86 in the images' default mode (`--fast-prompt`, one scale per 256 values, as llama.cpp): 1.41 to 1.56x on c7a, 0.97 to 1.13x on c7i; exact mode 1.27 to 1.33x on c7a, 0.84 to 0.96x on c7i; writing 1.18 to 1.20x on c7i, 0.88 to 0.95x on c7a"
     where: c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4), c7i.4xlarge and c7a.4xlarge, 16 vCPU each, 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)

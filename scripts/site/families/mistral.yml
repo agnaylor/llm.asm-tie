@@ -162,7 +162,7 @@ numbers:
     value: "0.98 to 0.99x (20.3 vs 20.6 tok/s at 4 threads); was 0.70x before the faster kernel for these cores"
     where: m6g.xlarge (AWS Graviton2, 4 vCPU) and c6g.4xlarge (AWS Graviton2, 16 vCPU), 4, 8 and 16 threads
   - what: 4-bit file (Q4_K_M), vs llama.cpp on the same file
-    value: "writing 1.16 to 1.38x (45.2 tok/s at 16 threads, empty context); reading a prompt 1.49 to 1.78x. Graviton3: writing 1.16 to 1.51x, reading 1.27 to 1.59x. Graviton2: writing 1.10 to 1.34x, reading 0.98 to 0.99x"
+    value: "writing 1.16 to 1.38x (45.2 tok/s at 16 threads, empty context); reading a prompt 1.49 to 1.78x. Graviton3: writing 1.16 to 1.51x, reading 1.27 to 1.59x. Graviton2: writing 1.10 to 1.34x, reading 1.21 to 1.27x"
     where: c8g.4xlarge (AWS Graviton4), c7g.4xlarge (Graviton3) and c6g.4xlarge (Graviton2), 16 vCPU each, 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Quality (perplexity on wikitext-2, lower is better), vs llama.cpp on the same file
     value: "4-bit 7.62 (llama.cpp 7.65); 8-bit 7.59 (llama.cpp 7.59)"
