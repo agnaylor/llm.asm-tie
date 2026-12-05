@@ -1880,7 +1880,13 @@ tokens share every code vector load and nibble split; G_c gets a pass of its
 own over the scale bytes. Each F_c and G_c of a (row, token) gets the
 operations of `q4i_range_k` in the same order, and the row is put together
 the same way, so the bytes are again those of one token at a time. About 40
-instructions per pair and token, against 64. Groups go in tiles of 64 rows,
+instructions per pair and token, against 64. With `q8b_q4p` (i8mm) the same
+passes run as `q4cm_range` (`q4cm.inc`): in an F pass the 8 tokens are 4
+pairs of `q8b_qx`, and each 8-column chunk of a sub-block is two code
+vectors (rows 0,1 and 2,3, zipped from q4il's 4-byte row groups as in
+`q4kb_range`) against the 4 pair vectors: 8 `smmla` give the integer totals
+of 4 rows x 8 tokens. The float steps of each (row, token) and the G passes
+are q4ck's, and so are the bytes. Groups go in tiles of 64 rows,
 so a batch's activations stay in cache across the tile. The last batch of a
 chunk repeats its first token in the unused places and stores nothing for
 them.

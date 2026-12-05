@@ -288,14 +288,18 @@ matmul_q8_0_range:
         add     x16, x16, :lo12:q8_hit_xfn
         ldr     x1, [x16, x9, lsl #3]
         cmp     w9, #2                          // Q4_K on the q4il copy, 4 or more
-        b.ne    98f                             // vectors: 8 at a time (q4ck)
-        adr     x17, q4i_range_k_x
-        cmp     x1, x17
+        b.ne    98f                             // vectors: 8 at a time (q4ck, or
+        adr     x17, q4i_range_k_x              // q4cm with i8mm: the inputs'
+        cmp     x1, x17                         // pair copy, q8b_q4p)
         b.ne    98f
         adrp    x16, q8b_n
         ldr     x16, [x16, :lo12:q8b_n]
         cmp     x16, #4
-        b.hs    q4ck_range
+        b.lo    98f
+        adrp    x16, q8b_q4p
+        ldr     x16, [x16, :lo12:q8b_q4p]
+        cbnz    x16, q4cm_range
+        b       q4ck_range
 98:
         cbnz    x1, q8b_plain                   // other kernels: one vector at a time
         b       q8b_range                       // il8mmla
