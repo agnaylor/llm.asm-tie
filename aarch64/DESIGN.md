@@ -1648,6 +1648,12 @@ kernels run it, chosen by what the CPU and the weight layout allow:
   the four rows' headers decoded once per super-block and their codes
   gathered 8 bytes at a time.
 - `q4kq_range`: `sdot` on the q4il copy (no i8mm: Neoverse N1 / Graviton2).
+  From 4 vectors on, `q4kq8_range` (`q4kq8.inc`) instead: the 4 rows in
+  the lanes (q4il's `sdot` by element), a 16-byte load of `q4kb_px` holding
+  8 columns of both vectors of a pair (`.4b[0..1]` for t0, `.4b[2..3]` for
+  t1), so 4 pairs share every code vector load and nibble split. The min sums
+  of a super-block are made before its codes and kept on the stack; the float
+  steps are `q4kq_range`'s.
 - `q4kp_range`: `sdot` on the file layout (no i8mm, no copy).
 
 So the prompt bytes of a Q4_K file depend only on the mode, not on the CPU,

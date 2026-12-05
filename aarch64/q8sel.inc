@@ -273,7 +273,11 @@ matmul_q8_0_range:
         adrp    x16, q4kb_mm                    // i8mm on the q4il copy
         ldr     x16, [x16, :lo12:q4kb_mm]
         cbnz    x16, q4kb_range
-        b       q4kq_range                      // else sdot on the copy
+        adrp    x16, q8b_n                      // else sdot on the copy: 8 vectors
+        ldr     x16, [x16, :lo12:q8b_n]         // at a time from 4 on (q4kq8)
+        cmp     x16, #4
+        b.hs    q4kq8_range
+        b       q4kq_range
 96:
         adrp    x16, q8_hit_xfn
         add     x16, x16, :lo12:q8_hit_xfn

@@ -1455,6 +1455,7 @@ q8k_r2pf512_x:
         .include "q4ck.inc"                     // prompt chunks x Q4_K on the copies, exact
         .include "q4kb.inc"                     // prompt chunks x Q4_K with i8mm
         .include "q4kp.inc"                     // the same with sdot (file layout, q4il)
+        .include "q4kq8.inc"                    // q4kq with 8 vectors per weight load
         .include "q4kpm.inc"                    // the same with smmla on the file layout
         .include "q8sel.inc"                    // selection table, dispatcher
         .endif  // Q8_RTSEL
