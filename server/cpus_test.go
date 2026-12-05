@@ -160,7 +160,7 @@ func TestEngineArgvThreads(t *testing.T) {
 	for _, n := range []struct {
 		cpus int
 		want int
-	}{{3, 3}, {2, 2}, {16, 16}, {4, 4}, {33, 32}, {64, 32}, {96, 32}, {1, 1}, {0, 1}} {
+	}{{3, 3}, {2, 2}, {16, 16}, {4, 4}, {33, 33}, {64, 64}, {96, 64}, {1, 1}, {0, 1}} {
 		cpuCount = func() int { return n.cpus }
 		if a := strings.Join(engineArgv(c), " "); !strings.Contains(a, " -t "+strconv.Itoa(n.want)+" --worker") {
 			t.Errorf("cpus %d: argv %q", n.cpus, a)

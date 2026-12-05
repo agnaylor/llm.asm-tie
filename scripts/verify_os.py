@@ -458,7 +458,7 @@ def main():
     log("=" * 78)
 
     # 1. Exact Parity vs Phase 1 across 5 diverse prompts (EN, RU UTF-8, Math, Think)
-    p1_threads = min(32, args.max_threads)
+    p1_threads = min(64, args.max_threads)
     os_smp = min(16, args.max_threads)
     log(f"\n=== 1. EXACT PARITY VS PHASE 1 (LINUX {p1_threads} threads vs BARE-METAL KVM {os_smp} vCPU) ===")
     prompts = [

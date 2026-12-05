@@ -247,7 +247,7 @@
 
 // --- Limits ---
 .equ MAX_THREADS,           64
-.equ DEFAULT_MAX_THREADS,   32      // cap of the automatic -t (shared/threads.asm)
+.equ DEFAULT_MAX_THREADS,   MAX_THREADS // cap of the automatic -t: every usable CPU (shared/threads.asm)
 .equ WORKER_STACK_SIZE,     65536
 .equ MAX_PROMPT_TOKENS,     8192
 .equ MAX_GEN_TOKENS,        8192

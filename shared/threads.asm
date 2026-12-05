@@ -42,7 +42,7 @@ default rel
 %ifndef CONTEND_RETRY_JOBS
 %define CONTEND_RETRY_JOBS  16384   ; jobs after a latch before spinning is tried again
 %endif
-%define DEFAULT_MAX_THREADS 32
+%define DEFAULT_MAX_THREADS MAX_THREADS ; the automatic -t: every usable CPU
 %define PL_MAX_CPUS 1024          ; the 128-byte CPU mask of tp_plan
 %define CG_PATH_BYTES       4096
 %define CG_PROC_BYTES       4096
@@ -1706,7 +1706,7 @@ pl_list:
     ret
 
 ; uint64 tp_auto_threads(uint64 avail): the automatic -t: one thread per
-; usable CPU (a cgroup CPU quota included), min(32, avail), at least 1.
+; usable CPU (a cgroup CPU quota included), min(MAX_THREADS, avail), at least 1.
 ; Measured (docs/BENCHMARKS.md, "Automatic thread count"): every CPU is
 ; fastest on a 16-vCPU Graviton and Zen 4, on a Sapphire Rapids c7i.4xlarge
 ; with SMT in all but one case (Qwen3-0.6B decode with 2,000 tokens in the

@@ -11,7 +11,7 @@
 //   tp_gqa_attn        (x0 layer_kv_base, x1 pos, x2 (gqa_ratio << 32) | scale_bits,
 //                       x3 n_heads)
 //                      heads [0, n_heads) via gqa_attn_range(x0, x1, x2, h0, h1)
-//   tp_default_threads ()  -> x0 = min(32, tp_usable_cpus()); main.s's -t
+//   tp_default_threads ()  -> x0 = min(64, tp_usable_cpus()); main.s's -t
 //                      default
 //   tp_usable_cpus     ()  -> x0 = min(affinity CPUs, cgroup CPU quota), >= 1
 //   tp_set_cpus        (x0 = n)     test hook: n > 0 overrides tp_usable_cpus

@@ -37,10 +37,14 @@ func usableCPUs(root fs.FS, proc string, affinity int) int {
 	return n
 }
 
+// maxThreads is the engines' MAX_THREADS: the largest -t, and the most the
+// automatic -t picks (one thread per usable CPU).
+const maxThreads = 64
+
 // defaultThreads is the engines' automatic -t for u usable CPUs: one thread
-// per CPU, at least 1, at most 32.
+// per CPU, at least 1, at most maxThreads (the engines' MAX_THREADS).
 func defaultThreads(u int) int {
-	return min(32, max(1, u))
+	return min(maxThreads, max(1, u))
 }
 
 // readProcCgroup returns at most the first 4095 bytes of the file (what the

@@ -204,15 +204,12 @@ engine_load:
         tbnz    x0, #63, .Lel_whole
         mov     x26, x0
 5:      ldr     x24, [x19, #ENV_THREADS]        // threads=, or the engine's rule:
-        cbnz    x24, 6f                         // every core, 1 to 32
+        cbnz    x24, 6f                         // every core, 1 to 64
         bl      plat_ncpus
         mov     x24, x0
         mov     x9, #1
         cmp     x24, #1
         csel    x24, x9, x24, lo
-        mov     x9, #32
-        cmp     x24, x9
-        csel    x24, x9, x24, hi
 6:      mov     x9, #64
         cmp     x24, x9
         csel    x24, x9, x24, hi

@@ -16,7 +16,7 @@ Fake cgroup trees are written to a temporary directory and passed with -g
   - usable = min(affinity, quota); -c (--cpus) replaces it;
   - spin budgets: 500 us when threads <= usable, 50 us otherwise; a build with
     A64_SPIN_US / A64_JOIN_SPIN_US given keeps them fixed;
-  - default = usable, at most 32; asm-llm without -t or with -t 0 prints threads=<default> on its
+  - default = usable, at most 64; asm-llm without -t or with -t 0 prints threads=<default> on its
     decode statistics line; with -t N > 0 the pool size (N clamped to [1, 64]),
     whatever the quota; stdout is the same as with an explicit -t.
 python3 stdlib only. Exit 0 if every check passes.
@@ -189,7 +189,7 @@ def run_checks(a, run, tmp):
     for cpus, t in [(1, 1), (1, 2), (4, 3), (4, 4), (4, 5), (8, 16), (64, 64), (8, 64), (100, 64)]:
         r, raw = probe(run, a.probe, "-c", cpus, "-t", t)
         check(r["usable"] == cpus, "-c %d: usable=%d" % (cpus, r["usable"]))
-        check(r["default"] == min(32, max(1, cpus)), "-c %d: default=%d" % (cpus, r["default"]))
+        check(r["default"] == min(64, max(1, cpus)), "-c %d: default=%d" % (cpus, r["default"]))
         check(r["threads"] == t, "-c %d -t %d: threads=%d" % (cpus, t, r["threads"]))
         want = FIT_US if t <= cpus else OVER_US
         check(r["spin_us"] == want and r["join_us"] == want,
@@ -239,8 +239,8 @@ def run_checks(a, run, tmp):
           "--proc-cgroup", os.path.join(tmp, "absent.proc")], 1),
         (["--cpus", "1"], 1),
         (["--cpus", "3"], 3),
-        (["--cpus", "33"], 32),
-        (["--cpus", "100"], 32),
+        (["--cpus", "33"], 33),
+        (["--cpus", "100"], 64),
         (["--cpus", "5", "-t", "2"], 2),
         (["--cpus", "5", "-t", "0"], 5),
         (["-t", "100"], 64),

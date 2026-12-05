@@ -7,7 +7,7 @@
 //   - the usage banner names the architecture ("pure AArch64 NEON");
 //   - a startup CPU feature check (AT_HWCAP: ASIMDDP + ATOMICS) that prints
 //     msg_err_cpu and exits 4 on CPUs lacking dotprod or LSE.
-//   - default -t (no -t, or -t 0): one thread per usable CPU, min(32, U)
+//   - default -t (no -t, or -t 0): one thread per usable CPU, min(MAX_THREADS, U)
 //     with U = usable CPUs (affinity mask and cgroup CPU quota,
 //     tp_default_threads), computed before tp_init for the kernel choice.
 //     --cpus <n> (replaces U),

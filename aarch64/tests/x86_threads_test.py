@@ -4,7 +4,7 @@
   x86_threads_test.py --bin build/asm-llm --model <synth .asmbin> [--run "..."]
 
 Without -t (or with -t 0) the x86 engine runs one thread per usable CPU,
-min(32, U), with U = CPUs in the affinity mask capped by the cgroup CPU quota
+min(64, U), with U = CPUs in the affinity mask capped by the cgroup CPU quota
 (shared/threads.asm, tp_init, tp_auto_threads); the decode statistics line
 reports the pool size as threads=<T>. Checked against the harness copy of
 the rule (e2e.cgroup_cpu_limit, e2e.x86_default_threads) with fake cgroup
@@ -24,7 +24,7 @@ one thread per CPU less one per domain, pinned), or when the topology files
 are missing; then a real run on
 a fake two-domain topology has its one thread pinned to CPU 0. With -t 0,
 --placement-test also prints the automatic count over those CPUs ("auto:
-<n>"): one per CPU, 32 at most.
+<n>"): one per CPU, 64 at most.
 python3 stdlib only. Exit 0 if every check passes.
 """
 
@@ -40,7 +40,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
 
-X86_MAX_DEFAULT = 32
+X86_MAX_DEFAULT = 64
 fails = 0
 checks = 0
 
@@ -124,7 +124,7 @@ def main():
         q1 = ["--cgroup-root", os.path.join(tmp, "v2-root"), "--proc-cgroup", os.path.join(tmp, "v2-root.proc")]
         # --cpus stands for usable CPUs and cores alike
         for args, want in [(["--cpus", "1"], 1), (["--cpus", "2"], 2), (["--cpus", "5"], 5),
-                           (["--cpus", "32"], 32), (["--cpus", "33"], 32), (["--cpus", "1000"], 32),
+                           (["--cpus", "32"], 32), (["--cpus", "33"], 33), (["--cpus", "1000"], 64),
                            (["--cpus", "7", "-t", "2"], 2), (["--cpus", "6", "-t", "0"], 6),
                            (["--cpus", "6"] + q1, 6),
                            (["-t", "0"], e2e.x86_default_threads()), (["-t", "64"], 64),
@@ -191,7 +191,7 @@ def main():
                                  ("dual16", 16, "auto: 16\nplacement: none"),
                                  ("smt16", 12, "auto: 12\nplacement: none"),
                                  ("flat8", 8, "auto: 8\nplacement: none"),
-                                 ("big40", 40, "auto: 32\nplacement: none")]:
+                                 ("big40", 40, "auto: 40\nplacement: none")]:
             p = subprocess.run(run + [a.bin, "--sysfs-cpu", topos[name], "--placement-test", str(ncpu),
                                       "-t", "0"], capture_output=True, timeout=60)
             got = p.stderr.decode(errors="replace").strip()

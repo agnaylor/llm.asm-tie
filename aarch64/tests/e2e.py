@@ -34,7 +34,7 @@ Comparison rules (the ONLY transformations applied; see DESIGN.md):
   3. Default thread count, ONLY for cases that use the automatic -t (no
      "-t" element in argv, or the last -t value parses to 0, as parse_u64
      does): both binaries pick one thread per usable CPU U (affinity mask
-     capped by the cgroup CPU quota), at most 32, so the value depends
+     capped by the cgroup CPU quota), at most 64, so the value depends
      on the machine (and on several L3 domains without SMT the x86 pool
      leaves a core per domain free: x86_pool_threads). The recording stores
      the default of the recording binary on the recording host in MANIFEST
@@ -91,7 +91,7 @@ X86_USAGE_T = A64_USAGE_T = b"  -t <threads>         Thread count (default: auto
 # x86 default -t of the recording: MANIFEST "x86_default_threads" (set by
 # load_manifest)
 X86_DEFAULT_THREADS = None
-X86_MAX_DEFAULT = 32
+X86_MAX_DEFAULT = 64
 MAX_THREADS = 64
 IGNORE_THREADS = False
 
@@ -218,7 +218,7 @@ def a64_usable_cpus(root="/sys/fs/cgroup", proc="/proc/self/cgroup"):
 
 
 def auto_threads(u):
-    """The engines' automatic -t for u usable CPUs: min(32, u), at least 1."""
+    """The engines' automatic -t for u usable CPUs: min(64, u), at least 1."""
     return min(X86_MAX_DEFAULT, max(1, u))
 
 
