@@ -135,6 +135,21 @@ def main():
         if d != c:
             fails += 1
             print(f"FAIL VNNI 1-token != AVX2 1-token: {tag} {first_diff(d, c)}")
+    # the VNNI kernels' 16 x 16 tile edges: 15/16/17 rows x 15/16/17 tokens
+    for fp16 in (1, 0):
+        for M in (15, 16, 17):
+            for n in (15, 16, 17):
+                x = make_x(rng, n, 384)
+                w = make_rows(rng, M, 384, fp16)
+                vnni, a, b, c, d, _ = run(args.bin, M, 384, n, fp16, M, 0, x, w)
+                vnni_seen = vnni
+                runs += 1
+                tag = f"edge M={M} K=384 n={n} fp16={fp16}"
+                for got, want, what in ((a, c, "AVX2 batch != 1-token"), (b, a, "VNNI batch != AVX2 batch"),
+                                        (d, c, "VNNI 1-token != AVX2 1-token")):
+                    if got != want:
+                        fails += 1
+                        print(f"FAIL {what}: {tag} {first_diff(got, want)}")
     print(f"test_q8b: {runs} cases, {fails} failures, VNNI kernel {'ran' if vnni_seen else 'NOT available (AVX2 only)'}")
     if args.need_vnni and not vnni_seen:
         print("FAIL: --need-vnni and this CPU has no AVX-512 VNNI")

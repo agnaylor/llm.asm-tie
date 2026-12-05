@@ -96,6 +96,9 @@ default rel
 ; slot strides Q8B_XQ_STRIDE / Q8B_XS_STRIDE (constants.inc).
 %include "constants.inc"
 %define Q8B_MAX_N     PREFILL_BATCH_MAX
+%if (Q8B_MAX_N % 16) != 0
+%error "the VNNI/AMX batched kernels take 16 token slots at a time: Q8B_MAX_N must be a multiple of 16"
+%endif
 
 section .text
 
