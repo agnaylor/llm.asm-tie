@@ -150,16 +150,21 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <tr><td class="k">Qwen3.5-2B</td><td class="q">Graviton2 .16xlarge (64 vCPU), 8 threads</td><td class="n">52.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen3.5-2B</td><td class="q">Graviton3 .16xlarge (64 vCPU), 8 threads</td><td class="n">74.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen3.5-2B</td><td class="q">Graviton4 .16xlarge (64 vCPU), 8 threads</td><td class="n">77.3 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">70.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q">c7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">98.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">124.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
     </tbody>
   </table></div>
   <p class="note"><strong>Recommended for Qwen3.5-2B:</strong> Graviton2 .16xlarge (64 vCPU), 8 threads, 52.8 tok/s.</p>
+  <p class="note"><strong>Recommended for Qwen3.5-2B, Q4_K_M:</strong> c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads, 70.6 tok/s.</p>
   <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
       <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)</td><td class="q">.16xlarge (64 vCPU)</td></tr>
-      <tr><td class="k">Reading prompts in chunks vs one token at a time</td><td class="n">3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output</td><td class="q">512 and 2,000 tokens, 16 threads; 4-bit GGUF files get this in the next release</td></tr>
+      <tr><td class="k">Reading prompts in chunks vs one token at a time</td><td class="n">3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output</td><td class="q">512 and 2,000 tokens, 16 threads; 4-bit GGUF files too from release 0.5.6</td></tr>
+      <tr><td class="k">4-bit file (Q4_K_M) on Graviton, vs llama.cpp on the same file</td><td class="n">writing 1.13 to 1.66x, reading a prompt 1.11 to 1.52x (exact mode 0.76 to 0.97x)</td><td class="q">c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)</td><td class="n">about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens</td></tr>
       <tr><td class="k">Reading prompts on x86 vs llama.cpp</td><td class="n">0.80 to 1.33x at 8 threads, 0.66 to 1.06x at 16 (Intel and AMD, 4-bit and 8-bit GGUF), same output as ARM</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance</td></tr>
     </tbody>

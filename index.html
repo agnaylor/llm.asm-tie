@@ -98,7 +98,7 @@
   <dl class="spec trust">
     <div><dt>You can read all of it</dt><dd>About 35,000 lines of assembly: the inference engine (~19,000) and the boot code, network drivers, TCP/IP and HTTP (~15,000), comments included. That is everything between the cloud's firmware and the model.</dd></div>
     <div><dt>Nobody can log in</dt><dd>No shell, no SSH, no package manager, no second process. The image is the whole machine, and you patch it by replacing it.</dd></div>
-    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our ARM images and Intel images with AMX use the faster mode: answers still repeat run to run, but can differ from exact mode in the last digits.</dd></div>
+    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image.</dd></div>
     <div><dt>Your data stays put</dt><dd>No outside API is involved. Prompts and outputs never leave your network, and the server works air-gapped.</dd></div>
   </dl>
   <figure class="demo-window wide" aria-label="Software stack comparison">
@@ -142,7 +142,7 @@
 <span class="c"># no request left the subnet</span></code></pre>
   </figure>
   <p>Any chat model answers this way. For harder calls TIE also runs <a href="/models/kev/">Kev</a>, the open-source (Apache-2.0) take on TypeSafe's Jev, with the same <code>/v1/systemone</code> request and response shape. Its author puts Kev-4B within about four points of Jev on new sources, and slightly ahead on the sources it was trained on. On CPU, Kev-4B matches its author's published accuracy.</p>
-  <p>TIE also turns text into vectors for search and ranks documents against a query: <code>/v1/embeddings</code> with <a href="/models/qwen3/">Qwen3-Embedding-0.6B</a> and <code>/v1/rerank</code> with Qwen3-Reranker-0.6B. They're on main now and in the next release. The vectors match Hugging Face's own to a cosine similarity of 0.9985 or better, and on AWS Graviton TIE makes them 2.3 to 2.7 times as fast as llama.cpp on texts of 128 and 512 tokens.</p>
+  <p>TIE also turns text into vectors for search and ranks documents against a query: <code>/v1/embeddings</code> with <a href="/models/qwen3/">Qwen3-Embedding-0.6B</a> and <code>/v1/rerank</code> with Qwen3-Reranker-0.6B. They're in the engine; container images for them come in a later release, so build one yourself for now. The vectors match Hugging Face's own to a cosine similarity of 0.9985 or better, and on AWS Graviton TIE makes them 2.3 to 2.7 times as fast as llama.cpp on texts of 128 and 512 tokens.</p>
 
   <h2>It runs on CPU you already pay for</h2>
   <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
@@ -160,33 +160,33 @@
   <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
 
   <h2 id="numbers">Faster than llama.cpp on the same hardware</h2>
-  <p>We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE generated text faster for every model we measured.</p>
+  <p>We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for every model we measured, and on Graviton3 and later it reads prompts much faster.</p>
   <div class="bench-sheet wide">
     <p class="bench-key"><span><i class="tie"></i>TIE</span><span><i class="ref"></i>llama.cpp on the same machine</span><span><i class="range"></i>range across what we measured</span></p>
     <div class="brow">
-      <div class="what"><h3>Generating text, 8-bit weights</h3><p>Graviton2 to Graviton4, Qwen3 0.6B, 1.7B and 4B, best thread count of each</p></div>
-      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:48.8%;--solid:85.2%"></span><span class="bar ref" style="width:40%"></span></div>
-      <p class="res"><b>4–22%</b> faster</p>
+      <div class="what"><h3>Generating text</h3><p>Graviton2 to Graviton4 (16 vCPU), nine model files from 0.6B to 7B, 8-bit and 4-bit, 8 and 16 threads; release 0.5.6 against llama.cpp b12855</p></div>
+      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:44.5%;--solid:61.6%"></span><span class="bar ref" style="width:28%"></span></div>
+      <p class="res"><b>1.0–1.6×</b> the speed</p>
     </div>
     <div class="brow">
-      <div class="what"><h3>Generating text, 4-bit weights</h3><p>Graviton2 to Graviton5, the same models, against llama.cpp's 4-bit formats (Q4_0, Q4_K_M)</p></div>
-      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:51.6%;--solid:79.1%"></span><span class="bar ref" style="width:40%"></span></div>
-      <p class="res"><b>2–29%</b> faster</p>
+      <div class="what"><h3>Generating with a long context</h3><p>2,048 tokens already in context, the same machines and files</p></div>
+      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:51.0%;--solid:56.0%"></span><span class="bar ref" style="width:28%"></span></div>
+      <p class="res"><b>2–82%</b> faster</p>
     </div>
     <div class="brow">
       <div class="what"><h3>Sixteen requests at once</h3><p>Answered together in one batch, Graviton3 and Graviton4, Qwen3-0.6B</p></div>
-      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:52.4%;--solid:93.1%"></span><span class="bar ref" style="width:40%"></span></div>
+      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:36.7%;--solid:93.1%"></span><span class="bar ref" style="width:28%"></span></div>
       <p class="res"><b>22–31%</b> faster</p>
     </div>
     <div class="brow">
-      <div class="what"><h3>Reading the prompt</h3><p>512 to 3,000 tokens, Graviton3 and Graviton4, Qwen3-0.6B</p></div>
-      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:92%;--solid:91.3%"></span><span class="bar ref" style="width:40%"></span></div>
-      <p class="res"><b>2.1–2.3×</b> the speed</p>
+      <div class="what"><h3>Reading the prompt</h3><p>512 and 2,048 tokens, Graviton3 and Graviton4, the same files. On Graviton2 it's level with llama.cpp.</p></div>
+      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:96.3%;--solid:34.6%"></span><span class="bar ref" style="width:28%"></span></div>
+      <p class="res"><b>1.2–3.4×</b> the speed</p>
     </div>
     <div class="brow">
-      <div class="what"><h3>Generating with a long context</h3><p>512 to 3,000 tokens already in context, Graviton3 and Graviton4</p></div>
-      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:58%;--solid:83.4%"></span><span class="bar ref" style="width:40%"></span></div>
-      <p class="res"><b>21–45%</b> faster</p>
+      <div class="what"><h3>Reading the prompt on AMD</h3><p>c7a.4xlarge (AMD EPYC Genoa, 16 vCPU), eight of the nine files</p></div>
+      <div class="pair" aria-hidden="true"><span class="bar tie" style="width:53.8%;--solid:64.6%"></span><span class="bar ref" style="width:28%"></span></div>
+      <p class="res"><b>1.2–1.9×</b> the speed</p>
     </div>
     <div class="brow">
       <div class="what"><h3>Fresh instance to first answer</h3><p>Bare-metal image against the same engine on Linux, c7g.xlarge (AWS Graviton3, 4 vCPU). Shorter is better.</p></div>
@@ -224,7 +224,7 @@
       </ul>
     </div>
   </div>
-  <p>On x86 or ARM, TIE is also the faster of the two.</p>
+  <p>On Graviton, TIE is also the faster of the two for nearly everything we measured, and on AMD it reads prompts faster. On Intel it writes at about llama.cpp's speed or faster, and reads prompts at 0.6 to 1.2 times its speed.</p>
 
   <h2 id="start">Running it</h2>
   <p>There are two forms, and the engine is the same in both.</p>
@@ -237,7 +237,7 @@
     </div>
     <div class="card">
       <h3>Bare-metal image</h3>
-      <p>Boots straight from the VM's firmware. The engine, network drivers, TCP/IP and HTTP are all assembly, with nothing else on the machine. ARM64 runs on AWS, Azure and Google Cloud today; x86-64 is in progress.</p>
+      <p>Boots straight from the VM's firmware. The engine, network drivers, TCP/IP and HTTP are all assembly, with nothing else on the machine. ARM64 runs on AWS, Azure and Google Cloud today. The x86-64 image boots on AWS (c7i, c7a); build it from source for now.</p>
       <a class="text-link" href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How the image works <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
     </div>
   </div>
@@ -251,12 +251,14 @@
   </div>
   <p id="models">Standard model files (GGUF) from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
   <dl class="spec">
-    <div><dt>Qwen3</dt><dd>0.6B, 1.7B and 4B, with 8-bit or 4-bit weights and prebuilt container images.</dd></div>
-    <div><dt>Qwen3.5</dt><dd>2B. The newer generation, with a longer context. It runs in the bare-metal image.</dd></div>
-    <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.</dd></div>
-    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, on the ARM64 engine.</dd></div>
+    <div><dt>Qwen3</dt><dd>0.6B to 32B, with 8-bit or 4-bit weights. 0.6B and 1.7B come as prebuilt container images.</dd></div>
+    <div><dt>Qwen3.5</dt><dd>2B, with 8-bit or 4-bit weights. The newer generation, with a longer context. It runs in the bare-metal image.</dd></div>
+    <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Llama 3.1 8B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.</dd></div>
+    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, 8-bit or 4-bit.</dd></div>
+    <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B.</dd></div>
+    <div><dt>Search</dt><dd>Qwen3-Embedding-0.6B for vectors and Qwen3-Reranker-0.6B for ranking.</dd></div>
     <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.</dd></div>
-    <div><dt>Next</dt><dd>Larger Qwen and Llama files, Phi-4-mini, Granite and SmolLM, embeddings and rerankers, then Gemma and small mixture-of-experts models.</dd></div>
+    <div><dt>Next</dt><dd>Gemma and small mixture-of-experts models.</dd></div>
   </dl>
 
   <h2 id="next">What's done and what's next</h2>
@@ -266,18 +268,19 @@
       <ul class="checks done">
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Container for x86-64 and ARM64</h4><p>TLS and bearer tokens built in.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for ARM64</h4><p>Boots on AWS, Azure and Google Cloud.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for x86-64</h4><p>Boots on AWS c7i and c7a; from source for now.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>OpenAI-compatible chat and the decision endpoint</h4></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama 3.x, Qwen2.5, Mistral and Kev</h4><p>From standard GGUF files, on both engines; Mistral on ARM64 so far.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite and Kev</h4><p>From standard GGUF files, on both engines.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Many requests in one batch</h4><p>16 at once, ahead of llama.cpp at every batch size.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Concurrent requests share one engine</h4><p>Each answer is the same as running alone.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>The ARM speedups on x86-64</h4><p>Attention in chunks and faster prompt reading, with a memory fix offered back to the original project.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>ARM64 and x86-64 behave the same</h4><p>The same modes on both, and exact mode gives the same bytes on both. Speedups offered back to the original project.</p></div></li>
       </ul>
     </div>
     <div>
       <h3>Next</h3>
       <ul class="checks">
-        <li><span class="box"></span><div><h4>Bare-metal image for x86-64</h4></div></li>
-        <li><span class="box"></span><div><h4>More models</h4><p>Larger files of the families above first, then the rest of the list.</p></div></li>
+        <li><span class="box"></span><div><h4>More models</h4><p>Gemma and small mixture-of-experts models.</p></div></li>
+        <li><span class="box"></span><div><h4>x86-64 bare-metal image in the releases</h4></div></li>
         <li><span class="box"></span><div><h4>TLS in the image, hardening, an outside audit</h4><p>Where things stand today: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></div></li>
       </ul>
     </div>

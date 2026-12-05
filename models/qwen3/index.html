@@ -50,6 +50,7 @@
       <li class="l3"><a href="#aci">Azure Container Instances</a></li>
       <li class="l3"><a href="#azure-vm">Azure ARM VM running the container</a></li>
       <li class="l3"><a href="#aws-ami">AWS, bare-metal AMI</a></li>
+      <li class="l3"><a href="#aws-import">AWS, your own AMI</a></li>
       <li class="l3"><a href="#azure-bm">Azure, bare-metal image</a></li>
       <li class="l3"><a href="#gcp-bm">Google Cloud, bare-metal image</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
@@ -74,7 +75,7 @@
     <div><dt>Good for</dt><dd>Classification, routing, extraction and short chat, where a small model is accurate enough.</dd></div>
     <div><dt>Shipped</dt><dd>0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>; <code>/v1/embeddings</code> and <code>/v1/rerank</code> with Qwen3-Embedding and Qwen3-Reranker.</dd></div>
-    <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with 8-bit AMX and VNNI kernels in exact mode, with the same output bytes as every other machine (Qwen3-1.7B at 8 threads reads 693 tok/s on c7i.4xlarge, 532 on c7a.4xlarge, against 358 and 288 for the previous exact mode).</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with 8-bit AMX and VNNI kernels in exact mode, with the same output bytes as every other machine (Qwen3-1.7B at 8 threads reads a 512-token prompt at 761 tok/s on c7i.4xlarge, 531 on c7a.4xlarge).</dd></div>
   </dl>
 
 
@@ -95,9 +96,9 @@
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-1.7B">Qwen3-1.7B</a></td><td class="st"><span class="badge ok">shipped</span></td><td class="n" data-label="Weights">1.84 GB</td><td class="q">Server and eval images, bare-metal image, AMIs.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-4B">Qwen3-4B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-4b">how</a></td><td class="n" data-label="Weights">4.28 GB</td><td class="q">Verified on hardware; no published image.</td></tr>
       <tr><td class="k">Qwen3, 4-bit weights (Q4_K, Q4_0)</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-q4">how</a></td><td class="n" data-label="Weights">423 MB (0.6B), 1.13 GB (1.7B)</td><td class="q">Tested on Graviton2 to 5 and an Apple M5; prompt reading measured on c7i and c7a.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-embedding">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. On main; images come with the next release.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-reranker">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. On main; images come with the next release.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-8B">Qwen3-8B</a>, <a href="https://huggingface.co/Qwen/Qwen3-14B">14B</a>, <a href="https://huggingface.co/Qwen/Qwen3-32B">32B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-8b">how</a></td><td class="n" data-label="Weights">8.71, 15.70 and 34.82 GB (Q8_0)</td><td class="q">Qwen&#39;s GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B). On main; no image.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-embedding">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. In the engine; no prebuilt image yet.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-reranker">how</a></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. In the engine; no prebuilt image yet.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-8B">Qwen3-8B</a>, <a href="https://huggingface.co/Qwen/Qwen3-14B">14B</a>, <a href="https://huggingface.co/Qwen/Qwen3-32B">32B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-8b">how</a></td><td class="n" data-label="Weights">8.71, 15.70 and 34.82 GB (Q8_0)</td><td class="q">Qwen&#39;s GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B). In the engine; no prebuilt image.</td></tr>
     </tbody>
   </table></div>
 
@@ -112,7 +113,7 @@
       <tr><td class="k"><code>ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0</code></td><td class="q">Engine only, chat in a terminal</td></tr>
     </tbody>
   </table></div>
-  <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the same images are in us-west-2, us-east-1 and eu-west-1; the AWS command below finds the newest.</p>
+  <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of recent releases are in us-west-2, us-east-1 and eu-west-1; for any other release or region, one command makes the AMI in your own AWS account (below).</p>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (<code>build-essential</code> on Ubuntu), and Go 1.22 or newer for the server (<code>golang-go</code>). On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -211,9 +212,9 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
   </section>
   <section class="recipe">
     <h3 id="aws-ami">AWS, bare-metal AMI <span class="badge ok">verified</span></h3>
-    <p>Public arm64 AMIs, no operating system. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest release of Qwen3-0.6B by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of <code>v*</code>.</p>
+    <p>Public arm64 AMIs, no operating system, of recent releases, in us-west-2, us-east-1 and eu-west-1. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest one of Qwen3-0.6B by name, among AMIs owned by our release account only. For an older release or another region, make the AMI in your own account (next).</p>
     <div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
-  --filters &#39;Name=name,Values=tie-qwen3-0.6b-q8_0-v*&#39; \
+  --filters &#39;Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64&#39; \
   --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
 TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 aws ec2 run-instances --region us-west-2 --image-id $AMI \
@@ -227,6 +228,23 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
       <li>There is no SSH and no shell. To change anything, replace the instance.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="aws-import">AWS, your own AMI <span class="badge ok">verified</span></h3>
+    <p>Our AWS account is new, and AWS lets a new account make only 5 AMIs public per region until it raises the limit. We&#39;ve asked for more; until then only recent releases are public. For any release in any region, this makes a private AMI in your own account. The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above. Once AWS raises our limit, every release will be public again.</p>
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
+  ghcr.io/jpr5/tie:import-$V qwen3-0.6b-q8_0 --region us-west-2)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>Your AWS credentials need <code>ebs:StartSnapshot</code>, <code>ebs:PutSnapshotBlock</code>, <code>ebs:CompleteSnapshot</code>, <code>ec2:RegisterImage</code>, <code>ec2:DescribeImages</code>, <code>ec2:DescribeSnapshots</code> and <code>ec2:CreateTags</code>. No S3 bucket, no import role.</li>
+      <li>With AWS SSO, run <code>aws sso login</code> first: the container reads your login but can&#39;t renew it. Keys in the environment work too: <code>-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN</code> in place of the <code>~/.aws</code> mount.</li>
+      <li>On an EC2 instance using its role, set the instance&#39;s metadata hop limit to 2 (<code>aws ec2 modify-instance-metadata-options --http-put-response-hop-limit 2</code>): the container is one network hop further from the instance&#39;s credentials than the instance is.</li>
+      <li>We ran it on Graviton (c7g) and Intel (c7i) instances, with the instance&#39;s role and with keys passed in, for Qwen3-0.6B and 1.7B: 30 and 90 seconds there, then each AMI booted and answered, and refused requests without the token. Not tried: an account that encrypts new disks by default, and <code>--kms-key-id</code>.</li>
+      <li>To check the import image yourself first: <code>docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.6 verify ghcr.io/jpr5/tie:import-$V --certificate-identity-regexp &#39;^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v&#39; --certificate-oidc-issuer https://token.actions.githubusercontent.com</code>. It checks the bare-metal image&#39;s signature itself either way.</li>
+      <li>The snapshot is billed to you as EBS snapshot storage. Any other release: put its tag in place of <code>$V</code>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 deregister-image --region us-west-2 --image-id $AMI
+aws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX   # printed by the import</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
     <h3 id="azure-bm">Azure, bare-metal image <span class="badge warn">needs verification</span></h3>
@@ -297,14 +315,14 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
   </section>
   <section class="endpoint">
     <h3 id="post-v1-embeddings"><code>POST /v1/embeddings</code> <span class="badge warn">needs verification</span></h3>
-    <p>OpenAI embeddings, with Qwen3-Embedding-0.6B loaded: 1,024 numbers per input, unit length; <code>dimensions</code> keeps the first N (32 to 1,024). Qwen recommends <code>Instruct: {task}\nQuery: {text}</code> for queries and plain text for documents. On main, not in a release yet.</p>
+    <p>OpenAI embeddings, with Qwen3-Embedding-0.6B loaded: 1,024 numbers per input, unit length; <code>dimensions</code> keeps the first N (32 to 1,024). Qwen recommends <code>Instruct: {task}\nQuery: {text}</code> for queries and plain text for documents. In the engine; no prebuilt image yet.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/embeddings -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;input&quot;: [&quot;Paris is the capital of France.&quot;, &quot;Berlin is in Germany.&quot;], &quot;dimensions&quot;: 1024}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="endpoint">
     <h3 id="post-v1-rerank"><code>POST /v1/rerank</code> <span class="badge warn">needs verification</span></h3>
-    <p>With Qwen3-Reranker-0.6B loaded: how relevant each document is to a query, best first (<code>relevance_score</code>, from 0 to 1). <code>top_n</code> keeps the best N; <code>instruction</code> replaces the default task. On main, not in a release yet.</p>
+    <p>With Qwen3-Reranker-0.6B loaded: how relevant each document is to a query, best first (<code>relevance_score</code>, from 0 to 1). <code>top_n</code> keeps the best N; <code>instruction</code> replaces the default task. In the engine; no prebuilt image yet.</p>
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;query&quot;: &quot;capital of France&quot;, &quot;documents&quot;: [&quot;Berlin is in Germany.&quot;, &quot;Paris is the capital of France.&quot;], &quot;top_n&quot;: 1}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -332,8 +350,14 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
     <tbody>
       <tr><td class="k">Qwen3-0.6B</td><td class="q">c7g.xlarge (AWS Graviton3, 4 vCPU), 4 threads</td><td class="n">129 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3-0.6B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">103.4 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3-1.7B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">38.9 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-0.6B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 8 threads</td><td class="n">110.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-0.6B</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">181.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-0.6B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">298.5 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-0.6B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">142.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">37.9 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">75.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">126.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3-1.7B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">52.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen3-1.7B</td><td class="q">Graviton4 .16xlarge (64 vCPU), 16 threads</td><td class="n">121.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen3-4B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">17.6 tok/s</td><td><span class="badge warn">usable</span></td></tr>
       <tr><td class="k">Qwen3-4B</td><td class="q">Graviton4 .16xlarge (64 vCPU), 16 threads</td><td class="n">56.0 tok/s</td><td><span class="badge ok">good</span></td></tr>
@@ -345,7 +369,7 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     </tbody>
   </table></div>
   <p class="note"><strong>Recommended for Qwen3-0.6B:</strong> c7g.xlarge (AWS Graviton3, 4 vCPU), 4 threads, 129 tok/s.</p>
-  <p class="note"><strong>Recommended for Qwen3-1.7B:</strong> c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads, 38.9 tok/s.</p>
+  <p class="note"><strong>Recommended for Qwen3-1.7B:</strong> c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads, 37.9 tok/s.</p>
   <p class="note"><strong>Recommended for Qwen3-4B:</strong> Graviton4 .16xlarge (64 vCPU), 16 threads, 56.0 tok/s.</p>
   <p class="note"><strong>Recommended for Qwen3-8B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 33.4 tok/s.</p>
   <p class="note"><strong>Recommended for Qwen3-14B:</strong> no measured machine reaches the good tier yet.</p>
@@ -357,11 +381,12 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     <tbody>
       <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">0.6B 11 to 22% faster, 1.7B 6 to 11% faster</td><td class="q">Graviton2 to Graviton4, .16xlarge (64 vCPU)</td></tr>
       <tr><td class="k">Writing speed, c7g.xlarge (AWS Graviton3, 4 vCPU)</td><td class="n">about 129 tok/s (llama.cpp 115)</td><td class="q">Qwen3-0.6B</td></tr>
-      <tr><td class="k">Reading a prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">about 1,610 tok/s at 512 tokens, 910 at 2,048 (0.3 s and 2.3 s)</td><td class="q">Qwen3-0.6B</td></tr>
-      <tr><td class="k">Reading a prompt on Graviton2, vs llama.cpp</td><td class="n">0.6B: 1.01 to 1.05x. 1.7B: 1.02 to 1.04x</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
-      <tr><td class="k">Intel, vs llama.cpp, 4 and 8 threads, every mode</td><td class="n">1.7B: writing 0.97 to 1.12x, reading a 512 to 3,000-token prompt 0.91 to 0.98x. 0.6B: writing 0.93 to 1.06x, reading 0.72 to 0.81x</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU)</td></tr>
-      <tr><td class="k">AMD, vs llama.cpp, 4 to 16 threads</td><td class="n">1.7B: writing 0.95 to 1.04x; reading 1.70 to 1.78x in every mode</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU)</td></tr>
-      <tr><td class="k">4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file</td><td class="n">1.7B: 1.63 to 1.84x on Graviton4, 1.49 to 1.83x on Graviton3; writing unchanged at 1.26 to 1.61x. x86 with --fast (one scale per 256 values, as llama.cpp): 1.37 to 1.48x on c7a, 0.96 to 1.12x on c7i; exact mode reads these prompts 1.6 to 1.7x as fast as it did before December 2026</td><td class="q">c8g.4xlarge and c7g.4xlarge (AWS Graviton4 and 3, 16 vCPU), c7i.4xlarge and c7a.4xlarge, 4 to 16 threads, prompts of 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">Reading a prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">about 1,740 tok/s at 512 tokens, 1,020 at 2,048 (0.3 s and 2.0 s)</td><td class="q">Qwen3-0.6B</td></tr>
+      <tr><td class="k">Reading a prompt on Graviton3 and Graviton4, vs llama.cpp</td><td class="n">0.6B: 2.53 to 3.44x. 1.7B: 1.69 to 2.36x</td><td class="q">c7g.4xlarge and c8g.4xlarge (AWS Graviton3 and 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">Reading a prompt on Graviton2, vs llama.cpp</td><td class="n">0.6B: 1.04 to 1.09x. 1.7B: 1.04 to 1.07x</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">Intel, vs llama.cpp, 8 and 16 threads, both modes</td><td class="n">1.7B: writing 0.99 to 1.08x, reading a 512 or 2,048-token prompt 0.89 to 1.06x. 0.6B: writing 0.99 to 1.11x, reading 0.85 to 1.04x</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 8 cores, 16 vCPU)</td></tr>
+      <tr><td class="k">AMD, vs llama.cpp, 8 and 16 threads, both modes</td><td class="n">1.7B: writing 0.93 to 0.99x, reading 1.66 to 1.92x. 0.6B: writing 0.91 to 1.06x, reading 1.42 to 1.73x</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU)</td></tr>
+      <tr><td class="k">4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file</td><td class="n">1.7B: 1.75 to 2.24x on Graviton4, 1.58 to 2.09x on Graviton3, 1.01 to 1.03x on Graviton2; writing 1.18 to 1.70x on Graviton. x86 in the images&#39; default mode (<code>--fast-prompt</code>, one scale per 256 values, as llama.cpp): 1.41 to 1.56x on c7a, 0.97 to 1.13x on c7i; exact mode 1.27 to 1.33x on c7a, 0.84 to 0.96x on c7i; writing 1.18 to 1.20x on c7i, 0.88 to 0.95x on c7a</td><td class="q">c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4), c7i.4xlarge and c7a.4xlarge, 16 vCPU each, 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
       <tr><td class="k">16 requests at once</td><td class="n">1,221 tok/s (llama.cpp 999)</td><td class="q">Graviton3, Qwen3-0.6B</td></tr>
       <tr><td class="k">Bare-metal AWS image, launch to first answer</td><td class="n">15.5 to 22.5 s (Linux with the same engine: 50 s); once running, a first answer takes 0.3 s (0.6B), 0.7 s (1.7B)</td><td class="q">c7g.xlarge (AWS Graviton3, 4 vCPU)</td></tr>
       <tr><td class="k">Qwen3-Embedding-0.6B against Hugging Face float32, 60 texts</td><td class="n">cosine similarity 0.9985 at least, mean 0.9993</td><td class="q">AWS Graviton3 and 4, c7i (Intel), c7a (AMD)</td></tr>

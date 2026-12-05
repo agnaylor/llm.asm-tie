@@ -23,9 +23,17 @@ ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0
   eval image, qwen3-1.7b, Q8_0, engine only (chat REPL, -p for one answer)
   also :eval-qwen3-1.7b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6
 
-Other tags in ghcr.io/jpr5/tie: import-v0.5.6
+ghcr.io/jpr5/tie:import-v0.5.6
+  import image: makes an AMI of a bare-metal image in your own AWS account
+  versions v0.5.6
+  docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE ghcr.io/jpr5/tie:import-v0.5.6 qwen3-0.6b-q8_0 --region us-west-2
 
 Mirrors (same tags, same digests): public.ecr.aws/l8v8o8l0/tie
 
 Bare-metal raw images: https://github.com/jpr5/llm.asm/releases
 All tags: https://github.com/jpr5/llm.asm/pkgs/container/tie
+
+AWS: our account is new, and AWS lets a new account make only 5 AMIs public per region
+until it raises the limit; we asked for more. Recent releases are public AMIs in us-west-2,
+us-east-1 and eu-west-1; for any release in any region, the import image above makes the
+AMI in your own account and prints its id: https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#your-own-ami

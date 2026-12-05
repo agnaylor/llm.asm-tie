@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Phi-4-mini on TIE · Trusted Inference Engine</title>
-<meta name="description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed and reads prompts more slowly.">
+<meta name="description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed, and reads prompts faster on AMD and more slowly on Intel.">
 <meta property="og:title" content="Phi-4-mini on TIE">
-<meta property="og:description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton4 it reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed and reads prompts more slowly.">
+<meta property="og:description" content="Microsoft&#39;s 3.8B chat model from the standard GGUF file, on both engines. On Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp&#39;s speed, and reads prompts faster on AMD and more slowly on Intel.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/models/phi4/">
@@ -36,7 +36,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Phi-4-mini</p>
   <h1>Phi-4-mini-instruct (GGUF)</h1>
-  <p class="lede">Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file and writes at about the same speed or a little faster. On x86 (Intel Sapphire Rapids, AMD EPYC Genoa) it writes at about llama.cpp&#39;s speed and reads prompts more slowly.</p>
+  <p class="lede">Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard model-file format on Hugging Face. On AWS Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp on the same file and writes at about the same speed or faster. On x86 it writes at about llama.cpp&#39;s speed; it reads prompts 1.4 to 1.7 times as fast on AMD EPYC Genoa, and up to a quarter slower on Intel Sapphire Rapids, where llama.cpp uses AMX.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -135,33 +135,36 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   <div class="table-scroll wide"><table class="bench sizing">
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="n">6 GB</td><td class="n">8 to 16</td><td class="q">3.8 GB in memory at 4,096 tokens of context, measured (3.9 GB on x86). Writing speed follows memory bandwidth, since each token reads the whole 4.1 GB file: 60.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU) at 16 threads, 35.6 at 8; about 21 on c7i.4xlarge and 18.5 on c7a.4xlarge (16 vCPU), at 8 or 16 threads.</td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="n">6 GB</td><td class="n">8 to 16</td><td class="q">3.8 GB in memory at 4,096 tokens of context, measured (3.9 GB on x86). Writing speed follows memory bandwidth, since each token reads the whole 4.1 GB file: 59.7 tok/s on c8g.4xlarge (AWS Graviton4, 16 vCPU) at 16 threads, 39.6 at 8; 44 on c7g.4xlarge, 32 on c6g.4xlarge; about 23 on c7i.4xlarge and 18 on c7a.4xlarge (16 vCPU), at 8 or 16 threads.</td></tr>
     </tbody>
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers">
     <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
     <tbody>
-      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">60.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 threads</td><td class="n">35.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">21.5 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">23.4 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">18.5 tok/s</td><td><span class="badge warn">usable</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">59.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 threads</td><td class="n">39.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">44.3 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">32.0 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">22.3 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">23.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Phi-4-mini-instruct, Q8_0</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">18.0 tok/s</td><td><span class="badge warn">usable</span></td></tr>
     </tbody>
   </table></div>
-  <p class="note"><strong>Recommended for Phi-4-mini-instruct, Q8_0:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 60.7 tok/s.</p>
+  <p class="note"><strong>Recommended for Phi-4-mini-instruct, Q8_0:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 59.7 tok/s.</p>
   <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
-      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.54 to 1.98x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
-      <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">0.99 to 1.08x; 60.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">Reading the prompt, vs llama.cpp on the same file</td><td class="n">1.62 to 2.14x as fast</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">1.01 to 1.18x; 59.7 tok/s at 16 threads, empty context</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">Graviton3 and Graviton2, vs llama.cpp</td><td class="n">Graviton3: reading a prompt 1.55 to 2.13x, writing 1.03 to 1.34x. Graviton2: reading 1.04 to 1.05x, writing 0.98 to 1.40x</td><td class="q">c7g.4xlarge and c6g.4xlarge (16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Output, vs an independent reference implementation</td><td class="n">same next token, KL divergence under 1e-4</td><td class="q">r8g.4xlarge (AWS Graviton4, 16 vCPU), the real weights</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">111 texts (12 with accented capitals) and 8 chat conversations, on Graviton4, c7i.4xlarge and c7a.4xlarge</td></tr>
       <tr><td class="k">x86 output, vs an independent reference implementation</td><td class="n">same next token, KL divergence under 1e-4</td><td class="q">c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa), 16 vCPU each, the real weights</td></tr>
-      <tr><td class="k">x86 writing the answer, vs llama.cpp</td><td class="n">0.96 to 1.06x with an empty context; 0.95 to 1.07x with 2,048 tokens in the cache</td><td class="q">c7i.4xlarge and c7a.4xlarge, 8 and 16 threads</td></tr>
-      <tr><td class="k">x86 reading the prompt, vs llama.cpp</td><td class="n">0.71 to 0.95x on c7i, where llama.cpp uses AMX; 0.88 to 0.93x on c7a, measured before December 2026, when exact mode to the 8-bit VNNI kernels (1.5 to 1.9x faster prompts on c7a)</td><td class="q">c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 551 and 2,151 tokens</td></tr>
+      <tr><td class="k">x86 writing the answer, vs llama.cpp</td><td class="n">0.97 to 1.04x with an empty context; 0.99 to 1.05x with 2,048 tokens in the cache</td><td class="q">c7i.4xlarge and c7a.4xlarge, 8 and 16 threads</td></tr>
+      <tr><td class="k">x86 reading the prompt, vs llama.cpp</td><td class="n">1.44 to 1.70x on c7a; 0.76 to 1.08x on c7i, where llama.cpp uses AMX</td><td class="q">c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, both modes, prompts of 512 and 2,048 tokens</td></tr>
     </tbody>
   </table></div>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
@@ -181,8 +184,8 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>Tested on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa) only, not on Graviton2, 3 or 5 or other x86 CPUs.</li>
-    <li>On Intel CPUs with AMX prompts are read more slowly than llama.cpp.</li>
+    <li>Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs.</li>
+    <li>On Intel CPUs with AMX, long prompts are read more slowly than llama.cpp (0.76 to 0.79x at 2,048 tokens).</li>
     <li>The context is limited to 4,096 tokens, though the model supports 131,072.</li>
   </ul>
 

@@ -205,6 +205,10 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
     <tbody>
       <tr><td class="k">DeepSeek-R1-Distill-Qwen-1.5B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">41.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">97.9 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">178.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">74.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">54.3 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen2.5-7B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">32.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
       <tr><td class="k">Qwen2.5-7B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">12.6 tok/s</td><td><span class="badge warn">usable</span></td></tr>
       <tr><td class="k">Llama-3.1-8B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">31.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
@@ -213,6 +217,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     </tbody>
   </table></div>
   <p class="note"><strong>Recommended for DeepSeek-R1-Distill-Qwen-1.5B:</strong> c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads, 41.8 tok/s.</p>
+  <p class="note"><strong>Recommended for Llama-3.2-1B-Instruct, Q8_0:</strong> c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads, 97.9 tok/s.</p>
   <p class="note"><strong>Recommended for Qwen2.5-7B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 32.7 tok/s.</p>
   <p class="note"><strong>Recommended for Llama-3.1-8B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 31.1 tok/s.</p>
   <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
@@ -223,6 +228,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <tr><td class="k">Writing speed, DeepSeek-R1-Distill-Qwen-1.5B</td><td class="n">about 41.8 tok/s</td><td class="q">c7a.4xlarge (AMD EPYC, 16 vCPU), 16 threads</td></tr>
       <tr><td class="k">Qwen2.5-7B / Llama-3.1-8B vs llama.cpp, 16 threads</td><td class="n">reading a prompt 1.16 / 1.27x, writing 1.04 / 1.03x (32.7 and 31.1 tok/s)</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
       <tr><td class="k">The same on Intel, 8 and 16 threads</td><td class="n">writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td></tr>
+      <tr><td class="k">Llama-3.2-1B vs llama.cpp, 8 and 16 threads</td><td class="n">Graviton3 and 4: reading a prompt 1.55 to 2.20x, writing 1.05 to 1.49x. Graviton2: reading 1.01 to 1.03x, writing 1.10 to 1.58x. AMD: reading 1.61 to 1.81x, writing 1.00 to 1.12x. Intel: reading 0.86 to 1.07x, writing 0.99 to 1.15x</td><td class="q">c6g, c7g, c8g, c7a and c7i (.4xlarge, 16 vCPU each), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
     </tbody>
   </table></div>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
