@@ -47,6 +47,18 @@ default rel
 %else
 %define PREFILL_BATCHED 0
 %endif
+; Q35B: Qwen3.5 prompt chunks with batched matmuls (q35b_chunk, Linux build)
+%define Q35B 0
+%ifdef QWEN35
+%ifndef BARE_METAL
+%if FAST_Q8 && SSE2 == 0 && AVX1 == 0
+%ifndef NO_Q35B
+%undef Q35B
+%define Q35B 1
+%endif
+%endif
+%endif
+%endif
 
 %ifndef BARE_METAL
 extern q8_prompt
@@ -95,6 +107,22 @@ extern log_f64
 extern matmul_set_wq4
 %endif
 global q35_lt
+%if Q35B
+extern quantize_x_q8_0_to
+extern q8b_xq
+extern q8b_xs
+extern q8b_xsum
+extern q8b_n
+extern q8b_out_stride
+extern q4kf_quant
+extern q4kf_nf
+extern q35_kf_on
+extern g_q35f_on
+extern g_q35vnni
+extern g_q4kf_off
+extern g_wq4
+global g_q35b_off
+%endif
 %endif
 
 extern matmul_set_fp16
@@ -2985,6 +3013,32 @@ transformer_prefill:
     and     r15, Q35_PF_CHUNK - 1       ; (n - 1) mod the ARM engine's chunk
 %endif
 %endif
+%if Q35B
+    ; the ARM engine's chunks (all but the last token, Q35_PF_CHUNK at a
+    ; time, a lone remainder on its own) with batched matmuls (q35b_chunk)
+.q35b_lp:
+    cmp     dword [rel g_q35b_off], 0
+    jne     .per_token
+    lea     rax, [r13 - 1]
+    cmp     rax, 2
+    jb      .per_token
+    mov     rsi, Q35_PF_CHUNK
+    cmp     rax, rsi
+    cmovb   rsi, rax
+    mov     rdi, r12
+    mov     rdx, r14
+    push    rsi
+    sub     rsp, 8
+    call    q35b_chunk
+    add     rsp, 8
+    pop     rsi
+    test    eax, eax
+    jz      .per_token
+    lea     r12, [r12 + rsi*4]
+    add     r14, rsi
+    sub     r13, rsi
+    jmp     .q35b_lp
+%endif
 .per_token:
     test    r13, r13
     jz      .done
@@ -4148,6 +4202,10 @@ l2norm128:
 ; then its pieces, each for its rows of out
 ; ----------------------------------------------------------------------------
 q35_mm:
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    jne     q35b_park                   ; a prompt chunk: batched (q35b_chunk)
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -4218,6 +4276,533 @@ q35_mm:
     pop     rbp
     pop     rbx
     ret
+
+%if Q35B
+; ----------------------------------------------------------------------------
+; Qwen3.5 prompt chunks (Linux build). transformer_prefill hands q35b_chunk
+; the tokens the ARM engine reads in one prompt chunk (up to Q35_PF_CHUNK).
+; Each token runs transformer_forward on its own stack (a coroutine) and its
+; own buffers (the per-token CTX_BUF_* pointers below); at every q35_mm it
+; parks (q35b_park). When all of them have parked at the same matmul, it runs
+; once over the chunk's tokens (q35b_mm_run: the batched kernels, each row of
+; each token the 1-token kernel's, so the same bytes), and the tokens resume
+; in order. Everything between two matmuls - norms, RoPE, the KV store,
+; attention, the DeltaNet conv and state update - runs token by token in
+; order on the calling thread, as one token at a time does, so the shared
+; state (KV cache, DeltaNet state and conv history) sees the same sequence.
+; Fast mode: Q4_K rows take q4kf for every token of the chunk, as the ARM
+; engine's chunk arithmetic (q35_kf_prep for one token).
+; ----------------------------------------------------------------------------
+%define Q35B_NF     10                  ; per-token buffer pointers in g_ctx
+%define Q35B_STK    (256 * 1024)        ; stack per token
+
+; q35b_swap(rdi &save_sp, rsi new_sp): switch stacks (callee-saved registers
+; on each stack). New stacks are prepared as a saved frame (q35b_chunk).
+q35b_swap:
+    push    rbp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [rdi], rsp
+    mov     rsp, rsi
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+; A token's coroutine: transformer_forward(token, pos + i, no logits)
+q35b_entry:
+    sub     rsp, 8
+    mov     rax, [rel q35b_cur]
+    mov     rcx, [rel q35b_tok]
+    mov     edi, [rcx + rax*4]
+    mov     rsi, [rel q35b_pos]
+    add     rsi, rax
+    xor     edx, edx
+    call    transformer_forward
+    mov     rax, [rel q35b_cur]
+    lea     rcx, [rel q35b_done]
+    mov     byte [rcx + rax], 1
+    inc     qword [rel q35b_ndone]
+    lea     rdi, [rel q35b_sp]
+    lea     rdi, [rdi + rax*8]
+    mov     rsi, [rel q35b_msp]
+    call    q35b_swap
+    ud2                                 ; never resumed
+
+; q35_mm while a chunk runs: record this token's input and output, back to
+; the scheduler; returns to q35_mm's caller once the chunk's matmul is done
+q35b_park:
+    mov     rax, [rel q35b_cur]
+    lea     r10, [rel q35b_x]
+    mov     [r10 + rax*8], rsi
+    lea     r10, [rel q35b_out]
+    mov     [r10 + rax*8], rdx
+    test    rax, rax
+    jnz     .chk
+    mov     [rel q35b_W], rdi
+    mov     [rel q35b_M], rcx
+    mov     [rel q35b_K], r8
+    mov     [rel q35b_kind], r9
+    jmp     .go
+.chk:
+    cmp     rdi, [rel q35b_W]           ; every token at the same matmul
+    jne     .bad
+    cmp     r9, [rel q35b_kind]
+    jne     .bad
+.go:
+    inc     qword [rel q35b_npark]
+    lea     rdi, [rel q35b_sp]
+    lea     rdi, [rdi + rax*8]
+    mov     rsi, [rel q35b_msp]
+    sub     rsp, 8
+    call    q35b_swap
+    add     rsp, 8
+    ret
+.bad:
+    ud2
+
+; Internal: q35b_size -> rax = 1 when the buffers fit the model (allocating
+; them on first use or when the model grew), 0 if not
+q35b_size:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    lea     rbx, [rel g_ctx]
+    ; Q region: [q | k | v | gate] of an attention layer, [qkv | z] of a DeltaNet layer
+    mov     rax, [rbx + CTX_Q_DIM]
+    add     rax, [rbx + CTX_KV_DIM]
+    add     rax, [rbx + CTX_KV_DIM]
+    add     rax, [rbx + CTX_GATE_DIM]
+    mov     rcx, [rbx + CTX_CONV_DIM]
+    add     rcx, [rbx + CTX_VAL_DIM]
+    cmp     rcx, rax
+    cmova   rax, rcx
+    mov     r12, rax                    ; max M of a proj matmul
+    shl     rax, 2
+    mov     rcx, [rbx + CTX_BUF_V]
+    sub     rcx, [rbx + CTX_BUF_Q]
+    mov     rdx, [rbx + CTX_KV_DIM]
+    add     rdx, [rbx + CTX_GATE_DIM]
+    lea     rcx, [rcx + rdx*4]
+    cmp     rcx, rax
+    cmova   rax, rcx
+    add     rax, 63
+    and     rax, -64
+    mov     r13, rax                    ; Q region bytes
+    ; gate | up
+    mov     rax, [rbx + CTX_HIDDEN_DIM]
+    lea     rax, [rax*8]
+    mov     rcx, [rbx + CTX_BUF_UP]
+    sub     rcx, [rbx + CTX_BUF_GATE]
+    mov     rdx, [rbx + CTX_HIDDEN_DIM]
+    lea     rcx, [rcx + rdx*4]
+    cmp     rcx, rax
+    cmova   rax, rcx
+    add     rax, 63
+    and     rax, -64
+    mov     r14, rax                    ; gate | up bytes
+    mov     rax, [rbx + CTX_HIDDEN_DIM]
+    add     rax, rax
+    cmp     rax, r12
+    cmova   r12, rax
+    mov     rax, [rbx + CTX_DIM]
+    cmp     rax, r12
+    cmova   r12, rax                    ; max M
+    ; offsets: X, XB, Q, ATT_OUT, GATE, COS, SIN
+    mov     rdx, [rbx + CTX_DIM]
+    shl     rdx, 2
+    add     rdx, 63
+    and     rdx, -64                    ; dim bytes
+    xor     eax, eax
+    mov     [rel q35b_off + 0*8], rax   ; X
+    add     rax, rdx
+    mov     [rel q35b_off + 1*8], rax   ; XB
+    add     rax, rdx
+    mov     [rel q35b_off + 2*8], rax   ; Q
+    mov     rcx, [rbx + CTX_BUF_K]
+    sub     rcx, [rbx + CTX_BUF_Q]
+    add     rcx, rax
+    mov     [rel q35b_off + 3*8], rcx   ; K
+    mov     rcx, [rbx + CTX_BUF_V]
+    sub     rcx, [rbx + CTX_BUF_Q]
+    add     rcx, rax
+    mov     [rel q35b_off + 4*8], rcx   ; V
+    add     rax, r13
+    mov     [rel q35b_off + 5*8], rax   ; ATT_OUT
+    mov     rcx, [rbx + CTX_Q_DIM]
+    mov     r8, [rbx + CTX_VAL_DIM]
+    cmp     r8, rcx
+    cmova   rcx, r8
+    shl     rcx, 2
+    add     rcx, 63
+    and     rcx, -64
+    add     rax, rcx
+    mov     [rel q35b_off + 6*8], rax   ; GATE
+    mov     rcx, [rbx + CTX_BUF_UP]
+    sub     rcx, [rbx + CTX_BUF_GATE]
+    add     rcx, rax
+    mov     [rel q35b_off + 7*8], rcx   ; UP
+    add     rax, r14
+    mov     rcx, [rbx + CTX_ROT_DIM]
+    shl     rcx, 1                      ; (rot / 2) floats
+    add     rcx, 64
+    and     rcx, -64
+    mov     [rel q35b_off + 8*8], rax   ; COS
+    add     rax, rcx
+    mov     [rel q35b_off + 9*8], rax   ; SIN
+    add     rax, rcx
+    add     rax, 4096 + 64
+    and     rax, -4096
+    mov     r15, rax                    ; per-token bytes
+    ; need: PREFILL_BATCH_MAX * (tsz + maxM * 4 + stack)
+    mov     rcx, r12
+    shl     rcx, 2
+    add     rcx, 4095
+    and     rcx, -4096
+    lea     rax, [r15 + rcx + Q35B_STK]
+    imul    rax, rax, PREFILL_BATCH_MAX
+    cmp     rax, [rel q35b_bytes]
+    jbe     .fits
+    push    rax
+    push    rcx
+    mov     rdi, [rel q35b_mem]
+    test    rdi, rdi
+    jz      .new
+    mov     rsi, [rel q35b_bytes]
+    call    sys_munmap
+    mov     qword [rel q35b_mem], 0
+    mov     qword [rel q35b_bytes], 0
+.new:
+    mov     rdi, [rsp + 8]
+    call    sys_mmap_anon
+    pop     rcx
+    pop     rdx
+    cmp     rax, -4096
+    ja      .fail
+    test    rax, rax
+    jz      .fail
+    mov     [rel q35b_mem], rax
+    mov     [rel q35b_bytes], rdx
+.fits:
+    mov     rax, [rel q35b_mem]
+    mov     [rel q35b_buf], rax
+    mov     [rel q35b_tsz], r15
+    mov     rdx, r15
+    imul    rdx, rdx, PREFILL_BATCH_MAX
+    add     rax, rdx
+    mov     [rel q35b_tmp], rax
+    mov     [rel q35b_maxm], r12
+    imul    rcx, rcx, PREFILL_BATCH_MAX
+    add     rax, rcx
+    mov     [rel q35b_stk], rax
+    mov     eax, 1
+    jmp     .ret
+.fail:
+    xor     eax, eax
+.ret:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; uint32 q35b_chunk(const uint32 *tokens, uint64 c (2..PREFILL_BATCH_MAX),
+;                   uint64 pos): the chunk's tokens at pos .. pos + c - 1,
+; no logits. 0 (nothing done) when the buffers cannot be had.
+; ----------------------------------------------------------------------------
+q35b_chunk:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     [rel q35b_tok], rdi
+    mov     [rel q35b_n], rsi
+    mov     [rel q35b_pos], rdx
+    call    q35b_size
+    test    eax, eax
+    jz      .ret
+    lea     rbx, [rel g_ctx]
+    xor     ecx, ecx
+.save:
+    lea     rax, [rel q35b_fld]
+    mov     rdx, [rax + rcx*8]
+    mov     rax, [rbx + rdx]
+    lea     rdx, [rel q35b_base]
+    mov     [rdx + rcx*8], rax
+    inc     ecx
+    cmp     ecx, Q35B_NF
+    jb      .save
+    xor     r12d, r12d
+.init:
+    cmp     r12, [rel q35b_n]
+    jae     .init_done
+    mov     rax, r12
+    imul    rax, rax, Q35B_STK
+    add     rax, [rel q35b_stk]
+    add     rax, Q35B_STK - 72
+    lea     rcx, [rel q35b_entry]
+    mov     [rax + 56], rcx
+    lea     rcx, [rel q35b_sp]
+    mov     [rcx + r12*8], rax
+    lea     rcx, [rel q35b_done]
+    mov     byte [rcx + r12], 0
+    inc     r12
+    jmp     .init
+.init_done:
+    mov     qword [rel q35b_ndone], 0
+    mov     dword [rel q35b_on], 1
+.round:
+    mov     qword [rel q35b_npark], 0
+    xor     r12d, r12d
+.res:
+    cmp     r12, [rel q35b_n]
+    jae     .res_done
+    lea     rcx, [rel q35b_done]
+    cmp     byte [rcx + r12], 0
+    jne     .res_next
+    mov     [rel q35b_cur], r12
+    mov     r13, r12
+    imul    r13, [rel q35b_tsz]
+    add     r13, [rel q35b_buf]         ; the token's buffers
+    xor     ecx, ecx
+.ptr:
+    lea     rax, [rel q35b_off]
+    mov     rdx, [rax + rcx*8]
+    add     rdx, r13
+    lea     rax, [rel q35b_fld]
+    mov     rax, [rax + rcx*8]
+    mov     [rbx + rax], rdx
+    inc     ecx
+    cmp     ecx, Q35B_NF
+    jb      .ptr
+    lea     rdi, [rel q35b_msp]
+    lea     rcx, [rel q35b_sp]
+    mov     rsi, [rcx + r12*8]
+    call    q35b_swap
+.res_next:
+    inc     r12
+    jmp     .res
+.res_done:
+    mov     rax, [rel q35b_ndone]
+    cmp     rax, [rel q35b_n]
+    je      .fin
+    test    rax, rax
+    jnz     .bad
+    mov     rax, [rel q35b_npark]
+    cmp     rax, [rel q35b_n]
+    jne     .bad
+    call    q35b_mm_run
+    jmp     .round
+.bad:
+    ud2
+.fin:
+    mov     dword [rel q35b_on], 0
+    xor     ecx, ecx
+.rest:
+    lea     rax, [rel q35b_base]
+    mov     rdx, [rax + rcx*8]
+    lea     rax, [rel q35b_fld]
+    mov     rax, [rax + rcx*8]
+    mov     [rbx + rax], rdx
+    inc     ecx
+    cmp     ecx, Q35B_NF
+    jb      .rest
+    mov     eax, 1
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; Internal: q35b_mm_run - the parked q35_mm (q35b_W/M/K/kind, the layer in
+; q35_l) over every token of the chunk, pieces too, as q35_mm does
+q35b_mm_run:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     rax, [rel q35_l]
+    imul    rax, rax, LT_SZ
+    lea     rbx, [rel q35_lt]
+    add     rbx, rax
+    mov     r14, [rel q35b_W]
+    mov     r15, [rel q35b_M]
+    mov     r13, [rel q35b_K]
+    mov     rbp, [rel q35b_kind]
+    cmp     ebp, 2
+    jne     .one
+    mov     eax, [rbx + LT_PROJM]
+    test    eax, eax
+    cmovnz  r15, rax
+.one:
+    movzx   edi, byte [rbx + LT_WT + rbp - 2]
+    call    matmul_set_wq4
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rdx, r13
+    xor     ecx, ecx
+    call    q35b_bmm
+    cmp     ebp, 2
+    jne     .done
+    xor     r12d, r12d
+.pc:
+    cmp     r12d, [rbx + LT_NPC]
+    jae     .done
+    mov     rax, r12
+    shl     rax, 4
+    lea     r14, [rbx + rax + LT_PC]
+    movzx   edi, byte [rbx + LT_PCWT + r12]
+    call    matmul_set_wq4
+    lea     rax, [rel g_ctx]
+    mov     rdi, [r14 + PC_OFF]
+    add     rdi, [rax + CTX_MMAP_BASE]
+    mov     esi, [r14 + PC_M]
+    mov     rdx, r13
+    mov     ecx, [r14 + PC_ROW]
+    shl     rcx, 2
+    call    q35b_bmm
+    inc     r12d
+    jmp     .pc
+.done:
+    xor     edi, edi
+    call    matmul_set_wq4
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; Internal: q35b_bmm(W rdi, M rsi, K rdx, row offset bytes rcx): out_t +
+; offset = W @ x_t for every token t of the chunk, through the batched kernels
+q35b_bmm:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     rbp, rsi
+    mov     r13, rdx
+    mov     r14, rcx
+    cmp     rbp, [rel q35b_maxm]
+    ja      .bad
+    xor     r15d, r15d                  ; 1: q4kf (fast mode, Q4_K)
+    cmp     dword [rel g_q35f_on], 0
+    je      .q
+    cmp     dword [rel g_q35vnni], 0
+    je      .q
+    cmp     dword [rel g_q4kf_off], 0
+    jne     .q
+    cmp     dword [rel g_wq4], 2
+    jne     .q
+    test    r13d, 255
+    jnz     .q
+    cmp     r13, PREFILL_MAX_K
+    ja      .q
+    mov     r15d, 1
+.q:
+    xor     r12d, r12d
+.qlp:
+    cmp     r12, [rel q35b_n]
+    jae     .qdone
+    lea     rax, [rel q35b_x]
+    mov     rdi, [rax + r12*8]
+    mov     rsi, r13
+    test    r15d, r15d
+    jz      .q8
+    mov     rdx, r12
+    call    q4kf_quant
+    jmp     .qnext
+.q8:
+    mov     rdx, r12
+    imul    rdx, rdx, Q8B_XQ_STRIDE
+    lea     rax, [rel q8b_xq]
+    add     rdx, rax
+    mov     rcx, r12
+    imul    rcx, rcx, Q8B_XS_STRIDE
+    lea     r8, [rel q8b_xsum]
+    add     r8, rcx
+    lea     rax, [rel q8b_xs]
+    add     rcx, rax
+    call    quantize_x_q8_0_to
+.qnext:
+    inc     r12
+    jmp     .qlp
+.qdone:
+    test    r15d, r15d
+    jz      .mm
+    mov     rax, [rel q35b_n]
+    mov     [rel q4kf_nf], rax
+    mov     dword [rel q35_kf_on], 1
+.mm:
+    mov     rax, rbp
+    shl     rax, 2
+    mov     [rel q8b_out_stride], rax
+    mov     rax, [rel q35b_n]
+    mov     [rel q8b_n], rax
+    mov     rdi, rbx
+    xor     esi, esi
+    mov     rdx, [rel q35b_tmp]
+    mov     rcx, rbp
+    mov     r8, r13
+    call    tp_matmul_q8_0
+    mov     qword [rel q8b_n], 0
+    mov     dword [rel q35_kf_on], 0
+    xor     r12d, r12d
+.slp:
+    cmp     r12, [rel q35b_n]
+    jae     .sdone
+    lea     rax, [rel q35b_out]
+    mov     rdi, [rax + r12*8]
+    add     rdi, r14
+    mov     rsi, r12
+    imul    rsi, rbp
+    shl     rsi, 2
+    add     rsi, [rel q35b_tmp]
+    mov     rcx, rbp
+    cld
+    rep movsd
+    inc     r12
+    jmp     .slp
+.sdone:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.bad:
+    ud2
+%endif
 
 deltanet_layer:
     push    rbx
@@ -5541,6 +6126,10 @@ ga_merge:
 %endif
 
 section .rodata
+%if Q35B
+align 8
+q35b_fld: dq CTX_BUF_X, CTX_BUF_XB, CTX_BUF_Q, CTX_BUF_K, CTX_BUF_V, CTX_BUF_ATT_OUT, CTX_BUF_GATE, CTX_BUF_UP, CTX_BUF_COS, CTX_BUF_SIN
+%endif
 %ifdef QWEN35
 align 16
 t_one:      dd 1.0
@@ -5628,6 +6217,35 @@ pf_q8prev: resd 1                       ; transformer_prefill: q8_prompt's previ
 %ifdef QWEN35
 alignb 8
 q35_l:  resq 1                          ; the layer transformer_forward runs (q35_mm)
+%if Q35B
+q35b_on:    resd 1                      ; 1 while q35b_chunk runs (q35_mm parks)
+g_q35b_off: resd 1                      ; 1: Qwen3.5 prompts one token at a time
+alignb 8
+q35b_tok:   resq 1                      ; the chunk's tokens, count, first position
+q35b_n:     resq 1
+q35b_pos:   resq 1
+q35b_cur:   resq 1                      ; the token running now
+q35b_ndone: resq 1
+q35b_npark: resq 1
+q35b_msp:   resq 1                      ; the scheduler's stack
+q35b_W:     resq 1                      ; the parked matmul (token 0's arguments)
+q35b_M:     resq 1
+q35b_K:     resq 1
+q35b_kind:  resq 1
+q35b_mem:   resq 1                      ; buffers + output staging + stacks (sys_mmap_anon)
+q35b_bytes: resq 1
+q35b_buf:   resq 1
+q35b_tsz:   resq 1                      ; bytes per token's buffers
+q35b_tmp:   resq 1                      ; batched matmul output, M floats per token
+q35b_maxm:  resq 1
+q35b_stk:   resq 1
+q35b_off:   resq Q35B_NF                ; per-token buffer offsets (q35b_size)
+q35b_base:  resq Q35B_NF                ; g_ctx's own pointers, restored after the chunk
+q35b_sp:    resq PREFILL_BATCH_MAX
+q35b_x:     resq PREFILL_BATCH_MAX      ; each token's matmul input and output
+q35b_out:   resq PREFILL_BATCH_MAX
+q35b_done:  resb PREFILL_BATCH_MAX
+%endif
 q35_lt: resb MODEL_MAX_LAYERS * LT_SZ   ; weight types per layer (constants.inc)
 %endif
 bb_n:  resq 1                           ; tokens in the current batched forward

@@ -105,6 +105,12 @@ global g_q4kf_off
 %if Q4KF35
 global q35_kf_prep
 global g_q35_kftok
+global g_wq4
+global q35_kf_on                        ; q35b (transformer.asm): a chunk's Q4_K rows on q4kf
+global q4kf_nf
+global q4kf_quant
+global g_q35f_on
+global g_q35vnni
 %endif
 %if FAST_Q8
 global quantize_x_q8_0
@@ -124,7 +130,7 @@ global q8_xsum_ptr
 global matmul_q4k_range
 %endif
 global quantize_x_q8_0_to
-%ifndef QWEN35
+%if 1 ; QWEN35 too: Qwen3.5 prompt chunks (transformer.asm q35b)
 global matmul_q8_0_batch_range
 global q8b_xq
 global q8b_xs
@@ -994,7 +1000,7 @@ matmul_q4_0_range:
     lea     r11, [rel q8_xq]
     lea     rbp, [rel q8_xs]
     jmp     q4_0_range_body
-%ifndef QWEN35
+%if 1
 ; matmul_q4_0_range_b: the same on batch slot rsi's activations (q4_batch_range)
 matmul_q4_0_range_b:
     push    rbx
@@ -1138,7 +1144,7 @@ matmul_q4k_range:
     lea     rbp, [rel q8_xs]
     lea     r13, [rel q8_xsum]
     jmp     q4k_range_body
-%ifndef QWEN35
+%if 1
 ; matmul_q4k_range_b: the same on batch slot rsi's activations (q4_batch_range)
 matmul_q4k_range_b:
     push    rbx
@@ -1253,7 +1259,7 @@ align 16
     pop     rbx
     ret
 
-%ifndef QWEN35
+%if 1
 ; ----------------------------------------------------------------------------
 ; q4_batch_range(W rdi, (unused), out rdx, K rcx, r0 r8, r1 r9): batched
 ; prefill against a Q4_0 / Q4_K matrix (g_wq4). Rows in tiles of Q4B_TILE;
@@ -1338,8 +1344,8 @@ matmul_q4_dispatch:
 
 %endif
 
-%ifndef QWEN35
-; Batched prefill only (transformer.asm prefills per token in the qwen35 kernel)
+%if 1
+; Batched prefill (Qwen3 chunks; Qwen3.5 chunks through transformer.asm q35b)
 ; ----------------------------------------------------------------------------
 ; void matmul_q8_0_batch_range(const void *W, (unused), float *out,
 ;                              uint64 K, uint64 r0, uint64 r1)
@@ -2139,7 +2145,9 @@ q8v_quant:
     pop     rbx
     ret
 %endif
+%endif ; the batched kernels (Qwen3.5 builds too)
 
+%ifndef QWEN35
 %if Q8V
 %include "matmul_fast.inc"
 %include "matmul_q4kv.inc"
@@ -2175,8 +2183,10 @@ matmul_q8_0_range_any:
 matmul_q8_0_range_any_lone:
 %if Q4KF35
     cmp     dword [rel q35_kf_on], 0
-    jne     q4kf_batch_range            ; a chunk token's Q4_K rows (q35_kf_prep)
+    jne     q4kf_batch_range            ; chunk tokens' Q4_K rows (q35_kf_prep, q35b)
 %endif
+    cmp     qword [rel q8b_n], 0
+    jne     matmul_q8_0_batch_range     ; a Qwen3.5 prompt chunk (transformer.asm q35b)
     jmp     matmul_q8_0_range
 
 %if Q4KF35
@@ -2188,6 +2198,8 @@ matmul_q8_0_range_any_lone:
 ; AVX-512 VNNI, the matrix is Q4_K and no --no-q4k-batch; else 0 (exact).
 ; ----------------------------------------------------------------------------
 q35_kf_prep:
+    cmp     qword [rel q8b_n], 0
+    jne     .keep                       ; a chunk: q35b set q35_kf_on and quantized
     xor     eax, eax
     cmp     dword [rel g_q35_kftok], 0
     je      .set
@@ -2209,6 +2221,7 @@ q35_kf_prep:
     mov     eax, 1
 .set:
     mov     [rel q35_kf_on], eax
+.keep:
     ret
 %endif
 %endif
@@ -2810,7 +2823,7 @@ alignb 64
 q8_xs:        resb (Q8_MAX_K / 32) * 4
 alignb 64
 q8_xsum:      resb (Q8_MAX_K / 32) * 4
-%ifndef QWEN35
+%if 1
 alignb 4096
 q8b_xq:       resb Q8B_MAX_N * Q8B_XQ_STRIDE
 alignb 64
@@ -2868,11 +2881,11 @@ q4k_tstart:     resq 1                  ; q4kv_batch_range's first token
 g_q4kf_off:     resd 1                  ; 1: --no-q4k-batch (no q4kf)
 %if Q4KF35
 alignb 4096
-q4kf_xq:      resb 16 * Q8B_XQ_STRIDE   ; q4kf reads 16 tokens' codes: token 0 here
+q4kf_xq:      resb Q8B_MAX_N * Q8B_XQ_STRIDE   ; q4kf inputs: a chunk's tokens (q35b), or token 0
 alignb 64
-q4kf_s:       resb PREFILL_MAX_K
+q4kf_s:       resb (Q8B_MAX_N / 16) * PREFILL_MAX_K
 alignb 64
-q4kf_xs:      resb (PREFILL_MAX_K / 256) * 64
+q4kf_xs:      resb (Q8B_MAX_N / 16) * (PREFILL_MAX_K / 256) * 64
 alignb 8
 q4kf_nf:      resq 1
 g_q35_kftok:  resd 1                    ; 1: the token is one ARM reads in a chunk
