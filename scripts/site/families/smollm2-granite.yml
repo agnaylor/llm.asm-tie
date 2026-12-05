@@ -189,8 +189,8 @@ numbers:
     value: SmolLM2-1.7B 126 tok/s, Granite 2B 85 tok/s, Granite 8B 27.6 tok/s
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
   - what: Reading the prompt on x86, vs llama.cpp
-    value: "c7i: SmolLM2 0.95 to 1.12x and Granite 2B 1.06 to 1.15x at 16 threads, both 1.07x or more at 8. c7a: SmolLM2 1.24 to 1.73x, Granite 2B 1.57 to 1.87x. Both modes"
-    where: c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
+    value: "SmolLM2: c7i 1.49 to 1.54x at 8 threads, 1.27 to 1.30x at 16; c7a 1.56 to 1.89x. Granite 2B: c7i 1.06 to 1.15x at 16 threads and 1.07x or more at 8; c7a 1.57 to 1.87x"
+    where: c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads; SmolLM2 with prompts of about 900, 2,500 and 6,500 tokens in the images' default mode, Granite with about 512 and 2,048 in both modes
   - what: Writing the answer on x86, vs llama.cpp
     value: SmolLM2 and Granite 2B 0.95 to 1.16x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a
     where: c7a.4xlarge and c7i.4xlarge
@@ -202,7 +202,6 @@ licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "On Intel (c7i) at 16 threads SmolLM2 reads 2,048-token prompts at about llama.cpp's speed (0.95 to 1.01x)."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
   - "Tested on Graviton4, c7i and c7a; SmolLM2 and Granite 2B also measured on Graviton2 and 3. Not tried on Graviton5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."

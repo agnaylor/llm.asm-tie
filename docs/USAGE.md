@@ -214,7 +214,12 @@ decode is `q8v_range`, the same arithmetic two rows at a time. A prompt chunk's
 attention runs as one pool job; with pairs of query heads (Qwen3) an item is
 a pair of heads, a chunk of 512 positions and 8 of the chunk's tokens, which
 read each cached K row and each block of 32 V rows once for all 8, with each
-token's own operations in its own order (`ga_block`). The x86 thread pool
+token's own operations in its own order (`ga_block`). On CPUs with AVX-512
+(heads of 64 or 128) prompt and decode attention widen each block's K rows
+once into a staging area laid out like the dot product's four accumulators,
+sum eight scores' partials together and let two rows or heads share each V
+row (`ga_block_z`, `gbz_*`): the same operations per score, the same bytes.
+The x86 thread pool
 hands out rows and items in chunks from a shared counter, so a slow thread
 takes fewer of them; a 1-token matmul keeps one fixed slice of rows per
 thread. Rows are independent, so the output does not change. The ARM fast build (every

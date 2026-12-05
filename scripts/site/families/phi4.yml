@@ -144,7 +144,7 @@ numbers:
     value: 0.97 to 1.04x with an empty context; 0.99 to 1.05x with 2,048 tokens in the cache
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
   - what: x86 reading the prompt, vs llama.cpp
-    value: 1.44 to 1.70x on c7a; on c7i, where both use AMX, 1.14 to 1.23x at 16 threads and 1.07x or more at 8
+    value: "1.44 to 1.70x on c7a; on c7i, where both use AMX, 1.14 to 1.23x at 16 threads and 1.07x or more at 8. With the AVX-512 attention, a 2,164-token prompt at 16 threads in the images' default mode: 1.43x on c7i, 1.59x on c7a"
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, both modes, prompts of 512 and 2,048 tokens
 how: [terms, threads, context, decide, tiers]
 licence:

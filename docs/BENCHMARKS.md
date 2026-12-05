@@ -538,6 +538,21 @@ Models with an odd number of query heads per KV head (SmolLM2: one, Phi-4-mini: 
 
 SmolLM2 prompts on c7i at 8 threads are now 0.88 to 1.13x llama.cpp (were 0.68 to 1.02x), at 16 threads 0.73 to 0.91x (were 0.57 to 0.83x); on c7a 1.35 to 1.75x.
 
+### x86, attention on AVX-512
+
+On CPUs with AVX-512 and heads of 64 or 128, attention widens each block of 32 cached K rows once for all of an item's tokens and heads, sums eight scores together and lets two rows or heads share each V row, with the operations of each score and output element unchanged: text and logits identical to the build before for Qwen3-0.6B, Qwen3-1.7B Q4_K_M, SmolLM2-1.7B, Phi-4-mini, Qwen2.5-0.5B and Mistral-7B Q4_K_M in `--exact`, `--fast-prompt` and `--fast` (c7i and c7a), and the same hashes on c7i, c7a and c8g in every mode with `--kv f16` and `--kv f32`. `--fast-prompt`, median of 3, prompt tok/s, before / after / llama.cpp b12855 `-fa 1` (the same token counts) on the same instance:
+
+| machine | model | threads | ~900 tokens | ~2,500 tokens | ~6,500 tokens |
+|---|---|---:|---:|---:|---:|
+| c7i.4xlarge | SmolLM2-1.7B Q8_0 | 8 | 574 / 666 / 432 | 401 / 531 / 357 | 225 / 345 / 227 |
+| c7i.4xlarge | SmolLM2-1.7B Q8_0 | 16 | 554 / 638 / 491 | 396 / 526 / 405 | 231 / 361 / 285 |
+| c7a.4xlarge | SmolLM2-1.7B Q8_0 | 8 | 449 / 479 / 254 | 357 / 413 / 223 | 232 / 300 / 166 |
+| c7a.4xlarge | SmolLM2-1.7B Q8_0 | 16 | 729 / 773 / 480 | 587 / 672 / 416 | 387 / 490 / 314 |
+
+Other models, 2,160 to 2,560-token prompts, 16 threads, c7i / c7a: Qwen3-0.6B Q8_0 775 / 1165 / 842 and 1225 / 1390 / 985; Phi-4-mini Q8_0 252 / 317 / 222 and 328 / 357 / 225; Mistral-7B Q4_K_M 146 / 169 / 114 and 171 / 179 / 139; Qwen2.5-0.5B Q8_0 1188 / 1743 / 1512 and 1893 / 2237 / 1477.
+
+Writing 64 tokens after a prompt, 16 threads, before / after / llama.cpp at the same depth (the faster of `-fa 0` and `-fa 1`): Qwen3-0.6B after 6,103 tokens 54.5 / 56.2 / 38.7 on c7i, 53.9 / 54.3 / 41.5 on c7a; Mistral-7B Q4_K_M after 2,560 tokens 16.1 / 15.9 / 11.5 on c7i, 14.16 / 14.17 / 14.33 on c7a. On c7a Mistral's attention already costs about half of llama.cpp's per token; the 1% gap is in the Q4_K weights (15.0 against llama.cpp's 16.5 with no context, on the main before the AMX prompt kernels).
+
 ## Graviton4, Phi-4-mini
 
 bartowski's Phi-4-mini-instruct Q8_0 GGUF file, same setup as above (c8g.4xlarge, Graviton4, 16 vCPU, fast build, median of 3; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on). tok/s, TIE / llama.cpp:
