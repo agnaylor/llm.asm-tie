@@ -123,6 +123,7 @@ class Bf16Ref:
         eps, theta = c["rms_norm_eps"], c["rope_theta"]
         N = len(tokens)
         A = getattr(self, "act_quant", None) or (lambda x: x)    # what a matmul does to its input vector
+        KR = getattr(self, "kv_round", None) or (lambda x: x)    # what the KV cache does to a stored row
         h = np.concatenate([self.emb(t, t + 1) for t in tokens], axis=0)  # [N, D]
         if self.fq:
             h = _fq_q8(h)
@@ -150,7 +151,8 @@ class Bf16Ref:
             k = (A(xn) @ W("self_attn.k_proj").T).reshape(N, KV, hd)
             v = (A(xn) @ W("self_attn.v_proj").T).reshape(N, KV, hd)
             q = rope(rms(q, W("self_attn.q_norm")))
-            k = rope(rms(k, W("self_attn.k_norm")))
+            k = KR(rope(rms(k, W("self_attn.k_norm"))))
+            v = KR(v)
             att = np.empty((N, H, hd), dtype=np.float32)
             g = H // KV
             for hh in range(H):

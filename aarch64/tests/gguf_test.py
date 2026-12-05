@@ -48,6 +48,8 @@ PROMPTS = ["hello world", "The quick brown fox\n\njumps over the lazy dog.",
            "def f(x):\n    return x  # café ☕"]
 KERNELS = [[], ["--kernel", "r1legacy"], ["--kernel", "il16sdot"], ["--kernel", "il8mmla"],
            ["--kernel", "r1legacy", "--q4-kernel", "q4r1"], ["--kernel", "il16sdot", "--q4-kernel", "q4il"]]
+# each build's own KV cache precision (--fast stores 16-bit rows), for gguf_ref.py to round the same way
+KV = {"exact": "f32", "fast": "f16"}
 
 
 def run(runner, binary, model, prompt, n, t, extra, tmp, tag):
@@ -124,7 +126,7 @@ def main():
                 for name, binary in bins:
                     p = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "scripts", "gguf_ref.py"),
                                         "--gguf", os.path.join(a.dir, f), "--bin", binary, "--run", a.run,
-                                        "--threads", "2", "--act-quant", "--tol", "5e-3"],
+                                        "--threads", "2", "--act-quant", "--tol", "5e-3", "--kv", KV[name]],
                                        capture_output=True, timeout=3600)
                     check("%s %s: logits agree with the numpy reference on the weights the loader makes" % (f, name),
                           p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
@@ -199,7 +201,7 @@ def main():
                 for name, binary in bins:
                     p = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "scripts", "gguf_ref.py"),
                                         "--gguf", os.path.join(a.dir, f), "--bin", binary, "--run", a.run,
-                                        "--threads", "2", "--act-quant", "--tol", tol],
+                                        "--threads", "2", "--act-quant", "--tol", tol, "--kv", KV[name]],
                                        capture_output=True, timeout=3600)
                     check("%s %s: logits agree with the numpy reference (untied head)" % (f, name),
                           p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))

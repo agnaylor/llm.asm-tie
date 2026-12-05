@@ -26,6 +26,12 @@ own exp and a rounding that falls the other way here and there (the two
 generated test files: 3e-5 and 2e-3 of the spread; the test uses --tol 5e-3;
 a real Qwen3-1.7B Q4_K_M file: 1.4e-2 with it as without).
 
+--kv f16 | f32 is passed to the engine and the reference follows it: with
+f16 the reference rounds every K row (after the norm and RoPE) and V row to
+float16 as the engine's KV cache stores them. Without it the reference keeps
+32 bits, which is what --fast no longer does by default (a generated file:
+1.2e-2 of the spread off with the 16-bit cache, 3e-7 with --kv f32).
+
 A Qwen3.5 file (general.architecture qwen35) runs through the Qwen3.5
 forward pass of scripts/qwen35/ref_asmbin.py, layer by layer over all
 positions. Its recurrent layers carry one rounding that falls the other way
@@ -285,6 +291,8 @@ def main():
     ap.add_argument("--also-file", action="store_true")
     ap.add_argument("--act-quant", action="store_true",
                     help="the reference rounds every matmul input to int8 steps as the engine does")
+    ap.add_argument("--kv", choices=("f16", "f32"),
+                    help="the engine's KV cache precision (passed on); f16: the reference rounds K and V rows to it")
     ap.add_argument("engine", nargs="*", help="further engine arguments (after --)")
     a = ap.parse_args()
     eval_quant.RUN_PREFIX = a.run.split()
@@ -292,6 +300,10 @@ def main():
     ref = reference(a.gguf)
     if a.act_quant:
         ref.act_quant = eval_quant.act_q8
+    if a.kv:
+        a.engine = ["--kv", a.kv] + a.engine
+        if a.kv == "f16":
+            ref.kv_round = lambda x: x.astype(np.float16).astype(np.float32)
     prompts = ([[int(x) for x in t.split(",")] for t in a.tokens] if a.tokens
                else [eval_quant.tokenize(a.bin, a.gguf, a.p)])
     ok, tight = True, 0
@@ -311,6 +323,7 @@ def main():
         if a.also_file:
             fref = reference(a.gguf, file_values=True)
             fref.act_quant = getattr(ref, "act_quant", None)       # the same rounding of matmul inputs
+            fref.kv_round = getattr(ref, "kv_round", None)
             rel2, same2, _, kl2 = compare(fref.logits(toks), want)
             print("  conversion to Q8_0 (reference against the file's own values): largest difference %.5f of the "
                   "logit spread, top-1 equal at %d of %d, KL %.6f" % (rel2, same2, n, kl2))
