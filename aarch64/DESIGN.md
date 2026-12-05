@@ -1876,7 +1876,7 @@ tokens share every code vector load and nibble split; G_c gets a pass of its
 own over the scale bytes. Each F_c and G_c of a (row, token) gets the
 operations of `q4i_range_k` in the same order, and the row is put together
 the same way, so the bytes are again those of one token at a time. About 40
-instructions per pair and token, against 64. Groups go in tiles of 16 rows,
+instructions per pair and token, against 64. Groups go in tiles of 64 rows,
 so a batch's activations stay in cache across the tile. The last batch of a
 chunk repeats its first token in the unused places and stores nothing for
 them.

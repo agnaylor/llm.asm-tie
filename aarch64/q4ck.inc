@@ -16,13 +16,13 @@
 // - ((G0 + G1) + (G2 + G3)) with the NaN mapping: the bytes of one token at a
 // time. Fewer than 8 tokens left: the others repeat token s (not stored).
 //
-// Tiles of Q4CK_TG groups (16 rows): a batch's activations stay in cache for
+// Tiles of Q4CK_TG groups (64 rows): a batch's activations stay in cache for
 // the tile's groups. Instructions per pair and token: about 40 (q4i_range_k
 // 64). q4ck_range(x0 copy base (group 0), x3 K, x4 r0, x5 r1), r0 < r1, for
 // the q8b_n vectors of q8b_quant_plain. Saves x19-x28, d8-d15.
 // ============================================================================
 
-        .equ    Q4CK_TG, 4                      // groups of 4 rows per tile
+        .equ    Q4CK_TG, 16                     // groups of 4 rows per tile
         .equ    Q4CK_PTR, 176                   // frame: codes / xs / xsum pointers of the batch
         .equ    Q4CK_SCR, 384                   // frame: F0..F3, G0..G3 per token (128 B)
         .equ    Q4CK_FRAME, Q4CK_SCR + 8 * 128
