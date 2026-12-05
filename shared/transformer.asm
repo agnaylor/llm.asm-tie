@@ -2818,10 +2818,15 @@ transformer_forward:
 %endif
 
     ; SwiGLU: buf_gate = silu(buf_gate) * buf_up
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    jne     .swiglu_done                ; a prompt chunk: q35b_mm_run did it for every token
+%endif
     mov     rdi, [rbx + CTX_BUF_GATE]
     mov     rsi, [rbx + CTX_BUF_UP]
     mov     rdx, [rbx + CTX_HIDDEN_DIM]
     call    silu_mul_avx2
+.swiglu_done:
 
     ; down_proj + residual
 %ifdef QWEN35
@@ -4758,12 +4763,47 @@ q35b_mm_run:
 .done:
     xor     edi, edi
     call    matmul_set_wq4
+    cmp     ebp, 4
+    jne     .ret
+    lea     rdi, [rel q35b_swiglu]      ; gate | up: the tokens' SwiGLU across the pool
+    mov     rsi, [rel q35b_n]
+    call    tp_run
+.ret:
     add     rsp, 8
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbp
+    pop     rbx
+    ret
+
+; Internal: q35b_swiglu(i0, i1) (tp_run): gate = silu(gate) * up of tokens
+; [i0, i1), as transformer_forward after the gate | up matmul
+q35b_swiglu:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     r13, rbx
+    imul    r13, [rel q35b_tsz]
+    add     r13, [rel q35b_buf]
+    mov     rdi, [rel q35b_off + 6*8]
+    add     rdi, r13
+    mov     rsi, [rel q35b_off + 7*8]
+    add     rsi, r13
+    lea     rax, [rel g_ctx]
+    mov     rdx, [rax + CTX_HIDDEN_DIM]
+    call    silu_mul_avx2
+    inc     rbx
+    jmp     .lp
+.done:
+    pop     r13
+    pop     r12
     pop     rbx
     ret
 
@@ -5253,10 +5293,15 @@ deltanet_layer:
     mov     r14, [rbx + CTX_CONV_DIM]
     shl     r14, 2
     add     r14, [rbx + CTX_BUF_Q]      ; z region
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    jne     .z_done                     ; a prompt chunk: dn_chunk_range did it, head by head
+%endif
     mov     rdi, r14
     mov     rsi, [rbx + CTX_BUF_ATT_OUT]
     mov     rdx, [rbx + CTX_VAL_DIM]
     call    silu_mul_avx2               ; z = silu(z) * on
+.z_done:
 
     mov     rdi, [rbp + 8*3]            ; out_proj
     mov     rsi, r14
@@ -5465,6 +5510,19 @@ dn_chunk_range:
     mov     rdx, [rel q35b_off + 5*8]
     add     rdx, r14                    ; its att_out
     call    dn_head
+    ; z = silu(z) * o for the head's 128 values (elementwise, as deltanet_layer)
+    mov     rax, r12
+    shl     rax, 9
+    mov     rsi, [rel q35b_off + 5*8]
+    add     rsi, r14
+    add     rsi, rax                    ; o_h
+    mov     rdi, [rbx + CTX_CONV_DIM]
+    shl     rdi, 2
+    add     rdi, [rel q35b_off + 2*8]
+    add     rdi, r14
+    add     rdi, rax                    ; z_h
+    mov     edx, 128
+    call    silu_mul_avx2
     inc     r13
     jmp     .t
 .hn:
