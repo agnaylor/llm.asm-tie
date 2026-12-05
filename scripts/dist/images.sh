@@ -51,6 +51,10 @@ for kind in ("server", "eval"):
         what = "%s image, %s, %s" % (kind, r["model"], r["quant"].upper())
         if r["kind"] == "kev":
             what += ", Kev decisions at /v1/systemone"
+        elif kind == "server" and "embedding" in r["model"]:
+            what += ", embeddings at /v1/embeddings on :8080"
+        elif kind == "server" and "reranker" in r["model"]:
+            what += ", reranking at /v1/rerank on :8080"
         elif kind == "server":
             what += ", OpenAI-compatible API on :8080"
         else:

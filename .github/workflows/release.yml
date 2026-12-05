@@ -1,11 +1,12 @@
 name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
-# with the scripts in scripts/dist/, builds, signs and attaches the raw
-# bare-metal images to the draft GitHub release of the tag, makes AMIs of
-# them and as many public as the account's quota allows, boots one, builds
-# the import image (your own AMI), publishes the release once all of that
-# passed, and
+# with the scripts in scripts/dist/, runs each server image on both
+# architectures and asks it the request its model answers, builds, signs and
+# attaches the raw bare-metal images (arm64 and x86-64) to the draft GitHub
+# release of the tag, makes AMIs of them and as many public as the account's
+# quota allows, boots one per architecture, builds the import image (your
+# own AMI), publishes the release once all of that passed, and
 # updates the image list of the site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
 # has these variables (Settings -> Secrets and variables -> Actions ->
@@ -72,7 +73,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      smoke: ${{ steps.matrix.outputs.smoke }}
       raw: ${{ steps.matrix.outputs.raw }}
+      public: ${{ steps.matrix.outputs.public }}
+      boot: ${{ steps.matrix.outputs.boot }}
       version: ${{ steps.matrix.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -93,29 +97,50 @@ jobs:
           python3 - "$IN_ROWS" "$IN_KINDS" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
-          images, raw = [], []
+          order = list(rows)
+          runner = {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}
+          instance = {"amd64": "c7i.large", "arm64": "c7g.large"}
+          images, smoke, raw = [], [], []
           for name in sys.argv[1].split():
               if name not in rows:
                   sys.exit("::error::no row %s in scripts/dist/models.tsv" % name)
               forms = rows[name]["forms"].split(",")
+              arches = [p.split("/")[1] for p in rows[name]["platforms"].split(",")]
               for kind in sys.argv[2].split():
                   if kind not in ("server", "eval", "raw"):
                       sys.exit("::error::kind %s is not server, eval or raw" % kind)
                   if kind not in forms:
                       continue
                   if kind == "raw":
-                      raw.append({"row": name})
+                      raw += [{"row": name, "arch": a} for a in arches]
                   else:
                       images.append({"row": name, "kind": kind})
-          json.dump(images, open("matrix.json", "w"))
-          json.dump(raw, open("raw.json", "w"))
+                      if kind == "server":
+                          smoke += [{"row": name, "arch": a, "runner": runner[a]} for a in arches]
+          # public AMIs: every arm64 row before any amd64 one, each in models.tsv
+          # order, so the ARM 0.6B and 1.7B AMIs get the quota's free places first
+          raw.sort(key=lambda x: (x["arch"] != "arm64", order.index(x["row"])))
+          public = " ".join("%s:%s" % (x["row"], x["arch"]) for x in raw)
+          # boot one AMI per architecture: Qwen3-0.6B where the release has it
+          boot = []
+          for a in ("arm64", "amd64"):
+              mine = [x["row"] for x in raw if x["arch"] == a]
+              if mine:
+                  row = "qwen3-0.6b-q8_0" if "qwen3-0.6b-q8_0" in mine else mine[0]
+                  boot.append({"row": row, "arch": a, "instance": instance[a]})
+          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot)):
+              json.dump(v, open(f + ".json", "w"))
+          open("public.txt", "w").write(public)
           PY
           {
             echo "matrix=$(cat matrix.json)"
+            echo "smoke=$(cat smoke.json)"
             echo "raw=$(cat raw.json)"
+            echo "public=$(cat public.txt)"
+            echo "boot=$(cat boot.json)"
             echo "version=$VERSION"
           } >> "$GITHUB_OUTPUT"
-          cat matrix.json raw.json
+          cat matrix.json smoke.json raw.json boot.json; echo; cat public.txt
 
   image:
     name: ${{ matrix.kind }} ${{ matrix.row }}
@@ -236,6 +261,60 @@ jobs:
               echo "no digest: the build did not finish"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Each server image of the run on each of its platforms, on a runner of
+  # that architecture (no emulation): pulled by its version tag, started,
+  # and asked the request its model answers (scripts/dist/smoke.sh: chat,
+  # embeddings, rerank, or the model list of a Kev row).
+  smoke:
+    name: smoke ${{ matrix.row }} ${{ matrix.arch }}
+    needs: [plan, image]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.smoke != '[]' && needs.plan.outputs.smoke != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.smoke) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Log in to ghcr.io
+        if: vars.DIST_REGISTRY == 'ghcr.io'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to the canonical registry
+        if: vars.DIST_REGISTRY != 'ghcr.io'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ vars.DIST_REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - name: Run and ask
+        run: |
+          REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
+          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -p 127.0.0.1:8080:8080 "$REF"
+          if sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080; then
+            echo "### smoke $ROW ${{ matrix.arch }}: answered" >> "$GITHUB_STEP_SUMMARY"
+          else
+            docker logs smoke-server 2>&1 | tail -40
+            exit 1
+          fi
+      - name: Stop
+        if: always()
+        run: docker rm -f smoke-server > /dev/null 2>&1 || true
 
   # The import image (docker/import): makes an AMI of a released bare-metal
   # image in the user's own AWS account. One tag per release,
@@ -444,14 +523,15 @@ jobs:
               --notes "Draft made by the release workflow; published when the release jobs pass."
           fi
 
-  # The raw bare-metal image of each row with a raw form: built, gzipped,
+  # The raw bare-metal image of each row with a raw form, for each of its
+  # platforms (arm64: BOOTAA64.EFI; amd64: BOOTX64.EFI): built, gzipped,
   # checksummed; on a tag also signed (keyless, like the containers), checked
   # as a user would, attached to the release and, with DIST_AMI_ROLE_ARN,
   # made a public AMI in each region of DIST_AMI_REGIONS. Upload refuses an
   # image whose LLM.CFG has token=, metadata=off or metadata_addr= (cfg_gate
   # in scripts/dist/config.sh, the check publish-*.sh use).
   raw:
-    name: raw ${{ matrix.row }}
+    name: raw ${{ matrix.row }} ${{ matrix.arch }}
     needs: [plan, draft]
     if: >-
       !cancelled() && needs.plan.result == 'success' &&
@@ -469,6 +549,7 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
+      RAW_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -482,10 +563,10 @@ jobs:
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         if: github.ref_type == 'tag'
 
-      - name: Tools (cross binutils, FAT and GPT tools, numpy for the export)
+      - name: Tools (cross binutils, nasm, FAT and GPT tools, numpy for the export)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu \
+          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu nasm \
             dosfstools mtools gdisk python3-numpy
 
       - name: Model file (pinned sources)
@@ -506,7 +587,7 @@ jobs:
           # exactly this workflow at exactly this ref
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
-          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
           sh scripts/dist/verify.sh --raw "$IMG"
           sh scripts/dist/verify.sh --raw "$IMG.gz"
 
@@ -538,16 +619,16 @@ jobs:
           BUCKET: ${{ vars.DIST_AMI_BUCKET }}
           REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
         run: |
-          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
           AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
             IMG="$IMG" sh scripts/dist/publish-aws.sh "$ROW"
 
       - name: Summary
         if: always()
         run: |
-          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-arm64.img"
+          IMG="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
           {
-            echo "### raw $ROW v$VERSION"
+            echo "### raw $ROW $RAW_ARCH v$VERSION"
             if [ -s "$IMG.gz.sha256" ]; then
               echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
@@ -556,8 +637,10 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Makes the release's AMIs public, row by row in models.tsv order, as
-  # many as the account's public AMI quota allows (scripts/dist/public-amis.sh).
+  # Makes the release's AMIs public, as many as the account's public AMI
+  # quota allows (scripts/dist/public-amis.sh): the arm64 rows first, then
+  # the amd64 ones, each in models.tsv order, so the ARM 0.6B and 1.7B AMIs
+  # keep their places and an x86 AMI goes public only when there is room.
   # A row that does not fit stays private with a warning; that does not fail
   # the release. Uploads the AMI list of each public row to the release.
   public:
@@ -574,7 +657,7 @@ jobs:
       id-token: write      # the role for the AMIs
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      RAW: ${{ needs.plan.outputs.raw }}
+      PUBLIC: ${{ needs.plan.outputs.public }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -587,9 +670,8 @@ jobs:
         env:
           PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
         run: |
-          ROWS=$(python3 -c 'import json,sys; print(" ".join(x["row"] for x in json.loads(sys.argv[1])))' "$RAW")
           # shellcheck disable=SC2086
-          PUBLISH=yes sh scripts/dist/public-amis.sh $ROWS
+          PUBLISH=yes sh scripts/dist/public-amis.sh $PUBLIC
       - name: AMI lists to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -601,13 +683,14 @@ jobs:
             { echo; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done
 
-  # Boots the new us-west-2 AMI of one row (qwen3-0.6b-q8_0 when the release
-  # has it, otherwise its first raw row) on a c7g.large, with a token in the
-  # user data and port 8080 open to this runner only, and waits for a chat
-  # completion. The instance and its security group are removed whatever
-  # happens.
+  # Boots the new us-west-2 AMI of one row per architecture (qwen3-0.6b-q8_0
+  # when the release has it, otherwise the first raw row) on a c7g.large
+  # (arm64) or c7i.large (amd64), with a token in the user data and port 8080
+  # open to this runner only, and waits for a chat completion
+  # (scripts/dist/smoke.sh). The instance and its security group are removed
+  # whatever happens.
   boot:
-    name: boot the AMI
+    name: boot the AMI ${{ matrix.arch }}
     needs: [plan, raw, public]
     if: >-
       !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
@@ -617,12 +700,20 @@ jobs:
     permissions:
       contents: read
       id-token: write      # the role for the AMIs
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.boot) }}
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      RAW: ${{ needs.plan.outputs.raw }}
+      ROW: ${{ matrix.row }}
+      ARCH: ${{ matrix.arch }}
       AWS_REGION: us-west-2
-      INSTANCE_TYPE: c7g.large
+      INSTANCE_TYPE: ${{ matrix.instance }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
@@ -632,11 +723,9 @@ jobs:
       # private is still booted)
       - name: AMI of the row
         run: |
-          ROW=$(python3 -c 'import json,sys; r=[x["row"] for x in json.loads(sys.argv[1])]; print("qwen3-0.6b-q8_0" if "qwen3-0.6b-q8_0" in r else r[0])' "$RAW")
-          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$PROJECT-$ROW-v$VERSION-arm64" \
+          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$PROJECT-$ROW-v$VERSION-$ARCH" \
                 --query 'Images[0].ImageId' --output text)
-          case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI named $PROJECT-$ROW-v$VERSION-arm64"; exit 1 ;; esac
-          echo "ROW=$ROW" >> "$GITHUB_ENV"
+          case "$AMI" in ami-*) ;; *) echo "::error::no $AWS_REGION AMI named $PROJECT-$ROW-v$VERSION-$ARCH"; exit 1 ;; esac
           echo "AMI=$AMI" >> "$GITHUB_ENV"
 
       - name: Launch
@@ -646,7 +735,7 @@ jobs:
           echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
           MYIP=$(curl -fsS https://checkip.amazonaws.com)
           VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
-          SG=$(aws ec2 create-security-group --group-name "tie-boot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+          SG=$(aws ec2 create-security-group --group-name "tie-boot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ARCH" \
                --description "release boot test: HTTP from the runner" --vpc-id "$VPC" \
                --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" --query GroupId --output text)
           echo "SG=$SG" >> "$GITHUB_ENV"
@@ -666,21 +755,13 @@ jobs:
 
       - name: Chat completion
         run: |
-          t0=$(date +%s)
-          while [ $(( $(date +%s) - t0 )) -lt 600 ]; do
-            if curl -fsS -m 60 -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-                 -d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16}' \
-                 "http://$IP:8080/v1/chat/completions" > reply.json 2>/dev/null &&
-               python3 -c 'import json,sys; c=json.load(open("reply.json"))["choices"][0]["message"]["content"]; print(repr(c)); sys.exit(not c.strip())'; then
-              echo "answered after $(( $(date +%s) - t0 )) s"
-              echo "### boot $ROW v$VERSION: $AMI answered on $INSTANCE_TYPE" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::$AMI gave no chat completion in 10 minutes"
-          aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -40 || true
-          exit 1
+          if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080"; then
+            echo "### boot $ROW $ARCH v$VERSION: $AMI answered on $INSTANCE_TYPE" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::$AMI gave no chat completion in 10 minutes"
+            aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -40 || true
+            exit 1
+          fi
 
       - name: Terminate
         if: always()
@@ -697,16 +778,17 @@ jobs:
             echo "::error::security group $SG not deleted"; exit 1
           fi
 
-  # Publishes the draft release once every image and raw job passed and the
-  # AMI answered (or no AMI was made: no DIST_AMI_ROLE_ARN). A draft whose
+  # Publishes the draft release once every image, smoke and raw job passed
+  # and the AMIs answered (or no AMI was made: no DIST_AMI_ROLE_ARN). A draft whose
   # notes are still a placeholder gets GitHub's generated notes.
   publish:
     name: publish the release
-    needs: [plan, image, importer, draft, raw, public, boot]
+    needs: [plan, image, smoke, importer, draft, raw, public, boot]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
       (needs.image.result == 'success' || needs.image.result == 'skipped') &&
+      (needs.smoke.result == 'success' || needs.smoke.result == 'skipped') &&
       (needs.importer.result == 'success' || needs.importer.result == 'skipped') &&
       needs.raw.result == 'success' &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&

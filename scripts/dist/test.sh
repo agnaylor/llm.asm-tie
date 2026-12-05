@@ -12,6 +12,8 @@
 #                  refusal of an image with a token
 #   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
 #                  and exporter
+#   public-amis.sh the order and the quota, arm64 and amd64 AMIs
+#   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
 #   site-images.sh the list committed to a local stand-in of gh-pages
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
@@ -27,7 +29,8 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	CERT_IDENTITY_REGEXP CERT_ISSUER COSIGN_PUBKEY COSIGN_KEY VERIFY_WAIT VERIFY_BACKOFF \
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
-	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT 2>/dev/null || true
+	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
+	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -96,9 +99,13 @@ for a in "$@"; do
 	case $a in DOCKER_FLAGS=*) flags=${a#DOCKER_FLAGS=} ;; esac
 	[ "$prev" = -C ] && dir=$a; prev=$a
 done
-case " $* " in *" baremetal-a64 "*)
+case " $* " in
+*" baremetal-a64 "*)
 	mkdir -p "$dir/build/a64/bm/asmllm-dual"
 	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
+*" baremetal-x86 "*)
+	mkdir -p "$dir/build/x86/bm/asmllm"
+	head -c 4096 /dev/zero > "$dir/build/x86/bm/asmllm/BOOTX64.EFI" ;;
 esac
 eval "set -- $flags"
 while [ $# -gt 0 ]; do
@@ -128,7 +135,9 @@ case "$1 $2" in
 "ec2 describe-snapshots") cat "$STUB/encrypted" 2>/dev/null || echo False ;;
 "ec2 register-image") echo ami-home ;;
 "ec2 copy-image") echo "ami-$region" ;;
-"ec2 describe-images") case "$*" in *OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
+"ec2 describe-images") case "$*" in
+	*"[ImageId,Public"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" 2>/dev/null || echo None ;;
+	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
 "service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
 "iam get-role") echo '{}' ;;
 esac
@@ -144,13 +153,17 @@ case "$1 $2" in
 esac
 exit 0
 EOF
-# curl: writes the URL and a newline as the file's content
+# curl: writes the URL and a newline as the file's content, or
+# $STUB/curl.json if there is one; fails while $STUB/curl.fail counts down
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/sh
 echo "curl $*" >> "$STUB/calls"
 out=""; prev=""; url=""
 for a in "$@"; do [ "$prev" = -o ] && out=$a; case $a in http*) url=$a ;; esac; prev=$a; done
-printf '%s\n' "$url" > "$out"
+if [ -s "$STUB/curl.fail" ]; then
+	n=$(cat "$STUB/curl.fail"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$STUB/curl.fail"; exit 7; fi
+fi
+if [ -f "$STUB/curl.json" ]; then cat "$STUB/curl.json" > "$out"; else printf '%s\n' "$url" > "$out"; fi
 EOF
 chmod +x "$T/bin/"*
 
@@ -505,6 +518,33 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image upload: metadata=off without a token: refused" rc_not0
 	check "raw-image upload: metadata=off: no gh call" calls_lack "gh release"
 
+	# --- raw-image.sh and publish-aws.sh: the x86-64 image ---------------------
+	RX="$RAWD/tie-$ROW-v0.5.0-amd64.img"
+	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	check "raw-image amd64: built" rc_is 0
+	check "raw-image amd64: through make baremetal-x86" calls_have "baremetal-x86 BMX_ENGINE=asmllm"
+	check "raw-image amd64: not the arm64 build" calls_lack "baremetal-a64"
+	check "raw-image amd64: image named amd64" [ -s "$RX" ]
+	check "raw-image amd64: boots BOOTX64.EFI" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$RX@@1048576' ::/EFI/BOOT | grep -q BOOTX64.EFI"
+	check "raw-image amd64: exact mode in LLM.CFG" sh -c "MTOOLS_SKIP_CHECK=1 mtype -i '$RX@@1048576' ::/LLM.CFG | grep -qx 'engine=--exact'"
+	check "raw-image amd64: manifest says amd64" grep -q '"arch":"amd64"' "$RX.json"
+	check "raw-image amd64: .gz checksum names it" grep -q "  tie-$ROW-v0.5.0-amd64.img.gz\$" "$RX.gz.sha256"
+	check "raw-image arm64: manifest says arm64" sh -c "! [ -f '$RI.json' ] || grep -q '\"arch\":\"arm64\"' '$RI.json'"
+	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=riscv sh "$D/raw-image.sh" "$ROW"
+	check "raw-image: an unknown RAW_ARCH: refused" rc_not0
+	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 sh "$D/raw-image.sh" kev-4b-q8_0
+	check "raw-image: a row without a raw form: refused" rc_not0
+
+	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$ROW"
+	check "publish-aws amd64: registered" rc_is 0
+	check "publish-aws amd64: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
+	check "publish-aws amd64: AMI named amd64" calls_have "--name tie-$ROW-v0.5.0-amd64"
+	check "publish-aws amd64: uploads the amd64 image" calls_have "s3 cp $RX "
+	reset; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure: amd64 refused" rc_not0
+	check "publish-azure: amd64: no cloud call" calls_lack "az "
+
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
 	reset; runs env IMG="$T/crtoken.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
@@ -639,10 +679,80 @@ check "kev notice: no field left unfilled" sh -c "! grep -q '@[A-Z_]*@' '$NT'"
 runs env WEIGHTS="$T/kev.asmbin" sh "$D/build-push.sh" "$ROW" eval
 check "build-push kev: no eval image" rc_not0
 
+# --- public-amis.sh: order and quota ------------------------------------------------
+img() { printf 'ami-%s\t%s\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' "$4" "$5" 9 > "$STUB/img.$1.tie-$2-v0.5.0-$3"; }   # REGION ROW ARCH ID PUBLIC
+reset
+for a in arm64 amd64; do for m in 0.6b 1.7b; do img us-west-2 "qwen3-$m-q8_0" "$a" "$m$a" False; done; done
+echo 2.0 > "$STUB/quota.us-west-2"; echo 0 > "$STUB/public.us-west-2"
+runs env PUBLISH=yes GITHUB_STEP_SUMMARY="$T/summary" sh "$D/public-amis.sh" \
+	qwen3-0.6b-q8_0:arm64 qwen3-1.7b-q8_0:arm64 qwen3-0.6b-q8_0:amd64 qwen3-1.7b-q8_0 2>/dev/null
+check "public-amis: room for two: done" rc_is 0
+check "public-amis: arm64 0.6B public" calls_have "--image-id ami-0.6barm64 --launch-permission"
+check "public-amis: arm64 1.7B public" calls_have "--image-id ami-1.7barm64 --launch-permission"
+check "public-amis: amd64 stays private when the quota is full" calls_lack "--image-id ami-0.6bamd64 --launch-permission"
+check "public-amis: says so" grep -q "qwen3-0.6b-q8_0 amd64: private, quota full" "$T/summary"
+check "public-amis: a row without :ARCH is arm64" [ "$(count 'Values=tie-qwen3-1.7b-q8_0-v0.5.0-arm64')" = 2 ]
+check "public-amis: no list for a private AMI" [ ! -e "$R/build/dist/qwen3-0.6b-q8_0/raw/tie-qwen3-0.6b-q8_0-v0.5.0-amd64.img.aws.txt" ]
+reset
+img us-west-2 qwen3-0.6b-q8_0 amd64 x86 False
+runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:amd64
+check "public-amis: amd64 with room: public" calls_have "--image-id ami-x86 --launch-permission"
+check "public-amis: amd64 list written" grep -q "^us-west-2 ami-x86\$" "$R/build/dist/qwen3-0.6b-q8_0/raw/tie-qwen3-0.6b-q8_0-v0.5.0-amd64.img.aws.txt"
+reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:x86
+check "public-amis: unknown arch refused" rc_not0
+
+# --- smoke.sh: the request for each kind of row ---------------------------------------
+sm() { runs env WAIT=60 "$@"; }
+reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"
+sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080/
+check "smoke chat: answered" rc_is 0
+check "smoke chat: asked chat completions" calls_have "http://h:8080/v1/chat/completions"
+check "smoke chat: no token, no header" calls_lack "Authorization"
+reset; printf '{"choices":[{"message":{"content":" "}}]}' > "$STUB/curl.json"
+sm sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
+check "smoke chat: an empty answer fails" rc_not0
+reset; printf '{"choices":[{"message":{"content":"hi"}}]}' > "$STUB/curl.json"; echo 2 > "$STUB/curl.fail"
+sm TOKEN=t0k sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
+check "smoke: waits while the server starts" rc_is 0
+check "smoke: tried three times" [ "$(count '/v1/chat/completions')" = 3 ]
+check "smoke: slept between" [ "$(sleeps)" = "10 10" ]
+check "smoke: the token" calls_have "Authorization: Bearer t0k"
+reset; echo 99 > "$STUB/curl.fail"
+sm WAIT=25 sh "$D/smoke.sh" qwen3-0.6b-q8_0 http://h:8080
+check "smoke: gives up after WAIT" rc_not0
+check "smoke: says so" out_has "no answer from http://h:8080 in 25 s"
+python3 -c '
+import json, math, sys
+def unit(v): n = math.sqrt(sum(a * a for a in v)); return [a / n for a in v]
+q, near, far = unit([1, 0.2] + [0] * 1022), unit([0.9, 0.3] + [0] * 1022), unit([0, 1] + [0] * 1022)
+json.dump({"data": [{"index": 2, "embedding": far}, {"index": 0, "embedding": q}, {"index": 1, "embedding": near}]}, open(sys.argv[1], "w"))
+json.dump({"data": [{"index": 0, "embedding": q}, {"index": 1, "embedding": far}, {"index": 2, "embedding": near}]}, open(sys.argv[2], "w"))
+' "$T/emb.ok" "$T/emb.bad"
+reset; cp "$T/emb.ok" "$STUB/curl.json"
+sm sh "$D/smoke.sh" qwen3-embedding-0.6b-q8_0 http://h:8080
+check "smoke embeddings: answered" rc_is 0
+check "smoke embeddings: asked /v1/embeddings" calls_have "http://h:8080/v1/embeddings"
+check "smoke embeddings: says the length" out_has "1024 values each"
+reset; cp "$T/emb.bad" "$STUB/curl.json"
+sm sh "$D/smoke.sh" qwen3-embedding-0.6b-q8_0 http://h:8080
+check "smoke embeddings: query nearer the wrong text fails" rc_not0
+reset; printf '{"results":[{"index":1,"relevance_score":0.98},{"index":2,"relevance_score":0.01},{"index":0,"relevance_score":0.005}]}' > "$STUB/curl.json"
+sm sh "$D/smoke.sh" qwen3-reranker-0.6b-q8_0 http://h:8080
+check "smoke rerank: answered" rc_is 0
+check "smoke rerank: asked /v1/rerank" calls_have "http://h:8080/v1/rerank"
+reset; printf '{"results":[{"index":0,"relevance_score":0.6},{"index":1,"relevance_score":0.5},{"index":2,"relevance_score":0.01}]}' > "$STUB/curl.json"
+sm sh "$D/smoke.sh" qwen3-reranker-0.6b-q8_0 http://h:8080
+check "smoke rerank: the wrong document first fails" rc_not0
+reset; printf '{"object":"list","data":[{"id":"kev-4b"}]}' > "$STUB/curl.json"
+sm sh "$D/smoke.sh" kev-4b-q8_0 http://h:8080
+check "smoke kev: the model list" rc_is 0
+check "smoke kev: asked /v1/models" calls_have "http://h:8080/v1/models"
+
 # --- images.sh: the site's list of images ----------------------------------------
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \
 	server-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-0.6b-q8_0-v0.10.0 eval-qwen3-0.6b-q8_0 \
-	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 hand-pushed > "$T/tags"
+	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 server-qwen3-embedding-0.6b-q8_0-v0.5.7 \
+	server-qwen3-reranker-0.6b-q8_0-v0.5.7 hand-pushed > "$T/tags"
 reset; runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
 check "images: built" rc_is 0
 check "images: one-line header" sh -c "head -n 1 '$T/out' | grep -q '^TIE container images' && sed -n 2p '$T/out' | grep -qx ''"
@@ -653,6 +763,8 @@ check "images: alias and versions in version order" grep -qx "  also :server-qwe
 check "images: docker run for a server image" grep -qx "  docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0" "$T/out"
 check "images: no docker run for an eval image" sh -c "! grep -q 'docker run.*eval-' '$T/out'"
 check "images: newest version tag where there is no moving tag" grep -qx "ghcr.io/jpr5/tie:server-qwen3-4b-q8_0-v0.5.0" "$T/out"
+check "images: an embedding row says so" grep -qx "  server image, qwen3-embedding-0.6b, Q8_0, embeddings at /v1/embeddings on :8080" "$T/out"
+check "images: a reranker row says so" grep -qx "  server image, qwen3-reranker-0.6b, Q8_0, reranking at /v1/rerank on :8080" "$T/out"
 check "images: a Kev row says so" grep -qx "  server image, kev-4b, Q8_0, Kev decisions at /v1/systemone" "$T/out"
 check "images: rows not published are left out" sh -c "! grep -q 'qwen3-1.7b' '$T/out'"
 check "images: a tag of no row is still listed" grep -q "^Other tags in ghcr.io/jpr5/tie: hand-pushed\$" "$T/out"

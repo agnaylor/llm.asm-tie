@@ -97,6 +97,8 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | server image only; never built. Pinned (`pins/kev-0.8b-q8_0.tsv`), `ship` still `hold` | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
 | `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; ships: pinned in `pins/kev-4b-q8_0.tsv` ([Kev rows](#kev-rows)), built once `DIST_ROWS` names it | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). x86 engine on c7a and c7i: 0.838 and 0.837, median 4.7 s and 5.2 s per request |
+| `qwen3-embedding-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image only; ships from 0.5.7, pinned in `pins/qwen3-embedding-0.6b-q8_0.tsv`. Built on c7i and c7g from the pinned export; `smoke.sh` passed on both (`/v1/embeddings`, the same numbers on both) | none (chat only in the bare-metal image) | Graviton3, Graviton4, c7i, c7a: cosine 0.9985 or more against Hugging Face ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
+| `qwen3-reranker-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image only; ships from 0.5.7, pinned in `pins/qwen3-reranker-0.6b-q8_0.tsv`. Built on c7i and c7g; `smoke.sh` passed on both (`/v1/rerank`, the same scores on both) | none | Graviton3, Graviton4, c7i, c7a: scores within 0.048 of Hugging Face, the same order ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
 
 Reading it:
 
@@ -415,23 +417,32 @@ one.
 The canonical artifact is the raw disk image file, one per row with a
 `raw` form. The GitHub release of a tag carries, per row:
 
-    PROJECT-ROW-vVERSION-arm64.img.gz                the image, gzip -9n
-    PROJECT-ROW-vVERSION-arm64.img.gz.sha256         sha256sum format
-    PROJECT-ROW-vVERSION-arm64.img.gz.sigstore.json  cosign bundle
-    PROJECT-ROW-vVERSION-arm64.img.sha256            of the unpacked image
-    PROJECT-ROW-vVERSION-arm64.img.sigstore.json     cosign bundle of the unpacked image
-    PROJECT-ROW-vVERSION-arm64.img.json              what is inside: model, sha256 sums, commit
+    PROJECT-ROW-vVERSION-ARCH.img.gz                the image, gzip -9n
+    PROJECT-ROW-vVERSION-ARCH.img.gz.sha256         sha256sum format
+    PROJECT-ROW-vVERSION-ARCH.img.gz.sigstore.json  cosign bundle
+    PROJECT-ROW-vVERSION-ARCH.img.sha256            of the unpacked image
+    PROJECT-ROW-vVERSION-ARCH.img.sigstore.json     cosign bundle of the unpacked image
+    PROJECT-ROW-vVERSION-ARCH.img.json              what is inside: arch, model, sha256 sums, commit
 
-The image is GPT with one FAT32 EFI system partition: `\EFI\BOOT\BOOTAA64.EFI`,
-`\LLM.CFG`, `\MODEL.BIN`, `\LICENSES\`. `LLM.CFG` has `mode`, `model`,
-`port` and `name` only: no token, and the token lookup in the instance
-metadata left on (`metadata=auto`, the default). Every cloud image is made
+ARCH is `arm64` and, for a row whose platforms include `linux/amd64`,
+`amd64` too (from 0.5.7; `RAW_ARCH=amd64` for `raw-image.sh` and the
+`publish-*.sh`). The image is GPT with one FAT32 EFI system partition:
+`\EFI\BOOT\BOOTAA64.EFI` (arm64, `make baremetal-a64`, both engine modes in
+one file) or `\EFI\BOOT\BOOTX64.EFI` (amd64, `make baremetal-x86`: the AVX2
+engine, which turns on its AVX-512 kernels at run time where the CPU has
+them; [BAREMETAL-X86.md](BAREMETAL-X86.md)), `\LLM.CFG`, `\MODEL.BIN`,
+`\LICENSES\`. `LLM.CFG` has `mode`, `model`, `port`, `name` and `engine`
+only: no token, and the token lookup in the instance metadata left on
+(`metadata=auto`, the default). `engine=--fast` on arm64, as the server
+picks there; `engine=--exact` on amd64, which runs on any x86-64 CPU with
+AVX2 (`--fast` needs AVX-512 VNNI, and on a Q8_0 file every mode gives the
+same bytes). `set-config.sh IMG engine=--fast-prompt` changes it in a copy. Every cloud image is made
 from the unpacked file, so what runs on a cloud is what was checksummed and
 signed. The file is not reproducible bit for bit: `mkfs.fat` picks a volume
 id and writes timestamps.
 
 The release workflow's `raw` job runs, for each row of the release with a
-`raw` form, `fetch-weights.sh` and then `raw-image.sh` with
+`raw` form and each of its two architectures, `fetch-weights.sh` and then `raw-image.sh` with
 `STEPS="build pack"`; on a tag also `sign`, `verify.sh --raw` on both files
 with exactly this ref's identity, and `upload`. The upload step refuses an
 image whose `LLM.CFG` has `token=`, `metadata=off` or `metadata_addr=`
@@ -440,10 +451,18 @@ that does not unpack to the checked `.img`. A `draft` job creates the
 release as a draft beforehand if the tag has none. Nothing is public
 until the `publish` job runs: it needs every image and raw job to pass and,
 with `DIST_AMI_ROLE_ARN`, the `boot` job, which launches the new us-west-2
-AMI of `qwen3-0.6b-q8_0` (or the first raw row) on a c7g.large with a token
-in the user data and port 8080 open to the runner only, waits up to 10
-minutes for a chat completion, and always terminates the instance and
-deletes its security group. A draft whose notes are still a placeholder
+AMI of `qwen3-0.6b-q8_0` (or the first raw row) for each architecture, on a
+c7g.large (arm64) and a c7i.large (amd64), with a token in the user data and
+port 8080 open to the runner only, waits up to 10 minutes for a chat
+completion (`smoke.sh`), and always terminates the instance and deletes its
+security group. It also needs the `smoke` job: each server image of the
+run, on each platform, pulled by its version tag on a runner of that
+architecture (`ubuntu-latest`, `ubuntu-24.04-arm`; no emulation), started,
+and asked what its model answers by `smoke.sh ROW URL`: three texts to
+`/v1/embeddings` for an embedding model (unit vectors, the query nearer the
+passage that answers it), a query and three documents to `/v1/rerank` for a
+reranker (the answering document first, above 0.5), `/v1/models` for a Kev
+row, a chat completion for every other row. A draft whose notes are still a placeholder
 gets GitHub's generated notes; the release is marked latest. Any failure
 leaves the draft for a re-run. A job run again replaces its files on a
 draft; on a published release it refuses any file name that is there
@@ -506,18 +525,32 @@ What the clouds' documents say:
   down keeps working; the release's `IMG.aws.txt` lists the ids per
   version.
 
+  From 0.5.7 a raw row has an x86-64 AMI too (`--architecture x86_64`,
+  named `...-amd64`, booted by the release on a c7i.large). The `public` job
+  makes AMIs public in one pass (`public-amis.sh`): every arm64 row first,
+  then the amd64 rows, each in `models.tsv` order. With AWS's default quota
+  of 5 per region and the two AMIs of each of the two previous releases
+  public, that leaves room for one: the arm64 Qwen3-0.6B AMI. The arm64
+  1.7B and both x86 AMIs stay private with a warning, and the import image
+  (`--arch amd64` for x86) makes them in a user's own account. Once the
+  quota is raised (500 requested), the same order makes the arm64 0.6B and
+  1.7B public before any x86 one.
+
   To launch the newest released AMI of a model without an id, look it up
-  by owner and name (the owner is `tie-release`, 035136508051):
+  by owner and name (the owner is `tie-release`, 035136508051). End the
+  name with the architecture: from 0.5.7 `tie-<row>-v*` alone also matches
+  the x86 AMI.
 
   ```bash
   AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
-    --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*' \
+    --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64' \
     --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
   aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
     --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
   ```
 
-  The name filter is `tie-<row>-v*`; adding `--include-deprecated` also
+  The name filter is `tie-<row>-v*-arm64` (or `-amd64`, with a c7i or c7a
+  instance type); adding `--include-deprecated` also
   finds AMIs past their deprecation time.
 - **Azure.** A community gallery is public to every Azure user, and its
   prefix, support address, publisher URL and legal agreement URL are shown
@@ -752,7 +785,9 @@ All in `scripts/dist/`; each has its usage in its header.
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
-| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes` |
+| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image (AWS only) |
+| `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
+| `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |
 | `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
 
 One row by hand, in order:
@@ -796,7 +831,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, Azure and Google refuse it. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, wrong answers fail, the retries and `WAIT` |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
@@ -816,7 +851,12 @@ Not run, anywhere:
 - a Kev row's export in the release job, and so whether it gives the
   pinned bytes;
 - any registry, any release upload, any cloud call;
-- a container of any row other than the three published Qwen3 Q8_0 ones.
+- a container of any row other than the three published Qwen3 Q8_0 ones
+  and the embedding and reranker rows (built with `make image-server` and
+  run through `smoke.sh` on c7i and c7g, not through the workflow);
+- the workflow's `smoke` job, the x86 rows of the `raw`, `public` and
+  `boot` jobs, and the import image's `--arch amd64`, before their first
+  tag.
 
 ## Decisions for the owner
 

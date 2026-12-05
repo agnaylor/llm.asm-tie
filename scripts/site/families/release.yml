@@ -16,3 +16,7 @@ images:
     kind: Engine only, chat in a terminal
   server-kev-4b-q8_0:
     kind: API server with Kev's decision endpoint, `/v1/systemone`
+  server-qwen3-embedding-0.6b-q8_0:
+    kind: API server, embeddings at `/v1/embeddings`
+  server-qwen3-reranker-0.6b-q8_0:
+    kind: API server, reranking at `/v1/rerank`
