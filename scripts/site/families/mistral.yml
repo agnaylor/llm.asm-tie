@@ -182,7 +182,7 @@ limits:
   - "On Intel CPUs with AMX at 16 threads the 8-bit file reads prompts at about llama.cpp's speed, not faster. On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp's speed."
   - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
   - "Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs."
-  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (`TIE_EXACT=1`) gives the exact bytes of one at a time, at a little over half the prompt speed."
+  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (`TIE_EXACT=1`) gives the exact bytes of one at a time, at about 0.8 of the prompt speed (1.00 to 1.31x llama.cpp on Graviton3, 1.19 to 1.44x on Graviton4)."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."
 docs:
   - label: Mistral v0.3 in MODELS.md
