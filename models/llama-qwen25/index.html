@@ -244,7 +244,7 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
       <li>A new project has a small vCPU quota per region; <code>gcloud compute regions describe us-central1</code> shows it.</li>
       <li>Metadata, and the token in it, is readable by anyone with read access to the instance in the project. Use Secret Manager for anything that matters.</li>
       <li>The firewall rule lets only your current address reach 8080, on the project&#39;s <code>default</code> network. Add other ranges with <code>gcloud compute firewall-rules update tie-8080 --source-ranges</code>.</li>
-      <li>An organization policy that forbids external IPs blocks this; then reach it from inside the VPC instead.</li>
+      <li>An organization policy that forbids external IPs (<code>constraints/compute.vmExternalIpAccess</code>) refuses the <code>create</code>. Then add <code>--no-address</code>, give the network Cloud NAT so the VM can install Docker and fetch the model, add <code>35.235.240.0/20</code> to the firewall rule, and reach it through an IAP tunnel: <code>gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a</code>, with <code>HOST=localhost</code>.</li>
       <li>Docker installs and pulls the image after the machine reports running, then the model file downloads; the last line waits for that, usually a few minutes.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
