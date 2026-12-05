@@ -1194,6 +1194,29 @@ Without i8mm (Neoverse N1, Graviton2), `--fast` Q4_K prompt chunks ran `q4kq_ran
 | Mistral-7B | 8 | 27 / 36 / 28 | 25 / 32 / 26 |
 | Mistral-7B | 16 | 54 / 72 / 56 | 50 / 64 / 52 |
 
+### Graviton3 and 4: the 8-bit parts of Q4_K_M files in chunks, and exact Q4_K prompts with smmla
+
+Two changes for 4-bit files on CPUs with i8mm ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Prompt chunks with Q4 matrices"). A Q4_K_M file's 6-bit tensors (half of `ffn_down` and `attn_v`) become Q8_0 at load, and in a model with Q4 matrices those Q8_0 copies read a chunk one token at a time before; they now run the batched `il8mmla` kernel, 4 rows x 4 tokens per tile, in both modes. And exact mode's Q4_K chunks (`q4ck_range`, sdot) now run on `smmla` (`q4cm_range`): the same tile shape as llama.cpp's `ggml_gemm_q4_K_8x8_q8_K`, keeping only what the exact bytes need, the per-32 activation scale and one float step per sub-block. Output is unchanged: logits and text identical before and after for Mistral-7B, Qwen3-1.7B and Qwen3.5-2B Q4_K_M after prompts of about 300 and 1,100 tokens, in all three modes, at 3 and 16 threads on c7g and c8g (36 of 36 each), and on arm64 Linux on Apple silicon for Qwen3-0.6B Q4_K_M and Q4_K_S too, and for Qwen3-1.7B prompts of 2 to 40 tokens. The ARM test suite gives the same results with and without the change on c6g and c7g. Graviton2 (no i8mm) and writing are unchanged.
+
+Prompt tok/s on the same instance, before / now / llama.cpp b12855, best of 3 interleaved rounds, run 20261204-r15 (r23):
+
+| Instance | Model, Q4_K_M | Threads | exact, 512 tokens | exact, 2,048 | `--fast`, 512 | `--fast`, 2,048 |
+|---|---|---:|---:|---:|---:|---:|
+| c7g.4xlarge | Mistral-7B | 8 | 46 / 61 / 46 | 42 / 54 / 33 | 58 / 68 / 46 | 52 / 59 / 33 |
+| c7g.4xlarge | Mistral-7B | 16 | 87 / 115 / 83 | 80 / 103 / 60 | 106 / 122 / 83 | 95 / 108 / 60 |
+| c7g.4xlarge | Qwen3-1.7B | 8 | 222 / 286 / 171 | 188 / 232 / 105 | 270 / 312 / 171 | 218 / 245 / 105 |
+| c7g.4xlarge | Qwen3-1.7B | 16 | 416 / 536 / 313 | 353 / 436 / 195 | 491 / 562 / 313 | 399 / 445 / 195 |
+| c7g.4xlarge | Qwen3.5-2B | 8 | 224 / 304 / 221 | 218 / 293 / 190 | 262 / 325 / 221 | 252 / 311 / 190 |
+| c7g.4xlarge | Qwen3.5-2B | 16 | 412 / 555 / 399 | 403 / 538 / 345 | 471 / 578 / 399 | 458 / 559 / 345 |
+| c8g.4xlarge | Mistral-7B | 8 | 60 / 77 / 49 | 54 / 68 / 37 | 74 / 87 / 49 | 66 / 76 / 37 |
+| c8g.4xlarge | Mistral-7B | 16 | 106 / 139 / 88 | 97 / 123 / 67 | 130 / 154 / 88 | 116 / 135 / 67 |
+| c8g.4xlarge | Qwen3-1.7B | 8 | 285 / 360 / 191 | 236 / 285 / 123 | 347 / 403 / 191 | 278 / 313 / 123 |
+| c8g.4xlarge | Qwen3-1.7B | 16 | 502 / 641 / 341 | 420 / 513 / 220 | 598 / 699 / 341 | 482 / 546 / 220 |
+| c8g.4xlarge | Qwen3.5-2B | 8 | 284 / 381 / 238 | 276 / 365 / 210 | 331 / 417 / 238 | 316 / 396 / 210 |
+| c8g.4xlarge | Qwen3.5-2B | 16 | 493 / 664 / 421 | 481 / 643 / 371 | 564 / 715 / 421 | 544 / 682 / 371 |
+
+Exact mode is 1.21 to 1.36x faster than before and `--fast` 1.11 to 1.27x. Against llama.cpp, exact Q4_K_M prompts are now 1.34 to 2.23x on Graviton3 (were 1.01 to 1.81x) and 1.55 to 2.33x on Graviton4 (1.17 to 1.92x); `--fast` 1.45 to 2.33x and 1.70 to 2.55x. Exact is 0.88 to 0.98 of `--fast` on these rows (was 0.80 to 0.89).
+
 ### x86, reading the prompt with AVX-512 VNNI
 
 c7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids) and c7a.4xlarge (EPYC 9R14, Zen 4), 16 vCPU each, Qwen3 Q8_0 GGUF files, prompt tok/s: the x86 engine before the VNNI work / with it (the VNNI kernels, prompt attention blocked over tokens, 128-token chunks, chunked pool jobs) / llama.cpp b12855 (`-DGGML_NATIVE=ON`: AMX on the c7i), `scripts/load/ctxbench.sh`, median of 3. Output bytes are the same before and after.
