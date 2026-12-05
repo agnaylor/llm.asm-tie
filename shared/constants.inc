@@ -423,10 +423,11 @@
 %define GB_ROWS             (1 << GB_ROWS_SHIFT)
 %define PREFILL_MAX_K       MODEL_MAX_K ; max matmul K of the batched path: any model that loads
 ; Quantized activation slots; strides padded off 4 KiB multiples (L1D sets)
-; The fast batched Q8_0 kernel takes AMX (where the CPU has AMX-INT8) only for
-; K above this; at and below it the VNNI kernel is faster end to end (c7i).
+; The fast batched Q8_0 kernel takes AMX (where the CPU has AMX-INT8) for K
+; above this. 0: every K (writing each token's outputs in one store, AMX is
+; faster than VNNI at every size on c7i).
 %ifndef Q8F_AMX_MIN_K
-%define Q8F_AMX_MIN_K       2048
+%define Q8F_AMX_MIN_K       0
 %endif
 %define Q8B_XQ_STRIDE       (PREFILL_MAX_K + 64)
 %define Q8B_XS_STRIDE       ((PREFILL_MAX_K / 32) * 4 + 64)
