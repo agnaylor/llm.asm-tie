@@ -19,6 +19,7 @@
 ;   sigmoid_mul_avx2 : (float *dst_inout, const float *gate, uint64 n)   dst *= sigmoid(gate)
 ;   scale_f32_avx2   : (float *x_inout, uint64 n, float alpha)
 ;   conv4_step_avx2  : (float *x_inout, float *state, const float *w, uint64 n)  causal depthwise conv k=4, 3-row history
+;   conv4_step_ld    : (float *x_inout, float *state, const float *w, uint64 n, uint64 ld)  the same, rows of ld channels
 ;   deltanet_head_avx2: (S[128][128], q, k, v, o_out, delta_scratch, dec, beta) one Gated-DeltaNet head step
 %endif
 ;   vec_add_avx2     : (float *dst_inout, const float *src, uint64 n)
@@ -78,6 +79,7 @@ global vec_add_avx2
 global sigmoid_mul_avx2
 global scale_f32_avx2
 global conv4_step_avx2
+global conv4_step_ld
 global deltanet_head_avx2
 %endif
 global argmax_f32
@@ -1015,17 +1017,24 @@ scale_f32_avx2:
 ; then state <- [h1, h2, x].
 ; ----------------------------------------------------------------------------
 conv4_step_avx2:
-    mov     r8, rcx
+    mov     r8, rcx                     ; rows of n channels
+; void conv4_step_ld(float *x, float *state, const float *w, uint64 n, uint64 ld)
+; conv4_step_avx2 on n channels (multiple of 8) of a history and taps whose
+; rows hold ld channels (r8 = ld): x[0..n), state rows state + r * ld, tap
+; rows w + t * ld. The same operations per channel.
+conv4_step_ld:
     shl     r8, 2                       ; row bytes
     lea     r9, [rsi + r8]              ; state row 1
     lea     r10, [r9 + r8]              ; state row 2
     lea     r11, [rdx + r8]             ; w row 1
-    lea     rcx, [r11 + r8]             ; w row 2
     push    rbx
-    lea     rbx, [rcx + r8]             ; w row 3
+    push    r12
+    lea     r12, [r11 + r8]             ; w row 2
+    lea     rbx, [r12 + r8]             ; w row 3
+    shl     rcx, 2                      ; channel bytes
     xor     eax, eax
 .lp:
-    cmp     rax, r8
+    cmp     rax, rcx
     jae     .done
     vmovups ymm0, [rsi + rax]           ; h0
     vmovups ymm1, [r9 + rax]            ; h1
@@ -1034,7 +1043,7 @@ conv4_step_avx2:
     vmulps  ymm4, ymm0, [rdx + rax]
     vmulps  ymm5, ymm1, [r11 + rax]
     vaddps  ymm4, ymm4, ymm5
-    vmulps  ymm5, ymm2, [rcx + rax]
+    vmulps  ymm5, ymm2, [r12 + rax]
     vaddps  ymm4, ymm4, ymm5
     vmulps  ymm5, ymm3, [rbx + rax]
     vaddps  ymm4, ymm4, ymm5
@@ -1045,6 +1054,7 @@ conv4_step_avx2:
     add     rax, 32
     jmp     .lp
 .done:
+    pop     r12
 %endif
     pop     rbx
 %ifdef QWEN35
