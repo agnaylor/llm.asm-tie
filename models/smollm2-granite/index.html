@@ -291,7 +291,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">Granite 2B 1.13 to 1.34x; SmolLM2 1.08 to 1.36x</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads</td></tr>
       <tr><td class="k">Graviton3 and Graviton2, vs llama.cpp</td><td class="n">Graviton3: Granite 2B reading a prompt 1.55 to 2.16x, writing 1.07 to 1.55x; SmolLM2 reading 1.46 to 2.08x, writing 1.03 to 1.39x. Graviton2: both read at 1.01 to 1.03x and write at 1.03 to 1.82x</td><td class="q">c7g.4xlarge and c6g.4xlarge (16 vCPU), 8 and 16 threads, both modes, prompts of 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Writing speed at 16 threads, empty context</td><td class="n">SmolLM2-1.7B 126 tok/s, Granite 2B 85 tok/s, Granite 8B 27.6 tok/s</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
-      <tr><td class="k">Reading the prompt on x86, vs llama.cpp</td><td class="n">c7i: SmolLM2 0.58 to 0.87x, Granite 2B 0.89 to 1.06x. c7a: SmolLM2 1.24 to 1.73x, Granite 2B 1.57 to 1.87x. Both modes</td><td class="q">c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">Reading the prompt on x86, vs llama.cpp</td><td class="n">c7i: SmolLM2 0.95 to 1.12x and Granite 2B 1.06 to 1.15x at 16 threads, both 1.07x or more at 8. c7a: SmolLM2 1.24 to 1.73x, Granite 2B 1.57 to 1.87x. Both modes</td><td class="q">c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Writing the answer on x86, vs llama.cpp</td><td class="n">SmolLM2 and Granite 2B 0.95 to 1.16x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a</td><td class="q">c7a.4xlarge and c7i.4xlarge</td></tr>
       <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">Granite identical; SmolLM2 identical but for one case (below)</td><td class="q">98 texts and 7 chat conversations, on Graviton4 and c7i</td></tr>
     </tbody>
@@ -314,7 +314,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>On Intel (c7i) at 16 threads TIE reads prompts more slowly than llama.cpp, which uses AMX there.</li>
+    <li>On Intel (c7i) at 16 threads SmolLM2 reads 2,048-token prompts at about llama.cpp&#39;s speed (0.95 to 1.01x).</li>
     <li>The context goes up to what the file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.</li>
     <li>Tested on Graviton4, c7i and c7a; SmolLM2 and Granite 2B also measured on Graviton2 and 3. Not tried on Graviton5.</li>
     <li>SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one).</li>

@@ -72,7 +72,7 @@
 
   <h2 id="what">What it is</h2>
   <p>Three layers in four keep a fixed-size state instead of a growing KV cache, so their work per token doesn&#39;t grow with the context. Only the full-attention layers, one in four, read a cache that grows. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen35">Details</a></p>
-  <p>TIE loads its own <code>.asmbin</code> files and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones on ARM64. The exact ARM64 build and the x86 build give identical output.</p>
+  <p>TIE loads its own <code>.asmbin</code> files, 8-bit or with 4-bit (Q4_0) layer matrices, and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones, on both engines. The exact ARM64 build and the x86 build give identical output.</p>
 
   <h2 id="variants">Variants</h2>
   <div class="table-scroll wide"><table class="bench variants">
@@ -164,9 +164,10 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <tbody>
       <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)</td><td class="q">.16xlarge (64 vCPU)</td></tr>
       <tr><td class="k">Reading prompts in chunks vs one token at a time</td><td class="n">3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output</td><td class="q">512 and 2,000 tokens, 16 threads; 4-bit GGUF files too from release 0.5.6</td></tr>
-      <tr><td class="k">4-bit file (Q4_K_M) on Graviton, vs llama.cpp on the same file</td><td class="n">writing 1.13 to 1.66x, reading a prompt 1.11 to 1.52x (exact mode 1.01 to 1.32x)</td><td class="q">c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">4-bit file (Q4_K_M) on Graviton, vs llama.cpp on the same file</td><td class="n">writing 1.13 to 1.66x, reading a prompt 1.18 to 1.52x (exact mode 1.01 to 1.32x)</td><td class="q">c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)</td><td class="n">about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens</td></tr>
-      <tr><td class="k">Reading prompts on x86 vs llama.cpp</td><td class="n">1.00 to 1.76x at 8 threads, 0.90 to 1.74x at 16 (Intel and AMD, 4-bit and 8-bit GGUF; fast mode 1.04x and up), same output as ARM</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance</td></tr>
+      <tr><td class="k">Reading prompts on Intel with AMX vs llama.cpp (4-bit GGUF)</td><td class="n">1.20x in exact mode, 1.42 to 1.44x in fast mode at 16 threads; 1.07x or more at 8</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 512 and 2,048 tokens, llama.cpp b12855 on the same instance</td></tr>
+      <tr><td class="k">Reading prompts on x86 vs llama.cpp, before Intel&#39;s 4-bit AMX kernels</td><td class="n">1.00 to 1.76x at 8 threads, 0.90 to 1.74x at 16 (Intel and AMD, 4-bit and 8-bit GGUF; fast mode 1.04x and up), same output as ARM</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance</td></tr>
     </tbody>
   </table></div>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
@@ -189,7 +190,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>No released container or bare-metal image yet.</li>
-    <li>TIE&#39;s own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file.</li>
+    <li>TIE&#39;s own <code>.asmbin</code> holds 4-bit Qwen3.5 as Q4_0 only (<code>export_weights.py --quant q4_0</code>); Q4_K Qwen3.5 runs from a GGUF file.</li>
     <li>{&quot;Qwen3.5-4B and 9B GGUF files are refused for now&quot;=&gt;&quot;their attention layout isn&#39;t supported yet.&quot;}</li>
     <li>The context goes up to what a GGUF file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens hasn&#39;t been tested on Qwen3.5.</li>
     <li>The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.</li>
