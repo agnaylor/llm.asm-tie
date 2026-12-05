@@ -188,12 +188,27 @@ cfg_gate() {
 	return 0
 }
 
-# raw_image: IMG (default: what raw-image.sh built for the row), checked
-# against its .sha256 and by cfg_gate; GIB its size rounded up.
+# raw_arch: RAW_ARCH, the raw image's architecture: arm64 (default) or amd64,
+# as in the file name; AWS_ARCH its name on AWS. The row must list the
+# platform linux/RAW_ARCH.
+raw_arch() {
+	: "${RAW_ARCH:=arm64}"
+	case $RAW_ARCH in
+	arm64) AWS_ARCH=arm64 ;;
+	amd64) AWS_ARCH=x86_64 ;;
+	*) die "RAW_ARCH is arm64 or amd64" ;;
+	esac
+	case ",$R_PLATFORMS," in *",linux/$RAW_ARCH,"*) ;; *) die "row $ROW has no linux/$RAW_ARCH platform ($R_PLATFORMS)" ;; esac
+}
+
+# raw_image: IMG (default: what raw-image.sh built for the row and
+# RAW_ARCH), checked against its .sha256 and by cfg_gate; GIB its size
+# rounded up.
 raw_image() {
 	: "${VISIBILITY:=public}"
 	case $VISIBILITY in public|private) ;; *) die "VISIBILITY is public or private" ;; esac
-	RAWNAME="$PROJECT-$ROW-v$VERSION-arm64.img"
+	raw_arch
+	RAWNAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
 	: "${IMG:=$WORK/raw/$RAWNAME}"
 	if [ ! -f "$IMG" ]; then
 		[ -n "$DRY_RUN" ] || die "no $IMG: run raw-image.sh $ROW first (or IMG=file)"

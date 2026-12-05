@@ -1,7 +1,9 @@
 #!/bin/sh
-# public-amis.sh [--dry-run] ROW... -- make a release's AMIs public, as many
-# as the account's public AMI quota allows, in the order the rows are given
-# (the release workflow passes them in models.tsv order). Runs once, after
+# public-amis.sh [--dry-run] ROW[:ARCH]... -- make a release's AMIs public,
+# as many as the account's public AMI quota allows, in the order given. ARCH
+# is arm64 (default) or amd64. The release workflow passes the arm64 rows
+# first, then the amd64 ones, each in models.tsv order, so the ARM 0.6B and
+# 1.7B AMIs take the free places before any x86 one. Runs once, after
 # every raw job made its AMIs with publish-aws.sh DEFER_PUBLIC=yes, so the
 # jobs cannot race each other for the last free places.
 #
@@ -13,11 +15,11 @@
 # that does not fit stays private, with a warning and a line in the summary;
 # that is not an error, so a full quota never fails a release. For each row
 # made public (or public already) it writes
-# build/dist/ROW/raw/PROJECT-ROW-vVERSION-arm64.img.aws.txt, the list the
+# build/dist/ROW/raw/PROJECT-ROW-vVERSION-ARCH.img.aws.txt, the list the
 # release carries. It never makes an older AMI private: that is the owner's
 # call (docs/DISTRIBUTION.md, "Public AMIs: the limit and the switch").
 . "$(dirname "$0")/config.sh"
-[ $# -ge 1 ] || die "usage: public-amis.sh [--dry-run] ROW..."
+[ $# -ge 1 ] || die "usage: public-amis.sh [--dry-run] ROW[:ARCH]..."
 dist_names; dist_version
 : "${PUBLISH_REGIONS:=us-west-2}"
 need_tool aws "the AWS CLI"
@@ -40,9 +42,10 @@ room() { printf '%s\n' $ROOM | sed -n "s/^$1=//p"; }
 take() { ROOM=$(printf '%s\n' $ROOM | awk -F= -v r="$1" '{ if ($1 == r) $2 = $2 - 1; print $1 "=" $2 }' | tr '\n' ' '); }
 
 { echo "### public AMIs v$VERSION"; } >> "$SUMMARY"
-for ROW in "$@"; do
-	row "$ROW"
-	NAME="$PROJECT-$ROW-v$VERSION-arm64"
+for ARG in "$@"; do
+	case $ARG in *:*) RAW_ARCH=${ARG#*:} ;; *) RAW_ARCH=arm64 ;; esac
+	row "${ARG%%:*}"; raw_arch
+	NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH"
 	LIST="" NEED="" MISSING="" SHA="" OWNER=""
 	for R in $PUBLISH_REGIONS; do
 		LINE=$(aws ec2 describe-images --region "$R" --owners self --filters "Name=name,Values=$NAME" \
@@ -58,14 +61,14 @@ for ROW in "$@"; do
 	done
 	if [ -n "$MISSING" ]; then
 		say "::warning::$NAME has no AMI in:$MISSING; left as it is"
-		echo "- $ROW: no AMI in$MISSING, not made public" >> "$SUMMARY"
+		echo "- $ROW $RAW_ARCH: no AMI in$MISSING, not made public" >> "$SUMMARY"
 		continue
 	fi
 	SHORT=""
 	for X in $NEED; do R=${X%%:*}; [ "$(room "$R")" -ge 1 ] || SHORT="$SHORT $R"; done
 	if [ -n "$SHORT" ]; then
 		say "::warning::$NAME stays private: the public AMI quota is full in$SHORT. The import image makes it in a user's own account; raise the quota (Service Quotas ec2 L-0E3CBAB9) or make older AMIs private to publish it."
-		echo "- $ROW: private, quota full in$SHORT" >> "$SUMMARY"
+		echo "- $ROW $RAW_ARCH: private, quota full in$SHORT" >> "$SUMMARY"
 		continue
 	fi
 	for X in $NEED; do
@@ -84,5 +87,5 @@ for ROW in "$@"; do
 		} > "$OUT"
 	fi
 	say "$NAME: public in $PUBLISH_REGIONS"
-	echo "- $ROW: public" >> "$SUMMARY"
+	echo "- $ROW $RAW_ARCH: public" >> "$SUMMARY"
 done

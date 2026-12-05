@@ -27,6 +27,7 @@ need_var GCP_PROJECT "the Google Cloud project id that holds the images"
 : "${GCP_LOCATION:=us}"
 : "${BUCKET:=$(safe "$PROJECT")-images-$GCP_PROJECT}"
 : "${FAMILY:=$(safe "$PROJECT-$R_MODEL-$R_QUANT")}"
+[ "${RAW_ARCH:-arm64}" = arm64 ] || die "the x86 image has not run on this cloud yet: arm64 only (RAW_ARCH)"
 raw_image
 need_tool gcloud "the Google Cloud CLI"
 need_tool python3

@@ -176,7 +176,7 @@ class Page
       'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI', 'status' => 'tested',
       'text' => "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`.",
       'code' => "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
-                "  --filters 'Name=name,Values=tie-#{row}-v*' \\\n" \
+                "  --filters 'Name=name,Values=tie-#{row}-v*-arm64' \\\n" \
                 "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
                 "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
                 "aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \

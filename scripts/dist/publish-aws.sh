@@ -1,12 +1,14 @@
 #!/bin/sh
-# publish-aws.sh [--dry-run] ROW -- the released raw image of a row as an
-# arm64 UEFI AMI, copied to each region of PUBLISH_REGIONS and made public.
+# publish-aws.sh [--dry-run] ROW -- the released raw image of a row as a
+# UEFI AMI (arm64, or x86_64 with RAW_ARCH=amd64), copied to each region of
+# PUBLISH_REGIONS and made public.
 # Refuses to run without PUBLISH=yes; first it prints what it would create.
 #
 #   AWS_PROFILE (unset: the environment's credentials, as in CI), AWS_REGION (home region, default us-west-2)
 #   BUCKET            an S3 bucket in the home region for the upload (required)
 #   PUBLISH_REGIONS   regions that get a copy (default: the home region only)
 #   VISIBILITY        public (default) or private (your own account only)
+#   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images
 #   IMG               the image file (default: what raw-image.sh built)
 #   SNAPSHOT_ID       an existing snapshot of the image: skips upload and import
 #   AMI_ID            an existing AMI of the image in the home region (made by
@@ -32,8 +34,8 @@
 # "vmimport" service role, docs/DISTRIBUTION.md). The released file is used
 # byte for byte; the test rig (scripts/baremetal/2-make-ami.sh) instead
 # builds on a helper instance and bakes a random token, so it is not what
-# gets published. The AMI is registered with the rig's parameters: arm64,
-# UEFI, ENA, gp3 root. Its description carries the sha256 of the raw image,
+# gets published. The AMI is registered with the rig's parameters: arm64
+# or x86_64, UEFI, ENA, gp3 root. Its description carries the sha256 of the raw image,
 # which anyone can read with describe-images and compare with the release's
 # .sha256. The AMI ids are written to IMG.aws.txt for the release.
 #
@@ -83,7 +85,7 @@ export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 [ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
 raw_image
 need_tool aws "the AWS CLI"
-AMI_NAME="$PROJECT-$ROW-v$VERSION-arm64"
+AMI_NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH"
 KEY="$PREFIX/$RAWNAME"
 STATE="$WORK/publish"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
@@ -103,7 +105,7 @@ fi
 if [ -n "$AMI_ID" ]; then
 	say "  - nothing in $AWS_REGION: AMI $AMI_ID is used"
 else
-	say "  - 1 AMI '$AMI_NAME' in $AWS_REGION (arm64, UEFI, ENA, IMDS $IMDS_SUPPORT)"
+	say "  - 1 AMI '$AMI_NAME' in $AWS_REGION ($AWS_ARCH, UEFI, ENA, IMDS $IMDS_SUPPORT)"
 fi
 say "  - a copy of it in each other region of: $PUBLISH_REGIONS"
 say "    with one more EBS snapshot per further region ($NREG region(s), up to $GIB GiB each)"
@@ -241,7 +243,7 @@ else
 	set --
 	[ "$IMDS_SUPPORT" = none ] || set -- --imds-support "$IMDS_SUPPORT"
 	cap AMI aws ec2 register-image --name "$AMI_NAME" --description "$DESC" \
-		--architecture arm64 --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
+		--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --root-device-name /dev/xvda \
 		--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAPSHOT_ID,VolumeType=gp3,DeleteOnTermination=true}" \
 		"$@" --query ImageId --output text
 	[ -n "$DRY_RUN" ] || { mkdir -p "$STATE"; printf '%s\t%s\t%s\n' "$AWS_REGION" "$AMI" "$SNAPSHOT_ID" >> "$STATE/aws.tsv"; }

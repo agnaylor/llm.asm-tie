@@ -1,5 +1,5 @@
 #!/bin/bash
-# tie-import ROW [--region R] [--version V] [--kms-key-id K] [--name N] [--keep-files]
+# tie-import ROW [--arch A] [--region R] [--version V] [--kms-key-id K] [--name N] [--keep-files]
 #
 # Makes an AMI of a released TIE bare-metal image in your own AWS account:
 # downloads the image from the GitHub release, checks its signature (made by
@@ -15,18 +15,19 @@ VERSION=${TIE_VERSION:-}
 SOURCE=${TIE_SOURCE:-https://github.com/jpr5/llm.asm}
 PROJECT=${TIE_PROJECT:-tie}
 ISSUER=https://token.actions.githubusercontent.com
-ROW="" REGION="" KMS="" NAME="" KEEP=""
+ROW="" ARCH=arm64 REGION="" KMS="" NAME="" KEEP=""
 
 say() { printf '%s\n' "$*" >&2; }
 die() { printf 'tie-import: %s\n' "$*" >&2; exit 1; }
 usage() {
 	cat >&2 <<EOF
-usage: tie-import ROW [--region R] [--version V] [--kms-key-id K] [--name N] [--keep-files]
+usage: tie-import ROW [--arch A] [--region R] [--version V] [--kms-key-id K] [--name N] [--keep-files]
   ROW            a model row of the release, e.g. qwen3-0.6b-q8_0 (run without one for the list)
+  --arch A       arm64 (default; Graviton) or amd64 (x86-64: Intel, AMD)
   --region R     where the AMI goes (default: AWS_REGION, then your profile's region)
   --version V    another release (default: $VERSION, the version of this image)
   --kms-key-id K encrypt the snapshot with this KMS key (its ARN, same region)
-  --name N       AMI name (default: $PROJECT-ROW-vV-arm64)
+  --name N       AMI name (default: $PROJECT-ROW-vV-A)
   --keep-files   keep the downloaded files in /work
 EOF
 	exit 2
@@ -34,6 +35,7 @@ EOF
 
 while [ $# -gt 0 ]; do
 	case $1 in
+	--arch) ARCH=${2:?--arch needs a value}; shift 2 ;;
 	--region) REGION=${2:?--region needs a value}; shift 2 ;;
 	--version) VERSION=${2#v}; shift 2 ;;
 	--kms-key-id) KMS=${2:?--kms-key-id needs a value}; shift 2 ;;
@@ -47,15 +49,16 @@ done
 [ -n "$VERSION" ] || die "no version: this image was built without TIE_VERSION; pass --version"
 REL="$SOURCE/releases/download/v$VERSION"
 
-rows() {  # the rows with a raw image in release v$VERSION
+rows() {  # the rows with a raw image in release v$VERSION, as ROW (ARCH)
 	curl -fsSL "https://api.github.com/repos/${SOURCE#https://github.com/}/releases/tags/v$VERSION" 2>/dev/null \
-	| grep -o "\"name\": *\"$PROJECT-[^\"]*-v$VERSION-arm64\.img\.gz\"" \
-	| sed "s/.*\"$PROJECT-\(.*\)-v$VERSION-arm64\.img\.gz\"/\1/" | sort -u | tr '\n' ' '
+	| grep -o "\"name\": *\"$PROJECT-[^\"]*-v$VERSION-\(arm64\|amd64\)\.img\.gz\"" \
+	| sed "s/.*\"$PROJECT-\(.*\)-v$VERSION-\(arm64\|amd64\)\.img\.gz\"/\1 (\2)/" | sort -u | paste -sd ',' - | sed 's/,/, /g'
 }
 if [ -z "$ROW" ]; then
 	L=$(rows || true); say "rows in v$VERSION: ${L:-none found (is v$VERSION a published release?)}"; usage
 fi
 case $ROW in *[!a-z0-9._-]*) die "row '$ROW' is not a row name" ;; esac
+case $ARCH in arm64|amd64) ;; x86_64|x86-64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) die "--arch is arm64 or amd64" ;; esac
 
 # 1. credentials and region, before any download
 if ! ID=$(aws sts get-caller-identity --query Account --output text 2>/tmp/sts.err); then
@@ -80,18 +83,18 @@ case $KMS in arn:aws*:kms:*)
 	KR=$(printf '%s' "$KMS" | cut -d: -f4)
 	[ "$KR" = "$REGION" ] || die "the KMS key is in $KR but the AMI is going to $REGION: use a key in $REGION, or --region $KR" ;;
 esac
-: "${NAME:=$PROJECT-$ROW-v$VERSION-arm64}"
+: "${NAME:=$PROJECT-$ROW-v$VERSION-$ARCH}"
 OLD=$(aws ec2 describe-images --region "$REGION" --owners self --filters "Name=name,Values=$NAME" \
 	--query 'Images[0].ImageId' --output text 2>/tmp/di.err) \
 	|| die "region $REGION is not usable from account $ID (is it enabled, and may these credentials call ec2:DescribeImages there?): $(cat /tmp/di.err)"
 [ "$OLD" = None ] || die "this account already has an AMI named $NAME in $REGION: $OLD. Launch that one, pick another --name, or remove it (aws ec2 deregister-image --region $REGION --image-id $OLD)."
-say "account $ID, region $REGION${PROFILE_REGION:+ (profile region $PROFILE_REGION)}, release v$VERSION, row $ROW"
+say "account $ID, region $REGION${PROFILE_REGION:+ (profile region $PROFILE_REGION)}, release v$VERSION, row $ROW, $ARCH"
 
 # 2. download and check: signed by the release workflow at exactly this tag
-F="$PROJECT-$ROW-v$VERSION-arm64.img"
+F="$PROJECT-$ROW-v$VERSION-$ARCH.img"
 mkdir -p /work; cd /work
-[ -n "$KEEP" ] || trap 'rm -f /work/"$F" /work/"$F".gz /work/"$F".*.json /work/"$F".sha256 /work/"$F".gz.sha256' EXIT
-for x in .gz .gz.sigstore.json .sigstore.json .sha256; do
+[ -n "$KEEP" ] || trap 'rm -f /work/"$F" /work/"$F".gz /work/"$F".*.json /work/"$F".json /work/"$F".sha256 /work/"$F".gz.sha256' EXIT
+for x in .gz .gz.sigstore.json .sigstore.json .sha256 .json; do
 	curl -fsSL --retry 3 -o "$F$x" "$REL/$F$x" || {
 		L=$(rows || true); die "no $F$x in release v$VERSION. Rows with a bare-metal image there: ${L:-none found}"; }
 done
@@ -108,9 +111,19 @@ cosign verify-blob --bundle "$F.sigstore.json" --certificate-identity "$IDENT" \
 	--certificate-oidc-issuer "$ISSUER" "$F" >/dev/null 2>/tmp/v.err \
 	|| die "signature check of $F failed, nothing was created: $(cat /tmp/v.err)"
 say "sha256 OK: $HAVE"
+# the AMI's architecture from the image's manifest, which must name this image
+M=$(tr -d ' \n' < "$F.json")
+case $M in *"\"sha256\":\"$HAVE\""*) ;; *) die "$F.json does not describe $F (its sha256 differs): nothing was created" ;; esac
+MARCH=$(printf '%s' "$M" | sed -n 's/.*"arch":"\([a-z0-9_]*\)".*/\1/p')
+case $MARCH in
+arm64) AWS_ARCH=arm64 ;;
+amd64) AWS_ARCH=x86_64 ;;
+*) die "$F.json names no architecture this tool knows ('$MARCH'): nothing was created" ;;
+esac
+[ "$MARCH" = "$ARCH" ] || die "$F.json says $MARCH, not $ARCH: nothing was created"
 
 # 3. snapshot (EBS direct APIs), 4. AMI with our public AMIs' settings
-DESC="$PROJECT $VERSION, $ROW, no operating system, raw image sha256 $HAVE"
+DESC="$PROJECT $VERSION, $ROW, $ARCH, no operating system, raw image sha256 $HAVE"
 set -- upload --wait --no-progress --omit-zero-blocks --description "$DESC"
 [ -z "$KMS" ] || set -- "$@" --kms-key-id "$KMS"
 say "uploading to an EBS snapshot in $REGION (a few minutes)"
@@ -126,7 +139,7 @@ SNAP=$(printf '%s\n' "$OUT" | grep -o 'snap-[0-9a-f]*' | tail -1)
 [ -n "$SNAP" ] || die "coldsnap gave no snapshot id: $OUT"
 say "snapshot $SNAP"
 if ! AMI=$(aws ec2 register-image --region "$REGION" --name "$NAME" --description "$DESC" \
-	--architecture arm64 --boot-mode uefi --ena-support --virtualization-type hvm --imds-support v2.0 \
+	--architecture "$AWS_ARCH" --boot-mode uefi --ena-support --virtualization-type hvm --imds-support v2.0 \
 	--root-device-name /dev/xvda \
 	--block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=$SNAP,VolumeType=gp3,DeleteOnTermination=true}" \
 	--query ImageId --output text 2>/tmp/r.err); then
@@ -137,14 +150,15 @@ aws ec2 create-tags --region "$REGION" --resources "$AMI" "$SNAP" --tags \
 	2>/dev/null || say "note: could not tag $AMI and $SNAP (ec2:CreateTags); the AMI works without tags"
 aws ec2 wait image-available --region "$REGION" --image-ids "$AMI" 2>/dev/null || true
 
+if [ "$ARCH" = arm64 ]; then TYPE=c7g.large; else TYPE=c7i.large; fi
 cat >&2 <<EOF
 
-AMI $AMI in $REGION, private to account $ID.
+AMI $AMI ($AWS_ARCH) in $REGION, private to account $ID.
 
 Launch it (TCP 8080 open to your clients only; no TLS, no SSH):
   TOKEN=\$(openssl rand -hex 24); echo "TIE_TOKEN=\$TOKEN" > ud.txt
   aws ec2 run-instances --region $REGION --image-id $AMI \\
-    --instance-type c7g.large --user-data file://ud.txt \\
+    --instance-type $TYPE --user-data file://ud.txt \\
     --metadata-options HttpTokens=required,HttpEndpoint=enabled \\
     --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX
 

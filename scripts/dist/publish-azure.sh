@@ -38,6 +38,7 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${PUBLIC_PREFIX:=$(safe "$PROJECT")}"
 : "${PUBLISHER_URI:=$SOURCE_URL}"
 : "${IMAGE_FEATURES:=}"
+[ "${RAW_ARCH:-arm64}" = arm64 ] || die "the x86 image has not run on this cloud yet: arm64 only (RAW_ARCH)"
 raw_image
 if [ "$VISIBILITY" = public ]; then
 	need_var PUBLISHER_EMAIL "the support address shown publicly on the community gallery"
