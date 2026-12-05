@@ -47,6 +47,8 @@ default rel
 %else
 %define PREFILL_BATCHED 0
 %endif
+%define Q35B_JDN    0x100               ; Q35B job parks (q35b_jpark): the DeltaNet heads
+%define Q35B_JATT   0x101               ; ... the attention
 ; Q35B: Qwen3.5 prompt chunks with batched matmuls (q35b_chunk, Linux build)
 %define Q35B 0
 %ifdef QWEN35
@@ -2597,7 +2599,27 @@ transformer_forward:
     jz      .ga_single
     shr     rcx, 1
 .ga_single:
+%ifdef QWEN35
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    je      .ga_one
+    ; a prompt chunk: the tokens park here once their K and V are stored;
+    ; then one job runs the items of every token (q35b_att_run): the same
+    ; items, so the same bytes
+    mov     [rel q35b_alo], rdi
+    mov     [rel q35b_apk], rdx
+    mov     [rel q35b_aun], rcx
+    mov     rax, [rel q35b_cur]
+    lea     r8, [rel q35b_apos]
+    mov     [r8 + rax*8], rsi
+    mov     edi, Q35B_JATT
+    call    q35b_jpark
+    jmp     .ga_done
+.ga_one:
+%endif
+%endif
     call    ga_attend
+.ga_done:
     mov     qword [rel ga_pair], 0
 %else
     call    tp_gqa_attn
@@ -4375,6 +4397,35 @@ q35b_park:
 .bad:
     ud2
 
+; q35b_jpark(edi kind): a token's work between two matmuls that runs once
+; over the chunk's tokens (kind Q35B_JDN: dn_chunk_range; Q35B_JATT: the
+; attention of every token in one job): back to the scheduler, which runs it
+; when every token has parked here; returns to the caller after it ran.
+; Clobbers the caller-saved registers, as a call.
+q35b_jpark:
+    mov     rax, [rel q35b_cur]
+    test    rax, rax
+    jnz     .chk
+    mov     qword [rel q35b_W], 0
+    mov     [rel q35b_kind], rdi
+    jmp     .go
+.chk:
+    cmp     qword [rel q35b_W], 0
+    jne     .bad
+    cmp     rdi, [rel q35b_kind]
+    jne     .bad
+.go:
+    inc     qword [rel q35b_npark]
+    lea     rdi, [rel q35b_sp]
+    lea     rdi, [rdi + rax*8]
+    mov     rsi, [rel q35b_msp]
+    sub     rsp, 8
+    call    q35b_swap
+    add     rsp, 8
+    ret
+.bad:
+    ud2
+
 ; Internal: q35b_size -> rax = 1 when the buffers fit the model (allocating
 ; them on first use or when the model grew), 0 if not
 q35b_size:
@@ -4612,7 +4663,20 @@ q35b_chunk:
     mov     rax, [rel q35b_npark]
     cmp     rax, [rel q35b_n]
     jne     .bad
+    mov     rax, [rel q35b_kind]
+    cmp     rax, Q35B_JDN
+    je      .jdn
+    cmp     rax, Q35B_JATT
+    je      .jatt
     call    q35b_mm_run
+    jmp     .round
+.jdn:
+    lea     rdi, [rel dn_chunk_range]   ; every value head over the tokens in order
+    mov     rsi, [rbx + CTX_LIN_HEADS]
+    call    tp_run
+    jmp     .round
+.jatt:
+    call    q35b_att_run
     jmp     .round
 .bad:
     ud2
@@ -4796,6 +4860,203 @@ q35b_bmm:
 .bad:
     ud2
 
+; Internal: q35b_att_run - the attention of the chunk's tokens (parked at
+; Q35B_JATT, their K and V stored): each token gets a context (g_ctx with its
+; q, att_out and scratch, as transformer_decode_batch's rows) and its items
+; (gqa_attn_range's, ga_attend's chunks); one tp_run over all of them.
+q35b_att_run:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel g_ctx]
+    ; per token: scores, chunk results, chunks-left lines (bb_rows_init's layout)
+    mov     rax, [rbx + CTX_N_HEADS]
+    imul    rax, [rbx + CTX_MAX_SEQ]
+    shl     rax, 2
+    mov     rcx, [rbx + CTX_MAX_SEQ]
+    shr     rcx, ATT_CHUNK_SHIFT
+    inc     rcx
+    imul    rcx, [rbx + CTX_N_HEADS]
+    mov     rdx, [rbx + CTX_HEAD_DIM]
+    lea     rdx, [rdx * 4 + 64]
+    imul    rcx, rdx
+    add     rax, rcx
+    add     rax, 63
+    and     rax, -64
+    mov     r14, rax                    ; offset of the chunks-left lines
+    mov     rcx, [rbx + CTX_N_HEADS]
+    shl     rcx, 6
+    add     rax, rcx
+    add     rax, 4095
+    and     rax, -4096
+    mov     r13, rax                    ; stride
+    mov     rdi, [rel q35b_ascr]
+    test    rdi, rdi
+    jz      .map
+    cmp     r13, [rel q35b_astride]
+    jne     .remap
+    cmp     r14, [rel q35b_aleft]
+    je      .mapped
+.remap:
+    mov     rsi, [rel q35b_astride]
+    imul    rsi, rsi, PREFILL_BATCH_MAX
+    call    sys_munmap
+    mov     qword [rel q35b_ascr], 0
+.map:
+    mov     rdi, r13
+    imul    rdi, rdi, PREFILL_BATCH_MAX
+    call    sys_mmap_anon
+    test    rax, rax
+    js      .one                        ; no scratch: token by token
+    mov     [rel q35b_ascr], rax
+    mov     [rel q35b_astride], r13
+    mov     [rel q35b_aleft], r14
+.mapped:
+    xor     r15d, r15d                  ; token
+    xor     ebp, ebp                    ; items before it
+.row:
+    cmp     r15, [rel q35b_n]
+    jae     .rows_done
+    lea     rax, [rel q35b_afirst]
+    mov     [rax + r15*8], rbp
+    mov     r14, r15
+    imul    r14, r14, CTX_GA_SIZE
+    lea     rax, [rel q35b_rctx]
+    add     r14, rax
+    mov     rdi, r14
+    mov     rsi, rbx
+    mov     ecx, CTX_SIZE / 8
+    cld
+    rep     movsq
+    mov     r12, r15
+    imul    r12, [rel q35b_tsz]
+    add     r12, [rel q35b_buf]         ; the token's buffers
+    mov     rax, [rel q35b_off + 2*8]
+    add     rax, r12
+    mov     [r14 + CTX_BUF_Q], rax
+    mov     rax, [rel q35b_off + 5*8]
+    add     rax, r12
+    mov     [r14 + CTX_BUF_ATT_OUT], rax
+    mov     rax, [rel q35b_astride]
+    imul    rax, r15
+    add     rax, [rel q35b_ascr]
+    mov     [r14 + CTX_BUF_ATT_SCR], rax
+    add     rax, [rel q35b_aleft]
+    mov     [r14 + CTX_GA_LEFT], rax
+    mov     rdx, rax
+    lea     rax, [rel q35b_apos]
+    mov     rax, [rax + r15*8]
+    shr     rax, ATT_CHUNK_SHIFT
+    inc     rax
+    mov     [r14 + CTX_GA_NCHUNK], rax
+    cmp     rax, 1
+    je      .items
+    ; chunks still to finish, per head (ga_attend)
+    mov     rcx, [rbx + CTX_N_HEADS]
+.gl:
+    mov     [rdx], eax
+    add     rdx, 64
+    dec     rcx
+    jnz     .gl
+.items:
+    imul    rax, [rel q35b_aun]
+    add     rbp, rax
+    inc     r15
+    jmp     .row
+.rows_done:
+    lea     rax, [rel q35b_afirst]
+    mov     [rax + r15*8], rbp
+    lea     rdi, [rel q35b_ga_rows]
+    mov     rsi, rbp
+    call    tp_run
+    jmp     .ret
+.one:
+    ; token by token on g_ctx's scratch, as transformer_forward
+    xor     r15d, r15d
+.one_lp:
+    cmp     r15, [rel q35b_n]
+    jae     .ret
+    mov     r12, r15
+    imul    r12, [rel q35b_tsz]
+    add     r12, [rel q35b_buf]
+    mov     rax, [rel q35b_off + 2*8]
+    add     rax, r12
+    mov     [rbx + CTX_BUF_Q], rax
+    mov     rax, [rel q35b_off + 5*8]
+    add     rax, r12
+    mov     [rbx + CTX_BUF_ATT_OUT], rax
+    mov     rdi, [rel q35b_alo]
+    lea     rax, [rel q35b_apos]
+    mov     rsi, [rax + r15*8]
+    mov     rdx, [rel q35b_apk]
+    mov     rcx, [rel q35b_aun]
+    call    ga_attend
+    inc     r15
+    jmp     .one_lp
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; Internal: q35b_ga_rows(i0, i1) (tp_run): items [i0, i1) of the chunk's
+; attention; token t owns items q35b_afirst[t] .. q35b_afirst[t + 1] - 1,
+; gqa_attn_range's items of that token, run in its context
+q35b_ga_rows:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12, rdi
+    mov     r13, rsi
+    lea     r14, [rel q35b_afirst]
+    xor     r15d, r15d                  ; token
+.find:
+    cmp     r12, [r14 + r15*8 + 8]
+    jb      .run
+    inc     r15
+    jmp     .find
+.run:
+    cmp     r12, r13
+    jae     .done
+    mov     rbx, [r14 + r15*8 + 8]      ; end of the token's items
+    cmp     rbx, r13
+    jbe     .end_ok
+    mov     rbx, r13
+.end_ok:
+    mov     rdi, [rel q35b_alo]
+    lea     rax, [rel q35b_apos]
+    mov     rsi, [rax + r15*8]
+    mov     rdx, [rel q35b_apk]
+    mov     rcx, r12
+    sub     rcx, [r14 + r15*8]
+    mov     r8, rbx
+    sub     r8, [r14 + r15*8]
+    mov     r9, r15
+    imul    r9, r9, CTX_GA_SIZE
+    lea     rax, [rel q35b_rctx]
+    add     r9, rax
+    call    gqa_attn_ctx
+    mov     r12, rbx
+    inc     r15
+    jmp     .run
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; Internal: q35b_qjob(i0, i1) (tp_run): tokens [i0, i1) of the chunk's
 ; matmul input into their batch slots, q4kf's inputs when q35b_qkf
 q35b_qjob:
@@ -4864,6 +5125,10 @@ deltanet_layer:
     mov     rax, [rbx + CTX_DIM]
     shl     rax, 2
     mov     [rsp + 48], rax             ; row bytes
+%if Q35B
+    cmp     dword [rel q35b_on], 0
+    jne     .ab_done                    ; a prompt chunk: a, b in its head job (dn_chunk_range)
+%endif
     xor     r12d, r12d
 .ab_lp:
     cmp     r12, [rbx + CTX_LIN_HEADS]
@@ -4941,8 +5206,14 @@ deltanet_layer:
 %if Q35B
     cmp     dword [rel q35b_on], 0
     je      .dn_one
-    lea     rdi, [rel deltanet_heads_range] ; prompt chunk: heads across the pool (independent, same bytes)
-    call    tp_run
+    ; a prompt chunk: the chunk's tokens park here; then one job runs every
+    ; value head over the tokens in order (dn_chunk_range), as ARM's chunk
+    mov     rcx, [rbp + 8*11]
+    mov     [rax + 40], rcx             ; W_a
+    mov     rcx, [rbp + 8*10]
+    mov     [rax + 48], rcx             ; W_b
+    mov     edi, Q35B_JDN
+    call    q35b_jpark
     jmp     .dn_heads_done
 .dn_one:
 %endif
@@ -4984,35 +5255,66 @@ deltanet_layer:
 ; ----------------------------------------------------------------------------
 deltanet_heads_range:
     push    rbx
+    push    r12
+    push    r13                         ; 3 pushes + ret = 32
+    mov     r12, rdi
+    mov     r13, rsi
+.lp:
+    cmp     r12, r13
+    jae     .done
+    lea     rax, [rel g_ctx]
+    mov     rcx, [rax + CTX_BUF_MISC]
+    vmovss  xmm0, [rcx + r12*4]         ; a
+    vmovss  xmm1, [rcx + 128 + r12*4]   ; b
+    mov     rdi, r12
+    mov     rsi, [rax + CTX_BUF_Q]
+    mov     rdx, [rax + CTX_BUF_ATT_OUT]
+    call    dn_head
+    inc     r12
+    jmp     .lp
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; Internal: dn_head(h rdi, q region rsi, att_out rdx, a xmm0, b xmm1)
+; Value head h of one token: g, beta; the state recurrence; the gated-norm
+; rmsnorm -> att_out[h*128]. The token's q, k (key head h / group,
+; normalised by deltanet_layer) and v in its q region [q | k | v | z].
+; Job parameters from g_dn_job, the rest from g_ctx. Thread-safe per head.
+; ----------------------------------------------------------------------------
+dn_head:
+    push    rbx
     push    rbp
     push    r12
     push    r13
     push    r14
     push    r15
     sub     rsp, 584                    ; 6 pushes + 584 + ret = 640 -> 16B aligned
-    ; [rsp + 0] dec f32, [rsp + 4] beta f32, [rsp + 64..575] delta scratch
+    ; [rsp + 0] dec f32, [rsp + 4] beta f32, [rsp + 8] b f32, [rsp + 16] q region,
+    ; [rsp + 24] att_out, [rsp + 64..575] delta scratch
     lea     rbx, [rel g_ctx]
     lea     rbp, [rel g_dn_job]
     mov     r12, rdi                    ; h
-    mov     [rsp + 8], rsi              ; h1
+    mov     [rsp + 16], rsi
+    mov     [rsp + 24], rdx
+    vmovss  [rsp + 8], xmm1
     mov     r13, [rbp + 0]              ; lin_ord
-.hd_lp:
-    cmp     r12, [rsp + 8]
-    jae     .hd_done
+    vmovaps xmm2, xmm0
     mov     rax, r12
     xor     edx, edx
     div     qword [rbx + CTX_LIN_GROUP] ; key head of value head h
     mov     r14, rax
     shl     r14, 9                      ; kh * 128 * 4
-    add     r14, [rbx + CTX_BUF_Q]      ; q_kh (normalised and scaled by deltanet_layer)
+    add     r14, [rsp + 16]             ; q_kh (normalised and scaled by deltanet_layer)
     mov     r15, [rbx + CTX_KEY_DIM]
     shl     r15, 2
     add     r15, r14                    ; k_kh
 
     ; sp = a + dt_bias ; softplus = sp > 20 ? sp : log(1 + exp(sp))  (f64)
-    mov     rax, [rbx + CTX_BUF_MISC]
-    vmovss  xmm0, [rax + r12*4]
-    vcvtss2sd xmm0, xmm0, xmm0
+    vcvtss2sd xmm0, xmm2, xmm2
     mov     rax, [rbp + 16]
     vmovss  xmm1, [rax + r12*4]
     vcvtss2sd xmm1, xmm1, xmm1
@@ -5030,8 +5332,7 @@ deltanet_heads_range:
     call    exp_f64
     vcvtsd2ss xmm0, xmm0, xmm0
     vmovss  [rsp + 0], xmm0             ; dec = exp(g)
-    mov     rax, [rbx + CTX_BUF_MISC]
-    vmovss  xmm0, [rax + 128 + r12*4]
+    vmovss  xmm0, [rsp + 8]
     vcvtss2sd xmm0, xmm0, xmm0
     vxorpd  xmm0, xmm0, [rel d_signmask]
     call    exp_f64                     ; exp(-b)
@@ -5050,13 +5351,13 @@ deltanet_heads_range:
     mov     rdx, r15                    ; k
     mov     rcx, [rbx + CTX_KEY_DIM]
     shl     rcx, 3                      ; past q and k
-    add     rcx, [rbx + CTX_BUF_Q]
+    add     rcx, [rsp + 16]
     mov     rax, r12
     shl     rax, 9
     add     rcx, rax                    ; v_h
     mov     r8, r12
     shl     r8, 9
-    add     r8, [rbx + CTX_BUF_ATT_OUT]
+    add     r8, [rsp + 24]
     mov     r14, r8                     ; o_h
     lea     r9, [rsp + 64]
     vmovss  xmm0, [rsp + 0]
@@ -5070,9 +5371,6 @@ deltanet_heads_range:
     mov     ecx, 128
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
-    inc     r12
-    jmp     .hd_lp
-.hd_done:
     add     rsp, 584
     pop     r15
     pop     r14
@@ -5081,6 +5379,78 @@ deltanet_heads_range:
     pop     rbp
     pop     rbx
     ret
+
+%if Q35B
+; ----------------------------------------------------------------------------
+; Internal: dn_chunk_range(h0, h1) (tp_run, parked at Q35B_JDN): value heads
+; [h0, h1) of the chunk's tokens, each head over the tokens in order (its
+; state sees the sequence of one token at a time): a = W_a[h] . xb, b =
+; W_b[h] . xb as deltanet_layer computes them, then dn_head, on the token's
+; own buffers. The same bytes as the tokens one after another.
+; ----------------------------------------------------------------------------
+dn_chunk_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24                     ; 6 pushes + 24 + ret = 80
+    ; [rsp + 0] h1, [rsp + 8] a f32, [rsp + 16] the head's weight row offset
+    lea     rbx, [rel g_ctx]
+    lea     rbp, [rel g_dn_job]
+    mov     r12, rdi
+    mov     [rsp + 0], rsi
+.h:
+    cmp     r12, [rsp + 0]
+    jae     .done
+    mov     rax, [rbx + CTX_DIM]
+    shl     rax, 2
+    imul    rax, r12
+    mov     [rsp + 16], rax
+    xor     r13d, r13d                  ; token
+.t:
+    cmp     r13, [rel q35b_n]
+    jae     .hn
+    mov     r14, r13
+    imul    r14, [rel q35b_tsz]
+    add     r14, [rel q35b_buf]         ; the token's buffers
+    mov     r15, [rel q35b_off + 1*8]
+    add     r15, r14                    ; its xb
+    mov     rdi, [rbp + 40]
+    add     rdi, [rsp + 16]
+    mov     rsi, r15
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    vmovss  [rsp + 8], xmm0             ; a
+    mov     rdi, [rbp + 48]
+    add     rdi, [rsp + 16]
+    mov     rsi, r15
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    vmovaps xmm1, xmm0                  ; b
+    vmovss  xmm0, [rsp + 8]
+    mov     rdi, r12
+    mov     rsi, [rel q35b_off + 2*8]
+    add     rsi, r14                    ; its q region
+    mov     rdx, [rel q35b_off + 5*8]
+    add     rdx, r14                    ; its att_out
+    call    dn_head
+    inc     r13
+    jmp     .t
+.hn:
+    inc     r12
+    jmp     .h
+.done:
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
 
 %endif
 %if FAST_Q8
@@ -6259,6 +6629,16 @@ q35b_pos:   resq 1
 q35b_cur:   resq 1                      ; the token running now
 q35b_ndone: resq 1
 q35b_npark: resq 1
+q35b_alo:   resq 1                      ; Q35B_JATT: layer_off, packed scale / ratio, units
+q35b_apk:   resq 1
+q35b_aun:   resq 1
+q35b_apos:  resq PREFILL_BATCH_MAX      ; ... each token's position
+q35b_afirst: resq PREFILL_BATCH_MAX + 1 ; ... each token's first item
+q35b_ascr:  resq 1                      ; ... attention scratch per token (q35b_att_run)
+q35b_astride: resq 1
+q35b_aleft: resq 1
+q35b_rctx:  resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; ... token contexts (gqa_attn_ctx)
+alignb 8
 q35b_qk:    resq 1                      ; q35b_qjob: K, and 1 for q4kf's inputs
 q35b_qkf:   resq 1
 q35b_msp:   resq 1                      ; the scheduler's stack
