@@ -53,7 +53,7 @@ rows() {  # the rows with a raw image in release v$VERSION
 	| sed "s/.*\"$PROJECT-\(.*\)-v$VERSION-arm64\.img\.gz\"/\1/" | sort -u | tr '\n' ' '
 }
 if [ -z "$ROW" ]; then
-	L=$(rows); say "rows in v$VERSION: ${L:-none found (is v$VERSION a published release?)}"; usage
+	L=$(rows || true); say "rows in v$VERSION: ${L:-none found (is v$VERSION a published release?)}"; usage
 fi
 case $ROW in *[!a-z0-9._-]*) die "row '$ROW' is not a row name" ;; esac
 
@@ -93,7 +93,7 @@ mkdir -p /work; cd /work
 [ -n "$KEEP" ] || trap 'rm -f /work/"$F" /work/"$F".gz /work/"$F".*.json /work/"$F".sha256 /work/"$F".gz.sha256' EXIT
 for x in .gz .gz.sigstore.json .sigstore.json .sha256; do
 	curl -fsSL --retry 3 -o "$F$x" "$REL/$F$x" || {
-		L=$(rows); die "no $F$x in release v$VERSION. Rows with a bare-metal image there: ${L:-none found}"; }
+		L=$(rows || true); die "no $F$x in release v$VERSION. Rows with a bare-metal image there: ${L:-none found}"; }
 done
 say "downloaded $F.gz ($(wc -c < "$F.gz") bytes)"
 IDENT="$SOURCE/.github/workflows/release.yml@refs/tags/v$VERSION"
