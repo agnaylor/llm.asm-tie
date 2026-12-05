@@ -528,7 +528,7 @@ On the c7i the exact kernels read prompts at 0.35 to 0.38 of llama.cpp's AMX spe
 Stock Q8_0 GGUF files, one AWS instance per model, run 20261203-1911 (raw output: `bigmodels-hw2/20261203-1911` in the benchmark bucket). Files: Qwen's own `Qwen3-8B-Q8_0.gguf`, `Qwen3-14B-Q8_0.gguf` and `Qwen3-32B-Q8_0.gguf`, bartowski's `Meta-Llama-3.1-8B-Instruct-Q8_0.gguf` and `Qwen2.5-7B-Instruct-Q8_0.gguf`, at the revisions and sha256 in [VERIFICATION.md](VERIFICATION.md#qwen3-8b-to-32b-llama-31-8b-qwen25-7b-real-files).
 
 - ARM: c8g.4xlarge (Graviton4, 16 vCPU, 32 GiB) for the 7B and 8B files, r8g.4xlarge (Graviton4, 16 vCPU, 128 GiB) for 14B and 32B. Fast build (`make inference-a64-fast`).
-- x86: c7i.4xlarge (Sapphire Rapids, 8 cores, 16 vCPU, 32 GiB) for the 7B and 8B files, r7i.4xlarge (the same CPU, 128 GiB) for 14B. Default build (`make inference`). Qwen3-32B was not run on x86.
+- x86: c7i.4xlarge (Sapphire Rapids, 8 cores, 16 vCPU, 32 GiB) for the 7B and 8B files, r7i.4xlarge (the same CPU, 128 GiB) for 14B. Default build (`make inference`). Qwen3-32B was not run on x86 here; Qwen's Q4_K_M files of Qwen3-14B and 32B: [below](#x86-qwen3-14b-and-qwen3-32b-q4_k_m).
 - This engine: `asm-llm -m FILE -p PROMPT --raw -n 64 -t N -c 2048`, median of 3. The prompt is 22 copies of one 23-word sentence; decode is measured after that prompt and after "Hello" (an empty context).
 - llama.cpp b12855 (commit 9a278b0), built on the machine: `llama-bench -m FILE -p 512 -n 64 -t N -fa 0,1 -r 3`, the faster of flash attention off and on.
 
@@ -1467,11 +1467,55 @@ Decode is 11 to 16% faster on the c7a and 7 to 13% on the c7i. On the c7a it is 
 
 Checks on both machines: `test-gguf-x86` (the image the loader builds equals `gguf_to_asmbin.py --widen`'s file byte for byte, with `GGUF_IMAGE=1` on the development host; the files whose types change by layer agree with `scripts/gguf_ref.py`), `test-threads-x86`; Mistral `test-arch-x86`: top token same, KL 4.1e-7 against `scripts/arch_ref.py`; Qwen3-1.7B against `gguf_ref.py`: top token same at every position, KL 0.0006 to 0.0013 (0.0011 to 0.0012 before); `test_gguf.py --real`: the GGUF and its `.asmbin` give the same output. The ARM64 engine reads such an `.asmbin` too, and makes the same weights from the GGUF file, so both engines give the same bytes for it in exact mode.
 
+### x86, Q8_0 decode on AMD at 4 threads per CCD
+
+On the c7a.4xlarge (two CCDs, no SMT) a read-bandwidth probe levels off at about 77 GB/s from 2 to 4 threads per CCD, and Qwen3-0.6B Q8_0 decoded slower at 16 threads than at 8. A pool spread over several L3 domains without SMT now runs 1-token Q8_0 matmuls on its first 4 threads of each domain; Q4_K rows, with more work per byte, and attention keep every thread. A pool of one thread per CPU there is now pinned, so the domains' threads are known. Same bytes (Qwen3-0.6B Q8_0, Qwen3-1.7B Q4_K_M and SmolLM2-1.7B Q8_0 logits and text identical at 1, 8, 9 and 16 threads, c7i and c7a); `test-threads-x86`, `test-worker-x86`, `test-gguf-x86` pass on both, `make all` and `test-q8b` on the c7i.
+
+c7a.4xlarge, 16 threads, before / after on the same instance with llama.cpp b12855 interleaved per round, best of 3; 2048: after a prompt of about 2,000 tokens. At 8 threads nothing changes (the cap is 8). Decode tok/s:
+
+| model | context | before | after | llama.cpp |
+|---|---:|---:|---:|---:|
+| Qwen3-0.6B Q8_0 | 0 | 109.6 | 114.5 | 102.7 |
+| Qwen3-0.6B Q8_0 | 2048 | 66.0 | 65.8 | 66.7 |
+| Qwen3-1.7B Q8_0 | 0 | 40.1 | 40.1 | 38.7 |
+| SmolLM2-1.7B Q8_0 | 0 | 39.3 | 40.3 | 39.4 |
+| Llama-3.2-1B Q8_0 | 0 | 56.6 | 56.9 | 54.6 |
+| Granite-3.1-2B Q8_0 | 2048 | 23.5 | 22.8 | 22.4 |
+| Mistral-7B Q4_K_M | 0 | 15.7 | 15.6 | 16.8 |
+| Mistral-7B Q4_K_M | 2048 | 13.7 | 13.3 | 14.7 |
+| Qwen3-1.7B Q4_K_M | 2048 | 41.1 | 41.8 | 46.6 |
+
+Other points move by 1.5% or less. Raw output: `opt-x86-decode/bg3-20261204-1857`. The c7a still trails llama.cpp on Q4_K_M files: the loader makes their Q6_K tensors, and the Q4_K q and k beside a Q6_K v, 8-bit rows, about 15% more bytes per token than the file (Qwen3-1.7B Q4_K_M), on a machine where both engines decode at the memory ceiling. After 2,048 tokens the float32 KV cache adds twice llama.cpp's bytes.
+
+### x86, Qwen3-14B and Qwen3-32B Q4_K_M
+
+Qwen's own `Qwen3-14B-Q4_K_M.gguf` (9,001,752,960 bytes) and `Qwen3-32B-Q4_K_M.gguf` (19,762,149,024 bytes) keep `token_embd` in Q4_K, with an untied `output.weight`. The x86 loader refused them; the embedding now becomes Q8_0 rows, as on ARM64 (it is only looked up). `--exact` logits and text of both files on x86 (c7i) equal the ARM64 engine's (c7g). Resident size 10.75 GB (14B) and 22.3 GB (32B), load 25 and 48 s.
+
+Decode tok/s, this engine / llama.cpp b12855 interleaved, best of 2, `-n 32 -c 4096`, after "Hi" and after about 2,000 tokens; llama.cpp the faster of flash attention off and on:
+
+| model | instance | threads | empty | after 2,000 |
+|---|---|---:|---:|---:|
+| Qwen3-14B | c7i.4xlarge | 16 | 9.8 / 7.9 (1.24×) | 8.5 / 7.0 (1.23×) |
+| Qwen3-14B | c7i.8xlarge | 16 | 15.5 / 11.9 (1.29×) | 13.9 / 10.8 (1.29×) |
+| Qwen3-14B | c7i.8xlarge | 32 | 17.4 / 12.9 (1.35×) | 14.4 / 11.6 (1.24×) |
+| Qwen3-14B | c7i.16xlarge | 32 | 21.4 / 16.5 (1.30×) | 19.2 / 14.9 (1.29×) |
+| Qwen3-14B | c7i.16xlarge | 64 | 21.7 / 16.7 (1.30×) | 10.3 / 15.2 (0.68×) |
+| Qwen3-14B | c7a.4xlarge | 16 | 7.8 / 8.6 (0.91×) | 7.2 / 8.0 (0.91×) |
+| Qwen3-14B | c7a.16xlarge | 16 | 22.7 / 24.7 (0.92×) | 19.8 / 19.3 (1.03×) |
+| Qwen3-14B | c7a.16xlarge | 32 | 26.6 / 27.5 (0.97×) | 23.7 / 22.9 (1.03×) |
+| Qwen3-14B | c7a.16xlarge | 64 | 26.6 / 27.7 (0.96×) | 22.7 / 24.1 (0.94×) |
+| Qwen3-32B | c7i.4xlarge | 16 | 4.4 / 3.6 (1.23×) | 4.0 / 3.1 (1.27×) |
+| Qwen3-32B | c7i.8xlarge | 16 | 6.8 / 5.4 (1.27×) | 6.3 / 4.9 (1.28×) |
+| Qwen3-32B | c7i.8xlarge | 32 | 7.2 / 5.9 (1.23×) | 6.8 / 5.3 (1.30×) |
+
+Decode of these files is bound by memory bandwidth: 17.4 tok/s on the c7i.8xlarge reads about 180 GB/s, the instance's measured ceiling (173 GB/s with a plain read probe). Qwen3-14B is usable (10 tok/s and up) from the c7i.8xlarge and good (20 and up) on the c7i.16xlarge at 32 threads and on the c7a.16xlarge; Qwen3-32B stays below 10 tok/s up to the c7i.8xlarge. On the c7i.16xlarge, 64 threads (the automatic count) after 2,000 tokens run at half the speed of 32: not yet explained. Raw output: `opt-x86-decode/bg2-20261204-1851` (c7i.4xlarge), `fin-20261204-1929` (c7i.8xlarge), `big-20261204-1950` (16xlarge), `bg3-20261204-1857` (c7a.4xlarge).
+
 ## Where llama.cpp wins or ties, and other caveats
 
 - In the Q4 sweeps: Qwen3-4B with Q8_0 on Graviton5 at every thread count from 8 up when llama.cpp is interleaved, and a few 4-bit points, all listed [above](#graviton5-with-llamacpp-interleaved).
 - Two one-thread points on Graviton, about 1% (above). One-thread results differ by a few percent between instances of the same type, so treat one thread as a tie.
 - x86 from 8 threads up is a tie on all three models (the x86 engine is upstream's, with a worker mode added).
+- AMD (c7a) decode of Q4_K_M files: Mistral-7B, Qwen3-1.7B and Qwen3-14B, mostly at 0.90 to 0.98 of llama.cpp, from the 8-bit rows the loader makes of their 6-bit tensors ([above](#x86-q8_0-decode-on-amd-at-4-threads-per-ccd)). Intel c7i.16xlarge at 64 threads after 2,000 tokens ([above](#x86-qwen3-14b-and-qwen3-32b-q4_k_m)).
 - The M5 numbers come from a Linux VM on a laptop with other work running. Treat them as indicative. Qwen3-4B there swung by up to 2x between rounds; its row is the median of 3.
 - llama.cpp was built without OpenMP. It also degrades badly when given more threads than cores (0.13 tok/s with 12 threads on 8 cores); that case is not in the tables.
 - llama.cpp built without SVE, and without SVE and i8mm, is as fast as its native build.

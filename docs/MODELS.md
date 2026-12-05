@@ -203,7 +203,7 @@ What the loader does with each matrix type:
 |---|---|---|
 | Q8_0 | Q8_0 rows | no: the int8 values and fp16 scales are moved |
 | Q4_K | the engine's Q4_K rows, in Qwen3 and Qwen3.5 files | no: the same 4-bit codes, 6-bit scales and minimums, `d` and `dmin`, in another byte order |
-| Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a llama-family file with an untied `output.weight`; `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file with a Q4_K embedding, or with one of the two Q4_K and the other not, is refused |
+| Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a file with an untied `output.weight` (Qwen3 8B and up, llama family); `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file whose Q4_K embedding is also its LM head, or with one of the two Q4_K and the other not, is refused |
 | Q6_K, Q3_K | Q8_0 rows | yes: requantized in integers |
 | Q5_K, Q2_K | Q8_0 rows | yes: decoded to float32, then quantized |
 | F32, F16, BF16 | Q8_0 rows | yes: quantized, by the exporter's rule. An F32 matrix gets the bytes `scripts/export_weights.py` writes for the same weights |
@@ -250,7 +250,7 @@ On Graviton3, against llama.cpp on the same file: perplexity within 0.1% ([VERIF
 
 ### Q4_K_M files
 
-Types per layer: the engine runs q, k and v as one matrix and gate and up as one. In a file where attn_v has another type than attn_q and attn_k in some layer, that layer's v projection is a matrix of its own with its own kernel. This is decided by the type in the engine, not in the file: tensors that all become Q8_0 (Q5_K with Q6_K, as in a Q5_K_M file) are one matrix. attn_q and attn_k of a layer must have one type in the engine (both Q4_K, or neither), and so must ffn_gate and ffn_up; a Q4_K embedding is refused. Each with one line.
+Types per layer: the engine runs q, k and v as one matrix and gate and up as one. In a file where attn_v has another type than attn_q and attn_k in some layer, that layer's v projection is a matrix of its own with its own kernel. This is decided by the type in the engine, not in the file: tensors that all become Q8_0 (Q5_K with Q6_K, as in a Q5_K_M file) are one matrix. attn_q and attn_k of a layer must have one type in the engine (both Q4_K, or neither), and so must ffn_gate and ffn_up; a Q4_K embedding is refused unless the file has its own `output.weight` (Qwen's Q4_K_M files of Qwen3-14B and 32B: the embedding becomes Q8_0 rows). Each with one line.
 
 Such a file has no `.asmbin` form for the ARM64 engine, so `scripts/gguf_to_asmbin.py` refuses it, and the check is `scripts/gguf_ref.py`: a numpy forward pass on the weights the loader makes, compared with the engine's logits. The x86 engine runs such a file with Q4_K rows in the layers where a group is all Q4_K, and Q8_0 where it is not ([On the x86-64 engine](#on-the-x86-64-engine)).
 
@@ -305,7 +305,7 @@ The keys, the tensor names, the known chat templates, the tokenizer tables, the 
 |---|---|---|
 | Qwen3.5 with Q4_K matrices | Q4_K where the file has Q4_K, W_proj rows of one type as one matrix (pieces) | the same |
 
-The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file is a llama-family file with its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file). In exact mode the two engines give the same bytes for every Qwen3, Qwen3.5, Llama and Qwen2 file, GGUF or `.asmbin`.
+The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file has its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file, Qwen's Qwen3-14B and 32B Q4_K_M files). In exact mode the two engines give the same bytes for every Qwen3, Qwen3.5, Llama and Qwen2 file, GGUF or `.asmbin`.
 
 Load: the file is mapped, the image built in anonymous memory, the mapping dropped. The pages of each tensor are given back (`madvise`) once it is in the image, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
 
