@@ -2444,9 +2444,10 @@ gg_walk35:
 %endif
 
 ; gg_check_emb: the embedding, checked once the layers are (pass 1); a Q4_K
-; one becomes Q8_0 rows in a llama-family file whose untied output.weight is
-; the LM head (the embedding is then a lookup only), and is refused otherwise
-; (no Q4_K kernel for the LM head)
+; one becomes Q8_0 rows in a file whose untied output.weight is the LM head
+; (the embedding is then a lookup only: Qwen3 8B and up, llama, qwen2,
+; granite, phi3), as on ARM64, and is refused otherwise (no Q4_K kernel for
+; the LM head)
 gg_check_emb:
     cmp     byte [rel gg_dry], 0
     je      .ret
@@ -2466,12 +2467,9 @@ gg_check_emb:
 .ret:
     ret
 .q4:
-    cmp     qword [rel gg_arch], GA_LLAMA ; llama, qwen2, granite, phi3
-    jb      .refuse
     lea     rax, [rel gg_tens]
     cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
     jne     .ret
-.refuse:
     FAIL    gg_e_embq4
 
 ; gg_same(edi, esi = records): pass 1, both Q4_K or neither (aarch64/gguf.s: one matrix, one type)
