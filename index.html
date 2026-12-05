@@ -25,7 +25,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=16">
+<link rel="stylesheet" href="style.css?v=17">
 <link rel="stylesheet" href="article.css?v=2">
 </head>
 <body>
@@ -91,16 +91,9 @@
     </tbody>
   </table>
   </div>
-  <p class="lede turn center">TIE is built for that job. Here is why you can trust it,<br>and why it costs so little to run.</p>
+  <p class="lede turn center">TIE is built for that job: small enough to secure,<br>and cheap to run.</p>
 
   <h2 id="trust">Why you can trust it</h2>
-  <p>Trust here is four things you can check for yourself.</p>
-  <dl class="spec trust">
-    <div><dt>You can read all of it</dt><dd>About 35,000 lines of assembly: the inference engine (~19,000) and the boot code, network drivers, TCP/IP and HTTP (~15,000), comments included. That is everything between the cloud's firmware and the model.</dd></div>
-    <div><dt>Nobody can log in</dt><dd>No shell, no SSH, no package manager, no second process. The image is the whole machine, and you patch it by replacing it.</dd></div>
-    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image.</dd></div>
-    <div><dt>Your data stays put</dt><dd>No outside API is involved. Prompts and outputs never leave your network, and the server works air-gapped.</dd></div>
-  </dl>
   <figure class="demo-window wide" aria-label="Software stack comparison">
     <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>what runs on the box</span></div>
     <div class="stacks">
@@ -123,6 +116,27 @@
       </div>
     </div>
   </figure>
+  <p>Three things you can check for yourself.</p>
+  <dl class="spec trust">
+    <div><dt>A tiny surface to secure</dt><dd>About 35,000 lines of assembly, where a typical self-hosted stack runs to tens of millions: the inference engine (~19,000) and the boot code, network drivers, TCP/IP and HTTP (~15,000), comments included. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image.</dd></div>
+    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image.</dd></div>
+    <div><dt>Data never leaves your network</dt><dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped.</dd></div>
+  </dl>
+
+  <h2>It runs on CPU you already pay for</h2>
+  <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
+  <figure class="demo-window wide fit" aria-label="Eight percent of a hundred CPU cells lit">
+    <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>kubernetes clusters on AWS, GCP and Azure, 2025</span></div>
+    <div class="util">
+      <div class="util-grid" id="util-grid"></div>
+      <div class="util-nums">
+        <div class="util-num"><strong data-count-from="100">8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
+        <div class="util-num"><strong data-count-from="0">69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
+      </div>
+    </div>
+    <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
+  </figure>
+  <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
 
   <h2 id="decide">More than chat</h2>
   <p>TIE serves chat like any OpenAI-compatible endpoint. But most of these jobs are a choice: route this ticket, flag this message, pick a category. TIE answers those directly. You send the input and the questions; it scores every allowed answer in one pass and returns a probability for each. No coaxing JSON out of a model, no parsing, no answer outside the set.</p>
@@ -143,21 +157,6 @@
   </figure>
   <p>Any chat model answers this way. For harder calls TIE also runs <a href="/models/kev/">Kev</a>, the open-source (Apache-2.0) take on TypeSafe's Jev, with the same <code>/v1/systemone</code> request and response shape. Its author puts Kev-4B within about four points of Jev on new sources, and slightly ahead on the sources it was trained on. On CPU, Kev-4B matches its author's published accuracy.</p>
   <p>TIE also turns text into vectors for search and ranks documents against a query: <code>/v1/embeddings</code> with <a href="/models/qwen3/">Qwen3-Embedding-0.6B</a> and <code>/v1/rerank</code> with Qwen3-Reranker-0.6B. They're in the engine; container images for them come in a later release, so build one yourself for now. The vectors match Hugging Face's own to a cosine similarity of 0.9985 or better, and on AWS Graviton TIE makes them 2.3 to 2.7 times as fast as llama.cpp on texts of 128 and 512 tokens.</p>
-
-  <h2>It runs on CPU you already pay for</h2>
-  <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
-  <figure class="demo-window wide fit" aria-label="Eight percent of a hundred CPU cells lit">
-    <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>kubernetes clusters on AWS, GCP and Azure, 2025</span></div>
-    <div class="util">
-      <div class="util-grid" id="util-grid"></div>
-      <div class="util-nums">
-        <div class="util-num"><strong data-count-from="100">8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
-        <div class="util-num"><strong data-count-from="0">69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
-      </div>
-    </div>
-    <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
-  </figure>
-  <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
 
   <h2 id="numbers">Faster than llama.cpp on the same hardware</h2>
   <p>We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for every model we measured, and on Graviton3 and later it reads prompts much faster.</p>
