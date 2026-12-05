@@ -33,7 +33,15 @@ default rel
 %define WAIT_SPIN_FAST      8000
 %define WAIT_SPIN_CONTEND   64
 %define WAIT_SPIN_RETRY     32
-%define CONTEND_LATCH_YIELDS 8
+%ifndef CONTEND_LATCH_YIELDS
+%define CONTEND_LATCH_YIELDS 8      ; misses within CONTEND_WINDOW jobs that latch
+%endif
+%ifndef CONTEND_WINDOW
+%define CONTEND_WINDOW      64
+%endif
+%ifndef CONTEND_RETRY_JOBS
+%define CONTEND_RETRY_JOBS  16384   ; jobs after a latch before spinning is tried again
+%endif
 %define DEFAULT_MAX_THREADS 32
 %define PL_MAX_CPUS 1024          ; the 128-byte CPU mask of tp_plan
 %define CG_PATH_BYTES       4096
@@ -339,6 +347,8 @@ tp_init:
     mov     dword [rel tp_stop], 0
     mov     dword [rel tp_waiters], 0
     mov     dword [rel tp_yields], 0
+    mov     dword [rel tp_ywin], 0
+    mov     dword [rel tp_latched], 0
 
     ; Clear per-worker completion slots
     lea     rax, [rel tp_done_arr]
@@ -700,6 +710,13 @@ tp_prof_report:
     push    r12
     push    r13
     PROF_TSC rax
+    mov     r13d, [rel tp_nlatch]
+    PROF_PUT pr_latch, r13
+    mov     r13d, [rel tp_latched]
+    PROF_PUT pr_latched, r13
+    mov     edi, 2
+    lea     rsi, [rel pr_nl]
+    call    write_cstr
     xor     r12d, r12d
 .kind:
     cmp     r12d, 3
@@ -946,6 +963,21 @@ tp_matmul_q8_0:
 %endif
 
 .wait_workers:
+    ; A pool latched into the contended mode (below) tries spinning again
+    ; CONTEND_RETRY_JOBS jobs later: the other process may have gone; if
+    ; not, the misses latch it again within CONTEND_WINDOW jobs
+    cmp     dword [rel tp_latched], 0
+    je      .wait_start
+    mov     eax, r12d
+    sub     eax, [rel tp_ywin]
+    cmp     eax, CONTEND_RETRY_JOBS
+    jb      .wait_start
+    mov     dword [rel tp_latched], 0
+    mov     dword [rel tp_yields], 0
+    mov     [rel tp_ywin], r12d
+    mov     dword [rel tp_worker_spin], SPIN_LIMIT_FAST
+    mov     dword [rel tp_wait_spin], WAIT_SPIN_FAST
+.wait_start:
     ; Wait for each worker tid = 1 .. n_threads-1 to store new_gen in its cache line
     lea     rdi, [rel tp_done_arr]
     mov     r8, 1
@@ -965,12 +997,16 @@ tp_matmul_q8_0:
     dec     r9d
     jmp     .spin_tid
 .yield_tid:
-    ; Contended mode latches after CONTEND_LATCH_YIELDS jobs in which a
-    ; worker had not even started when the spin ran out (it was not
-    ; scheduled: more busy threads than CPUs). A worker that is running and
-    ; only slower than this thread (long batched matmuls, an SMT sibling)
-    ; does not count: latching then would put every worker to sleep on the
-    ; futex between all later jobs.
+    ; Contended mode latches after CONTEND_LATCH_YIELDS jobs within
+    ; CONTEND_WINDOW in which a worker had not even started when the spin
+    ; ran out (it was not scheduled: more busy threads than CPUs). A worker
+    ; that is running and only slower than this thread (long batched
+    ; matmuls, an SMT sibling) does not count: latching then would put every
+    ; worker to sleep on the futex between all later jobs. Nor do misses far
+    ; apart: now and then a worker misses a job on an idle machine too (a
+    ; daemon on its CPU, a slow wake-up), and counted over the whole run
+    ; those latched decodes after a long prompt on the c7i.16xlarge at 0.2
+    ; to 0.6 of their speed. A latched pool tries spinning again later.
     cmp     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     je      .do_yield
     test    r10d, r10d
@@ -978,11 +1014,23 @@ tp_matmul_q8_0:
     cmp     dword [rdi + rdx + 4], r12d
     je      .do_yield
     mov     r10d, 1
+    mov     eax, r12d
+    sub     eax, [rel tp_ywin]
+    cmp     eax, CONTEND_WINDOW
+    jb      .in_window
+    mov     [rel tp_ywin], r12d         ; a new window from this job
+    mov     dword [rel tp_yields], 0
+.in_window:
     inc     dword [rel tp_yields]
     cmp     dword [rel tp_yields], CONTEND_LATCH_YIELDS
     jb      .do_yield
     mov     dword [rel tp_worker_spin], SPIN_LIMIT_CONTEND
     mov     dword [rel tp_wait_spin], WAIT_SPIN_CONTEND
+    mov     dword [rel tp_latched], 1
+    mov     [rel tp_ywin], r12d         ; when (CONTEND_RETRY_JOBS)
+%ifdef TP_PROF
+    inc     dword [rel tp_nlatch]
+%endif
 .do_yield:
     mov     eax, SYS_sched_yield
     syscall
@@ -2284,6 +2332,8 @@ pr_busy: db " pub_to_done ", 0
 pr_last: db " last ", 0
 pr_lat:  db " start_lat ", 0
 pr_nl:   db 10, 0
+pr_latch: db "prof latches ", 0
+pr_latched: db " latched_at_exit ", 0
 %endif
 s_pl_cpu:   db "/sys/devices/system/cpu/cpu", 0
 s_pl_l3:    db "/cache/index3/id", 0
@@ -2310,6 +2360,11 @@ tp_stop:        resd 1
 tp_worker_spin: resd 1
 tp_wait_spin:   resd 1
 tp_yields:      resd 1
+tp_ywin:        resd 1                  ; job that opened the miss window, or that latched
+tp_latched:     resd 1                  ; 1: contended mode by the latch (tried again later)
+%ifdef TP_PROF
+tp_nlatch:      resd 1                  ; latches so far (tp_prof_report)
+%endif
 tp_n_threads:   resq 1
 tp_W:         resq 1
 tp_x:         resq 1
