@@ -1207,6 +1207,31 @@ Prompt tok/s, median of 3 interleaved rounds, before / now, 16 vCPU instances:
 
 Against llama.cpp b12855 on the same c6g.4xlarge (`llama-bench -p 512,2048 -n 0`, the faster of flash attention off and on, median of 3): Qwen3-0.6B 1.01 to 1.05x, Qwen3-1.7B 1.02 to 1.04x, SmolLM2-1.7B 0.99 to 1.00x. Graviton2 was the last place llama.cpp read these prompts faster.
 
+### Graviton2, prompt attention over the 16-bit cache, each block widened once
+
+The figures above are with the float32 cache. With the 16-bit cache, the default with `--fast` ([16-bit KV cache](#16-bit-kv-cache-december-2026)), the scores and value steps widened every cached row once per quad of queries, up to four times per row in an item. On Neoverse N1 those conversions take the same two FP pipes as the multiply-adds, and `--fast` read 2,000-token prompts 10 to 16% slower than `--exact` on c6g (Qwen3-0.6B at 16 threads: 535 against 634 tok/s; `--fast --kv f32` 633, `--exact --kv f16` 536), behind llama.cpp's 594. llama.cpp's tiled flash attention converts each 64-row K and V tile to float32 once for its up to 64 queries. On CPUs without i8mm (Graviton2, Ampere Altra) each block of 32 K or V rows (head_dim up to 128) is now widened once into a 16 KB buffer in the item's frame, and every quad's multiply-adds read it from there. The widening is exact and every product, sum and their order are unchanged: all-position logits and 8 generated tokens identical to the build before for Qwen3-0.6B, Qwen3-1.7B, Qwen2.5-0.5B, Llama-3.2-1B, SmolLM2-1.7B, Phi-4-mini and Granite 3.1 2B (Q8_0) at 501 and 2,001 tokens and 8 and 16 threads on c6g, and for Qwen3-0.6B at 5 threads; with the widening on for every CPU, the same on c7g and c8g, and on an arm64 Linux VM (Apple silicon) at 1, 5 and 8 threads up to 3,501 tokens; the ARM test suite passes on c6g and c7g. On Graviton3 and 4 the widening was neutral to 4% slower for items of one head (Qwen2.5, SmolLM2, Phi-4-mini), so CPUs with i8mm keep the old path (all-position logits identical to the build before on c7g and c8g).
+
+c6g.4xlarge, `--fast`, prompt tok/s, before / after / llama.cpp b12855 (`llama-bench -p 512,2048 -n 0`, the faster of `-fa 0` and `-fa 1`, interleaved on the same instance), median of 3:
+
+| model, Q8_0 | threads | 512-token prompt | 2,048-token prompt |
+|---|---:|---:|---:|
+| Qwen3-0.6B | 8 | 491 / 519 / 478 | 284 / 326 / 304 |
+| Qwen3-0.6B | 16 | 940 / 996 / 939 | 533 / 612 / 595 |
+| Qwen3-1.7B | 8 | 194 / 198 / 189 | 151 / 161 / 154 |
+| Qwen3-1.7B | 16 | 380 / 388 / 374 | 292 / 314 / 304 |
+| Qwen2.5-0.5B | 8 | 667 / 678 / 658 | 450 / 470 / 480 |
+| Qwen2.5-0.5B | 16 | 1,305 / 1,326 / 1,216 | 888 / 919 / 865 |
+| Llama-3.2-1B | 8 | 281 / 285 / 285 | 218 / 230 / 232 |
+| Llama-3.2-1B | 16 | 554 / 563 / 556 | 432 / 455 / 451 |
+| SmolLM2-1.7B | 8 | 171 / 172 / 170 | 135 / 139 / 141 |
+| SmolLM2-1.7B | 16 | 337 / 339 / 332 | 267 / 275 / 273 |
+| Phi-4-mini | 8 | 89 / 89 / 86 | 72 / 75 / 74 |
+| Phi-4-mini | 16 | 175 / 176 / 170 | 141 / 146 / 145 |
+| granite-3.1-2b | 8 | 112 / 113 / 111 | 85 / 90 / 91 |
+| granite-3.1-2b | 16 | 221 / 224 / 217 | 169 / 178 / 176 |
+
+Every 16-thread point and every 512-token point is now level with llama.cpp or ahead. Still behind at 8 threads and 2,048 tokens: Qwen2.5-0.5B (0.98x), SmolLM2-1.7B (0.99x), Llama-3.2-1B and Granite 3.1 2B (0.99x), models whose items carry one head or whose head_dim is 64, so a widened block serves fewer queries. With the widening off (Graviton3 and 4), the same diff on main 4bc1a37 against main, both orders interleaved, median of 6: c7g 1.002 to 1.038x, c8g 0.998 to 1.003x (two builds of the old path that differ only in loop alignment differ by up to 0.4% there, and up to 4% on c7g).
+
 ### ARM, exact Q4_K prompt chunks, eight tokens per weight load
 
 In exact mode a prompt chunk against a Q4_K matrix went through the one-vector kernel (`q4i_range_k`) a token at a time, unpacking every super-block's codes again for each token. `q4ck_range` does the same arithmetic for 8 tokens per load of the weights: a row's four F chains do not depend on each other, so one pass per chain shares each code load and nibble split among 8 tokens ([aarch64/DESIGN.md](../aarch64/DESIGN.md)). Every value keeps its operations and their order, so output is unchanged: logits and text identical before and after for Qwen3-1.7B, Qwen3.5-2B and Mistral-7B Q4_K_M after prompts of about 300 and 1,100 tokens, `--exact` and `--fast`, at 3 and 16 threads, on c6g, c7g and c8g; for Qwen3-0.6B, Qwen3-1.7B and Qwen3.5-2B Q4_K_M after about 100 and 1,100 tokens in all three modes, and for Qwen3-1.7B Q4_K_M and Qwen3-0.6B Q4_K_S after prompts of 2 to 40 tokens at 1, 3, 5 and 7 threads (arm64 Linux on Apple silicon). The ARM test suite passes. Fast mode and writing are unchanged.
