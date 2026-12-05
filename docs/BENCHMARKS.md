@@ -1559,8 +1559,29 @@ Decode tok/s, this engine / llama.cpp b12855 interleaved, best of 2, `-n 32 -c 4
 | Qwen3-32B | c7i.4xlarge | 16 | 4.4 / 3.6 (1.23×) | 4.0 / 3.1 (1.27×) |
 | Qwen3-32B | c7i.8xlarge | 16 | 6.8 / 5.4 (1.27×) | 6.3 / 4.9 (1.28×) |
 | Qwen3-32B | c7i.8xlarge | 32 | 7.2 / 5.9 (1.23×) | 6.8 / 5.3 (1.30×) |
+| Qwen3-32B | c7i.16xlarge | 32 | 9.6 / 7.6 (1.26×) | 8.8 / 6.7 (1.30×) |
+| Qwen3-32B | c7i.16xlarge | 64 | 9.7 / 7.8 (1.25×) | 8.4 / 6.8 (1.25×) |
+| Qwen3-32B | c7a.4xlarge | 16 | 3.5 / 3.9 (0.90×) | 3.3 / 3.5 (0.93×) |
+| Qwen3-32B | c7a.16xlarge | 32 | 12.1 / 12.7 (0.95×) | 11.2 / 10.4 (1.07×) |
+| Qwen3-32B | c7a.16xlarge | 64 | 12.2 / 12.9 (0.95×) | 9.8 / 11.2 (0.88×) |
 
-Decode of these files is bound by memory bandwidth: 17.4 tok/s on the c7i.8xlarge reads about 180 GB/s, the instance's measured ceiling (173 GB/s with a plain read probe). Qwen3-14B is usable (10 tok/s and up) from the c7i.8xlarge and good (20 and up) on the c7i.16xlarge at 32 threads and on the c7a.16xlarge; Qwen3-32B stays below 10 tok/s up to the c7i.8xlarge. On the c7i.16xlarge, 64 threads (the automatic count) after 2,000 tokens run at half the speed of 32: not yet explained. Raw output: `opt-x86-decode/bg2-20261204-1851` (c7i.4xlarge), `fin-20261204-1929` (c7i.8xlarge), `big-20261204-1950` (16xlarge), `bg3-20261204-1857` (c7a.4xlarge).
+Decode of these files is bound by memory bandwidth: 17.4 tok/s on the c7i.8xlarge reads about 180 GB/s, the instance's measured ceiling (173 GB/s with a plain read probe). Qwen3-14B is usable (10 tok/s and up) from the c7i.8xlarge and good (20 and up) on the c7i.16xlarge at 32 threads and on the c7a.16xlarge; Qwen3-32B is usable on the c7a.16xlarge and just below 10 tok/s on the c7i.16xlarge. The 64-thread rows after 2,000 tokens were run before the thread-pool fix [below](#x86-the-thread-pool-after-a-long-prompt): on the c7i.16xlarge Qwen3-14B then ran at half the speed of 32 threads; after the fix it ran 17.5 to 17.8 tok/s there (19.1 at 32 threads, another instance). The automatic thread count on these machines is 32. Raw output: `opt-x86-decode/bg2-20261204-1851` (c7i.4xlarge), `fin-20261204-1929` (c7i.4xlarge at 8 threads, c7i.8xlarge, c7a.4xlarge Qwen3-32B), `big-20261204-1950` (16xlarge), `bg3-20261204-1857` (c7a.4xlarge).
+
+### x86, the thread pool after a long prompt
+
+The pool's workers spin between jobs, and fall back to sleeping on a futex for every job (the contended mode) when another process holds their CPUs. The switch was made after 8 jobs in which a worker had not started by the time the caller's wait ran out, counted over the whole run, and it was never undone. A worker misses a job now and then on an idle machine too (a daemon on its CPU, a slow wake-up), so long runs latched it by chance: decode after a 2,000-token prompt on the c7i.16xlarge ran at 0.2 to 0.6 of its speed in some runs and not others, at any thread count. Now 8 misses must fall within 64 jobs, and a latched pool tries spinning again 16,384 jobs later (so a long-lived worker process can recover). Same bytes (Qwen3-0.6B Q8_0 logits and text identical at 1, 16 and 64 threads on both machines); `test-threads-x86`, `test-worker-x86`, `test-slots-x86` pass on both. With half the CPUs held by busy loops, the pool still moves to the contended mode (the same speed as before the change).
+
+c7i.16xlarge (32 cores, 64 vCPU) and c7a.16xlarge (64 cores), fork main c09e4f0 before / after, Qwen3-0.6B Q8_0, decode after about 2,000 tokens, 4 rounds on the same instance (lowest to highest), tok/s:
+
+| machine | threads | before | after |
+|---|---:|---:|---:|
+| c7i.16xlarge | 16 | 70.1 to 125.1 | 124.9 to 125.0 |
+| c7i.16xlarge | 32 | 56.1 to 79.1 | 167.9 to 168.3 |
+| c7i.16xlarge | 48 | 31.7 to 56.3 | 153.5 to 155.2 |
+| c7i.16xlarge | 64 | 28.6 to 157.3 | 156.1 to 157.0 |
+| c7a.16xlarge | 64 | 89.1 to 89.9 | 151.0 to 155.6 |
+
+Qwen3-14B Q4_K_M after 2,000 tokens, 64 threads, c7i.16xlarge: 10.5 and 17.7 before, 17.5 and 17.8 after. Unchanged: decode with an empty context, the c7a.16xlarge at 16 to 48 threads and Qwen3-14B there. Raw output: `opt-x86-decode/lt-20261204-2034`.
 
 ## Where llama.cpp wins or ties, and other caveats
 
@@ -1568,7 +1589,8 @@ Decode of these files is bound by memory bandwidth: 17.4 tok/s on the c7i.8xlarg
 - Two one-thread points on Graviton, about 1% (above). One-thread results differ by a few percent between instances of the same type, so treat one thread as a tie.
 - Qwen3-32B writing on a 48-vCPU Graviton4 (c8g.12xlarge) from 44 threads: 0.95 to 0.99× with Q4_K_M, 0.99× with Q8_0 at 48; best thread count against best, 0.99× ([above](#qwen3-14b-and-32b-with-q4_k_m-and-qwen3-32b-on-48-vcpus)). The engine reads about 9% more bytes per token on that file.
 - x86 from 8 threads up is a tie on all three models (the x86 engine is upstream's, with a worker mode added).
-- AMD (c7a) decode of Q4_K_M files: Mistral-7B, Qwen3-1.7B and Qwen3-14B, mostly at 0.90 to 0.98 of llama.cpp, from the 8-bit rows the loader makes of their 6-bit tensors ([above](#x86-q8_0-decode-on-amd-at-4-threads-per-ccd)). Intel c7i.16xlarge at 64 threads after 2,000 tokens ([above](#x86-qwen3-14b-and-qwen3-32b-q4_k_m)).
+- AMD (c7a) decode of Q4_K_M files: Mistral-7B, Qwen3-1.7B and Qwen3-14B, mostly at 0.90 to 0.98 of llama.cpp, from the 8-bit rows the loader makes of their 6-bit tensors ([above](#x86-q8_0-decode-on-amd-at-4-threads-per-ccd)).
+- With a thread on every core of the 16xlarge machines (64), decode after 2,000 tokens is below fewer threads: c7i 157 tok/s against 168 at 32, c7a 148 to 156 against 186 at 48 (Qwen3-0.6B); the automatic count there is 32.
 - The M5 numbers come from a Linux VM on a laptop with other work running. Treat them as indicative. Qwen3-4B there swung by up to 2x between rounds; its row is the median of 3.
 - llama.cpp was built without OpenMP. It also degrades badly when given more threads than cores (0.13 tok/s with 12 threads on 8 cores); that case is not in the tables.
 - llama.cpp built without SVE, and without SVE and i8mm, is as fast as its native build.
