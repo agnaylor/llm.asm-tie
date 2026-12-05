@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the AArch64 engine for this board (ARMv8.0: no dotprod, no LSE).
 # Outputs:
-#   build/rock-4d/a64/exact/asm-llm   exact Q8, byte-identical to x86
+#   build/rock-4d/a64/exact/asm-llm   exact Q8 + Q4, byte-identical to x86
 #   build/rock-4d/a64/fast/asm-llm    fast Q8 + Q4, no sdot/LSE instructions
 set -euo pipefail
 
@@ -12,7 +12,7 @@ JOBS=${JOBS:-$(nproc)}
 BUILD=${BUILD:-build/rock-4d}
 COMMON=(A64_PORTABLE=1 A64_CHUNKS_PER_THREAD=32 BUILD="$BUILD")
 
-echo "--- exact (Q8 only, bit-identical to x86) ---"
+echo "--- exact (Q8 + Q4_0/Q4_K, bit-identical to x86) ---"
 make inference-a64-exact "${COMMON[@]}" -j"$JOBS"
 
 echo "--- fast (Q8 + Q4_0/Q4_K) ---"

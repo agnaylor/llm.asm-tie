@@ -95,15 +95,15 @@ make inference-a64-exact inference-a64-fast A64_PORTABLE=1 BUILD=build/portable
 | CPU check at startup | dotprod and LSE atomics | Advanced SIMD only |
 | int8 dot product | `sdot` | `smull`, `smull2`, `saddlp`, `addp`: the same four 32-bit lanes for every input |
 | Thread pool | LSE (`ldaddal`, `casal`, `swpal`) | `ldaxr` / `stlxr` loops and `stlr` |
-| Exact build | every model | Q8_0 models, and GGUF files whose matrices are Q8_0 or a type converted to Q8_0 at load. A model with Q4_0 or Q4_K matrices, `.asmbin` or GGUF, is refused at load: `error: this A64_PORTABLE build supports Q8_0 weights only (Q4_0/Q4_K need SDOT)`, exit status 2 |
+| Exact build | every model | every model |
 | Fast build | kernel chosen at startup (`Q8_VARIANT=rt`), or one fixed variant | one fixed variant: `Q8_VARIANT=15` (the default here), `1` or `2`. Q8_0, Q4_0 and Q4_K models |
 | Does not assemble | | `Q8_VARIANT=16` and `19`, the run-time selection build, a tunable build with `Q8T_R=4` or `Q8T_REPACK=1`: `matmul.s` stops with an error |
 
 - The exact build gives the x86 engine's bytes, as the default exact build does. The fast build gives the bytes of the same `Q8_VARIANT` in the default build.
-- No instruction of a later architecture is in either binary (`make test-portable-a64` looks). The exact build's Q4 kernels are the Q4-A5 kernels of every build, without `sdot`; the exact build still refuses Q4 models.
+- No instruction of a later architecture is in either binary (`make test-portable-a64` looks). The Q4 kernels are the default build's, with the `sdot` total computed by `smlal` / `sadalp`, so Q4_0 and Q4_K models give the default exact build's bytes too.
 - One `BUILD` directory holds the objects of one setting. Changing `A64_PORTABLE` in a directory rebuilds every A64 object there.
 - The bare-metal image is not built this way: its platform code uses LSE.
-- It has run under `qemu-aarch64 -cpu cortex-a72` only ([TESTING.md](TESTING.md#armv80-build)). The contributor's measurements on a Radxa ROCK 4D, not reproduced by the project, are in [rock-4d/](../rock-4d/).
+- It has run under `qemu-aarch64 -cpu cortex-a72` and on Graviton2 (`c6g`, beside the default build) only ([TESTING.md](TESTING.md#armv80-build)). The contributor's measurements on a Radxa ROCK 4D, not reproduced by the project, are in [rock-4d/](../rock-4d/).
 
 ## Kernel selection
 

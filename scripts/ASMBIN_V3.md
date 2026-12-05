@@ -109,7 +109,7 @@ Each descriptor's `qtypes` then holds 2 bits per slot at bit 2*slot: 0 = Q8_0, 1
 Only slots 2..5 may be non-zero, and Q4_0 needs dim, hidden_dim and n_heads*head_dim to be multiples of 64.
 A kernel that does not know the bit rejects the file (unknown flags2 bit); without the bit every `qtypes` must be 0.
 The embedding / tied LM head and the fp32 tensors stay as above. Both engines here run such files (the Qwen3.5 build
-on x86-64, with the AVX2 Q4 kernels; the ARM64 fast and exact builds; the ARMv8.0 build refuses them), with the same
+on x86-64, with the AVX2 Q4 kernels; the ARM64 fast and exact builds, the ARMv8.0 ones included), with the same
 bytes on both; a build without Q4 kernels refuses a file with Q4_0 slots with the line
 `error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64`.
 

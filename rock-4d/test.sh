@@ -38,13 +38,11 @@ GOLDEN_E2E="$DEST/golden-e2e"
 echo "--- building ---"
 BUILD="$BUILD" ./rock-4d/build.sh
 
-# The exact portable build supports Q8_0 only. Exclude the Q4 kernel groups.
-# Exclude test_math too: four of its 60 golden payloads differ only in NaN
-# payload bits (0x7fcf330c vs 0xffc00000), and the unmodified A64 exact build
-# has the same four; test-math-a64 checks those kernels against NumPy.
+# Every kernel group but test_math: four of its 60 golden payloads differ only
+# in NaN payload bits (0x7fcf330c vs 0xffc00000), and the unmodified A64 exact
+# build has the same four; test-math-a64 checks those kernels against NumPy.
 KERNELS=$(python3 aarch64/tests/cmp_golden.py --a64 x --golden "$GOLDEN" --list |
-          awk '{print $1}' | grep -v -E 'q4|^test_math$' | paste -sd, -)
-E2E_FILTER='^(?!q4-|tdet-q4|err-q4)'
+          awk '{print $1}' | grep -v -E '^test_math$' | paste -sd, -)
 E2E_ARGS=()
 [ "$QEMU_GOLDENS" = 1 ] && E2E_ARGS+=(--ignore-threads)
 
@@ -63,14 +61,14 @@ run() {
 }
 
 run "math" make test-math-a64 "${COMMON[@]}"
-run "kernel-goldens (non-Q4)" make test-kernels-a64 "${COMMON[@]}" \
+run "kernel-goldens" make test-kernels-a64 "${COMMON[@]}" \
     GOLDEN="$GOLDEN" KERNEL="$KERNELS"
 
 echo
-echo "=== end-to-end (non-Q4) ==="
+echo "=== end-to-end ==="
 if python3 aarch64/tests/e2e.py compare \
         --bin "$BUILD/a64/exact/asm-llm" --golden "$GOLDEN_E2E" \
-        --filter "$E2E_FILTER" --jobs "$(nproc)" --timeout 300 "${E2E_ARGS[@]}"; then
+        --jobs "$(nproc)" --timeout 300 "${E2E_ARGS[@]}"; then
     echo "PASS  end-to-end"
 else
     echo "FAIL  end-to-end"
@@ -79,22 +77,24 @@ fi
 
 # The fast build, which every tok/s figure in results.md comes from. Its Q8
 # kernels (variants 1, 2 and 15) against the exact kernel and the x86
-# recordings; its Q4 kernels on the recorded Q4 inputs (part A only: part B
-# runs the exact Q4 kernels, which need sdot); the fast engine on the e2e
-# matrix without the Q4 models (fast_e2e.py replays a case that diverges on
-# the exact build, which refuses them); then both builds on every kind of
-# model, Q4_0 and Q4_K included (.asmbin and generated GGUF files, 1.3 GB under
-# $BUILD/gguf): the fast build runs them, the exact build refuses the Q4 ones.
+# recordings; its Q4 kernels on the recorded Q4 inputs and on random matrices
+# against the exact Q4 kernels; the fast engine on the e2e matrix without the
+# Q4 models (variant 15 is outside fast_e2e.py's logit bound on one of them,
+# q4-q1-mixk-tokens-dump-all, in the default build too); then both builds on every
+# kind of model, Q4_0 and Q4_K included (.asmbin and generated GGUF files,
+# 1.3 GB under $BUILD/gguf): both run them. The default exact build cannot run
+# on this CPU, so that test leaves out its byte comparison (PORTABLE_REF=);
+# the exact build's Q4 bytes are checked against the x86 recordings above.
 FAST_VARIANTS="1 2 15"
 run "fast kernels (Q8 variants $FAST_VARIANTS)" make test-fast-kernels-a64 "${COMMON[@]}" \
     GOLDEN="$GOLDEN" FAST_VARIANTS="$FAST_VARIANTS"
 run "fast Q4 kernels (recorded inputs)" python3 aarch64/tests/fast_q4_kernels.py \
     --exact-kt "$BUILD/a64/kt_a64" --kt "v15:$BUILD/a64/var/kt_a64-v15" --kt "v2:$BUILD/a64/var/kt_a64-v2" \
-    --golden "$GOLDEN" --parts A
+    --golden "$GOLDEN"
 run "fast end-to-end" make test-fast-e2e-a64 "${COMMON[@]}" Q8_VARIANT=15 GOLDEN_E2E="$GOLDEN_E2E" \
-    E2E="$E2E_FILTER" E2E_TIMEOUT=300 E2E_JOBS="$(nproc)" E2E_FLAGS="${E2E_ARGS[*]}"
+    E2E='^(?!q4-|tdet-q4|err-q4)' E2E_TIMEOUT=300 E2E_JOBS="$(nproc)" E2E_FLAGS="${E2E_ARGS[*]}"
 run "model types (Q8_0, Q4_0, Q4_K; .asmbin, GGUF)" make test-portable-a64 "${COMMON[@]}" \
-    PORTABLE_BUILD="$BUILD" PORTABLE_RUN= WORKER_MODELS="$GOLDEN_E2E/models"
+    PORTABLE_BUILD="$BUILD" PORTABLE_RUN= PORTABLE_REF= WORKER_MODELS="$GOLDEN_E2E/models"
 
 run "cpus" make test-cpus-a64 "${COMMON[@]}" GOLDEN_E2E="$GOLDEN_E2E"
 run "worker" make test-worker-a64 "${COMMON[@]}" GOLDEN_E2E="$GOLDEN_E2E"

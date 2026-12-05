@@ -121,7 +121,7 @@ No cross compiler, no libc, no nasm. The AArch64 engine uses GNU `as`/`ld`.
 This builds:
 
 ```
-build/rock-4d/a64/exact/asm-llm   # exact Q8, byte-identical to x86
+build/rock-4d/a64/exact/asm-llm   # exact Q8 + Q4, byte-identical to x86
 build/rock-4d/a64/fast/asm-llm    # fast Q8 + Q4, no sdot/LSE instructions
 ```
 
@@ -170,9 +170,11 @@ make golden-pack
 ./rock-4d/test.sh build/golden-a64.tar.gz
 ```
 
-`test.sh` runs the supported suites for this build: math, the non-Q4 kernel
-golden vectors, the non-Q4 end-to-end matrix, cpus, worker and the thread
-pool stress. Results from the development board:
+`test.sh` runs the supported suites for this build: math, the kernel golden
+vectors, the end-to-end matrix (Q4_0 and Q4_K models included), the fast
+build's kernels and end-to-end matrix, every model type in both builds, cpus,
+worker and the thread pool stress. Results from the development board, from
+before the exact build ran Q4 models (so Q8 only):
 
 - math: pass, same error bounds as the original build.
 - kernel goldens: 27,326 / 27,326 non-Q4 groups byte-identical (the
@@ -183,12 +185,16 @@ pool stress. Results from the development board:
 - `worker_test`: all groups.
 - `tp_stress`: all configurations.
 
-Q4 in the fast build is verified numerically: on the real Qwen3-0.6B Q4_0
-model the x86 engine and this build generate the same tokens, with logits
-cosine 0.9994918 and the same argmax/top-5. The Q4 fast kernel deliberately
-has a different float summation order from x86 exact (the unmodified fast
-A64 build behaves the same), so byte-identical cross-architecture tests are
-Q8 only.
+Q4 in the fast build was verified numerically on the board: on the real
+Qwen3-0.6B Q4_0 model the x86 engine and this build generate the same
+tokens, with logits cosine 0.9994918 and the same argmax/top-5.
+
+The exact build runs Q4_0 and Q4_K models with the bytes of the default
+exact build and of x86: its Q4 kernels are the default build's, with the
+`sdot` total computed by ARMv8.0 instructions. That is tested under
+`qemu-aarch64 -cpu cortex-a72` (the Q4 cases of the end-to-end matrix) and on
+Graviton2 (real Qwen3-1.7B Q4_0 and Q4_K_M files against the default build
+at several thread counts), not yet on this board.
 
 If the golden pack was recorded under `qemu-x86_64` instead of native x86,
 run `./rock-4d/test.sh --qemu-goldens build/golden-a64.tar.gz`: the x86
@@ -197,9 +203,8 @@ so the e2e comparison ignores that informational field.
 
 ## 7. Notes
 
-- The exact portable build supports Q8_0 only; its exact Q4 kernels still
-  use `sdot`. The fast portable build supports Q4_0 / Q4_K + the Q8
-  embedding used by v4 files.
+- Both portable builds support Q8_0, Q4_0 and Q4_K models, with the Q8 or
+  Q4 embedding of v4 files.
 - The 6.1 vendor kernel is kept installed. If the edge kernel ever fails to
   boot, restore from another machine:
   `ln -sf vmlinuz-6.1.172-vendor-rk35xx /boot/Image` (and the matching

@@ -37,15 +37,16 @@ These targets build the `A64_PORTABLE=1` engine in `build/portable` (`PORTABLE_B
 
 | Target | Covers |
 |---|---|
-| `test-portable-a64` | both builds on Q8_0, Q4_0 and Q4_K models, `.asmbin` and GGUF, Qwen3-shaped and Qwen3.5-shaped, at one and three threads: the fast build runs all of them; the exact build runs the Q8_0 ones and refuses each Q4 model with its line and exit status 2. The objects of both builds hold no dotprod, i8mm or LSE instruction. Runs `test-portable-guard-a64` first |
+| `test-portable-a64` | both builds on Q8_0, Q4_0 and Q4_K models, `.asmbin` and GGUF, Qwen3-shaped and Qwen3.5-shaped (with Qwen3.5 Q4_0 slots when the Qwen3.5 fixtures are there), at one and three threads: both builds run all of them, and the exact build gives the default exact build's stdout, stderr and logits byte for byte (`PORTABLE_REF`, run under `A64_RUN`; `PORTABLE_REF=` leaves the comparison out on a CPU without dotprod). The objects of both builds hold no dotprod, i8mm or LSE instruction. Runs `test-portable-guard-a64` first |
 | `test-portable-guard-a64` | `matmul.s` assembles as variants 1, 2 and 15 and refuses variants 16 and 19, the run-time selection build and a tunable build with `Q8T_R=4` |
-| `test-portable-kernels-a64` | the exact kernels against the x86 recordings, byte for byte: every group of `test-kernels-a64` but the two Q4 matmul kernels |
-| `test-portable-e2e-a64` | the exact build on the e2e matrix without the Q4 models, byte for byte against the x86 recordings (`PORTABLE_E2E_EXACT` is the filter) |
+| `test-portable-kernels-a64` | the exact kernels against the x86 recordings, byte for byte: every group of `test-kernels-a64` |
+| `test-portable-e2e-a64` | the exact build on the e2e matrix, Q4 models included, byte for byte against the x86 recordings (`PORTABLE_E2E_EXACT` filters the cases) |
+| `test-portable-q35-e2e-a64` | the exact build on the Qwen3.5 matrix, Q4_0 slots included, byte for byte against the x86 recordings |
 | `test-portable-math-a64` | `test-math-a64` with the exact ARMv8.0 kernels |
 | `test-portable-fast-a64` | the fast build gives the bytes of the default build's same variant (1, 2, 15): the kernel drivers on the recorded inputs and on random matrices, where variant 1 also equals the exact kernel (`fast_kernels.py --tuned-run`), and the engines on the e2e matrix with the Q4 models (`same_bytes.py --run-b`). The default build runs under `A64_RUN`, so this target needs a CPU or an emulator with dotprod |
 | `test-portable-pool-a64` | the thread pool with LL/SC: the configurations of `test-tp-stress-a64-all`, `test-cpus-a64`, `test-worker-a64` |
 
-Any other A64 target takes the build with `A64_PORTABLE=1 BUILD=build/portable A64_RUN="qemu-aarch64 -cpu cortex-a72"`; a fast target needs `Q8_VARIANT=15` (or `FAST_VARIANTS="1 2 15"`), and a target that runs the exact build on Q4 models fails on the refusal. `rock-4d/test.sh` runs the suites that fit on the board itself, from a golden pack recorded on x86-64.
+Any other A64 target takes the build with `A64_PORTABLE=1 BUILD=build/portable A64_RUN="qemu-aarch64 -cpu cortex-a72"`; a fast target needs `Q8_VARIANT=15` (or `FAST_VARIANTS="1 2 15"`). `make test-a64-native` runs `test-portable-a64` (suite `portable`) and the kernels and e2e targets above (suite `portable-e2e`). `rock-4d/test.sh` runs the suites that fit on the board itself, from a golden pack recorded on x86-64.
 
 ## Bare-metal image
 

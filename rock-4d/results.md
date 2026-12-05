@@ -70,7 +70,8 @@ coherent chat model at the default group (perplexity 33.3).
 - `Q4_0 + Q4 LM head` is the fastest CPU file. On the sampled prompts it
   stays coherent (`The capital of France is **Paris**.`,
   `17 * 23 = 391`, a correct three-sentence CPU-cache explanation).
-- The exact portable build (Q8 only) is bit-identical to the x86 engine;
+- The exact portable build is bit-identical to the x86 engine (measured
+  here on Q8; it runs Q4 models too, with the default build's bytes);
   the fast build trades a different float summation order for speed, like
   the x86 fast kernel.
 - Run-to-run variance is about 2-3%; the numbers above are single runs
