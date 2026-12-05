@@ -397,7 +397,7 @@ q4kf_batch_range:
     pop     rbx
     ret
 
-%ifndef QWEN35
+%if Q8V
 ; q4_batch_range with g_q4kf_on: tokens [0, q4kf_nf) here, the rest with the
 ; exact kernel (it starts at q4k_tstart = q4kf_nf).
 q4kf_split:
@@ -521,7 +521,7 @@ q4kf_quant:
 .ret:
     ret
 
-%ifndef QWEN35
+%if Q8V
 ; ----------------------------------------------------------------------------
 ; uint32 matmul_q4kf_set(uint32 on, uint64 nf): q4kf for the first nf tokens
 ; of the following chunks (on = 1, and the CPU has the VNNI kernels), off

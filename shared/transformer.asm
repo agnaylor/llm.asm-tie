@@ -108,7 +108,7 @@ extern matmul_set_wq4
 %endif
 global q35_lt
 %if Q35B
-extern quantize_x_q8_0_to
+extern q8v_quant
 extern q8b_xq
 extern q8b_xs
 extern q8b_xsum
@@ -123,6 +123,8 @@ extern g_q4kf_off
 extern g_wq4
 global g_q35b_off
 extern tp_run
+extern tp_chunk_align
+extern g_q8amx
 %endif
 %endif
 
@@ -4291,8 +4293,11 @@ q35_mm:
 ; attention, the DeltaNet conv and state update - runs token by token in
 ; order on the calling thread, as one token at a time does, so the shared
 ; state (KV cache, DeltaNet state and conv history) sees the same sequence.
-; Fast mode: Q4_K rows take q4kf for every token of the chunk, as the ARM
-; engine's chunk arithmetic (q35_kf_prep for one token).
+; The batched matmuls run on the VNNI / AMX kernels where the CPU has them
+; (q8f_batch_range for Q8_0 rows, q4kv_batch_range for exact Q4_K rows: the
+; exact arithmetic, so the same bytes). Fast mode: Q4_K rows take q4kf for
+; every token of the chunk, as the ARM engine's chunk arithmetic
+; (q35_kf_prep for one token).
 ; ----------------------------------------------------------------------------
 %define Q35B_NF     10                  ; per-token buffer pointers in g_ctx
 %define Q35B_STK    (256 * 1024)        ; stack per token
@@ -4729,33 +4734,20 @@ q35b_bmm:
     ja      .q
     mov     r15d, 1
 .q:
-    xor     r12d, r12d
-.qlp:
-    cmp     r12, [rel q35b_n]
-    jae     .qdone
-    lea     rax, [rel q35b_x]
-    mov     rdi, [rax + r12*8]
-    mov     rsi, r13
-    test    r15d, r15d
-    jz      .q8
-    mov     rdx, r12
-    call    q4kf_quant
-    jmp     .qnext
-.q8:
-    mov     rdx, r12
-    imul    rdx, rdx, Q8B_XQ_STRIDE
-    lea     rax, [rel q8b_xq]
-    add     rdx, rax
-    mov     rcx, r12
-    imul    rcx, rcx, Q8B_XS_STRIDE
-    lea     r8, [rel q8b_xsum]
-    add     r8, rcx
-    lea     rax, [rel q8b_xs]
-    add     rcx, rax
-    call    quantize_x_q8_0_to
-.qnext:
-    inc     r12
-    jmp     .qlp
+    ; the tokens' inputs, quantized across the pool (each token on its own
+    ; slot: the same bytes); whole groups of 16 tokens per claim where the
+    ; tables hold 16 tokens per cache line (q4kf, AMX)
+    mov     [rel q35b_qk], r13
+    mov     [rel q35b_qkf], r15d
+    mov     eax, r15d
+    or      eax, [rel g_q8amx]
+    jz      .qrun
+    mov     qword [rel tp_chunk_align], 16
+.qrun:
+    lea     rdi, [rel q35b_qjob]
+    mov     rsi, [rel q35b_n]
+    call    tp_run
+    mov     qword [rel tp_chunk_align], 0
 .qdone:
     test    r15d, r15d
     jz      .mm
@@ -4803,6 +4795,36 @@ q35b_bmm:
     ret
 .bad:
     ud2
+
+; Internal: q35b_qjob(i0, i1) (tp_run): tokens [i0, i1) of the chunk's
+; matmul input into their batch slots, q4kf's inputs when q35b_qkf
+q35b_qjob:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    lea     rax, [rel q35b_x]
+    mov     rdi, [rax + rbx*8]
+    mov     rsi, [rel q35b_qk]
+    mov     rdx, rbx
+    cmp     dword [rel q35b_qkf], 0
+    je      .q8
+    call    q4kf_quant
+    jmp     .next
+.q8:
+    call    q8v_quant                   ; slot b, and the VNNI / AMX kernels' tables
+.next:
+    inc     rbx
+    jmp     .lp
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
 %endif
 
 deltanet_layer:
@@ -6237,6 +6259,8 @@ q35b_pos:   resq 1
 q35b_cur:   resq 1                      ; the token running now
 q35b_ndone: resq 1
 q35b_npark: resq 1
+q35b_qk:    resq 1                      ; q35b_qjob: K, and 1 for q4kf's inputs
+q35b_qkf:   resq 1
 q35b_msp:   resq 1                      ; the scheduler's stack
 q35b_W:     resq 1                      ; the parked matmul (token 0's arguments)
 q35b_M:     resq 1

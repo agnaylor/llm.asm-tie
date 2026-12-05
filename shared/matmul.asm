@@ -60,16 +60,15 @@ default rel
 
 %include "isa.inc"
 
-; Q8V: the AVX-512 VNNI batched kernel (q8v_batch_range), taken at run time
-; when matmul_isa_init finds the CPU support. Linux builds of the Qwen3
-; engine only: not AVX1, not bare metal, not the Qwen3.5 build (no batch).
+; Q8V: the AVX-512 VNNI / AMX batched kernels (q8f_batch_range,
+; q4kv_batch_range), taken at run time when matmul_isa_init finds the CPU
+; support. Linux builds, not AVX1, not bare metal; the Qwen3.5 build takes
+; them for its prompt chunks only (transformer.asm q35b).
 %define Q8V 0
 %if FAST_Q8 && AVX1 == 0
 %ifndef BARE_METAL
-%ifndef QWEN35
 %undef Q8V
 %define Q8V 1
-%endif
 %endif
 %endif
 
@@ -2176,6 +2175,11 @@ matmul_q8_0_range_any_lone:
 %endif
     jmp     matmul_q8_0_range
 %else
+%if Q8V
+%include "matmul_fast.inc"
+%include "matmul_q4kv.inc"
+%include "matmul_q8e.inc"
+%endif
 %if Q4KF35
 %include "matmul_q4kf.inc"
 %endif
@@ -2587,7 +2591,7 @@ saxpy_f32_avx2:
 matmul_isa_init:
     push    rbx
     xor     r8d, r8d
-%if Q8V
+%if Q8V && !Q4KF35
     mov     r11d, esi                   ; fast
     mov     [rel g_q8freq], esi         ; (r11 does not survive q8f_amx_init's syscall)
     mov     r9d, edi                    ; mode
@@ -2711,6 +2715,35 @@ matmul_isa_init:
     jne     .q35n
     mov     dword [rel g_q35vnni], 1
     mov     [rel g_q35fast], r11d
+%if Q8V
+    ; prompt chunks (q35b): Q8_0 rows on q8f_batch_range (AMX where the CPU
+    ; has AMX-INT8 and --kernel vnni is not given, else VNNI), Q4_K rows of
+    ; exact chunks on q4kv_batch_range: exact arithmetic, the same bytes
+    mov     [rel g_q8freq], r11d
+    push    r11
+    push    rdi
+    xor     eax, eax
+    cpuid
+    xor     r10d, r10d
+    cmp     ebx, 'Genu'
+    jne     .q35v
+    cmp     edx, 'ineI'
+    jne     .q35v
+    cmp     ecx, 'ntel'
+    jne     .q35v
+    mov     r10d, 1
+.q35v:
+    mov     [rel g_cpu_intel], r10d
+    mov     dword [rel g_q8vnni], 1
+    mov     dword [rel g_q8f_on], 1
+    pop     rdi
+    cmp     edi, 2
+    je      .q35na                      ; --kernel vnni: no AMX
+    call    q8f_amx_init
+    mov     [rel g_q8amx], eax
+.q35na:
+    pop     r11
+%endif
     xor     ecx, ecx
     cmp     r11d, 1
     sete    cl
@@ -2880,6 +2913,7 @@ q4kf_nf:        resq 1                  ; its tokens: 0 .. q4kf_nf - 1
 q4k_tstart:     resq 1                  ; q4kv_batch_range's first token
 g_q4kf_off:     resd 1                  ; 1: --no-q4k-batch (no q4kf)
 %if Q4KF35
+%if Q8V == 0
 alignb 4096
 q4kf_xq:      resb Q8B_MAX_N * Q8B_XQ_STRIDE   ; q4kf inputs: a chunk's tokens (q35b), or token 0
 alignb 64
@@ -2888,6 +2922,7 @@ alignb 64
 q4kf_xs:      resb (Q8B_MAX_N / 16) * (PREFILL_MAX_K / 256) * 64
 alignb 8
 q4kf_nf:      resq 1
+%endif
 g_q35_kftok:  resd 1                    ; 1: the token is one ARM reads in a chunk
 q35_kf_on:    resd 1                    ; 1: this matmul through q4kf (q35_kf_prep)
 g_q35vnni:    resd 1
