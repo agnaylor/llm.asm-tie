@@ -350,6 +350,25 @@ c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (Zen 4), 16 vCPU, prompts of repea
 
 The c7a column comes from an instance that ran about 25% slower than another c7a with the same binaries; the Q8_0 c7a row is from that other instance (llama.cpp 530 there). In fast mode x86 Qwen3.5 prompts went from about 0.07 of llama.cpp to 0.45 to 0.68; the rest of the gap is in the per-token layers between matmuls, which still run one token at a time.
 
+### x86, Qwen3.5 chunks on the VNNI and AMX kernels
+
+The chunk matmuls of the x86 Qwen3.5 build ran on the AVX2 kernels, one row and one token at a time; most of a chunk's time went to the Q8_0 rows (the loader widens a Q4_K_M file's Q5_K and Q6_K tensors to Q8_0). On CPUs with AVX-512 VNNI they now take the Qwen3 build's batched kernels: Q8_0 rows on AMX tiles (Sapphire Rapids) or VNNI, exact Q4_K rows on the VNNI Q4_K kernel, and the chunk's inputs are quantized across the pool. Both kernels follow the exact arithmetic: Qwen3.5-2B Q4_K_M and Q8_0 logits and text identical to the previous build in `--exact`, `--fast` and `--fast-prompt`, at 1, 8 and 16 threads, for 10, 500 and 2,000-token prompts, and the Q4_K_M ones identical to Graviton3, on c7i and c7a.
+
+c7i.4xlarge and c7a.4xlarge, prompts of repeated English prose, best of 3, prompt tok/s, this build / the previous one / llama.cpp b12855 `llama-bench` on the same instance (`-fa` 0 and 1, the faster; 512 and 2,048 tokens):
+
+| model | mode | threads | prompt | c7i | c7a |
+|---|---|---:|---:|---:|---:|
+| Qwen3.5-2B Q4_K_M | fast | 8 | 500 | 439 / 275 / 464 | 379 / 257 / 372 |
+| Qwen3.5-2B Q4_K_M | fast | 16 | 500 | 406 / 269 / 557 | 543 / 352 / 683 |
+| Qwen3.5-2B Q4_K_M | fast | 16 | 2,000 | 389 / 259 / 537 | 559 / 399 / 668 |
+| Qwen3.5-2B Q4_K_M | exact | 8 | 500 | 372 / 142 / 464 | 348 / 159 / 372 |
+| Qwen3.5-2B Q4_K_M | exact | 16 | 500 | 365 / 146 / 557 | 506 / 260 / 683 |
+| Qwen3.5-2B Q8_0 | exact | 8 | 500 | 432 / 160 / 349 | 375 / 164 / 283 |
+| Qwen3.5-2B Q8_0 | exact | 16 | 500 | 393 / 164 / 390 | 543 / 267 / 530 |
+| Qwen3.5-2B Q8_0 | exact | 16 | 2,000 | 379 / 159 / 385 | 552 / 267 / 522 |
+
+These instances ran llama.cpp slower than the ones of the section above (c7i 557 against 701 at 16 threads), so compare within a row. c7i.4xlarge has 8 cores with two threads each: 16 threads share the AMX and VNNI units of 8 cores, and this build loses a little going from 8 to 16 where llama.cpp gains 20%. At 8 threads x86 Qwen3.5 prompts are now 0.80 to 1.33x llama.cpp, at 16 threads 0.66 to 1.06x; the rest of the gap is in the per-token work between matmuls.
+
 Graviton5 and Graviton2. Same prompts and answers, median of 3, prompt tok/s with chunks / one token at a time (`--no-batch-prompt`), decode tok/s with chunks. The logits and the 48 generated tokens are the same in every mode, at every thread count and on all three machines, and on c9g.16xlarge also with `--numa-interleave=0`:
 
 | model | machine | threads | prompt 512 | prompt 2000 | decode |

@@ -110,6 +110,9 @@ numbers:
   - what: Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)
     value: about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output
     where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens
+  - what: Reading prompts on x86 vs llama.cpp
+    value: 0.80 to 1.33x at 8 threads, 0.66 to 1.06x at 16 (Intel and AMD, 4-bit and 8-bit GGUF), same output as ARM
+    where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance
 how: [terms, q8, threads, chunks, decide, exact, tiers]
 licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
