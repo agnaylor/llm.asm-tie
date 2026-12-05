@@ -84,6 +84,7 @@ container:
     - "Azure Container Instances (x86-64) hasn't been tried with these files."
   vm_status: tested
   ec2_status: tested
+  gce_status: tested
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
@@ -96,8 +97,6 @@ container:
     size: c4a-highcpu-16
     desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
     speed: "Not measured on Google Cloud."
-    notes:
-      - "We ran this in a project that forbids external IPs, the IAP way above, with this cloud-init and the Granite 2B file: ready about 2.5 minutes after `create`, it answered, and refused requests without the token. The external-IP commands as written have not run yet."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
