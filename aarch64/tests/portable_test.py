@@ -3,6 +3,7 @@
 
   portable_test.py --exact BIN --fast BIN --models DIR --gguf DIR
                    [--run "qemu-aarch64 -cpu cortex-a72"] [--objdump aarch64-linux-gnu-objdump]
+                   [--ref-exact BIN [--ref-run CMD]]
 
 DIR of --models: the synthetic .asmbin files of gen_synth_model.py; of --gguf:
 the files of gen_gguf.py. Python 3 stdlib only.
@@ -12,27 +13,33 @@ or on such a CPU, an instruction of a later architecture ends the process with
 SIGILL, which is a failure here. The checks:
 
 1. Q8_0 models (.asmbin with fp16 and with fp32 scales, GGUF, a Qwen3.5-shaped
-   GGUF): both builds run them, at one thread and at three.
-2. Models with Q4_0 or Q4_K matrices (.asmbin v3 and v4 flags, GGUF files with
-   Q4_K tensors, Qwen3-shaped and Qwen3.5-shaped): the fast build runs them;
-   the exact build refuses each at load with one line and exit status 2, and
-   prints nothing else.
+   GGUF) and models with Q4_0 or Q4_K matrices (.asmbin v3 and v4 flags, Q4_0
+   slots of a Qwen3.5 .asmbin, GGUF files with Q4_K tensors, Qwen3-shaped and
+   Qwen3.5-shaped): both builds run them, at one thread and at three.
+2. With --ref-exact (the default exact build, run with --ref-run): the ARMv8.0
+   exact build prints its stdout, stderr (timings masked) and logits
+   (--dump-logits), byte for byte, for every model and thread count.
 3. With --objdump, on the objects next to the binaries: no dotprod, i8mm or
-   LSE instruction in any. (The exact build's two Q4 kernels held sdot until
-   300634a made them the Q4-A5 kernels of every build, which use Q4DOT.)
+   LSE instruction in any.
 """
 import argparse
 import glob
+import hashlib
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 
-REFUSAL = b"error: this A64_PORTABLE build supports Q8_0 weights only (Q4_0/Q4_K need SDOT)\n"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e  # noqa: E402
+
 Q8 = ["synth-s1-v2.asmbin", "synth-s3-v1.asmbin", "synth-g1.gguf", "synth-g3-q6k.gguf", "synth-q1.gguf"]
 Q4 = ["synth-q0-q40e.asmbin", "synth-q2-q40.asmbin", "synth-q1-q4k.asmbin", "synth-q1-mixk.asmbin",
       "synth-g2-q4k.gguf", "synth-g4-mix.gguf", "synth-q6-q4k.gguf", "synth-q3-q4km.gguf"]
+# Qwen3.5 .asmbin with Q4_0 slots (flags2 EXT_QUANT), from the Qwen3.5 fixtures when given
+Q35_Q4 = ["synth-q6-v3-q40.asmbin", "synth-q4-v3-q40.asmbin"]
 # instructions the ARMv8.0 build must not reach: dotprod, i8mm, LSE atomics
 LATER = re.compile(r"^(sdot|udot|usdot|smmla|ummla|usmmla|cas[a-z]*|swp[a-z]*|"
                    r"ld(add|clr|eor|set|smax|smin|umax|umin)[a-z]*|"
@@ -63,8 +70,12 @@ def main():
     ap.add_argument("--gguf", required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--objdump", default="")
+    ap.add_argument("--q35-models", default="", help="DIR of the Qwen3.5 fixtures (Q4_0 slots)")
+    ap.add_argument("--ref-exact", default="", help="the default exact build: same bytes required")
+    ap.add_argument("--ref-run", default="")
     a = ap.parse_args()
     runner = shlex.split(a.run)
+    q35 = Q35_Q4 if a.q35_models else []
     fails = []
 
     def check(desc, ok, detail=""):
@@ -75,30 +86,45 @@ def main():
                 print("    " + detail[-600:].replace("\n", "\n    "))
 
     def path(f):
+        if f in Q35_Q4:
+            return os.path.join(a.q35_models, f)
         return os.path.join(a.gguf if f.endswith(".gguf") else a.models, f)
 
-    def run(binary, f, t):
-        p = subprocess.run(runner + [binary, "-m", path(f), "-p", "hello world", "-n", "4", "-t", str(t),
-                                     "--print-tokens"], stdin=subprocess.DEVNULL, capture_output=True, timeout=1800)
-        # a signal: negative from a native run, 128 + n from the emulator
-        return p, p.returncode < 0 or p.returncode >= 128
+    tmp = tempfile.mkdtemp(prefix="portable_test.")
 
-    for f in Q8 + Q4:
+    def run(binary, f, t, run_with=runner):
+        dump = os.path.join(tmp, "logits")
+        if os.path.exists(dump):
+            os.unlink(dump)
+        p = subprocess.run(run_with + [binary, "-m", path(f), "-p", "hello world", "-n", "4", "-t", str(t),
+                                       "--print-tokens", "--dump-logits", dump],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=1800)
+        logits = open(dump, "rb").read() if os.path.exists(dump) else b""
+        # a signal: negative from a native run, 128 + n from the emulator
+        return p, p.returncode < 0 or p.returncode >= 128, logits
+
+    models = Q8 + Q4 + q35
+    for f in models:
         if not os.path.exists(path(f)):
             sys.exit("missing %s" % path(f))
     for name, binary in (("exact", a.exact), ("fast", a.fast)):
-        for f in Q8 + Q4:
+        for f in models:
             for t in (1, 3):
-                p, sig = run(binary, f, t)
+                p, sig, logits = run(binary, f, t)
                 err = p.stderr.decode(errors="replace")
-                if name == "exact" and f in Q4:
-                    check("%s %s -t %d: refused with the Q4 line, exit 2" % (name, f, t),
-                          not sig and p.returncode == 2 and p.stdout == b"" and p.stderr == REFUSAL,
-                          "rc %d\n%s" % (p.returncode, err))
-                else:
-                    check("%s %s -t %d: runs" % (name, f, t),
-                          not sig and p.returncode == 0 and b"GEN_TOKENS:" in p.stderr and len(p.stdout) > 0,
-                          "rc %d\n%s" % (p.returncode, err))
+                check("%s %s -t %d: runs" % (name, f, t),
+                      not sig and p.returncode == 0 and b"GEN_TOKENS:" in p.stderr and len(p.stdout) > 0
+                      and len(logits) > 0, "rc %d\n%s" % (p.returncode, err))
+                if name == "exact" and a.ref_exact:
+                    r, rsig, rlogits = run(a.ref_exact, f, t, shlex.split(a.ref_run))
+                    same = (not rsig and r.returncode == p.returncode and r.stdout == p.stdout
+                            and e2e.mask_timing(r.stderr)[0] == e2e.mask_timing(p.stderr)[0]
+                            and rlogits == logits)
+                    check("exact %s -t %d: the default exact build's bytes (logits %s)"
+                          % (f, t, hashlib.sha256(logits).hexdigest()[:12]), same,
+                          "rc %d / %d, logits %s / %s" % (p.returncode, r.returncode,
+                                                         hashlib.sha256(logits).hexdigest()[:12],
+                                                         hashlib.sha256(rlogits).hexdigest()[:12]))
     if a.objdump:
         # the objects (the binaries are stripped): those every binary links, and each build's matmul.o
         d = os.path.dirname(os.path.dirname(os.path.abspath(a.exact)))

@@ -497,7 +497,7 @@ A64_MARCH   ?= -march=armv8.2-a+dotprod+lse
 # bytes as x86: Q8DOT is an exact SDOT replacement, and the thread pool uses
 # LL/SC instead of LSE atomics. The fast build takes Q8_VARIANT 1, 2 or 15
 # (matmul.s refuses to assemble the four-row and the run-time-selected kernels)
-# and runs Q4_0 / Q4_K; the exact build refuses models with Q4 matrices at load.
+# and runs Q4_0 / Q4_K, as the exact build does (with the default exact build's bytes).
 # One BUILD directory holds the objects of one setting: every A64 object
 # depends on a stamp that changes with A64_PORTABLE.
 A64_PORTABLE ?= 0
@@ -2142,9 +2142,11 @@ test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json test
 
 # The ARMv8.0 build (A64_PORTABLE=1, built in its own directory) on Q8_0, Q4_0 and Q4_K models,
 # .asmbin and GGUF, under a CPU model without dotprod and LSE: nothing ends with SIGILL, and
-# the exact build refuses the Q4 models at load (aarch64/tests/portable_test.py).
+# the exact build gives the bytes of PORTABLE_REF, the default exact build, run under A64_RUN
+# (aarch64/tests/portable_test.py; PORTABLE_REF= leaves that out, as on a CPU without dotprod).
 #   make test-portable-a64 [PORTABLE_RUN="qemu-aarch64 -cpu cortex-a72"]
 PORTABLE_BUILD  ?= $(BUILD)/portable
+PORTABLE_REF    ?= $(A64_EXACT_TARGET)
 PORTABLE_RUN    ?= $(if $(strip $(A64_RUN)),qemu-aarch64 -cpu cortex-a72)
 PORTABLE_MAKE    = $(MAKE) --no-print-directory A64_PORTABLE=1 Q8_VARIANT=15 BUILD=$(PORTABLE_BUILD) \
                    A64_RUN="$(PORTABLE_RUN)"
@@ -2167,8 +2169,8 @@ test-portable-guard-a64:
 # The fast ARMv8.0 kernels give the bytes of the same variant's sdot build: the kernel drivers
 # on the golden inputs and on random matrices (fast_kernels.py; the portable V1 also equals the
 # exact kernel, that is x86; fast_q4_kernels.py: the Q4 kernels of both builds side by side
-# under A64_RUN, which runs either, then the portable ones on the recorded inputs under
-# PORTABLE_RUN), then the engines on the e2e matrix (same_bytes.py). The sdot build runs under
+# under A64_RUN, which runs either, then the portable ones against the portable exact driver
+# under PORTABLE_RUN), then the engines on the e2e matrix (same_bytes.py). The sdot build runs under
 # A64_RUN, the portable build under PORTABLE_RUN. PORTABLE_E2E filters the cases.
 PORTABLE_VARIANTS := 1 2 15
 PORTABLE_E2E      ?= $(E2E)
@@ -2182,7 +2184,7 @@ test-portable-fast-kernels-a64: $(A64_KT) $(foreach v,$(PORTABLE_VARIANTS),$(A64
 	$(PYTHON) $(Q4_PY) --exact-kt $(A64_KT) --kt v2:$(A64_VDIR)/kt_a64-v2 \
 		$(foreach v,$(PORTABLE_VARIANTS),--kt portable-v$(v):$(PORTABLE_VDIR)/kt_a64-v$(v)) \
 		--a64-run "$(A64_RUN)" --golden $(GOLDEN)
-	$(PYTHON) $(Q4_PY) --exact-kt $(PORTABLE_BUILD)/a64/kt_a64 --parts A \
+	$(PYTHON) $(Q4_PY) --exact-kt $(PORTABLE_BUILD)/a64/kt_a64 \
 		$(foreach v,$(PORTABLE_VARIANTS),--kt portable-v$(v):$(PORTABLE_VDIR)/kt_a64-v$(v)) \
 		--a64-run "$(PORTABLE_RUN)" --golden $(GOLDEN)
 
@@ -2195,22 +2197,24 @@ test-portable-fast-e2e-a64: $(foreach v,$(PORTABLE_VARIANTS),$(A64_VDIR)/asm-llm
 
 test-portable-fast-a64: test-portable-fast-kernels-a64 test-portable-fast-e2e-a64
 
-# The exact ARMv8.0 build against the x86 recordings: every kernel group but the two Q4 matmul
-# kernels (sdot; the engine refuses their models), the e2e matrix without the Q4 models
-# (byte-identical, as test-e2e-a64), and test_math against NumPy.
-PORTABLE_E2E_EXACT ?= ^(?!q4-|tdet-q4|err-q4)
-.PHONY: test-portable-kernels-a64 test-portable-e2e-a64 test-portable-math-a64
+# The exact ARMv8.0 build against the x86 recordings: every kernel group, the e2e matrix with
+# the Q4 models and the Qwen3.5 matrix with its Q4_0 slots (byte-identical, as test-e2e-a64 and
+# test-q35-e2e-a64), and test_math against NumPy.
+PORTABLE_E2E_EXACT ?=
+.PHONY: test-portable-kernels-a64 test-portable-e2e-a64 test-portable-q35-e2e-a64 test-portable-math-a64
 test-portable-kernels-a64: $(GOLDEN_DEP)
 	$(PORTABLE_MAKE) $(PORTABLE_BUILD)/a64/kt_a64 $(PORTABLE_BUILD)/a64/test_math
 	$(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 $(PORTABLE_BUILD)/a64/kt_a64 \
-		--test-math $(PORTABLE_BUILD)/a64/test_math --a64-run "$(PORTABLE_RUN)" --golden $(GOLDEN) \
-		--kernel "$$($(PYTHON) $(A64_DIR)/tests/cmp_golden.py --a64 x --golden $(GOLDEN) --list | \
-			awk '{print $$1}' | grep -v '^matmul_q4' | paste -sd, -)"
+		--test-math $(PORTABLE_BUILD)/a64/test_math --a64-run "$(PORTABLE_RUN)" --golden $(GOLDEN)
 
 test-portable-e2e-a64: portable-a64 $(GOLDEN_E2E_DEP)
 	$(PYTHON) $(E2E_PY) compare --bin $(PORTABLE_BUILD)/a64/exact/asm-llm --run "$(PORTABLE_RUN)" \
 		--golden $(GOLDEN_E2E) --filter '$(PORTABLE_E2E_EXACT)' --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) $(E2E_FLAGS)
+
+test-portable-q35-e2e-a64: portable-a64 $(GOLDEN_Q35_DEP)
+	$(PYTHON) $(E2E_PY) compare --bin $(PORTABLE_BUILD)/a64/exact/asm-llm --run "$(PORTABLE_RUN)" \
+		--golden $(GOLDEN_Q35) --filter "$(Q35)" --timeout $(E2E_TIMEOUT) $(if $(E2E_JOBS),-j $(E2E_JOBS))
 
 test-portable-math-a64:
 	$(PORTABLE_MAKE) test-math-a64
@@ -2223,9 +2227,11 @@ test-portable-pool-a64: $(WORKER_DEP)
 	$(PORTABLE_MAKE) test-cpus-a64 WORKER_MODELS=$(abspath $(WORKER_MODELS))
 	$(PORTABLE_MAKE) test-worker-a64 WORKER_MODELS=$(abspath $(WORKER_MODELS))
 
-test-portable-a64: portable-a64 test-portable-guard-a64 $(WORKER_DEP) $(GGUF_DIR)/gguf.json
+test-portable-a64: portable-a64 test-portable-guard-a64 $(PORTABLE_REF) $(WORKER_DEP) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(A64_DIR)/tests/portable_test.py --exact $(PORTABLE_BUILD)/a64/exact/asm-llm \
 		--fast $(PORTABLE_BUILD)/a64/fast/asm-llm --models $(WORKER_MODELS) --gguf $(GGUF_DIR) \
+		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q6-v3-q40.asmbin),--q35-models $(GOLDEN_Q35)/models) \
+		$(if $(PORTABLE_REF),--ref-exact $(PORTABLE_REF) --ref-run "$(A64_RUN)") \
 		--run "$(PORTABLE_RUN)" --objdump $(A64_PREFIX)objdump
 
 # quality.py (perplexity and per-token agreement with llama.cpp, scripts/quality/) on the generated

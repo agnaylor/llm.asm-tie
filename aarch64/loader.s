@@ -238,12 +238,6 @@ model_load:
         // Shape / layout checks (same order and messages as shared/transformer.asm)
         orr     w2, w26, w27, lsl #4
         orr     w2, w2, w28, lsl #8             // Q4 info: groups | embed << 4 | type << 8
-        .ifdef A64_PORTABLE
-        cbz     w2, 30f
-        bl      a64_q4_supported
-        cbz     x0, .Lml_err_q4
-30:
-        .endif
         mov     x0, x23
         mov     x1, x22
         cmp     w25, #ASMBIN_VERSION_V3
@@ -1064,11 +1058,6 @@ model_load:
         bl      ld_release
         mov     x0, #-3
         b       .Lml_ret
-        .ifdef  A64_PORTABLE
-.Lml_err_q4:
-        ADDR    x0, ld_e_q4
-        b       .Lml_err_shape
-        .endif
 .Lml_err_overlap:
         ADDR    x0, ld_e_overlap
         b       .Lml_err_shape
@@ -1579,10 +1568,6 @@ ld_linux_map:
 ld_e_overlap:   .asciz "error: tensors in the model file overlap\n"
 ld_e_mem:       .asciz "error: not enough memory for the model\n"
 ld_e_read:      .asciz "error: cannot read the model file\n"
-        .ifdef  A64_PORTABLE
-        .global ld_e_q4                         // (gguf.s: Q4_K matrices of a GGUF file)
-ld_e_q4:        .asciz "error: this A64_PORTABLE build supports Q8_0 weights only (Q4_0/Q4_K need SDOT)\n"
-        .endif
         .balign 8
 ld_linux_ops:
         .quad   ld_linux_read, ld_linux_alloc, ld_linux_free

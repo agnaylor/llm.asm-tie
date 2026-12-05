@@ -18,6 +18,9 @@
 # v3-cross: files that mix the two version 3 layouts are one error line.
 # gguf: the GGUF loader against scripts/gguf_to_asmbin.py; pretok: --pretok
 # against the Python package `tokenizers` (the test prints SKIP without it).
+# portable, portable-e2e: the ARMv8.0 build (A64_PORTABLE=1) on every kind of
+# model against the default exact build, and its exact build against the x86
+# recordings (Q4 models and Qwen3.5 Q4_0 slots included).
 #
 # Not run natively: anything that needs qemu (-strace traces of
 # set_mempolicy, `-cpu neoverse-n1` to hide i8mm): those checks print SKIP
@@ -27,7 +30,7 @@ set -u
 MAKE=${MAKE:-make}
 tarball=${1:?usage: test_a64_native.sh <golden tarball> [suite ...]}
 shift
-ALL="kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress worker batch slots rss server bigfile export q35-e2e q35-fast q35-rt q35-ref q35-worker q35-server v3-cross gguf pretok cli"
+ALL="kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress worker batch slots rss server bigfile export q35-e2e q35-fast q35-rt q35-ref q35-worker q35-server v3-cross gguf pretok cli portable portable-e2e"
 suites=${*:-$ALL}
 
 if [ "$(uname -m)" != aarch64 ]; then
@@ -84,6 +87,9 @@ for s in $suites; do
 	rss)        t=test-rss-a64 ;;
 	bigfile)    t=test-bigfile ;;
 	cli)        t=test-cli-a64 ;;
+	portable)   t=test-portable-a64 ;;             # the ARMv8.0 build (A64_PORTABLE=1), build/portable
+	portable-e2e) t="test-portable-kernels-a64 test-portable-e2e-a64"
+	            [ -d "$dest/golden-q35" ] && t="$t test-portable-q35-e2e-a64" ;;
 	gguf|pretok) # GGUF files are generated here (python3 + numpy); nothing of the tarball is used
 	            if ! python3 -c 'import numpy' >/dev/null 2>&1; then
 	                echo "SKIP  $s (no numpy)"; continue

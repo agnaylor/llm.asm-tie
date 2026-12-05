@@ -173,10 +173,8 @@ dequant_row_q4_0:
 .endm
 
         .if     0       // the x86-order kernels, replaced by Q4-A5 in every build
-// The exact Q4 kernels keep plain sdot (v28-v31 are temporaries, constants and
-// accumulators there). An exact A64_PORTABLE build refuses Q4_0 / Q4_K models
-// at load (a64_q4_supported, matmul.s), so they are never reached in it; sdot
-// is allowed for these kernels only.
+// These kernels keep plain sdot (v28-v31 are temporaries, constants and
+// accumulators there); they are not assembled, so sdot is allowed here.
         .ifdef  A64_PORTABLE
         .arch   armv8.2-a+dotprod
         .endif

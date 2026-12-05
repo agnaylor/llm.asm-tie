@@ -116,9 +116,6 @@ mm_sel:         .skip   8                       // object of the current phase: 
         FASTONLY q8_tab_add
         FASTONLY q8_load_policy
         FASTONLY q8_numa_init
-        .ifdef  A64_PORTABLE
-        FASTONLY a64_q4_supported
-        .endif
 
         BOTH    matmul_set_fp16
         BOTH    matmul_set_wq4

@@ -828,10 +828,6 @@ model_check_v3:
         // (1) on slots 2..5 with every K a multiple of 64
         ldr     w5, [x7, #DESC_QTYPES]
         cbz     w5, 13f
-        .ifdef  A64_PORTABLE
-        adr     x0, me_qtype                    // no Q4 kernels in this build
-        b       .Lmc3_ret
-        .else
         ldr     w3, [x15, #HDR_FLAGS2]
         tst     w3, #HDR_FLAG2_EXT_QUANT
         M3_FAIL eq, me_qtype
@@ -841,7 +837,6 @@ model_check_v3:
         ldr     x3, [sp, #272]
         cmp     x3, #0
         M3_FAIL eq, me_qtype
-        .endif
 13:
         mov     x2, #0                          // slot
 8:

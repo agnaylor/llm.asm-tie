@@ -54,8 +54,9 @@
 // two rows per pass; the four-row kernels keep them live and are refused
 // below, as are the run-time selection and repack kernels (sdot / smmla).
 // Q4DOT is for the Q4 kernels (the Q4-A5 kernels of every build), which add
-// the four lanes up before any float step: only the lane total has to match.
-// An exact A64_PORTABLE build still refuses Q4 models at load.
+// the four lanes up before any float step: only the lane total has to match,
+// so both A64_PORTABLE builds run Q4_0 and Q4_K models with the default
+// build's bytes.
         .ifdef A64_PORTABLE
         .if     A64_PORTABLE != 1
         .error  "A64_PORTABLE: define it as 1 or not at all"
@@ -1609,18 +1610,6 @@ q8b_pxi8:  .skip Q8B_MAX * (Q8_MAX_K / 32) * 4
         .endif  // Q8B_PLAIN
 
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
-
-        .ifdef  A64_PORTABLE
-// a64_q4_supported() -> x0 = 1 if this build runs Q4_0 / Q4_K matrices: the
-// fast build, not the exact build. The loader asks before a model with Q4
-// matrices is accepted.
-        .global a64_q4_supported
-        .type a64_q4_supported, %function
-a64_q4_supported:
-        mov     x0, #(1 - A64_EXACT)
-        ret
-        .size a64_q4_supported, . - a64_q4_supported
-        .endif
 
         .if     !Q8_REPACK && !Q8_RTSEL
 // Stubs (every build except the repack and run-time selection builds): callers

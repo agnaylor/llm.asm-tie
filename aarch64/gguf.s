@@ -2397,12 +2397,6 @@ gg_add_mat:
         add     x9, x1, x1, lsr #4
         cmp     x12, #2
         b.ne    1f
-        .ifdef  A64_PORTABLE                    // the exact ARMv8.0 build has no Q4 kernels: the
-        mov     x20, x0                         // refusal model_load gives an .asmbin with Q4
-        bl      a64_q4_supported                // matrices, for the Q4_K matrices of a GGUF file
-        cbz     x0, 7f
-        mov     x0, x20
-        .endif
         mov     x20, #2                         // Q4_K, K/2 + K/16
         lsr     x9, x1, #1
         add     x9, x9, x1, lsr #4
@@ -2428,10 +2422,6 @@ gg_add_mat:
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
-        .ifdef  A64_PORTABLE
-7:
-        FAIL    ld_e_q4
-        .endif
 8:
         FAIL    gg_e_meta
 
