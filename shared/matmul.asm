@@ -144,6 +144,8 @@ global q8b_n
 global q8b_out_stride
 global dot_f32_avx2
 global saxpy_f32_avx2
+global dot_f32h_avx2
+global saxpy_f32h_avx2
 global matmul_isa_init
 global q8_prompt
 %if Q8V
@@ -2565,6 +2567,80 @@ saxpy_f32_avx2:
     vmovups [rdi + rax + 64], ymm3
     vmovups [rdi + rax + 96], ymm4
     add     rax, 128
+    jmp     .lp
+.done:
+    ret
+
+; ----------------------------------------------------------------------------
+; float dot_f32h_avx2(const float *a, const uint16 *b, uint64 n) -> xmm0
+; void saxpy_f32h_avx2(float *dst, const uint16 *src, uint64 n, float alpha)
+; dot_f32_avx2 and saxpy_f32_avx2 with b / src a row of 16-bit floats (the
+; KV cache with --kv f16): each value is widened exactly to float32 and then
+; goes through the same operations in the same order, so the result is the
+; float32 routine's on the widened row.
+; ----------------------------------------------------------------------------
+dot_f32h_avx2:
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    shl     rdx, 2
+    xor     eax, eax
+    xor     ecx, ecx
+.lp:
+    cmp     rax, rdx
+    jae     .red
+    vmovups ymm4, [rdi + rax]
+    vmovups ymm5, [rdi + rax + 32]
+    vmovups ymm6, [rdi + rax + 64]
+    vmovups ymm7, [rdi + rax + 96]
+    vcvtph2ps ymm8, [rsi + rcx]
+    vcvtph2ps ymm9, [rsi + rcx + 16]
+    vcvtph2ps ymm10, [rsi + rcx + 32]
+    vcvtph2ps ymm11, [rsi + rcx + 48]
+    VFMADD231PS ymm0, ymm4, ymm8, ymm4
+    VFMADD231PS ymm1, ymm5, ymm9, ymm5
+    VFMADD231PS ymm2, ymm6, ymm10, ymm6
+    VFMADD231PS ymm3, ymm7, ymm11, ymm7
+    add     rax, 128
+    add     rcx, 64
+    jmp     .lp
+.red:
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vextractf128 xmm1, ymm0, 1
+    vaddps  xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    ret
+
+saxpy_f32h_avx2:
+    VBROADCASTSS_R ymm0, xmm0
+    shl     rdx, 2
+    xor     eax, eax
+    xor     ecx, ecx
+.lp:
+    cmp     rax, rdx
+    jae     .done
+    vmovups ymm1, [rdi + rax]
+    vmovups ymm2, [rdi + rax + 32]
+    vmovups ymm3, [rdi + rax + 64]
+    vmovups ymm4, [rdi + rax + 96]
+    vcvtph2ps ymm9, [rsi + rcx]
+    vcvtph2ps ymm10, [rsi + rcx + 16]
+    vcvtph2ps ymm11, [rsi + rcx + 32]
+    vcvtph2ps ymm12, [rsi + rcx + 48]
+    VFMADD231PS ymm1, ymm0, ymm9, ymm5
+    VFMADD231PS ymm2, ymm0, ymm10, ymm6
+    VFMADD231PS ymm3, ymm0, ymm11, ymm7
+    VFMADD231PS ymm4, ymm0, ymm12, ymm8
+    vmovups [rdi + rax], ymm1
+    vmovups [rdi + rax + 32], ymm2
+    vmovups [rdi + rax + 64], ymm3
+    vmovups [rdi + rax + 96], ymm4
+    add     rax, 128
+    add     rcx, 64
     jmp     .lp
 .done:
     ret

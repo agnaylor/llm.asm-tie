@@ -7,7 +7,7 @@ Checks, per model, prompt and thread count:
      --no-q4k-batch);
   3. --fast-prompt gives --fast's bytes (the logits after the prompt, at
      every prompt position, and the output), the same at -t 1, 2 and 3; on
-     Q8_0-only files --fast gives --exact's bytes (one arithmetic in every
+     Q8_0-only files --fast gives --exact --kv f16's bytes (one arithmetic in every
      mode, docs/VERIFICATION.md "What exact means"); Q4_K prompt chunks
      give the same bytes on every CPU (q4kb, q4kpm, q4kp, q4kq);
   4. the one-mode builds refuse the other modes (exit 1).
@@ -96,7 +96,11 @@ def main():
             check("%s %s --fast-prompt: logits at every prompt position = --fast's" % (name, pn), ra[2] == fa[2])
             check("%s %s --fast-prompt output = --fast's" % (name, pn), outs[1] == fref[:3])
             if not q4:
-                check("%s %s --fast = --exact (Q8_0)" % (name, pn), fref[:3] == run(a, a.dual, m, base + ["--exact"])[:3])
+                # the KV cache is 16-bit with --fast, 32-bit with --exact
+                check("%s %s --fast = --exact --kv f16 (Q8_0)" % (name, pn),
+                      fref[:3] == run(a, a.dual, m, base + ["--exact", "--kv", "f16"])[:3])
+                check("%s %s --fast --kv f32 = --exact (Q8_0)" % (name, pn),
+                      run(a, a.dual, m, base + ["--fast", "--kv", "f32"])[:3] == ref_x[:3])
     m = os.path.join(a.models, names[0])
     for b, bad in ((a.exact, "--fast"), (a.exact, "--fast-prompt"), (a.fast, "--exact"), (a.fast, "--fast-prompt")):
         r = run(a, b, m, ["-p", "a", "-n", "1", bad])

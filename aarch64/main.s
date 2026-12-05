@@ -415,9 +415,24 @@ _start:
         STQ     x10, opt_mode
         b       .Larg_next
 .Lchk_fastp:
-        FLAG    flg_fastp, .Lchk_kernel4
+        FLAG    flg_fastp, .Lchk_kv
         mov     x10, #2
         STQ     x10, opt_mode
+        b       .Larg_next
+.Lchk_kv:
+        // --kv f16 | f32: the KV cache in 16-bit or 32-bit floats; without it,
+        // 16-bit with --fast / --fast-prompt and 32-bit with --exact
+        FLAG    flg_kv, .Lchk_kernel4
+        NEXTARG
+        mov     x22, x0
+        mov     x10, #2
+        STQ     x10, opt_kv
+        FLAG    kv_f16n, .Lchk_kv32
+        b       .Larg_next
+.Lchk_kv32:
+        mov     x10, #1
+        STQ     x10, opt_kv
+        FLAG    kv_f32n, .Lusage
         b       .Larg_next
 .Lchk_kernel4:
         FLAG    flg_kernel, .Lchk_q4kernel
@@ -500,6 +515,17 @@ _start:
         LDQ     x0, opt_mode                    // before q8_rt_init and model_init
         bl      mm_mode_set
         tbnz    x0, #63, .Lerr_mode
+        // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16;
+        // model_init settles it)
+        LDQ     x10, opt_kv
+        mov     x11, #2
+        cmp     x10, #2
+        b.eq    1f
+        cmp     x0, #1
+        cset    x11, ge                         // the mode in effect: fast
+        cmp     x10, #1
+        csel    x11, xzr, x11, eq               // --kv f32
+1:      STQ     x11, g_kv_f16
 
         // Usable CPUs (affinity mask and cgroup CPU quota; --cpus,
         // --cgroup-root and --proc-cgroup are test hooks). They set the
@@ -4514,6 +4540,9 @@ flg_kernel:     .asciz "--kernel"
 flg_fast:       .asciz "--fast"
 flg_fastp:      .asciz "--fast-prompt"
 flg_exact:      .asciz "--exact"
+flg_kv:         .asciz "--kv"
+kv_f16n:        .asciz "f16"
+kv_f32n:        .asciz "f32"
 flg_batch:      .asciz "--batch"
 flg_nopfb:      .asciz "--no-batch-prompt"
 flg_noq4kb:     .asciz "--no-q4k-batch"
@@ -4619,7 +4648,8 @@ msg_usage:
         .ascii "  --print-tokens       Print prompt & generated token IDs to stderr\n"
         .ascii "  --exact              Exact arithmetic: the same bytes on every machine (default)\n"
         .ascii "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact\n"
-        .asciz "  --fast-prompt        The same as --fast\n"
+        .ascii "  --fast-prompt        The same as --fast\n"
+        .asciz "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)\n"
 
         .bss
         .balign 8
@@ -4633,6 +4663,7 @@ opt_dump_logits:  .skip 8
 opt_embed:        .skip 8
 opt_kernel:       .skip 8
 opt_mode:         .skip 8
+opt_kv:           .skip 8                 // 0 default, 1 --kv f32, 2 --kv f16
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8
 opt_pfcount:      .skip 8

@@ -42,6 +42,7 @@
         .text
         .global g_ctx
         .global g_model_err
+        .global g_kv_f16
         .global model_init
         .global model_free
         .global transformer_forward
@@ -58,6 +59,62 @@
 .macro  ADDR reg, sym
         adrp    \reg, \sym
         add     \reg, \reg, :lo12:\sym
+.endm
+
+// KVHALF reg, tmp: reg >>= g_kv_f16 (bytes of the KV cache: 2 a value with
+// --kv f16, 4 without). Clobbers tmp.
+.macro  KVHALF reg, tmp
+        adrp    \tmp, g_kv_f16
+        ldr     \tmp, [\tmp, :lo12:g_kv_f16]
+        lsr     \reg, \reg, \tmp
+.endm
+
+// KV_LD8H addr: v0-v7 = the 32 16-bit floats at addr widened exactly to
+// float32 (the 128 bytes a float32 row would give with four ldp q).
+.macro  KV_LD8H addr
+        ldp     q6, q7, [\addr]
+        fcvtl   v0.4s, v6.4h
+        fcvtl2  v1.4s, v6.8h
+        fcvtl   v2.4s, v7.4h
+        fcvtl2  v3.4s, v7.8h
+        ldp     q6, q7, [\addr, #32]
+        fcvtl   v4.4s, v6.4h
+        fcvtl2  v5.4s, v6.8h
+        fcvtl   v6.4s, v7.4h
+        fcvtl2  v7.4s, v7.8h
+.endm
+
+// KV_STORE_H: the K, V store loop with --kv f16: x1 / x3 = this token's K / V
+// (float32, x12 bytes a head), x0 / x2 = their cache rows (x13 bytes between
+// heads), x14 = heads. Each value rounded to the nearest 16-bit float, ties
+// to even (FPCR's default, as x86 vcvtps2ph imm 0). Clobbers x9, x10, v0-v3.
+.macro  KV_STORE_H
+2000:
+        mov     x9, #0
+2001:
+        cmp     x9, x12
+        b.hs    2002f
+        add     x10, x1, x9
+        ldp     q0, q1, [x10]
+        add     x10, x3, x9
+        ldp     q2, q3, [x10]
+        fcvtn   v0.4h, v0.4s
+        fcvtn2  v0.8h, v1.4s
+        fcvtn   v2.4h, v2.4s
+        fcvtn2  v2.8h, v3.4s
+        add     x10, x0, x9, lsr #1
+        str     q0, [x10]
+        add     x10, x2, x9, lsr #1
+        str     q2, [x10]
+        add     x9, x9, #32
+        b       2001b
+2002:
+        add     x1, x1, x12
+        add     x3, x3, x12
+        add     x0, x0, x13
+        add     x2, x2, x13
+        subs    x14, x14, #1
+        b.ne    2000b
 .endm
 
         // g_dn_job: parameters of the DeltaNet head job (deltanet_layer ->
@@ -149,7 +206,29 @@ model_init:
         b.hi    .Lmi_arena
         str     x20, [x19, #CTX_MAX_SEQ]
 .Lmi_arena:
+        // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16):
+        // Qwen3.5 (DeltaNet layers) and head_dim > 256 keep 32 bits, as on x86
+        ADDR    x10, g_kv_f16
+        ldr     x11, [x10]
+        ldr     x9, [x19, #CTX_N_LIN]
+        ldr     x12, [x19, #CTX_HEAD_DIM]
+        cmp     x12, #256
+        csinc   x9, x9, xzr, ls
+        cbz     x9, 1f
+        cmp     x11, #2
+        b.eq    .Lmi_err_kv
+        mov     x11, #0
+1:
+        cmp     x11, #0
+        cset    x11, ne
+        str     x11, [x10]
         bl      ctx_alloc_arena
+        b       .Lmi_ret
+.Lmi_err_kv:
+        ADDR    x0, msg_err_kv16
+        adrp    x9, g_model_err
+        str     x0, [x9, :lo12:g_model_err]
+        mov     x0, #-5
         b       .Lmi_ret
 
 .Lmi_err_arena:
@@ -277,6 +356,7 @@ ctx_alloc_arena:
         ldr     x10, [x19, #CTX_KV_DIM]
         mul     x9, x9, x10
         lsl     x9, x9, #2
+        KVHALF  x9, x10
         ADDR    x10, ca_nokv
         ldr     x10, [x10]
         cmp     x10, #0
@@ -989,6 +1069,7 @@ model_check:
 
 // model_check messages (byte-identical in shared/transformer.asm)
 me_trunc:  .asciz "error: model file is shorter than its header says (truncated or incomplete copy)\n"
+msg_err_kv16: .asciz "error: --kv f16: this model keeps its KV cache in 32-bit floats\n"
 me_short:  .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
 me_tiedhead: .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
 me_lmhead: .asciz "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header\n"
@@ -1276,14 +1357,17 @@ transformer_forward:
         ldr     x10, [x19, #CTX_KV_DIM]
         mul     x9, x9, x10
         lsl     x9, x9, #2                      // layer_kv_base_bytes
+        KVHALF  x9, x10                         // (--kv f16: 2 bytes a value)
         str     x9, [sp, #TF_KVB]
 
         ldr     x12, [x19, #CTX_HEAD_DIM]
         lsl     x12, x12, #2                    // head_bytes
+        mov     x15, x12
+        KVHALF  x15, x10                        // bytes of a cached row
         ldr     x13, [x19, #CTX_MAX_SEQ]
-        mul     x13, x13, x12                   // kv_head_stride
+        mul     x13, x13, x15                   // kv_head_stride
         ldr     x10, [sp, #TF_POS]
-        madd    x9, x10, x12, x9                // layer_kv_base + pos * head_bytes
+        madd    x9, x10, x15, x9                // layer_kv_base + pos * row bytes
 
         ldr     x0, [x19, #CTX_BUF_K_CACHE]
         add     x0, x0, x9
@@ -1292,6 +1376,8 @@ transformer_forward:
         ldr     x1, [x19, #CTX_BUF_K]
         ldr     x3, [x19, #CTX_BUF_V]
         ldr     x14, [x19, #CTX_N_KV_HEADS]
+        cmp     x15, x12
+        b.ne    .Ltf_kvh
 3:
         mov     x9, #0
 4:
@@ -1314,6 +1400,12 @@ transformer_forward:
         add     x2, x2, x13
         subs    x14, x14, #1
         b.ne    3b
+        b       .Ltf_kv_done
+        // --kv f16: each value rounded to the nearest 16-bit float, ties to
+        // even (as x86 vcvtps2ph)
+.Ltf_kvh:
+        KV_STORE_H
+.Ltf_kv_done:
 
         // 3f. GQA attention over heads 0 .. n_heads - 1
         ldr     x0, [sp, #TF_KVB]
@@ -1920,14 +2012,16 @@ tfb_phase_one:
         // K, V at cache[full_ord, kv_h, pos, head_dim]
 .Lph_kv:
         mov     x12, x24
+        mov     x15, x12
+        KVHALF  x15, x10                        // bytes of a cached row
         ldr     x13, [x20, #CTX_MAX_SEQ]
-        mul     x13, x13, x12                   // kv_head_stride
+        mul     x13, x13, x15                   // kv_head_stride
         ADDR    x9, tfb_pos
         ldr     x9, [x9]
         ldr     x10, [x9, x22, lsl #3]
         ADDR    x9, tfb_kvb
         ldr     x9, [x9]
-        madd    x9, x10, x12, x9
+        madd    x9, x10, x15, x9
         SLOTP   x0, CTX_BUF_K_CACHE
         add     x0, x0, x9
         SLOTP   x2, CTX_BUF_V_CACHE
@@ -1935,6 +2029,8 @@ tfb_phase_one:
         SLOTP   x1, CTX_BUF_K
         SLOTP   x3, CTX_BUF_V
         ldr     x14, [x20, #CTX_N_KV_HEADS]
+        cmp     x15, x12
+        b.ne    .Lph_kvh
 3:
         mov     x9, #0
 4:
@@ -1957,6 +2053,9 @@ tfb_phase_one:
         add     x2, x2, x13
         subs    x14, x14, #1
         b.ne    3b
+        b       .Lph_done
+.Lph_kvh:
+        KV_STORE_H
 .Lph_done:
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
@@ -2211,6 +2310,7 @@ tfb_kv_release:
         ldr     x11, [x9, #CTX_KV_DIM]
         mul     x10, x10, x11
         lsl     x10, x10, #2                    // bytes of one cache
+        KVHALF  x10, x15
         ldr     x12, [x9, #CTX_BUF_K_CACHE]
         ldr     x13, [x9, #CTX_BUF_V_CACHE]
         mov     x14, #2
@@ -2497,6 +2597,7 @@ transformer_forward_batch:
         ldr     x10, [x19, #CTX_KV_DIM]
         mul     x9, x9, x10
         lsl     x26, x9, #2                     // layer_kv_base_bytes
+        KVHALF  x26, x9
         ADDR    x9, tfb_kvb
         str     x26, [x9]
         mov     x0, #PH_QK
@@ -3208,6 +3309,7 @@ deltanet_heads_range:
         .equ    GA_SLB,    304          // chunks: slots of head 0 of this sequence,
         .equ    GA_HSTR,   312          // the slot stride of a head,
         .equ    GA_NCH,    320          // this sequence's chunk count
+        .equ    GA_RB,     328          // bytes of a cached row (head_bytes; half with --kv f16)
         .equ    GA_FRAME,  336
 
         .equ    GA_LEFT, 8                      // offset of the count after o (head_bytes)
@@ -3288,8 +3390,11 @@ gqa_attn_range:
         ADDR    x19, g_ctx
         ldr     x20, [x19, #CTX_HEAD_DIM]
         lsl     x20, x20, #2                    // head_bytes
+        mov     x10, x20
+        KVHALF  x10, x9
+        str     x10, [sp, #GA_RB]               // bytes of a cached row
         ldr     x9, [x19, #CTX_MAX_SEQ]
-        mul     x9, x9, x20
+        mul     x9, x9, x10
         str     x9, [sp, #GA_STRIDE]
         ldr     x9, [x19, #CTX_BUF_Q]
         str     x9, [sp, #GA_QB]
@@ -3417,7 +3522,8 @@ gqa_attn_range:
         ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
         ldr     x26, [sp, #GA_T0]
-        madd    x24, x26, x20, x24              // k of t0
+        ldr     x9, [sp, #GA_RB]
+        madd    x24, x26, x9, x24               // k of t0
 1:
         ldr     x9, [sp, #GA_T1]
         cmp     x26, x9
@@ -3425,11 +3531,19 @@ gqa_attn_range:
         mov     x0, x23
         mov     x1, x24
         ldr     x2, [x19, #CTX_HEAD_DIM]
+        ldr     x9, [sp, #GA_RB]
+        cmp     x9, x20
+        b.ne    .Lga_sch
         bl      dot_f32_avx2
+        b       .Lga_scr
+.Lga_sch:
+        bl      dot_f32h_avx2                   // --kv f16: the same on the widened row
+.Lga_scr:
         ldr     s1, [sp, #GA_SCALE]
         fmul    s0, s0, s1
         str     s0, [x25, x26, lsl #2]
-        add     x24, x24, x20
+        ldr     x9, [sp, #GA_RB]
+        add     x24, x24, x9
         add     x26, x26, #1
         b       1b
 2:
@@ -3463,7 +3577,8 @@ gqa_attn_range:
         ldr     x24, [sp, #GA_VCB]
         add     x24, x24, x22
         ldr     x26, [sp, #GA_T0]
-        madd    x24, x26, x20, x24              // v of t0
+        ldr     x9, [sp, #GA_RB]
+        madd    x24, x26, x9, x24               // v of t0
 5:
         ldr     x9, [sp, #GA_T1]
         cmp     x26, x9
@@ -3472,8 +3587,16 @@ gqa_attn_range:
         mov     x0, x23
         mov     x1, x24
         ldr     x2, [x19, #CTX_HEAD_DIM]
+        ldr     x9, [sp, #GA_RB]
+        cmp     x9, x20
+        b.ne    .Lga_vh
         bl      saxpy_f32_avx2
-        add     x24, x24, x20
+        b       .Lga_vr
+.Lga_vh:
+        bl      saxpy_f32h_avx2                 // --kv f16: the same on the widened row
+.Lga_vr:
+        ldr     x9, [sp, #GA_RB]
+        add     x24, x24, x9
         add     x26, x26, #1
         b       5b
 6:
@@ -3496,7 +3619,10 @@ gqa_attn_range:
         ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
         ldr     x26, [sp, #GA_T0]
-        madd    x24, x26, x20, x24              // k of t0
+        ldr     x17, [sp, #GA_RB]               // bytes of a cached row
+        cmp     x17, x20
+        cset    x16, ne                         // 1: --kv f16
+        madd    x24, x26, x17, x24              // k of t0
         ldr     x12, [sp, #GA_T1]
         ldr     s12, [sp, #GA_SCALE]
         movz    w10, #0x7FC0, lsl #16
@@ -3522,11 +3648,17 @@ gqa_attn_range:
         movi    v31.2d, #0
         mov     x9, #0
 .Lgp_c:
+        cbnz    x16, .Lgp_ch
         add     x13, x24, x9
         ldp     q0, q1, [x13]
         ldp     q2, q3, [x13, #32]
         ldp     q4, q5, [x13, #64]
         ldp     q6, q7, [x13, #96]
+        b       .Lgp_cl
+.Lgp_ch:
+        add     x13, x24, x9, lsr #1            // --kv f16: widened as read
+        KV_LD8H x13
+.Lgp_cl:
         add     x13, x23, x9
         ldp     q8, q9, [x13]
         ldp     q10, q11, [x13, #32]
@@ -3586,7 +3718,7 @@ gqa_attn_range:
         fmov    s0, w9
         fmul    s0, s0, s12
         str     s0, [x14, x26, lsl #2]
-        add     x24, x24, x20
+        add     x24, x24, x17
         add     x26, x26, #1
         b       .Lgp_t
 .Lgp_soft:
@@ -3620,7 +3752,10 @@ gqa_attn_range:
         ldr     x11, [sp, #GA_VCB]
         add     x11, x11, x22
         ldr     x9, [sp, #GA_T0]
-        madd    x11, x9, x20, x11               // v of t0
+        ldr     x17, [sp, #GA_RB]               // bytes of a cached row
+        cmp     x17, x20
+        cset    x16, ne                         // 1: --kv f16
+        madd    x11, x9, x17, x11               // v of t0
         mov     x10, #0                         // column byte offset
 .Lgp_vc:
         movi    v16.2d, #0
@@ -3639,13 +3774,19 @@ gqa_attn_range:
         movi    v29.2d, #0
         movi    v30.2d, #0
         movi    v31.2d, #0
-        add     x24, x11, x10
+        lsr     x24, x10, x16                   // column offset in a cached row
+        add     x24, x11, x24
         ldr     x26, [sp, #GA_T0]
 .Lgp_vt:
+        cbnz    x16, .Lgp_vth
         ldp     q0, q1, [x24]
         ldp     q2, q3, [x24, #32]
         ldp     q4, q5, [x24, #64]
         ldp     q6, q7, [x24, #96]
+        b       .Lgp_vtl
+.Lgp_vth:
+        KV_LD8H x24                             // --kv f16: widened as read
+.Lgp_vtl:
         ldr     s8, [x25, x26, lsl #2]
         ldr     s9, [x14, x26, lsl #2]
         fmla    v16.4s, v0.4s, v8.s[0]
@@ -3664,7 +3805,7 @@ gqa_attn_range:
         fmla    v29.4s, v5.4s, v9.s[0]
         fmla    v30.4s, v6.4s, v9.s[0]
         fmla    v31.4s, v7.4s, v9.s[0]
-        add     x24, x24, x20
+        add     x24, x24, x17
         add     x26, x26, #1
         cmp     x26, x12
         b.ls    .Lgp_vt
@@ -3752,6 +3893,7 @@ gqa_attn_range:
         .equ    GB_VB1,    296                  // last position of the V block
         // per row of the group (index row & (GB_ROWS - 1)), 8 bytes each
         .equ    GB_PAIR,   304                  // 1: heads 2u, 2u + 1; 0: head u
+        .equ    GB_RB,     312                  // bytes of a cached row
         .equ    GB_Q,      320                  // q of h (frame 16-byte aligned)
         .equ    GB_SC,     (GB_Q + 8 * GB_ROWS)     // scores of h
         .equ    GB_T1,     (GB_SC + 8 * GB_ROWS)    // last position
@@ -3831,7 +3973,10 @@ ga_block_range:
         ldr     x9, [x19, #CTX_MAX_SEQ]
         lsl     x10, x9, #2
         str     x10, [sp, #GB_MS4]
-        mul     x10, x9, x20
+        mov     x10, x20
+        KVHALF  x10, x11
+        str     x10, [sp, #GB_RB]
+        mul     x10, x9, x10
         str     x10, [sp, #GB_STRIDE]
         lsr     x10, x9, #ATT_CHUNK_SHIFT
         add     x10, x10, #1
@@ -4405,7 +4550,7 @@ ga_block_range:
 // fused multiply-adds from +0 in i order, as lane 4b + m of the 8
 // accumulators of dot_f32_avx2 and of the pair path. x27 = head_dim / 32.
 // Clobbers x9-x12, v0-v5.
-.macro  GBQB b, x0, x1, x2, x3, y0, y1, y2, y3
+.macro  GBQB b, x0, x1, x2, x3, y0, y1, y2, y3, h=0
         movi    \x0\().2d, #0
         movi    \x1\().2d, #0
         movi    \x2\().2d, #0
@@ -4415,13 +4560,20 @@ ga_block_range:
         movi    \y2\().2d, #0
         movi    \y3\().2d, #0
         add     x9, x23, #(64 * \b)
-        add     x10, x25, #(16 * \b)
-        add     x11, x14, #(16 * \b)
+        add     x10, x25, #((16 >> \h) * \b)
+        add     x11, x14, #((16 >> \h) * \b)
         mov     x12, x27
 .Lgbqb\@:
         ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x9]
+.if \h
+        ldr     d4, [x10]
+        ldr     d5, [x11]
+        fcvtl   v4.4s, v4.4h
+        fcvtl   v5.4s, v5.4h
+.else
         ldr     q4, [x10]
         ldr     q5, [x11]
+.endif
         fmla    \x0\().4s, v0.4s, v4.s[0]
         fmla    \y0\().4s, v0.4s, v5.s[0]
         fmla    \x1\().4s, v1.4s, v4.s[1]
@@ -4431,8 +4583,8 @@ ga_block_range:
         fmla    \x3\().4s, v3.4s, v4.s[3]
         fmla    \y3\().4s, v3.4s, v5.s[3]
         add     x9, x9, #512
-        add     x10, x10, #128
-        add     x11, x11, #128
+        add     x10, x10, #(128 >> \h)
+        add     x11, x11, #(128 >> \h)
         subs    x12, x12, #1
         b.ne    .Lgbqb\@
 .endm
@@ -4455,6 +4607,133 @@ ga_block_range:
         add     x10, x10, #4
         st1     {v12.s}[\m], [x10]
 .Lgbqs\@:
+.endm
+
+// GBT_QLOOP h: gb_scores_tiled's quads (h: 16-bit cached rows, widened
+// exactly before the same multiply-adds). x13 = bytes of a cached row.
+.macro  GBT_QLOOP h
+.Lgbt_q\h:
+        ldr     x9, [x8, #GB_NQUAD]
+        cmp     x22, x9
+        b.hs    .Lgbt_done
+        add     x23, x8, #GB_QTB
+        mul     x10, x22, x20
+        add     x23, x23, x10, lsl #2           // Qt of the quad
+        add     x15, x8, #GB_QT1
+        add     x15, x15, x22, lsl #5           // its last positions
+        add     x16, x8, #GB_QS
+        add     x16, x16, x22, lsl #5           // its scores
+        ldr     x24, [x15, #24]                 // the quad's last position (lane 3)
+        ldr     x26, [x8, #GB_T0]
+.Lgbt_t\h:
+        cmp     x26, x24
+        b.hi    .Lgbt_qn\h
+        madd    x25, x26, x13, x28              // K row of t
+        add     x14, x25, x13                   // of t + 1, or t again past x24
+        cmp     x26, x24
+        csel    x14, x14, x25, lo
+        // blocks 0, 2 -> a (v8-v15: key t in v8-v11, t + 1 in v12-v15)
+        GBQB    0, v16, v17, v18, v19, v20, v21, v22, v23, \h
+        GBQB    2, v24, v25, v26, v27, v28, v29, v30, v31, \h
+        fadd    v8.4s, v16.4s, v24.4s
+        fadd    v9.4s, v17.4s, v25.4s
+        fadd    v10.4s, v18.4s, v26.4s
+        fadd    v11.4s, v19.4s, v27.4s
+        fadd    v12.4s, v20.4s, v28.4s
+        fadd    v13.4s, v21.4s, v29.4s
+        fadd    v14.4s, v22.4s, v30.4s
+        fadd    v15.4s, v23.4s, v31.4s
+        // blocks 4, 6 -> c; e = a + c
+        GBQB    4, v16, v17, v18, v19, v20, v21, v22, v23, \h
+        GBQB    6, v24, v25, v26, v27, v28, v29, v30, v31, \h
+        fadd    v16.4s, v16.4s, v24.4s
+        fadd    v17.4s, v17.4s, v25.4s
+        fadd    v18.4s, v18.4s, v26.4s
+        fadd    v19.4s, v19.4s, v27.4s
+        fadd    v20.4s, v20.4s, v28.4s
+        fadd    v21.4s, v21.4s, v29.4s
+        fadd    v22.4s, v22.4s, v30.4s
+        fadd    v23.4s, v23.4s, v31.4s
+        fadd    v8.4s, v8.4s, v16.4s
+        fadd    v9.4s, v9.4s, v17.4s
+        fadd    v10.4s, v10.4s, v18.4s
+        fadd    v11.4s, v11.4s, v19.4s
+        fadd    v12.4s, v12.4s, v20.4s
+        fadd    v13.4s, v13.4s, v21.4s
+        fadd    v14.4s, v14.4s, v22.4s
+        fadd    v15.4s, v15.4s, v23.4s
+        // blocks 1, 3 -> b (kept in GB_SPILL)
+        GBQB    1, v16, v17, v18, v19, v20, v21, v22, v23, \h
+        GBQB    3, v24, v25, v26, v27, v28, v29, v30, v31, \h
+        fadd    v16.4s, v16.4s, v24.4s
+        fadd    v17.4s, v17.4s, v25.4s
+        fadd    v18.4s, v18.4s, v26.4s
+        fadd    v19.4s, v19.4s, v27.4s
+        fadd    v20.4s, v20.4s, v28.4s
+        fadd    v21.4s, v21.4s, v29.4s
+        fadd    v22.4s, v22.4s, v30.4s
+        fadd    v23.4s, v23.4s, v31.4s
+        add     x9, x8, #GB_SPILL
+        st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x9], #64
+        st1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
+        // blocks 5, 7 -> d; f = b + d; g = e + f
+        GBQB    5, v16, v17, v18, v19, v20, v21, v22, v23, \h
+        GBQB    7, v24, v25, v26, v27, v28, v29, v30, v31, \h
+        fadd    v16.4s, v16.4s, v24.4s
+        fadd    v17.4s, v17.4s, v25.4s
+        fadd    v18.4s, v18.4s, v26.4s
+        fadd    v19.4s, v19.4s, v27.4s
+        fadd    v20.4s, v20.4s, v28.4s
+        fadd    v21.4s, v21.4s, v29.4s
+        fadd    v22.4s, v22.4s, v30.4s
+        fadd    v23.4s, v23.4s, v31.4s
+        add     x9, x8, #GB_SPILL
+        ld1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x9], #64
+        ld1     {v28.4s, v29.4s, v30.4s, v31.4s}, [x9]
+        fadd    v24.4s, v24.4s, v16.4s
+        fadd    v25.4s, v25.4s, v17.4s
+        fadd    v26.4s, v26.4s, v18.4s
+        fadd    v27.4s, v27.4s, v19.4s
+        fadd    v28.4s, v28.4s, v20.4s
+        fadd    v29.4s, v29.4s, v21.4s
+        fadd    v30.4s, v30.4s, v22.4s
+        fadd    v31.4s, v31.4s, v23.4s
+        fadd    v8.4s, v8.4s, v24.4s
+        fadd    v9.4s, v9.4s, v25.4s
+        fadd    v10.4s, v10.4s, v26.4s
+        fadd    v11.4s, v11.4s, v27.4s
+        fadd    v12.4s, v12.4s, v28.4s
+        fadd    v13.4s, v13.4s, v29.4s
+        fadd    v14.4s, v14.4s, v30.4s
+        fadd    v15.4s, v15.4s, v31.4s
+        // (g0 + g1) + (g2 + g3), as the two faddp
+        fadd    v8.4s, v8.4s, v9.4s
+        fadd    v10.4s, v10.4s, v11.4s
+        fadd    v8.4s, v8.4s, v10.4s
+        fadd    v12.4s, v12.4s, v13.4s
+        fadd    v14.4s, v14.4s, v15.4s
+        fadd    v12.4s, v12.4s, v14.4s
+        // default NaN -> x86 default NaN, then * att_scale
+        movz    w9, #0x7FC0, lsl #16
+        dup     v6.4s, w9
+        movz    w9, #0xFFC0, lsl #16
+        dup     v7.4s, w9
+        cmeq    v5.4s, v8.4s, v6.4s
+        bit     v8.16b, v7.16b, v5.16b
+        cmeq    v5.4s, v12.4s, v6.4s
+        bit     v12.16b, v7.16b, v5.16b
+        ldr     s4, [x8, #GB_SCALE]
+        fmul    v8.4s, v8.4s, v4.s[0]
+        fmul    v12.4s, v12.4s, v4.s[0]
+        GBQST   0
+        GBQST   1
+        GBQST   2
+        GBQST   3
+        add     x26, x26, #2
+        b       .Lgbt_t\h
+.Lgbt_qn\h:
+        add     x22, x22, #1
+        b       .Lgbt_q\h
 .endm
 
 // ----------------------------------------------------------------------------
@@ -4579,128 +4858,12 @@ gb_scores_tiled:
 8:
         ldr     x28, [x8, #GB_KS]
         mov     x22, #0                         // quad
-.Lgbt_q:
-        ldr     x9, [x8, #GB_NQUAD]
-        cmp     x22, x9
-        b.hs    .Lgbt_done
-        add     x23, x8, #GB_QTB
-        mul     x10, x22, x20
-        add     x23, x23, x10, lsl #2           // Qt of the quad
-        add     x15, x8, #GB_QT1
-        add     x15, x15, x22, lsl #5           // its last positions
-        add     x16, x8, #GB_QS
-        add     x16, x16, x22, lsl #5           // its scores
-        ldr     x24, [x15, #24]                 // the quad's last position (lane 3)
-        ldr     x26, [x8, #GB_T0]
-.Lgbt_t:
-        cmp     x26, x24
-        b.hi    .Lgbt_qnext
-        madd    x25, x26, x20, x28              // K row of t
-        add     x14, x25, x20                   // of t + 1, or t again past x24
-        cmp     x26, x24
-        csel    x14, x14, x25, lo
-        // blocks 0, 2 -> a (v8-v15: key t in v8-v11, t + 1 in v12-v15)
-        GBQB    0, v16, v17, v18, v19, v20, v21, v22, v23
-        GBQB    2, v24, v25, v26, v27, v28, v29, v30, v31
-        fadd    v8.4s, v16.4s, v24.4s
-        fadd    v9.4s, v17.4s, v25.4s
-        fadd    v10.4s, v18.4s, v26.4s
-        fadd    v11.4s, v19.4s, v27.4s
-        fadd    v12.4s, v20.4s, v28.4s
-        fadd    v13.4s, v21.4s, v29.4s
-        fadd    v14.4s, v22.4s, v30.4s
-        fadd    v15.4s, v23.4s, v31.4s
-        // blocks 4, 6 -> c; e = a + c
-        GBQB    4, v16, v17, v18, v19, v20, v21, v22, v23
-        GBQB    6, v24, v25, v26, v27, v28, v29, v30, v31
-        fadd    v16.4s, v16.4s, v24.4s
-        fadd    v17.4s, v17.4s, v25.4s
-        fadd    v18.4s, v18.4s, v26.4s
-        fadd    v19.4s, v19.4s, v27.4s
-        fadd    v20.4s, v20.4s, v28.4s
-        fadd    v21.4s, v21.4s, v29.4s
-        fadd    v22.4s, v22.4s, v30.4s
-        fadd    v23.4s, v23.4s, v31.4s
-        fadd    v8.4s, v8.4s, v16.4s
-        fadd    v9.4s, v9.4s, v17.4s
-        fadd    v10.4s, v10.4s, v18.4s
-        fadd    v11.4s, v11.4s, v19.4s
-        fadd    v12.4s, v12.4s, v20.4s
-        fadd    v13.4s, v13.4s, v21.4s
-        fadd    v14.4s, v14.4s, v22.4s
-        fadd    v15.4s, v15.4s, v23.4s
-        // blocks 1, 3 -> b (kept in GB_SPILL)
-        GBQB    1, v16, v17, v18, v19, v20, v21, v22, v23
-        GBQB    3, v24, v25, v26, v27, v28, v29, v30, v31
-        fadd    v16.4s, v16.4s, v24.4s
-        fadd    v17.4s, v17.4s, v25.4s
-        fadd    v18.4s, v18.4s, v26.4s
-        fadd    v19.4s, v19.4s, v27.4s
-        fadd    v20.4s, v20.4s, v28.4s
-        fadd    v21.4s, v21.4s, v29.4s
-        fadd    v22.4s, v22.4s, v30.4s
-        fadd    v23.4s, v23.4s, v31.4s
-        add     x9, x8, #GB_SPILL
-        st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x9], #64
-        st1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
-        // blocks 5, 7 -> d; f = b + d; g = e + f
-        GBQB    5, v16, v17, v18, v19, v20, v21, v22, v23
-        GBQB    7, v24, v25, v26, v27, v28, v29, v30, v31
-        fadd    v16.4s, v16.4s, v24.4s
-        fadd    v17.4s, v17.4s, v25.4s
-        fadd    v18.4s, v18.4s, v26.4s
-        fadd    v19.4s, v19.4s, v27.4s
-        fadd    v20.4s, v20.4s, v28.4s
-        fadd    v21.4s, v21.4s, v29.4s
-        fadd    v22.4s, v22.4s, v30.4s
-        fadd    v23.4s, v23.4s, v31.4s
-        add     x9, x8, #GB_SPILL
-        ld1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x9], #64
-        ld1     {v28.4s, v29.4s, v30.4s, v31.4s}, [x9]
-        fadd    v24.4s, v24.4s, v16.4s
-        fadd    v25.4s, v25.4s, v17.4s
-        fadd    v26.4s, v26.4s, v18.4s
-        fadd    v27.4s, v27.4s, v19.4s
-        fadd    v28.4s, v28.4s, v20.4s
-        fadd    v29.4s, v29.4s, v21.4s
-        fadd    v30.4s, v30.4s, v22.4s
-        fadd    v31.4s, v31.4s, v23.4s
-        fadd    v8.4s, v8.4s, v24.4s
-        fadd    v9.4s, v9.4s, v25.4s
-        fadd    v10.4s, v10.4s, v26.4s
-        fadd    v11.4s, v11.4s, v27.4s
-        fadd    v12.4s, v12.4s, v28.4s
-        fadd    v13.4s, v13.4s, v29.4s
-        fadd    v14.4s, v14.4s, v30.4s
-        fadd    v15.4s, v15.4s, v31.4s
-        // (g0 + g1) + (g2 + g3), as the two faddp
-        fadd    v8.4s, v8.4s, v9.4s
-        fadd    v10.4s, v10.4s, v11.4s
-        fadd    v8.4s, v8.4s, v10.4s
-        fadd    v12.4s, v12.4s, v13.4s
-        fadd    v14.4s, v14.4s, v15.4s
-        fadd    v12.4s, v12.4s, v14.4s
-        // default NaN -> x86 default NaN, then * att_scale
-        movz    w9, #0x7FC0, lsl #16
-        dup     v6.4s, w9
-        movz    w9, #0xFFC0, lsl #16
-        dup     v7.4s, w9
-        cmeq    v5.4s, v8.4s, v6.4s
-        bit     v8.16b, v7.16b, v5.16b
-        cmeq    v5.4s, v12.4s, v6.4s
-        bit     v12.16b, v7.16b, v5.16b
-        ldr     s4, [x8, #GB_SCALE]
-        fmul    v8.4s, v8.4s, v4.s[0]
-        fmul    v12.4s, v12.4s, v4.s[0]
-        GBQST   0
-        GBQST   1
-        GBQST   2
-        GBQST   3
-        add     x26, x26, #2
-        b       .Lgbt_t
-.Lgbt_qnext:
-        add     x22, x22, #1
-        b       .Lgbt_q
+        ldr     x13, [x8, #GB_RB]               // cached row bytes
+        cmp     x13, x20
+        b.ne    .Lgbt_h
+        GBT_QLOOP 0
+.Lgbt_h:
+        GBT_QLOOP 1
 .Lgbt_done:
         ldp     x29, x30, [sp], #16
         ret
@@ -4801,11 +4964,14 @@ gb_v_tiled:
         add     x9, x3, x23
         ld1     {v28.4s, v29.4s, v30.4s, v31.4s}, [x9]
 3:
-        madd    x24, x27, x20, x28
-        add     x24, x24, x23                   // V of the block's first position
         add     x13, x8, #GB_PT
         sub     x12, x25, x27
         add     x12, x12, #1
+        ldr     x10, [x8, #GB_RB]
+        cmp     x10, x20
+        b.ne    .Lgbv_4h
+        madd    x24, x27, x20, x28
+        add     x24, x24, x23                   // V of the block's first position
 4:
         ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x24]
         ldr     q4, [x13], #16
@@ -4828,6 +4994,7 @@ gb_v_tiled:
         add     x24, x24, x20
         subs    x12, x12, #1
         b.ne    4b
+.Lgbv_4st:
         add     x9, x0, x23
         st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x9]
         add     x9, x1, x23
@@ -4882,9 +5049,12 @@ gb_v_tiled:
         add     x9, x4, #64
         ld1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
 7:
+        mov     x5, x2
+        ldr     x10, [x8, #GB_RB]
+        cmp     x10, x20
+        b.ne    .Lgbv_8h
         madd    x24, x2, x20, x28
         add     x24, x24, x23
-        mov     x5, x2
 8:
         ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x24]
         add     x9, x24, #64
@@ -4902,6 +5072,7 @@ gb_v_tiled:
         add     x5, x5, #1
         cmp     x5, x3
         b.ls    8b
+.Lgbv_8st:
         st1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x4]
         add     x9, x4, #64
         st1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
@@ -4920,6 +5091,56 @@ gb_v_tiled:
 .Lgbv_done:
         ldp     x29, x30, [sp], #16
         ret
+        // 16-bit cached rows: the same multiply-adds on the rows widened exactly
+.Lgbv_4h:
+        madd    x24, x27, x10, x28
+        add     x24, x24, x23, lsr #1
+.Lgbv_4hl:
+        ldp     q5, q6, [x24]
+        fcvtl   v0.4s, v5.4h
+        fcvtl2  v1.4s, v5.8h
+        fcvtl   v2.4s, v6.4h
+        fcvtl2  v3.4s, v6.8h
+        ldr     q4, [x13], #16
+        fmla    v16.4s, v0.4s, v4.s[0]
+        fmla    v17.4s, v1.4s, v4.s[0]
+        fmla    v18.4s, v2.4s, v4.s[0]
+        fmla    v19.4s, v3.4s, v4.s[0]
+        fmla    v20.4s, v0.4s, v4.s[1]
+        fmla    v21.4s, v1.4s, v4.s[1]
+        fmla    v22.4s, v2.4s, v4.s[1]
+        fmla    v23.4s, v3.4s, v4.s[1]
+        fmla    v24.4s, v0.4s, v4.s[2]
+        fmla    v25.4s, v1.4s, v4.s[2]
+        fmla    v26.4s, v2.4s, v4.s[2]
+        fmla    v27.4s, v3.4s, v4.s[2]
+        fmla    v28.4s, v0.4s, v4.s[3]
+        fmla    v29.4s, v1.4s, v4.s[3]
+        fmla    v30.4s, v2.4s, v4.s[3]
+        fmla    v31.4s, v3.4s, v4.s[3]
+        add     x24, x24, x10
+        subs    x12, x12, #1
+        b.ne    .Lgbv_4hl
+        b       .Lgbv_4st
+.Lgbv_8h:
+        madd    x24, x2, x10, x28
+        add     x24, x24, x23, lsr #1
+.Lgbv_8hl:
+        KV_LD8H x24
+        ldr     s24, [x1, x5, lsl #2]
+        fmla    v16.4s, v0.4s, v24.s[0]
+        fmla    v17.4s, v1.4s, v24.s[0]
+        fmla    v18.4s, v2.4s, v24.s[0]
+        fmla    v19.4s, v3.4s, v24.s[0]
+        fmla    v20.4s, v4.4s, v24.s[0]
+        fmla    v21.4s, v5.4s, v24.s[0]
+        fmla    v22.4s, v6.4s, v24.s[0]
+        fmla    v23.4s, v7.4s, v24.s[0]
+        add     x24, x24, x10
+        add     x5, x5, #1
+        cmp     x5, x3
+        b.ls    .Lgbv_8hl
+        b       .Lgbv_8st
         .size gb_v_tiled, . - gb_v_tiled
 
 // ----------------------------------------------------------------------------
@@ -5153,6 +5374,8 @@ g_ctx:
         .skip   CTX_SIZE
 g_slot_len:                                     // byte length of the 12 slots of a type 0 layer,
         .skip   192                             // then of a type 1 layer (0: slot not used)
+g_kv_f16:  .skip  8                          // KV cache: 0 f32, 1 f16 (main: 2 = --kv f16)
+        .balign 8
 g_model_err:                                    // message of the last model_init -5
         .skip   8
         .balign 64

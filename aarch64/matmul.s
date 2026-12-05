@@ -102,6 +102,8 @@
         .global matmul_q8_0_range
         .global dot_f32_avx2
         .global saxpy_f32_avx2
+        .global dot_f32h_avx2
+        .global saxpy_f32h_avx2
 
 // ----------------------------------------------------------------------------
 // void matmul_set_fp16(uint64 is_fp16)
@@ -1854,6 +1856,114 @@ saxpy_f32_avx2:
         ret
         .size saxpy_f32_avx2, . - saxpy_f32_avx2
 
+// ----------------------------------------------------------------------------
+// float dot_f32h_avx2(const float *a, const uint16 *b, uint64 n) -> s0
+// void saxpy_f32h_avx2(float *dst, const uint16 *src, uint64 n, float alpha)
+// dot_f32_avx2 and saxpy_f32_avx2 with b / src a row of 16-bit floats (the
+// KV cache with --kv f16): each value is widened exactly to float32 and goes
+// through the same operations in the same order (as x86 vcvtph2ps).
+// ----------------------------------------------------------------------------
+        .type dot_f32h_avx2, %function
+dot_f32h_avx2:
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        lsl     x2, x2, #2
+        mov     x9, #0
+1:
+        cmp     x9, x2
+        b.hs    2f
+        add     x10, x0, x9
+        add     x11, x1, x9, lsr #1
+        ldp     q0, q1, [x10]
+        ldp     q2, q3, [x10, #32]
+        ldp     q4, q5, [x10, #64]
+        ldp     q6, q7, [x10, #96]
+        ldp     q30, q31, [x11]
+        fcvtl   v24.4s, v30.4h
+        fcvtl2  v25.4s, v30.8h
+        fcvtl   v26.4s, v31.4h
+        fcvtl2  v27.4s, v31.8h
+        ldp     q30, q31, [x11, #32]
+        fcvtl   v28.4s, v30.4h
+        fcvtl2  v29.4s, v30.8h
+        fcvtl   v30.4s, v31.4h
+        fcvtl2  v31.4s, v31.8h
+        fmla    v16.4s, v0.4s, v24.4s
+        fmla    v17.4s, v1.4s, v25.4s
+        fmla    v18.4s, v2.4s, v26.4s
+        fmla    v19.4s, v3.4s, v27.4s
+        fmla    v20.4s, v4.4s, v28.4s
+        fmla    v21.4s, v5.4s, v29.4s
+        fmla    v22.4s, v6.4s, v30.4s
+        fmla    v23.4s, v7.4s, v31.4s
+        add     x9, x9, #128
+        b       1b
+2:
+        fadd    v16.4s, v16.4s, v18.4s
+        fadd    v17.4s, v17.4s, v19.4s
+        fadd    v20.4s, v20.4s, v22.4s
+        fadd    v21.4s, v21.4s, v23.4s
+        fadd    v16.4s, v16.4s, v20.4s
+        fadd    v17.4s, v17.4s, v21.4s
+        fadd    v16.4s, v16.4s, v17.4s
+        faddp   v16.4s, v16.4s, v16.4s
+        faddp   s0, v16.2s
+        fmov    w9, s0
+        movz    w10, #0x7FC0, lsl #16
+        movz    w11, #0xFFC0, lsl #16
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        ret
+        .size dot_f32h_avx2, . - dot_f32h_avx2
+
+        .type saxpy_f32h_avx2, %function
+saxpy_f32h_avx2:
+        lsl     x2, x2, #2
+        mov     x9, #0
+1:
+        cmp     x9, x2
+        b.hs    2f
+        add     x10, x0, x9
+        add     x11, x1, x9, lsr #1
+        ldp     q1, q2, [x10]
+        ldp     q3, q4, [x10, #32]
+        ldp     q5, q6, [x10, #64]
+        ldp     q7, q16, [x10, #96]
+        ldp     q30, q31, [x11]
+        fcvtl   v24.4s, v30.4h
+        fcvtl2  v25.4s, v30.8h
+        fcvtl   v26.4s, v31.4h
+        fcvtl2  v27.4s, v31.8h
+        ldp     q30, q31, [x11, #32]
+        fcvtl   v28.4s, v30.4h
+        fcvtl2  v29.4s, v30.8h
+        fcvtl   v30.4s, v31.4h
+        fcvtl2  v31.4s, v31.8h
+        fmla    v1.4s, v24.4s, v0.s[0]
+        fmla    v2.4s, v25.4s, v0.s[0]
+        fmla    v3.4s, v26.4s, v0.s[0]
+        fmla    v4.4s, v27.4s, v0.s[0]
+        fmla    v5.4s, v28.4s, v0.s[0]
+        fmla    v6.4s, v29.4s, v0.s[0]
+        fmla    v7.4s, v30.4s, v0.s[0]
+        fmla    v16.4s, v31.4s, v0.s[0]
+        stp     q1, q2, [x10]
+        stp     q3, q4, [x10, #32]
+        stp     q5, q6, [x10, #64]
+        stp     q7, q16, [x10, #96]
+        add     x9, x9, #128
+        b       1b
+2:
+        ret
+        .size saxpy_f32h_avx2, . - saxpy_f32h_avx2
+
 // ============================================================================
         .section .rodata
         .balign 16
@@ -1891,7 +2001,8 @@ q4kb_off:                                       // --no-q4k-batch (q4kb.inc)
         .ifndef A64_DUAL
 // One-mode build (A64_EXACT=0 or 1; the default build has both, mmdual.s).
 // int64 mm_mode_set(x0 mode: -1 default, 0 --exact, 1 --fast, 2 --fast-prompt)
-// -> x0 0 for the default or this build's own mode, -1 for any other.
+// -> x0 this build's own mode (0 exact, 1 fast) for the default or that mode,
+// -1 for any other.
 // uint64 mm_prompt(x0 on) -> 0, nothing to switch.
         .global mm_mode_set
         .global mm_prompt
@@ -1903,7 +2014,7 @@ mm_mode_set:
         b.eq    1f
         mov     x0, #-1
         ret
-1:      mov     x0, #0
+1:      mov     x0, #(1 - A64_EXACT)
         ret
         .size mm_mode_set, . - mm_mode_set
         .type mm_prompt, %function

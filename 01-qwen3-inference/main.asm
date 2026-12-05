@@ -175,6 +175,9 @@ extern model_free
 extern transformer_forward
 extern transformer_prefill
 extern g_prefill_batch
+extern g_kv_f16
+extern g_kv_f16_ok
+extern msg_err_kv16
 extern matmul_isa_init
 extern g_q4kf_off
 %if WS_ON
@@ -537,6 +540,30 @@ _start:
     mov     dword [rel opt_fast], 0
     jmp     .arg_next
 .chk_noq4kb:
+    ; --kv f16 | f32: the KV cache in 16-bit or 32-bit floats; without it,
+    ; 16-bit with --fast / --fast-prompt and 32-bit with --exact
+    mov     rdi, r14
+    lea     rsi, [rel flg_kv]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_noq4kb2
+    inc     rbx
+    cmp     rbx, r12
+    jae     .usage
+    mov     dword [rel opt_kv], 2
+    mov     rdi, [r13 + rbx*8]
+    lea     rsi, [rel kv_f16n]
+    call    str_eq
+    test    eax, eax
+    jnz     .arg_next
+    mov     dword [rel opt_kv], 1
+    mov     rdi, [r13 + rbx*8]
+    lea     rsi, [rel kv_f32n]
+    call    str_eq
+    test    eax, eax
+    jnz     .arg_next
+    jmp     .usage
+.chk_noq4kb2:
     ; --no-q4k-batch: prompt chunks read Q4_K matrices with the exact kernels
     ; (the bytes of one token at a time) also with --fast / --fast-prompt
     mov     rdi, r14
@@ -715,6 +742,32 @@ _start:
     call    matmul_isa_init
     test    eax, eax
     js      .err_fast
+    ; KV cache precision: --kv, else 16-bit in fast mode, 32-bit in exact
+    ; (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16; model_init settles it)
+    mov     eax, [rel opt_kv]
+    test    eax, eax
+    jnz     .kv_set
+    cmp     dword [rel opt_fast], 0
+    setne   al
+    and     eax, [rel g_kv_f16_ok]          ; builds without the 16-bit readers: 32
+    jmp     .kv_go
+.kv_set:
+    cmp     eax, 2
+    je      .kv_16
+    xor     eax, eax                        ; --kv f32
+    jmp     .kv_go
+.kv_16:
+    cmp     dword [rel g_kv_f16_ok], 0
+    jne     .kv_go
+%ifdef QWEN35
+    mov     edi, 2
+    lea     rsi, [rel msg_err_kv16]
+    jmp     .err_model_msg
+%else
+    jmp     .usage
+%endif
+.kv_go:
+    mov     [rel g_kv_f16], rax
     mov     rdi, [rel opt_model]
     test    rdi, rdi
     jz      .usage
@@ -4436,6 +4489,9 @@ msg_err_kname:  db "error: unknown --kernel name; one of: r1legacy r1none r2pf51
 flg_fast:       db "--fast", 0
 flg_fastp:      db "--fast-prompt", 0
 flg_exact:      db "--exact", 0
+flg_kv:         db "--kv", 0
+kv_f16n:        db "f16", 0
+kv_f32n:        db "f32", 0
 flg_noq4kb:     db "--no-q4k-batch", 0
 msg_err_fast:   db "error: --fast and --fast-prompt need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
@@ -4507,7 +4563,8 @@ msg_usage:
     db "  --print-tokens       Print prompt & generated token IDs to stderr", 10
     db "  --exact              Exact arithmetic: the same bytes on every machine (default)", 10
     db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
-    db "  --fast-prompt        The same as --fast", 10, 0
+    db "  --fast-prompt        The same as --fast", 10
+    db "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)", 10, 0
 
 section .bss
 alignb 8
@@ -4539,6 +4596,7 @@ opt_print_toks:   resd 1
 opt_worker:       resd 1
 opt_isa_mode:     resd 1                  ; --kernel: 0 auto, 1 avx2, 2 vnni
 opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
+opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16
 opt_slots:        resd 1
 w_nslots:         resd 1                ; worker slots (1 without --slots)
 w_active:         resd 1                ; slots with a request

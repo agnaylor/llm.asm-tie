@@ -139,6 +139,8 @@ extern matmul_set_wq4
 %endif
 extern dot_f32_avx2
 extern saxpy_f32_avx2
+extern dot_f32h_avx2
+extern saxpy_f32h_avx2
 
 extern tp_matmul_q8_0
 %ifdef QWEN35
@@ -198,6 +200,9 @@ global transformer_decode_batch
 global transformer_prefill
 global transformer_q4kf_ok
 global g_prefill_batch
+global g_kv_f16
+global g_kv_f16_ok
+global msg_err_kv16
 global kv_reserve
 global kv_trim
 %ifndef BARE_METAL
@@ -953,12 +958,29 @@ model_init:
     ; Linux lays the whole context out as one mapping instead (see
     ; kv_reserve): there the stride between kv heads is a full context of
     ; positions, so a head's positions stay contiguous across blocks.
+%ifndef BARE_METAL
+    ; KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16):
+    ; head_dim > 256 keeps 32 bits, as on ARM
+    mov     eax, [rel g_kv_f16]
+    cmp     qword [rbx + CTX_HEAD_DIM], 256
+    jbe     .kv_hd
+    cmp     eax, 2
+    je      .err_kv16
+    xor     eax, eax
+.kv_hd:
+    test    eax, eax
+    setnz   al
+    movzx   eax, al
+    mov     [rel g_kv_f16], rax
+%endif
     mov     rax, [rbx + CTX_MAX_SEQ]
     add     rax, KV_BLOCK_MASK
     shr     rax, KV_BLOCK_SHIFT
     mov     [rbx + CTX_KV_MAX_BLOCKS], rax
     mov     rax, [rbx + CTX_HEAD_DIM]
-    shl     rax, KV_BLOCK_SHIFT + 2     ; head_dim * 4 * KV_BLOCK_TOKENS
+    mov     ecx, KV_BLOCK_SHIFT + 2     ; head_dim * 4 * KV_BLOCK_TOKENS
+    sub     ecx, [rel g_kv_f16]         ; --kv f16: 2 bytes a value
+    shl     rax, cl
 %ifndef BARE_METAL
     imul    rax, [rbx + CTX_KV_MAX_BLOCKS]
 %endif
@@ -1147,6 +1169,10 @@ model_init:
     call    sys_munmap
     mov     rax, -4
     jmp     .ret
+%ifndef BARE_METAL
+.err_kv16:
+    lea     rax, [rel msg_err_kv16]
+%endif
 .err_shape:
     mov     [rel g_model_err], rax
     mov     rdi, r15
@@ -2108,7 +2134,9 @@ kv_reserve:
     add     [rel g_kv_pool_blocks], rcx
     mov     rdx, [rbx + CTX_KV_TABLE]
     mov     r8, [rbx + CTX_HEAD_DIM]
-    shl     r8, KV_BLOCK_SHIFT + 2       ; bytes of one block inside a strip
+    mov     ecx, KV_BLOCK_SHIFT + 2
+    sub     ecx, [rel g_kv_f16]
+    shl     r8, cl                       ; bytes of one block inside a strip
     xor     ecx, ecx
 .fill:
     mov     [rdx + rcx*8], rax
@@ -2174,7 +2202,9 @@ kv_discard:
     test    rbp, rbp
     jz      .done
     mov     rax, [rbx + CTX_HEAD_DIM]
-    shl     rax, KV_BLOCK_SHIFT + 2      ; bytes of one block inside a strip
+    mov     ecx, KV_BLOCK_SHIFT + 2
+    sub     ecx, [rel g_kv_f16]
+    shl     rax, cl                      ; bytes of one block inside a strip
     mov     r14, rsi
     sub     r14, rdx
     imul    r14, rax                     ; bytes per strip
@@ -2534,9 +2564,11 @@ transformer_forward:
     imul    rax, [rbx + CTX_KV_LAYER_BYTES]
     mov     [rsp + 120], rax
 
-    ; dst = table[pos >> SHIFT] + layer_off + (pos & MASK) * head_bytes
+    ; dst = table[pos >> SHIFT] + layer_off + (pos & MASK) * row_bytes
     mov     r14, [rbx + CTX_HEAD_DIM]
-    shl     r14, 2                      ; head_bytes (512)
+    mov     ecx, 2
+    sub     ecx, [rel g_kv_f16]
+    shl     r14, cl                     ; cached row bytes (512; 256 with --kv f16)
     mov     r15, [rbx + CTX_KV_HEAD_BYTES] ; per-kv-head stride inside a block
     mov     rcx, [rsp + 0]              ; pos
     mov     rdx, rcx
@@ -2552,6 +2584,28 @@ transformer_forward:
     mov     rsi, [rbx + CTX_BUF_K]
     mov     r8,  [rbx + CTX_BUF_V]
     mov     r12, [rbx + CTX_N_KV_HEADS]
+%if SSE2 == 0
+    cmp     dword [rel g_kv_f16], 0
+    je      .kv_head_lp
+    ; --kv f16: each value rounded to the nearest 16-bit float, ties to even
+.kvh_head_lp:
+    xor     r9d, r9d
+.kvh_lp:
+    vmovups ymm0, [rsi + r9*2]
+    vmovups ymm1, [r8 + r9*2]
+    vcvtps2ph [rdi + r9], ymm0, 0
+    vcvtps2ph [rdx + r9], ymm1, 0
+    add     r9, 16
+    cmp     r9, r14
+    jb      .kvh_lp
+    lea     rsi, [rsi + r14*2]
+    lea     r8,  [r8 + r14*2]
+    add     rdi, r15
+    add     rdx, r15
+    dec     r12
+    jnz     .kvh_head_lp
+    jmp     .kv_stored
+%endif
 .kv_head_lp:
     xor     r9d, r9d
 .kv_copy_lp:
@@ -2581,6 +2635,7 @@ transformer_forward:
     add     rdx, r15
     dec     r12
     jnz     .kv_head_lp
+.kv_stored:
 
 %if FAST_Q8
     ; --- 3f. Parallel GQA Attention over heads h = 0 .. n_heads - 1 ---
@@ -3486,7 +3541,12 @@ bb_j_prep:
     mov     rdi, [rdi + rdx * 8]        ; physical block
     add     rdi, [rbp + 120]            ; + layer_off
     and     ecx, KV_BLOCK_MASK
-    imul    rcx, [rsp + 8]
+    mov     rax, [rsp + 8]
+    mov     r9d, [rel g_kv_f16]
+    xchg    rcx, r9
+    shr     rax, cl                     ; bytes of a cached row
+    mov     rcx, r9
+    imul    rcx, rax
     add     rdi, rcx
     mov     rax, r15
     imul    rax, [rbx + CTX_KV_HEAD_BYTES]
@@ -3499,6 +3559,19 @@ bb_j_prep:
     add     r8,  rsi                    ; v_g
     mov     r9,  [rsp + 8]
     xor     eax, eax
+    cmp     dword [rel g_kv_f16], 0
+    je      .cp
+    ; --kv f16: each value rounded to the nearest 16-bit float, ties to even
+.cph:
+    vmovups ymm0, [rsi + rax*2]
+    vmovups ymm1, [r8 + rax*2]
+    vcvtps2ph [rdi + rax], ymm0, 0
+    vcvtps2ph [rdx + rax], ymm1, 0
+    add     rax, 16
+    lea     rcx, [rax + rax]
+    cmp     rcx, r9
+    jb      .cph
+    jmp     .cp_done
 .cp:
     vmovups ymm0, [rsi + rax]
     vmovups ymm1, [r8 + rax]
@@ -3507,6 +3580,7 @@ bb_j_prep:
     add     rax, 32
     cmp     rax, r9
     jb      .cp
+.cp_done:
 
     cmp     qword [rbp + 248], 0
     je      .next
@@ -5710,7 +5784,11 @@ dn_chunk_range:
     ja      %1
     mov     eax, edx
     and     eax, KV_BLOCK_MASK
+%if SSE2
     imul    rax, rbp
+%else
+    imul    rax, [rsp + 96]             ; bytes of a cached row
+%endif
     shr     rdx, KV_BLOCK_SHIFT
     mov     rsi, [rbx + CTX_KV_TABLE]
     mov     rsi, [rsi + rdx*8]
@@ -5721,10 +5799,15 @@ dn_chunk_range:
 %endif
 %endmacro
 
-; KV_PF_ROW: prefetch the whole row at rsi (rbp bytes, a multiple of 128).
-; Clobbers rsi, rdi.
+; KV_PF_ROW: prefetch the whole row at rsi (rbp bytes, or [rsp + 96]: a
+; cached row's). Clobbers rsi, rdi.
 %macro KV_PF_ROW 0
+%if SSE2
     lea     rdi, [rsi + rbp]
+%else
+    mov     rdi, [rsp + 96]
+    add     rdi, rsi
+%endif
 %%lp:
     prefetcht0 [rsi]
     prefetcht0 [rsi + 64]
@@ -5766,7 +5849,8 @@ gqa_attn_ctx:
     ; [rsp + 40] = head (pair items), [rsp + 48] / [rsp + 56] = scores of h + 1 / h
     ; Not SSE2: items are (head unit, chunk of ATT_CHUNK positions); [rsp + 8]
     ; is the item's last position t1, [rsp + 64] its first t0, [rsp + 72] pos,
-    ; [rsp + 80] the output of h + 1 (pair items), [rsp + 88] the item index.
+    ; [rsp + 80] the output of h + 1 (pair items), [rsp + 88] the item index,
+    ; [rsp + 96] the bytes of a cached row (head_bytes, half with --kv f16).
 
     mov     [rsp + 0], rdi
     mov     [rsp + 8], rsi
@@ -5785,6 +5869,12 @@ gqa_attn_ctx:
     mov     [rsp + 32], rax             ; kv_head_stride inside a block
 
     mov     r12, rcx                    ; h = h0
+%if SSE2 == 0
+    mov     rax, rbp
+    mov     ecx, [rel g_kv_f16]
+    shr     rax, cl
+    mov     [rsp + 96], rax             ; bytes of a cached row
+%endif
 .h_lp:
     cmp     r12, [rsp + 24]
     jae     .h_done
@@ -5867,12 +5957,26 @@ gqa_attn_ctx:
     mov     rdi, r14
     mov     rsi, r15
     mov     rdx, [rbx + CTX_HEAD_DIM]
+%if SSE2
     call    dot_f32_avx2
+%else
+    cmp     dword [rel g_kv_f16], 0
+    jne     .sc_h
+    call    dot_f32_avx2
+    jmp     .sc_r
+.sc_h:
+    call    dot_f32h_avx2               ; the same on the widened row
+.sc_r:
+%endif
     pop     r11
     pop     rcx
     vmulss  xmm0, xmm0, [rsp + 16]
     vmovss  [r11 + rcx*4], xmm0
+%if SSE2
     add     r15, rbp                    ; contiguous +512B!
+%else
+    add     r15, [rsp + 96]             ; the next cached row
+%endif
     inc     rcx
     jmp     .sc_lp
 
@@ -5955,10 +6059,24 @@ gqa_attn_ctx:
     mov     rdi, r14
     mov     rsi, r15
     mov     rdx, [rbx + CTX_HEAD_DIM]
+%if SSE2
     call    saxpy_f32_avx2
+%else
+    cmp     dword [rel g_kv_f16], 0
+    jne     .v_h
+    call    saxpy_f32_avx2
+    jmp     .v_r
+.v_h:
+    call    saxpy_f32h_avx2             ; the same on the widened row
+.v_r:
+%endif
     pop     r11
     pop     rcx
+%if SSE2
     add     r15, rbp                    ; contiguous +512B!
+%else
+    add     r15, [rsp + 96]             ; the next cached row
+%endif
     inc     rcx
     jmp     .v_lp
 
@@ -6024,6 +6142,29 @@ gqa_attn_ctx:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     xor     eax, eax
+    cmp     dword [rel g_kv_f16], 0
+    je      .p_c
+    ; --kv f16: the row widened to float32 as it is read (r9: its offset)
+    xor     r9d, r9d
+.p_ch:
+    prefetcht0 [rsi + r9]
+    vcvtph2ps ymm12, [r15 + r9]
+    vcvtph2ps ymm13, [r15 + r9 + 16]
+    vcvtph2ps ymm14, [r15 + r9 + 32]
+    vcvtph2ps ymm15, [r15 + r9 + 48]
+    VFMADD231PS ymm0, ymm12, [r14 + rax], ymm8
+    VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
+    VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
+    VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
+    VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
+    VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
+    VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
+    VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
+    add     rax, 128
+    add     r9, 64
+    cmp     rax, rbp
+    jb      .p_ch
+    jmp     .p_red
 .p_c:
     prefetcht0 [rsi + rax]
     prefetcht0 [rsi + rax + 64]
@@ -6042,6 +6183,7 @@ gqa_attn_ctx:
     add     rax, 128
     cmp     rax, rbp
     jb      .p_c
+.p_red:
     vaddps  ymm0, ymm0, ymm1
     vaddps  ymm2, ymm2, ymm3
     vaddps  ymm0, ymm0, ymm2
@@ -6061,7 +6203,7 @@ gqa_attn_ctx:
     vmulss  xmm4, xmm4, [rsp + 16]
     mov     rdx, [rsp + 48]
     vmovss  [rdx + rcx*4], xmm4
-    add     r15, rbp
+    add     r15, [rsp + 96]             ; the next cached row
     inc     rcx
     jmp     .p_sc
 .p_soft:
@@ -6110,6 +6252,8 @@ gqa_attn_ctx:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     mov     rcx, [rsp + 64]
+    cmp     dword [rel g_kv_f16], 0
+    jne     .p_vth
 .p_vt:
     test    ecx, KV_BLOCK_MASK
     jnz     .p_vt_same_blk
@@ -6138,6 +6282,44 @@ gqa_attn_ctx:
     inc     rcx
     cmp     rcx, [rsp + 8]
     jbe     .p_vt
+    jmp     .p_vst
+    ; --kv f16: the V rows widened to float32 as they are read; rdi = this
+    ; column's offset in a cached row
+.p_vth:
+    mov     rdi, r8
+    shr     rdi, 1
+.p_vth_t:
+    test    ecx, KV_BLOCK_MASK
+    jnz     .p_vth_same_blk
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r9, [rax + rdx*8]
+    add     r9, r13
+    add     r9, rdi
+.p_vth_same_blk:
+    KV_PF_ADDR .p_vth_pf
+    prefetcht0 [rsi + rdi]
+.p_vth_pf:
+    vbroadcastss ymm8, [r11 + rcx*4]
+    vbroadcastss ymm9, [r10 + rcx*4]
+    vcvtph2ps ymm11, [r9]
+    vcvtph2ps ymm12, [r9 + 16]
+    vcvtph2ps ymm13, [r9 + 32]
+    vcvtph2ps ymm14, [r9 + 48]
+    VFMADD231PS ymm0, ymm8, ymm11, ymm10
+    VFMADD231PS ymm1, ymm8, ymm12, ymm10
+    VFMADD231PS ymm2, ymm8, ymm13, ymm10
+    VFMADD231PS ymm3, ymm8, ymm14, ymm10
+    VFMADD231PS ymm4, ymm9, ymm11, ymm10
+    VFMADD231PS ymm5, ymm9, ymm12, ymm10
+    VFMADD231PS ymm6, ymm9, ymm13, ymm10
+    VFMADD231PS ymm7, ymm9, ymm14, ymm10
+    add     r9, [rsp + 96]
+    inc     rcx
+    cmp     rcx, [rsp + 8]
+    jbe     .p_vth_t
+.p_vst:
     vmovups [r14 + r8], ymm0
     vmovups [r14 + r8 + 32], ymm1
     vmovups [r14 + r8 + 64], ymm2
@@ -6206,6 +6388,9 @@ ga_block:
     mov     rax, [rbx + CTX_HEAD_DIM]
     shl     rax, 2
     mov     [rsp + 16], rax
+    mov     ecx, [rel g_kv_f16]
+    shr     rax, cl
+    mov     [rsp + 128], rax            ; bytes of a cached row
     mov     rax, [rbx + CTX_MAX_SEQ]
     shl     rax, 2
     mov     [rsp + 104], rax
@@ -6333,7 +6518,7 @@ ga_block:
     add     r15, [rsp + 56]
     mov     eax, ecx
     and     eax, KV_BLOCK_MASK
-    imul    rax, [rsp + 16]
+    imul    rax, [rsp + 128]
     add     r15, rax                    ; K row of t
     mov     r9, [rsp + 16]
     mov     r8, [rsp + 32]
@@ -6356,6 +6541,28 @@ ga_block:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     xor     eax, eax
+    cmp     dword [rel g_kv_f16], 0
+    je      .s_c
+    ; --kv f16: the K row widened to float32 as it is read (r11: its offset)
+    xor     r11d, r11d
+.s_ch:
+    vcvtph2ps ymm12, [r15 + r11]
+    vcvtph2ps ymm13, [r15 + r11 + 16]
+    vcvtph2ps ymm14, [r15 + r11 + 32]
+    vcvtph2ps ymm15, [r15 + r11 + 48]
+    VFMADD231PS ymm0, ymm12, [r14 + rax], ymm8
+    VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
+    VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
+    VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
+    VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
+    VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
+    VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
+    VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
+    add     rax, 128
+    add     r11, 64
+    cmp     rax, r9
+    jb      .s_ch
+    jmp     .s_red
 .s_c:
     vmovups ymm12, [r15 + rax]
     vmovups ymm13, [r15 + rax + 32]
@@ -6372,6 +6579,7 @@ ga_block:
     add     rax, 128
     cmp     rax, r9
     jb      .s_c
+.s_red:
     vaddps  ymm0, ymm0, ymm1
     vaddps  ymm2, ymm2, ymm3
     vaddps  ymm0, ymm0, ymm2
@@ -6512,6 +6720,8 @@ ga_block:
     vmovups ymm7, [r13 + r8 + 96]
 .v_go:
     mov     rcx, [rsp + 80]
+    cmp     dword [rel g_kv_f16], 0
+    jne     .v_th
     lea     r9, [r15 + r8]
 .v_t:
     vbroadcastss ymm8, [r11 + rcx * 4]
@@ -6528,6 +6738,32 @@ ga_block:
     inc     rcx
     cmp     rcx, r12
     jbe     .v_t
+    jmp     .v_st
+    ; --kv f16: the V rows widened to float32 as they are read
+.v_th:
+    mov     r9, r8
+    shr     r9, 1
+    add     r9, r15
+.v_tht:
+    vbroadcastss ymm8, [r11 + rcx * 4]
+    vbroadcastss ymm9, [r10 + rcx * 4]
+    vcvtph2ps ymm11, [r9]
+    vcvtph2ps ymm12, [r9 + 16]
+    vcvtph2ps ymm13, [r9 + 32]
+    vcvtph2ps ymm14, [r9 + 48]
+    VFMADD231PS ymm0, ymm8, ymm11, ymm10
+    VFMADD231PS ymm1, ymm8, ymm12, ymm10
+    VFMADD231PS ymm2, ymm8, ymm13, ymm10
+    VFMADD231PS ymm3, ymm8, ymm14, ymm10
+    VFMADD231PS ymm4, ymm9, ymm11, ymm10
+    VFMADD231PS ymm5, ymm9, ymm12, ymm10
+    VFMADD231PS ymm6, ymm9, ymm13, ymm10
+    VFMADD231PS ymm7, ymm9, ymm14, ymm10
+    add     r9, [rsp + 128]
+    inc     rcx
+    cmp     rcx, r12
+    jbe     .v_tht
+.v_st:
     vmovups [r14 + r8], ymm0
     vmovups [r14 + r8 + 32], ymm1
     vmovups [r14 + r8 + 64], ymm2
@@ -6724,6 +6960,17 @@ section .rodata
 align 8
 q35b_fld: dq CTX_BUF_X, CTX_BUF_XB, CTX_BUF_Q, CTX_BUF_K, CTX_BUF_V, CTX_BUF_ATT_OUT, CTX_BUF_GATE, CTX_BUF_UP, CTX_BUF_COS, CTX_BUF_SIN
 %endif
+g_kv_f16_ok:
+%ifdef QWEN35
+    dd 0                                ; Qwen3.5 keeps 32 bits, as on ARM
+%elif FAST_Q8 && SSE2 == 0 && AVX1 == 0
+    dd 1                                ; the 16-bit KV readers are built in
+%else
+    dd 0
+%endif
+%ifndef BARE_METAL
+msg_err_kv16: db "error: --kv f16: this model keeps its KV cache in 32-bit floats", 10, 0
+%endif
 %ifdef QWEN35
 align 16
 t_one:      dd 1.0
@@ -6879,6 +7126,8 @@ gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
 %endif
 %endif
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
+alignb 8
+g_kv_f16: resq 1                        ; 1: the KV cache in 16-bit floats (--kv f16)
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
 ; the pool's atomic decrements bounce no line other threads read (heads <=

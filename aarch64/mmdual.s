@@ -86,6 +86,8 @@ mm_sel:         .skip   8                       // object of the current phase: 
         PHASE   dequant_row_q4_0
         PHASE   dot_f32_avx2
         PHASE   saxpy_f32_avx2
+        PHASE   dot_f32h_avx2
+        PHASE   saxpy_f32h_avx2
         PHASE   q8_emb_row
 
         FASTANY q8b_pf_supported
@@ -133,8 +135,8 @@ q8_rt_init:
         .size   q8_rt_init, . - q8_rt_init
 
 // int64 mm_mode_set(x0 mode: -1 default (exact), 0 --exact, 1 --fast,
-// 2 --fast-prompt) -> x0 0, or -1 for an unknown mode. Before q8_rt_init and
-// model_init.
+// 2 --fast-prompt) -> x0 the mode in effect (0, 1 or 2), or -1 for an unknown
+// mode. Before q8_rt_init and model_init.
         .type   mm_mode_set, %function
 mm_mode_set:
         cmn     x0, #1
@@ -149,8 +151,7 @@ mm_mode_set:
         cbnz    x0, 1f
         adrp    x9, q4kb_off                    // --exact: no q4kb (per-256 activations)
         str     x10, [x9, :lo12:q4kb_off]
-1:      mov     x0, #0
-        ret
+1:      ret
 9:      mov     x0, #-1
         ret
         .size   mm_mode_set, . - mm_mode_set

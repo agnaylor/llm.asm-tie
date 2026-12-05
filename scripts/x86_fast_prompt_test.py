@@ -10,7 +10,7 @@ chunks, so AMX groups of 16 tokens, partial groups and chunk ends all occur):
   4. with --kernel vnni (no AMX), the same bytes as with AMX;
   5. a two-turn --chat: the same bytes at -t 1 and 3, and with --no-batch;
   6. --exact, --fast and --fast-prompt, and --exact with the AVX2 kernels,
-     generate the same tokens: Q8_0 matrices have one arithmetic in every
+     generate the same tokens with the same --kv: Q8_0 matrices have one arithmetic in every
      mode (docs/VERIFICATION.md "What exact means").
 Needs a CPU with AVX-512 VNNI; AMX is used where the CPU has it.
 
@@ -94,11 +94,12 @@ def main():
     # 6: one arithmetic in every mode
     m = os.path.join(a.models, "synth-s5-v2.asmbin")
     g = ["-p", PROMPTS["short"], "--raw", "-n", "40", "-t", "2", "--print-tokens"]
-    te = run(a, m, ["--exact"] + g)
-    for mode in (["--fast"], ["--fast-prompt"], ["--exact", "--kernel", "avx2"]):
-        r = run(a, m, mode + g)
-        same("generated tokens %s are --exact's" % " ".join(mode), r[2], te[2])
-        same("stdout %s is --exact's" % " ".join(mode), r[0], te[0])
+    for kv in ("f32", "f16"):       # the same KV cache precision in each mode
+        te = run(a, m, ["--exact", "--kv", kv] + g)
+        for mode in (["--fast"], ["--fast-prompt"], ["--exact", "--kernel", "avx2"]):
+            r = run(a, m, mode + ["--kv", kv] + g)
+            same("generated tokens %s --kv %s are --exact's" % (" ".join(mode), kv), r[2], te[2])
+            same("stdout %s --kv %s is --exact's" % (" ".join(mode), kv), r[0], te[0])
     if FAILS:
         print("x86_fast_prompt_test: %d FAILED" % len(FAILS), file=sys.stderr)
         for f in FAILS:

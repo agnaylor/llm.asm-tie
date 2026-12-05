@@ -72,6 +72,8 @@ def main():
     bad.append(["-m", m, "-p", "word " * 9000])
     bad.append(["-m", m, "--tokens", ",".join(["1"] * 9000)])
     bad.append(["-m", m, "-p", "x", "--kernel", "nosuch"])
+    bad.append(["-m", m, "-p", "x", "--kv", "f8"])
+    bad.append(["-m", m, "-p", "x", "--kv"])
     for args in bad:
         rx, ra = run(X + args, T), run(A + args, T)
         if any("use the qwen35 build" in l for l in err_lines(rx[2])):
@@ -87,7 +89,8 @@ def main():
     prompt = "hello world this is a test of the prompt and some more words to read"
     for name in sorted(n for n in os.listdir(md) if n.startswith("synth-s") and n.endswith(".asmbin")):
         m = os.path.join(md, name)
-        for mode in ([], ["--exact"], ["--fast"], ["--fast-prompt"]):
+        for mode in ([], ["--exact"], ["--fast"], ["--fast-prompt"],
+                     ["--exact", "--kv", "f16"], ["--fast", "--kv", "f32"]):
             outs = []
             for b in (X, A):
                 with tempfile.TemporaryDirectory() as d:
@@ -119,6 +122,11 @@ def main():
                         print("  SKIP %s: Qwen3.5, no --x86-q35" % name)
                         continue
                     xb = [a.x86_q35]
+                    # Qwen3.5 keeps a 32-bit KV cache: --kv f16 refused the same way
+                    rx, ra = run(xb + ["-m", g, "-p", "x", "--kv", "f16"], T), run(A + ["-m", g, "-p", "x", "--kv", "f16"], T)
+                    check("%s --kv f16: refused the same" % name,
+                          rx[0] == ra[0] == 2 and err_lines(rx[2]) == err_lines(ra[2]),
+                          "exit %d vs %d" % (rx[0], ra[0]))
                 if name not in files.get("mixed35", []):  # (Qwen3.5 with Q4_K matrices: no .asmbin)
                     w = os.path.join(d, "w.asmbin")
                     gguf_to_asmbin.convert(gf, w, widen=True)
