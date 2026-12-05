@@ -48,6 +48,8 @@
       <li class="l2"><a href="#run">Stand it up</a></li>
       <li class="l3"><a href="#docker">Docker</a></li>
       <li class="l3"><a href="#azure-vm">Azure ARM VM running the container</a></li>
+      <li class="l3"><a href="#aws-ec2">AWS EC2 (Graviton) running the container</a></li>
+      <li class="l3"><a href="#gcp-vm">Google Cloud VM (Axion ARM) running the container</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
       <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
@@ -148,6 +150,83 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
       <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="aws-ec2">AWS EC2 (Graviton) running the container <span class="badge warn">needs verification</span></h3>
+    <p>An arm64 Ubuntu instance that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+cat &gt; cloud-init.yaml &lt;&lt;EOF
+#cloud-config
+package_update: true
+packages: [docker.io]
+runcmd:
+  - systemctl enable --now docker
+  - mkdir -p /models &amp;&amp; curl -L -o /models/Mistral-7B-Instruct-v0.3-Q8_0.gguf https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN -v /models:/models:ro -e MODEL_PATH=/models/Mistral-7B-Instruct-v0.3-Q8_0.gguf -e MODEL_NAME=mistral-7b-instruct-v0.3 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+EOF
+export AWS_REGION=us-west-2
+AMI=$(aws ec2 describe-images --owners 099720109477 \
+  --filters &#39;Name=name,Values=ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*&#39; \
+  --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)   # newest Ubuntu 24.04 arm64, Canonical&#39;s account
+SG=$(aws ec2 create-security-group --group-name tie-sg --description &quot;TIE 8080&quot; --query GroupId --output text)
+aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 8080 \
+  --cidr $(curl -s https://checkip.amazonaws.com)/32
+ID=$(aws ec2 run-instances --image-id $AMI --instance-type c8g.4xlarge \
+  --security-group-ids $SG --user-data file://cloud-init.yaml \
+  --metadata-options HttpTokens=required \
+  --block-device-mappings &#39;DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3}&#39; \
+  --tag-specifications &#39;ResourceType=instance,Tags=[{Key=Name,Value=tie}]&#39; \
+  --query &#39;Instances[0].InstanceId&#39; --output text)
+aws ec2 wait instance-running --instance-ids $ID
+HOST=$(aws ec2 describe-instances --instance-ids $ID \
+  --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
+until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the image and the model come first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>c8g.4xlarge: AWS Graviton4, 16 vCPU, 32 GiB. At 16 threads Mistral 7B writes 33.7 tok/s (Q8_0) and 45.2 tok/s (Q4_K_M) on this size.</li>
+      <li>It uses the region&#39;s default VPC. Without one, give <code>create-security-group</code> a <code>--vpc-id</code> and <code>run-instances</code> a <code>--subnet-id</code> in a public subnet.</li>
+      <li>User data, and the token in it, is readable by anyone who can describe the instance&#39;s attributes in the account. Use Secrets Manager for anything that matters.</li>
+      <li>Only your current address can reach 8080. Add other clients with <code>authorize-security-group-ingress</code>; for anything public, put a load balancer that terminates TLS in front.</li>
+      <li>Docker installs and pulls the image after the machine reports running, then the model file downloads; the last line waits for that, usually a few minutes.</li>
+      <li>No key pair, so no SSH: to change anything, replace the instance. Add <code>--key-name</code> and open port 22 if you want a shell.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --instance-ids $ID
+aws ec2 wait instance-terminated --instance-ids $ID
+aws ec2 delete-security-group --group-id $SG</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="gcp-vm">Google Cloud VM (Axion ARM) running the container <span class="badge warn">needs verification</span></h3>
+    <p>An Arm64 Ubuntu VM on Google&#39;s Axion (C4A) that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+cat &gt; cloud-init.yaml &lt;&lt;EOF
+#cloud-config
+package_update: true
+packages: [docker.io]
+runcmd:
+  - systemctl enable --now docker
+  - mkdir -p /models &amp;&amp; curl -L -o /models/Mistral-7B-Instruct-v0.3-Q8_0.gguf https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN -v /models:/models:ro -e MODEL_PATH=/models/Mistral-7B-Instruct-v0.3-Q8_0.gguf -e MODEL_NAME=mistral-7b-instruct-v0.3 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+EOF
+export CLOUDSDK_CORE_PROJECT=your-project
+gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+  --source-ranges $(curl -s https://checkip.amazonaws.com)/32
+gcloud compute instances create tie --zone us-central1-a --machine-type c4a-highcpu-16 \
+  --image-family ubuntu-2404-lts-arm64 --image-project ubuntu-os-cloud \
+  --boot-disk-size 30GB --boot-disk-type hyperdisk-balanced \
+  --tags tie --metadata-from-file user-data=cloud-init.yaml
+HOST=$(gcloud compute instances describe tie --zone us-central1-a \
+  --format &#39;get(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
+until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the image and the model come first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>c4a-highcpu-16: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB. Not measured on Google Cloud.</li>
+      <li>C4A is offered in some zones only: <code>gcloud compute machine-types list --filter name=c4a-highcpu-16</code> lists them. Where it isn&#39;t, T2A (Ampere Altra) is the older Arm choice: <code>t2a-standard-16</code> with <code>--boot-disk-type pd-balanced</code>.</li>
+      <li>A new project has a small vCPU quota per region; <code>gcloud compute regions describe us-central1</code> shows it.</li>
+      <li>Metadata, and the token in it, is readable by anyone with read access to the instance in the project. Use Secret Manager for anything that matters.</li>
+      <li>The firewall rule lets only your current address reach 8080, on the project&#39;s <code>default</code> network. Add other ranges with <code>gcloud compute firewall-rules update tie-8080 --source-ranges</code>.</li>
+      <li>An organization policy that forbids external IPs blocks this; then reach it from inside the VPC instead.</li>
+      <li>Docker installs and pulls the image after the machine reports running, then the model file downloads; the last line waits for that, usually a few minutes.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
+gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
 
   <h2 id="call">Call it</h2>
