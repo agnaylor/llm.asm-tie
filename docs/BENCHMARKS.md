@@ -1392,7 +1392,7 @@ Prompt tok/s on c7i.4xlarge, 434-token prompt, best of 3, same instance per row:
 | Qwen3-1.7B Q4_K_M | `--fast-prompt` | 8 | 653.9 | 765.8 |
 | Qwen3-1.7B Q4_K_M | `--fast-prompt` | 16 | 693.4 | 774.2 |
 
-On c7a.4xlarge the same runs are unchanged within noise. An AMX version of the exact Q4_K kernel was tried in a microbenchmark and dropped: each tile multiply's result has to be stored and read back for its per-lane float step, about 22 timer ticks per 16 x 16 tile, so it would be at most about 1.3 times as fast.
+On c7a.4xlarge the same runs are unchanged within noise. An AMX version of the exact Q4_K kernel was tried in a microbenchmark and dropped under the previous exact definition, which needed a float step per 4-product lane; with one float step per block it now runs on AMX ([below](#x86-amx-for-every-prompt-matrix-q4_k-included)).
 
 ### x86, exact 8-bit prompts with one row per lane
 
@@ -1425,6 +1425,34 @@ Prompt reading (prompts of about 600 and 2,300 tokens for Mistral-7B, 512 and 2,
 | c7i.4xlarge | Mistral-7B Q4_K_M | 1.07 to 1.11x (8 threads), 0.97 to 0.99x (16) | 0.43 to 0.52x | 1.22 to 1.27x |
 
 On c7i llama.cpp reads prompts 10 to 14% faster at 16 threads than at 8, and this engine does not. llama.cpp's AMX kernels (`amx/mmq.cpp`) alternate vector work (unpacking 4-bit codes, applying scales) with tile multiplies, and a core has one AMX unit, so the second thread of a core overlaps one with the other. This engine's fast VNNI kernels already keep the core's dot-product port busy from one thread. Giving the second thread of each core the AMX version of the 8-bit kernel while the first runs VNNI (same output bytes) gained 7% on Qwen3-1.7B Q8_0 at 16 threads and nothing on the other models, so it is not in.
+
+### x86, AMX for every prompt matrix, Q4_K included
+
+On Intel CPUs with AMX-INT8 (c7i: Sapphire Rapids) prompt chunks of 16 tokens or more now run on AMX for every Q8_0 matrix and for Q4_K matrices in both modes; AMD and other CPUs keep the VNNI kernels. Output bytes are the previous build's: Qwen3-1.7B Q4_K_M, Qwen3.5-2B Q4_K_M, Qwen3-0.6B Q8_0, Phi-4-mini Q8_0 and Mistral-7B Q4_K_M, `--exact` and `--fast-prompt`, at `-t 1, 8, 16` (Mistral 8 and 16), on c7i and c7a. `make test-q4kv`, `test-q4kf`, `test-q8b`, `test-q8f`, `test-fast-prompt-x86`, `test-fast-e2e-x86`, `test-gguf-x86`, `test-threads-x86`, `test-q35-worker-x86` and `test-arch-parity` pass on both, except that on c7a `test-fast-e2e-x86` reports 14 of its 263 cases for the thread count in the timing line (14 threads, the AMD pool's core per CCD left free, against 16 recorded); their output bytes match.
+
+- **The 8-bit kernel's results.** The AMX Q8_0 kernel wrote each 16 x 16 tile of results one float at a time; it is now transposed in registers and written with one store per token. That made AMX faster than VNNI at every matrix size (1.5 to 1.6x, `make bench-q8f`, one thread), so the K > 2,048 limit is gone.
+- **Exact Q4_K on AMX.** With one float step per 32-value block ([What exact means](VERIFICATION.md#what-exact-means)), each block's integer total can come from a tile multiply: the rows' 4-bit codes are unpacked to bytes, `tdpbssd` gives the totals of 16 rows x 16 tokens per sub-block, and each row runs exact mode's float steps on them.
+- **Fast Q4_K on AMX.** `--fast-prompt`'s Q4_K arithmetic sums `sc_j * T_j` over a super-block in integers. With each weight multiplied by its sub-block scale (at most 945, split into a low and a high byte), that sum is one `tdpbsud` chain per super-block, so one tile store per 256 weights instead of 8.
+- **Both hyperthreads of a core.** The two threads of a core share its 48 KB L1. Run on both at once, the exact Q4_K kernel took 2.3 to 2.9 times as long per call as on one thread alone (`make bench-q4kv` shapes), because its two 22 KB frames and the activation tables did not fit; in half super-blocks its frame is 15 KB and each thread takes 1.9 times as long, so the core gets 5 to 7% more done with two threads than with one. The 8-bit kernel's frame went from 23 to 14 KB the same way.
+
+Prompt tok/s on one c7i.4xlarge, 16 threads, best of 3, against llama.cpp b12855 `llama-bench -fa 1` (its faster setting here) on the same instance:
+
+| model | mode | 512 tokens: before / after / llama.cpp | 2,048 tokens: before / after / llama.cpp |
+|---|---|---|---|
+| Qwen3-1.7B Q4_K_M | exact | 643 / 842 / 768 | 517 / 632 / 636 |
+| Qwen3-1.7B Q4_K_M | `--fast-prompt` | 745 / 1,029 / 768 | 582 / 724 / 636 |
+| Qwen3.5-2B Q4_K_M | exact | 625 / 788 / 659 | 601 / 764 / 639 |
+| Qwen3.5-2B Q4_K_M | `--fast-prompt` | 709 / 947 / 659 | 689 / 908 / 639 |
+| Mistral-7B Q4_K_M | exact | 134 / 192 / 177 | 121 / 165 / 157 |
+| Mistral-7B Q4_K_M | `--fast-prompt` | 163 / 226 / 177 | 142 / 190 / 157 |
+| Qwen3-0.6B Q8_0 | exact | 1,650 / 1,942 / 1,847 | 985 / 1,089 / 1,121 |
+| Qwen3-1.7B Q8_0 | exact | 717 / 914 / 776 | 563 / 671 / 616 |
+| SmolLM2-1.7B Q8_0 | exact | 635 / 797 / 714 | 493 / 582 / 577 |
+| Phi-4-mini Q8_0 | exact | 360 / 453 / 369 | 288 / 341 / 300 |
+| Granite 3.1 2B Q8_0 | exact | 420 / 533 / 464 | 331 / 394 / 373 |
+| Llama 3.2 1B Q8_0 | exact | 1,060 / 1,342 / 1,197 | 853 / 1,012 / 959 |
+
+Q8_0 files read prompts at the same speed in both modes. At 8 threads the engine is 1.07 to 1.58x llama.cpp on every row (Qwen3-1.7B Q4_K_M exact 615 to 809 tok/s at 512 tokens, against 653), and at 16 threads 1.03x and up except at 2,048 tokens for Qwen3-0.6B (0.96 to 0.97x), SmolLM2 with `--fast-prompt` (0.95x) and Qwen3-1.7B Q4_K_M exact (0.99x). One thread: Qwen3-1.7B Q4_K_M exact 89 to 117 tok/s, `--fast-prompt` 104 to 147; Qwen3-0.6B 254 to 311. On c7a.4xlarge (no AMX) speeds are unchanged within noise.
 
 ### x86, where the threads run
 
