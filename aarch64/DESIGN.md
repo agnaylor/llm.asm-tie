@@ -1859,6 +1859,22 @@ one-vector entry through `q8b_plain` instead of `q8b_range` (`q8b_pf_q4`,
 called by `tfb_setup`). The bytes are again those of one token at a time.
 `--batch` and `--slots` still refuse Q4 matrices.
 
+Q4_K matrices on the `q4il` copy, in a chunk of 4 or more tokens, go to
+`q4ck_range` (`q4ck.inc`) instead: the same arithmetic, 8 tokens per load of
+the weights. `q4i_range_k` holds F0..F3 and G0..G3 for one token, and a
+second token would not fit the register file; but the chains do not depend on
+each other. F_c sees only the sub-blocks j with j % 4 = c (in a super-block,
+c and c + 4: pairs c/2 and c/2 + 2, one nibble). So `q4ck_range` runs a pass
+per c over a group's super-blocks with one accumulator per token, and the 8
+tokens share every code vector load and nibble split; G_c gets a pass of its
+own over the scale bytes. Each F_c and G_c of a (row, token) gets the
+operations of `q4i_range_k` in the same order, and the row is put together
+the same way, so the bytes are again those of one token at a time. About 40
+instructions per pair and token, against 64. Groups go in tiles of 16 rows,
+so a batch's activations stay in cache across the tile. The last batch of a
+chunk repeats its first token in the unused places and stores nothing for
+them.
+
 ### Prompt chunks (`tfb_prefill`)
 
 A prompt is read up to `TFB_PF_MAX` (128, as x86's `PREFILL_BATCH_MAX`)

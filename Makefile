@@ -564,7 +564,7 @@ A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
 A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
-               $(A64_DIR)/q4il.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/constants.inc
+               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
 # objcopy makes matmul's file-local shared state visible to the test drivers only
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
