@@ -893,8 +893,8 @@ q8f_amx_prep:
 %define QA_LOC    64                    ; locals
 %define QA_SW     256                   ; row scales, 16 rows x 16 blocks f32
 %define QA_F      (256 + 1024)          ; 16 rows x 5 accumulators x 64 B
-%define QA_C      (256 + 1024 + 5120)   ; C tile stores of a chunk, 16 blocks x 1 KiB
-%define QA_FRAME  (256 + 1024 + 5120 + 16384)
+%define QA_C      (256 + 1024 + 5120)   ; C tile stores of a chunk, 8 blocks x 1 KiB
+%define QA_FRAME  (256 + 1024 + 5120 + 8192)
 ; locals: +0 W row tile, +8 rows in tile m, +16 out of the tile's first row,
 ; +24 row stride, +32 rows left, +40 token group, +48 tokens in it, +56 nb,
 ; +64 nb of whole groups (4 * (K / 128)), +72 block chunk start, +80 scale
@@ -1006,13 +1006,13 @@ q8f_amx_range:
     mov     rax, [rsp + QA_LOC + 72]
     cmp     rax, [rsp + QA_LOC + 56]
     jae     .reduce
-    ; row scales of blocks [c, c + 16) for the m rows -> QA_SW (masked: no
+    ; row scales of blocks [c, c + 8) for the m rows -> QA_SW (masked: no
     ; read past the last block)
     mov     rcx, [rsp + QA_LOC + 56]
     sub     rcx, rax
-    cmp     rcx, 16
+    cmp     rcx, 8
     jbe     .kc
-    mov     ecx, 16
+    mov     ecx, 8
 .kc:
     mov     edx, 1
     shl     edx, cl
@@ -1182,7 +1182,7 @@ q8f_amx_range:
     inc     r14
     jmp     .blk
 .chunk_next:
-    add     qword [rsp + QA_LOC + 72], 16
+    add     qword [rsp + QA_LOC + 72], 8
     jmp     .chunk
 .reduce:
     ; per row: ((F0+F1)+(F2+F3))+t over the tokens of the group, row r's 16
