@@ -104,6 +104,7 @@
 .equ HDR_FLAGS2,            168         // u32, HDR_FLAG2_*
 .equ HDR_FLAG2_ATTN_OUT_GATE, 1         // attention W_proj also carries the sigmoid output gate rows
 .equ HDR_FLAG2_NORMS_1PW_BAKED, 2       // norm vectors already hold 1 + w
+.equ HDR_FLAG2_EXT_QUANT,   4           // DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
 // template token ids and sampling limit (0 = the Qwen3 id below / vocab_size)
 .equ HDR_TOK_ENDOFTEXT,     176
 .equ HDR_TOK_IM_START,      180
@@ -121,6 +122,7 @@
 // Descriptor: u32 type, u32 reserved, 16 x u64 absolute file offsets (0 = unused)
 .equ DESC_STRIDE,           136
 .equ DESC_TYPE,             0
+.equ DESC_QTYPES,           4           // 2 bits per slot i at bit 2i (slots 2..5): 0 Q8_0, 1 Q4_0
 .equ DESC_OFFS,             8
 .equ LAYER_TYPE_FULL_ATTN,  0           // full attention (Qwen3; Qwen3.5 with gate / partial RoPE)
 .equ LAYER_TYPE_LINEAR_ATTN, 1          // Gated DeltaNet

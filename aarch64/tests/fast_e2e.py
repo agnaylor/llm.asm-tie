@@ -290,6 +290,7 @@ def main():
         g_out = open(f"{base}.stdout", "rb").read()
         g_err = open(f"{base}.stderr", "rb").read()
         # same golden rewrites as e2e.check_case: usage text, then default -t
+        g_out = e2e.usage_to_a64(g_out)
         g_err = e2e.usage_to_a64(g_err)
         gm_err, g_nm = e2e.mask_timing(g_err)
         am_err, a_nm = e2e.mask_timing(r["stderr"])

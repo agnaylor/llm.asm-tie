@@ -156,9 +156,10 @@ _start:
         jz      %%next
         inc     rbx
         cmp     rbx, r12
-        jae     .usage
+        jae     .err_float
         mov     rdi, [r13 + rbx*8]
         call    parse_f32_sci
+        jc      .err_float
         vmovss  %2, xmm0
         jmp     .arg_next
     %%next:
@@ -783,6 +784,20 @@ _start:
     lea     rsi, [rel msg_err_dump_path]
     call    write_cstr
     mov     edi, 8
+    call    sys_exit_group
+
+.err_float:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_float]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r14
+    call    write_cstr
+    mov     edi, 2
+    lea     rsi, [rel msg_nl]
+    mov     edx, 1
+    call    sys_write_all
+    mov     edi, 9
     call    sys_exit_group
 
 ; ============================================================================
@@ -1710,88 +1725,270 @@ join_path:
     jnz     .cp_f
     ret
 
-; float parse_f32_sci(const char *s) -> xmm0
-; Supports optional '-', integer, optional '.frac', optional 'e'/'E'[+-]exp.
+; parse_f32_sci(const char *s) -> xmm0, CF=1 on error
 parse_f32_sci:
-    vxorpd  xmm0, xmm0, xmm0
-    vmovsd  xmm1, [rel md_ten]
-    xor     ecx, ecx                    ; neg flag
+    xor     esi, esi                    ; first nonzero mantissa digit, or null
+    xor     r8d, r8d                    ; sign, decimal point, any digit, exponent sign
+    xor     r9d, r9d                    ; first 18 significant digits
+    mov     r10, -1                     ; exponent of the first significant digit
+    xor     r11d, r11d                  ; number of stored digits
     cmp     byte [rdi], '-'
-    jne     .int_lp
-    mov     ecx, 1
+    sete    r8b
+    je      .skip_sign
+    cmp     byte [rdi], '+'
+    jne     .mantissa
+.skip_sign:
     inc     rdi
-.int_lp:
+.mantissa:
     movzx   eax, byte [rdi]
     sub     eax, '0'
     cmp     eax, 9
     ja      .chk_dot
-    vmulsd  xmm0, xmm0, xmm1
-    vcvtsi2sd xmm2, xmm2, eax
-    vaddsd  xmm0, xmm0, xmm2
+    or      r8b, 4
+    test    eax, eax
+    jnz     .significant
+    test    rsi, rsi
+    jnz     .significant
+    test    r8b, 2
+    jz      .next
+    dec     r10                         ; leading fractional zero
+    jmp     .next
+.significant:
+    test    rsi, rsi
+    cmovz   rsi, rdi
+    test    r8b, 2
+    jnz     .accumulate
+    inc     r10                         ; significant digit before the point
+.accumulate:
+    cmp     r11d, 18
+    jae     .next
+    imul    r9, r9, 10
+    add     r9, rax
+    inc     r11d
+.next:
     inc     rdi
-    jmp     .int_lp
+    jmp     .mantissa
 .chk_dot:
     cmp     byte [rdi], '.'
     jne     .chk_exp
+    test    r8b, 2
+    jnz     .invalid
+    or      r8b, 2
     inc     rdi
-    vmovsd  xmm3, [rel md_tenth]
-.frac_lp:
-    movzx   eax, byte [rdi]
-    sub     eax, '0'
-    cmp     eax, 9
-    ja      .chk_exp
-    vcvtsi2sd xmm2, xmm2, eax
-    vmulsd  xmm2, xmm2, xmm3
-    vaddsd  xmm0, xmm0, xmm2
-    vmulsd  xmm3, xmm3, [rel md_tenth]
-    inc     rdi
-    jmp     .frac_lp
+    jmp     .mantissa
 .chk_exp:
-    movzx   eax, byte [rdi]
+    test    r8b, 4
+    jz      .invalid
+    mov     al, [rdi]
+    test    al, al
+    jz      .range
+    or      al, 0x20
     cmp     al, 'e'
-    je      .do_exp
-    cmp     al, 'E'
-    jne     .apply_sign
-.do_exp:
+    jne     .invalid
     inc     rdi
-    xor     r8d, r8d                    ; exp_neg = 0
     cmp     byte [rdi], '-'
     jne     .chk_plus
-    mov     r8d, 1
-    inc     rdi
-    jmp     .exp_num
+    or      r8b, 8
+    jmp     .skip_exp_sign
 .chk_plus:
     cmp     byte [rdi], '+'
     jne     .exp_num
+.skip_exp_sign:
     inc     rdi
 .exp_num:
-    xor     r9d, r9d
+    mov     rcx, rdi
+    xor     edx, edx
 .exp_lp:
     movzx   eax, byte [rdi]
     sub     eax, '0'
     cmp     eax, 9
     ja      .exp_apply
-    imul    r9d, r9d, 10
-    add     r9d, eax
+    imul    edx, edx, 10
+    add     edx, eax
+    mov     eax, 1000000               ; beyond Linux argv length plus the FP32 exponent range
+    cmp     edx, eax
+    cmova   edx, eax
     inc     rdi
     jmp     .exp_lp
 .exp_apply:
-    test    r9d, r9d
+    cmp     rdi, rcx
+    je      .invalid
+    cmp     byte [rdi], 0
+    jne     .invalid
+    test    r8b, 8
+    jz      .adjust
+    neg     rdx
+.adjust:
+    add     r10, rdx
+.range:
+    xor     eax, eax
+    test    rsi, rsi
     jz      .apply_sign
-    vmovsd  xmm4, [rel md_ten]
-    test    r8d, r8d
-    jz      .exp_mul
-    vmovsd  xmm4, [rel md_tenth]
-.exp_mul:
-    vmulsd  xmm0, xmm0, xmm4
-    dec     r9d
-    jnz     .exp_mul
-.apply_sign:
+    cmp     r10, -46
+    jl      .apply_sign
+    cmp     r10, 38
+    jg      .invalid
+.pad:
+    ; Equivalent literals use the same coefficient and power of ten.
+    cmp     r11d, 18
+    je      .scale
+    imul    r9, r9, 10
+    inc     r11d
+    jmp     .pad
+.scale:
+    vcvtsi2sd xmm0, xmm0, r9
+    lea     ecx, [r10 - 17]
+    mov     r11d, ecx
     test    ecx, ecx
-    jz      .to_f32
-    vxorpd  xmm0, xmm0, [rel md_signbit]
-.to_f32:
-    vcvtsd2ss xmm0, xmm0, xmm0
+    jns     .power
+    neg     ecx
+.power:
+    vmovsd  xmm1, [rel md_ten]
+    vmovsd  xmm2, [rel md_one]
+.pow_lp:
+    shr     ecx, 1
+    jnc     .pow_next
+    vmulsd  xmm2, xmm2, xmm1
+.pow_next:
+    test    ecx, ecx
+    jz      .apply_power
+    vmulsd  xmm1, xmm1, xmm1
+    jmp     .pow_lp
+.apply_power:
+    test    r11d, r11d
+    js      .divide
+    vmulsd  xmm0, xmm0, xmm2
+    jmp     .bracket
+.divide:
+    vdivsd  xmm0, xmm0, xmm2
+.bracket:
+    ; FP64 locates the adjacent FP32 pair. Decide rounding from the original
+    ; decimal digits so neither truncation nor FP64 rounding can break a tie.
+    vcvtsd2ss xmm3, xmm0, xmm0
+    vmovd   eax, xmm3
+    mov     r9d, 0x7f7fffff
+    cmp     eax, 0x7f800000
+    je      .midpoint
+    vcvtss2sd xmm3, xmm3, xmm3
+    vucomisd xmm0, xmm3
+    je      .apply_sign
+    mov     r9d, eax                    ; lower float if FP64 > rounded float
+    ja      .midpoint
+    dec     r9d
+.midpoint:
+    ; Above the lower float with significand m, the midpoint is (2m+1)*2^e.
+    ; Here e ranges from -150 to 103, including the overflow midpoint.
+    mov     edx, r9d
+    shr     edx, 23
+    mov     eax, r9d
+    and     eax, 0x007fffff
+    test    edx, edx
+    jz      .subnormal
+    or      eax, 0x00800000
+    sub     edx, 151
+    jmp     .decimal_mid
+.subnormal:
+    mov     edx, -150
+.decimal_mid:
+    lea     eax, [rax*2 + 1]
+    push    rbx
+    push    r12
+    sub     rsp, 128                   ; reversed digits; at most 113 for (2m+1)*5^150
+    mov     r11d, edx
+    mov     r12d, 2
+    test    edx, edx
+    jns     .seed_digits
+    sub     r10d, edx                   ; 2^e = 5^(-e) * 10^e
+    neg     r11d
+    mov     r12d, 5
+.seed_digits:
+    xor     edi, edi
+    mov     ecx, 10
+.seed_digit:
+    xor     edx, edx
+    div     ecx
+    mov     [rsp + rdi], dl
+    inc     edi
+    test    eax, eax
+    jnz     .seed_digit
+.multiply:
+    test    r11d, r11d
+    jz      .compare_exp
+    xor     ebx, ebx
+    xor     eax, eax                    ; carry from the previous digit
+.multiply_digit:
+    movzx   edx, byte [rsp + rbx]
+    imul    edx, r12d
+    add     eax, edx
+    xor     edx, edx
+    div     ecx
+    mov     [rsp + rbx], dl
+    inc     ebx
+    cmp     ebx, edi
+    jb      .multiply_digit
+    test    eax, eax
+    jz      .next_power
+    mov     [rsp + rdi], al
+    inc     edi
+.next_power:
+    dec     r11d
+    jmp     .multiply
+.compare_exp:
+    dec     edi
+    cmp     r10d, edi
+    jl      .round_down
+    jg      .round_up
+.compare_digit:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     al, '.'
+    je      .compare_digit
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .mid_tail
+    cmp     al, [rsp + rdi]
+    jb      .round_down
+    ja      .round_up
+    dec     edi
+    jns     .compare_digit
+.input_tail:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     al, '.'
+    je      .input_tail
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .round_even
+    test    eax, eax
+    jz      .input_tail
+    jmp     .round_up
+.mid_tail:
+    cmp     byte [rsp + rdi], 0
+    jne     .round_down
+    dec     edi
+    jns     .mid_tail
+.round_even:
+    test    r9b, 1
+    jz      .round_down
+.round_up:
+    inc     r9d
+.round_down:
+    mov     eax, r9d
+    add     rsp, 128
+    pop     r12
+    pop     rbx
+    cmp     eax, 0x7f800000
+    je      .invalid
+.apply_sign:
+    test    r8b, 1
+    jz      .return
+    or      eax, 0x80000000
+.return:
+    vmovd   xmm0, eax
+    clc
+    ret
+.invalid:
+    stc
     ret
 
 ; void write_f64_4dp(int fd, double val)
@@ -1862,11 +2059,10 @@ write_f64_ndp:
 section .rodata
 align 16
 md_ten:     dq 10.0
-md_tenth:   dq 0.1
+md_one:     dq 1.0
 md_half:    dq 0.5
 md_1e6:     dq 1000000.0
 md_1e9:     dq 1000000000.0
-md_signbit: dq 0x8000000000000000, 0
 
 flg_data:          db "--data", 0
 flg_steps:         db "--steps", 0
@@ -1951,6 +2147,7 @@ msg_err_save:      db "error: failed to save checkpoint", 10, 0
 msg_err_oom:       db "error: mmap arena allocation failed", 10, 0
 msg_err_shape:     db "error: --dim, --hidden and head_dim must be multiples of 16, and --heads must divide --dim", 10, 0
 msg_err_dump_path: db "error: --dump-debug path is longer than 493 bytes", 10, 0
+msg_err_float:     db "error: expected a finite decimal or scientific number for ", 0
 
 msg_usage:
     db "asm-gpt-train (100% pure x86-64 AVX2/FMA Mini-GPT trainer & sampler, zero libc)", 10

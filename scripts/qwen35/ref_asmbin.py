@@ -68,15 +68,17 @@ class Model:
         table = u64(128)
         self.layers = []
         for l in range(self.L):
-            t, _, *s = struct.unpack_from("<II16Q", self.mm, table + 136 * l)
+            t, qt, *s = struct.unpack_from("<II16Q", self.mm, table + 136 * l)
+            # slots 2..5: Q4_0 where the descriptor's weight types say so (flags2 EXT_QUANT)
+            mat = lambda slot, M, K: (self.q4 if qt >> 2 * slot & 3 == 1 else self.q8)(s[slot], M, K)
             d = dict(type=t, inn=self.f32(s[0], self.dim), post=self.f32(s[1], self.dim),
-                     gu=self.q8(s[4], 2 * self.hid, self.dim), dn=self.q8(s[5], self.dim, self.hid))
+                     gu=mat(4, 2 * self.hid, self.dim), dn=mat(5, self.dim, self.hid))
             if t == 0:
-                d.update(proj=self.q8(s[2], self.qd + 2 * self.kvd + (self.qd if self.gate else 0), self.dim),
-                         out=self.q8(s[3], self.dim, self.qd), qn=self.f32(s[6], self.hd),
+                d.update(proj=mat(2, self.qd + 2 * self.kvd + (self.qd if self.gate else 0), self.dim),
+                         out=mat(3, self.dim, self.qd), qn=self.f32(s[6], self.hd),
                          kn=self.f32(s[7], self.hd), K=[], V=[])
             else:
-                d.update(proj=self.q8(s[2], self.C + self.vd, self.dim), out=self.q8(s[3], self.dim, self.vd),
+                d.update(proj=mat(2, self.C + self.vd, self.dim), out=mat(3, self.dim, self.vd),
                          conv=self.f32(s[6], self.CK * self.C).reshape(self.CK, self.C),
                          nA=self.f32(s[7], self.LH), dtb=self.f32(s[8], self.LH), nw=self.f32(s[9], self.LD),
                          b=self.f32(s[10], self.LH * self.dim).reshape(self.LH, self.dim),
@@ -97,6 +99,17 @@ class Model:
         raw = np.frombuffer(self.mm, dtype=np.uint8, count=M * (K + nb * ss), offset=off).reshape(M, K + nb * ss)
         q = raw[:, :K].view(np.int8)
         sc = np.ascontiguousarray(raw[:, K:]).view("<f2" if self.fp16 else "<f4").astype(f32)
+        return q, sc
+
+    def q4(self, off, M, K):
+        """A Q4_0 matrix as q8 gives it: (int8 code - 8 [M, K], float32 block
+        scales [M, K/32]). Row: K/2 bytes of codes, byte j of 64-weight group g
+        = weight 64g+j (low nibble) | weight 64g+32+j (high nibble); K/32 fp16."""
+        raw = np.frombuffer(self.mm, dtype=np.uint8, count=M * (K // 2 + K // 16), offset=off)
+        raw = raw.reshape(M, K // 2 + K // 16)
+        c = raw[:, :K // 2].reshape(M, K // 64, 1, 32)
+        q = np.concatenate([c & 15, c >> 4], axis=2).reshape(M, K).astype(np.int8) - np.int8(8)
+        sc = np.ascontiguousarray(raw[:, K // 2:]).view("<f2").astype(f32)
         return q, sc
 
     def reset(self):

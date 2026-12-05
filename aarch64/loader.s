@@ -515,6 +515,47 @@ model_load:
         subs    x26, x26, #1
         b.ne    1b
 9:
+        // .asmbin v3 with HDR_FLAG2_EXT_QUANT: each descriptor's Q4_0 slots
+        // (DESC_QTYPES, checked by model_check_v3), groups per layer as
+        // HDR_FLAG_Q4_PL (the matrices below)
+        ldr     x9, [x19, #CTX_FLAGS2]
+        tbz     x9, #2, 22f                     // HDR_FLAG2_EXT_QUANT
+        ldr     x9, [x19, #CTX_LAYER_TAB]
+        ldr     x10, [x19, #CTX_N_LAYERS]
+        mov     x11, x24                        // descriptors (ld_desc)
+        mov     w14, #0                         // groups with a Q4_0 slot
+20:
+        ldr     w12, [x11, #DESC_QTYPES]
+        ubfx    w13, w12, #4, #2
+        strb    w13, [x9, #LT_WT_PROJ]
+        cmp     w13, #0
+        cset    w15, ne
+        orr     w14, w14, w15                   // Q4C_QKV
+        ubfx    w13, w12, #6, #2
+        strb    w13, [x9, #LT_WT_OUT]
+        cmp     w13, #0
+        cset    w15, ne
+        orr     w14, w14, w15, lsl #1           // Q4C_O
+        ubfx    w13, w12, #8, #2
+        strb    w13, [x9, #LT_WT_GU]
+        cmp     w13, #0
+        cset    w15, ne
+        orr     w14, w14, w15, lsl #2           // Q4C_GU
+        ubfx    w13, w12, #10, #2
+        strb    w13, [x9, #LT_WT_DOWN]
+        cmp     w13, #0
+        cset    w15, ne
+        orr     w14, w14, w15, lsl #3           // Q4C_DOWN
+        add     x11, x11, #DESC_STRIDE
+        add     x9, x9, #LT_STRIDE
+        subs    x10, x10, #1
+        b.ne    20b
+        cbz     w14, 22f
+        orr     w14, w14, #Q4C_PL
+        str     w14, [x19, #CTX_Q4_LAYERS]
+        mov     w9, #1                          // Q4_0
+        str     w9, [x19, #CTX_Q4_TYPE]
+22:
 
         // slot lengths of a v1 / v2 layer (model_check_v3 left a v3 file's)
         ldr     x9, [x19, #CTX_VERSION]

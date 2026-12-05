@@ -27,7 +27,7 @@ set -u
 MAKE=${MAKE:-make}
 tarball=${1:?usage: test_a64_native.sh <golden tarball> [suite ...]}
 shift
-ALL="kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress worker batch slots rss server bigfile export q35-e2e q35-fast q35-rt q35-ref q35-worker q35-server v3-cross gguf pretok"
+ALL="kernels cpus e2e fast dual rt q4 numa tune repack-e2e tp-stress worker batch slots rss server bigfile export q35-e2e q35-fast q35-rt q35-ref q35-worker q35-server v3-cross gguf pretok cli"
 suites=${*:-$ALL}
 
 if [ "$(uname -m)" != aarch64 ]; then
@@ -83,6 +83,7 @@ for s in $suites; do
 	slots)      t=test-slots-a64 ;;
 	rss)        t=test-rss-a64 ;;
 	bigfile)    t=test-bigfile ;;
+	cli)        t=test-cli-a64 ;;
 	gguf|pretok) # GGUF files are generated here (python3 + numpy); nothing of the tarball is used
 	            if ! python3 -c 'import numpy' >/dev/null 2>&1; then
 	                echo "SKIP  $s (no numpy)"; continue

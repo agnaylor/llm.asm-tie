@@ -77,9 +77,10 @@ def cmd_e2e(a):
         n_dec = len(DECODE_RE.findall(ra["stderr"]))
         out = []
         # the model that runs is the last -m (models with Q4 tensors: synth-q*,
-        # except the Qwen3.5 fixtures synth-q*-v3*)
+        # except the Qwen3.5 fixtures synth-q*-v3* other than those with Q4_0
+        # slots, synth-q*-v3-q40)
         ms = [c["args"][i + 1] for i, x in enumerate(c["args"][:-1]) if x == "-m"]
-        is_q4 = bool(ms) and ms[-1].startswith("synth-q") and "-v3" not in ms[-1]
+        is_q4 = bool(ms) and ms[-1].startswith("synth-q") and ("-v3" not in ms[-1] or "-q40" in ms[-1])
         for k in kernels:
             ck = dict(c)
             q4k = k[3:] if k and k.startswith("q4:") else None

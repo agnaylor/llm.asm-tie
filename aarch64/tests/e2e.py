@@ -30,7 +30,7 @@ Comparison rules (the ONLY transformations applied; see DESIGN.md):
         "asm-llm (pure x86-64 AVX2/FMA Qwen3-0.6B Q8_0, zero libc)\\n"
      is expected to appear as
         "asm-llm (pure AArch64 NEON Qwen3-0.6B Q8_0, zero libc)\\n"
-     in A64 stderr (the golden side is rewritten before comparing).
+     in A64 stdout and stderr (the golden side is rewritten before comparing).
   3. Default thread count, ONLY for cases that use the automatic -t (no
      "-t" element in argv, or the last -t value parses to 0, as parse_u64
      does): both binaries pick one thread per usable CPU U (affinity mask
@@ -101,8 +101,9 @@ def load_manifest(golden):
     global X86_DEFAULT_THREADS
     with open(os.path.join(golden, MANIFEST)) as f:
         man = json.load(f)
-    if "x86_default_threads" not in man or b"default: auto" not in open(
-            os.path.join(golden, "cases", "usage-h.stderr"), "rb").read():
+    usage_h = os.path.join(golden, "cases", "usage-h")
+    if "x86_default_threads" not in man or b"default: auto" not in (
+            open(usage_h + ".stdout", "rb").read() + open(usage_h + ".stderr", "rb").read()):
         sys.exit(f"{golden}: recorded by an x86 binary older than upstream's automatic -t; re-record")
     X86_DEFAULT_THREADS = int(man["x86_default_threads"])
     return man
@@ -526,8 +527,9 @@ def build_matrix():
     for flag in ("-m", "-p", "-n", "-t", "-c", "--tokens", "--temp", "--topp", "--seed", "--dump-logits"):
         pre = [] if flag == "-m" else ["-m", s1]
         add(f"usage-missing-value{flag}", pre + [flag])
-    add("unknown-flag-ignored", ["-m", s1, "--bogus", "-x", "-n", "6", "-t", "1"])
-    add("flag-is-case-sensitive", ["-m", s1, "-N", "3", "-n", "6", "-t", "1"])
+    add("usage-unknown-flag", ["-m", s1, "--bogus", "-x", "-n", "6", "-t", "1"])
+    add("usage-unexpected-argument", ["-m", s1, "extra", "-n", "6", "-t", "1"])
+    add("usage-flag-is-case-sensitive", ["-m", s1, "-N", "3", "-n", "6", "-t", "1"])
     add("repeated-flags-last-wins", ["-m", s2, "-m", s1b, "-n", "3", "-n", "6", "-p", "a", "-p", "b",
                                      "-t", "1", "--print-tokens"])
     add("err-missing-file", ["-m", "does-not-exist.asmbin"])
@@ -688,11 +690,14 @@ Q35_MODELS = [f"synth-{s}-v3{f}.asmbin" for s in ("q1", "q2", "q3") for f in ("-
 Q35_BIG = ["synth-q4-v3-fp32.asmbin", "synth-q4-v3.asmbin"]
 # fewer DeltaNet key heads than value heads (Qwen3.5-4B and 9B): q5 two value heads per key head, q6 three
 Q35_GROUPED = [f"synth-{s}-v3{f}.asmbin" for s in ("q5", "q6") for f in ("-fp32", "")]
+# Q4_0 slots (flags2 EXT_QUANT): q6 all of them, q4 per layer
+Q35_Q40 = ["synth-q6-v3-q40.asmbin", "synth-q4-v3-q40.asmbin"]
 Q35_ERRORS = ("truncated", "untied", "no_qknorm", "ht_mask", "zero_layers", "layers_256", "dim_not_32",
               "head_dim_48", "gqa_3_2", "row_32800", "q_dim_32832", "rot_24", "rot_over_head_dim",
               "eos_past_vocab", "limit_past_vocab", "tok_past_vocab", "table_outside", "layer_type_2",
               "lin_heads_differ", "lin_heads_3_2", "lin_heads_33", "lin_dim_64", "conv_k_3", "slot_missing", "slot_outside",
-              "embed_outside", "norm_outside", "version_9", "q4_flags", "short_header") + TOK_ERRORS
+              "embed_outside", "norm_outside", "version_9", "q4_flags", "qtype_no_ext", "qtype_2", "qtype_norm_slot",
+              "qtype_k_not_64", "short_header") + TOK_ERRORS
 Q35_TDET_THREADS = (1, 2, 3, 5, 8, 16)
 
 
@@ -737,6 +742,16 @@ def build_matrix_q35():
         tag = m[len("synth-"):-len(".asmbin")].replace("-v3", "").replace("-fp32", "f32")
         add(f"{tag}-greedy-default-prompt", ["-m", m, "-n", "32", "-t", "1", "--print-tokens"])
         add(f"{tag}-sample-t0.8-p0.9-seed7", ["-m", m, "-p", "Write a short poem about the sea.", "-n", "32",
+                                              "-t", "3", "--temp", "0.8", "--topp", "0.9", "--seed", "7",
+                                              "--print-tokens"])
+        add(f"{tag}-dump-logits-long", ["-m", m, "-p", LONG_EN * 2, "-n", "2", "-t", "2",
+                                        "--dump-logits", "@DUMP@", "--print-tokens"])
+        add(f"{tag}-chat-2turns", ["-m", m, "--chat", "-n", "12", "-t", "4", "--print-tokens"],
+            stdin="Hello there\nCafé ünïcode 日本語 😀\n")
+    for m in Q35_Q40:
+        tag = m[len("synth-"):-len(".asmbin")].replace("-v3", "")
+        add(f"{tag}-greedy-default-prompt", ["-m", m, "-n", "24", "-t", "1", "--print-tokens"])
+        add(f"{tag}-sample-t0.8-p0.9-seed7", ["-m", m, "-p", "Write a short poem about the sea.", "-n", "24",
                                               "-t", "3", "--temp", "0.8", "--topp", "0.9", "--seed", "7",
                                               "--print-tokens"])
         add(f"{tag}-dump-logits-long", ["-m", m, "-p", LONG_EN * 2, "-n", "2", "-t", "2",
@@ -1061,7 +1076,8 @@ def check_case(c, r, cdir, golden_case=None, soak_threads=None):
     n_bytes = 0
     g_out = open(f"{base}.stdout", "rb").read()
     g_err = open(f"{base}.stderr", "rb").read()
-    # rule 2: usage text
+    # rule 2: usage text (-h / --help print it to stdout)
+    g_out = usage_to_a64(g_out)
     g_err = usage_to_a64(g_err)
     # rule 1: timing mask
     gm_err, g_nm = mask_timing(g_err)

@@ -41,7 +41,8 @@ import ref_asmbin  # noqa: E402
 
 MODELS = ["synth-q1-v3.asmbin", "synth-q1-v3-fp32.asmbin", "synth-q2-v3.asmbin", "synth-q2-v3-fp32.asmbin",
           "synth-q3-v3.asmbin", "synth-q3-v3-fp32.asmbin", "synth-q4-v3.asmbin",
-          "synth-q5-v3.asmbin", "synth-q5-v3-fp32.asmbin", "synth-q6-v3.asmbin", "synth-q6-v3-fp32.asmbin"]
+          "synth-q5-v3.asmbin", "synth-q5-v3-fp32.asmbin", "synth-q6-v3.asmbin", "synth-q6-v3-fp32.asmbin",
+          "synth-q6-v3-q40.asmbin", "synth-q4-v3-q40.asmbin"]
 TOKEN_PROMPTS = ["17", "42,7", "900,33,5", "17,42,7,900,33"]
 TEXT_PROMPT = "The capital of France is"
 

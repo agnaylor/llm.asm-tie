@@ -645,7 +645,7 @@ def write_q4_error_files(d):
 # ----------------------------------------------------------------------------
 HEADER_SIZE_V3 = 256
 DESC_STRIDE = 136
-FLAG2_ATTN_OUT_GATE, FLAG2_NORMS_1PW_BAKED = 1, 2
+FLAG2_ATTN_OUT_GATE, FLAG2_NORMS_1PW_BAKED, FLAG2_EXT_QUANT = 1, 2, 4
 LIN_DIM = 128                     # DeltaNet key / value head dim (the engines' kernel)
 CONV_K = 4
 SPECIALS35 = SPECIALS + ["<|audio_start|>", "<|audio_end|>", "<tts_pad>", "<tts_text_bos>",
@@ -692,7 +692,16 @@ def q35_ids(vname):
                 argmax_limit=e + len(SPECIALS35))
 
 
-def write_model_v3(path, shape, fp16, tok_blob, seed):
+# Q4_0 slots (flags2 EXT_QUANT): the descriptor weight types of layer l
+# (2 bits at bit 2*slot, 1 = Q4_0). q6: every matrix of every layer; q4: all
+# four in even layers, gate | up and down only in odd ones.
+Q35_Q40 = {
+    "q6": lambda l: 0x550,
+    "q4": lambda l: 0x550 if l % 2 == 0 else 0x500,
+}
+
+
+def write_model_v3(path, shape, fp16, tok_blob, seed, qtypes_of=None):
     sh = Q35_SHAPES[shape]
     dim, hid, pattern = sh["dim"], sh["hidden"], sh["pattern"]
     L = len(pattern)
@@ -704,7 +713,7 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
     C = 2 * LK * LIN_DIM + vd         # conv channels (q | k | v)
     vocab = Q35_VOCABS[sh["vocab"]]["vocab"]
     ids = q35_ids(sh["vocab"])
-    rng = np.random.default_rng([seed, 35, sum(map(ord, shape))])
+    rng = np.random.default_rng([seed, 35, sum(map(ord, shape))] + ([40] if qtypes_of else []))
     emb_scale = 4.0 / (np.sqrt(dim) * 73.0)
     lay_scale = 1.5 / (np.sqrt(dim) * 73.0)
 
@@ -722,6 +731,13 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
     def q8(M, K):
         off = pad()
         out.extend(q8_matrix(rng, M, K, lay_scale * np.sqrt(dim / K), fp16))
+        return off
+
+    def mat(l, slot, M, K):
+        if not qtypes_of or (qtypes_of(l) >> 2 * slot) & 3 != 1:
+            return q8(M, K)
+        off = pad()                       # Q4_0: about the Q8_0 weights' size
+        out.extend(q4_0_matrix(rng, M, K, 16.0 * lay_scale * np.sqrt(dim / K)))
         return off
 
     def norm(n):
@@ -762,15 +778,15 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
             s[11] = f32(rng.standard_normal((LH, dim)) * (2.0 / np.sqrt(dim)))
         s[1] = norm(dim)
         if t == "F":
-            s[2] = q8(qd + 2 * kvd + (qd if sh["gate"] else 0), dim)
-            s[3] = q8(dim, qd)
+            s[2] = mat(l, 2, qd + 2 * kvd + (qd if sh["gate"] else 0), dim)
+            s[3] = mat(l, 3, dim, qd)
         else:
-            s[2] = q8(C + vd, dim)
-            s[3] = q8(dim, vd)
-        s[4] = q8(2 * hid, dim)
-        s[5] = q8(dim, hid)
+            s[2] = mat(l, 2, C + vd, dim)
+            s[3] = mat(l, 3, dim, vd)
+        s[4] = mat(l, 4, 2 * hid, dim)
+        s[5] = mat(l, 5, dim, hid)
         pad()
-        descs.append(struct.pack("<II16Q", 0 if t == "F" else 1, 0, *s))
+        descs.append(struct.pack("<II16Q", 0 if t == "F" else 1, qtypes_of(l) if qtypes_of else 0, *s))
     off_fn = norm(dim)
     fsize = pad()
     out[off_table:off_table + DESC_STRIDE * L] = b"".join(descs)
@@ -780,7 +796,8 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
                       vocab, sh["max_seq"], 1e-6, 1e7, ids["im_end"], ids["endoftext"],
                       HT_MASK, flags, off_tok, off_emb, off_layers, 0, off_fn, fsize, b"\x00" * 16)
     hdr += struct.pack("<QQIIIIIIII", off_table, mask, LK, LH, LIN_DIM, LIN_DIM, CONV_K, sh["rot_dim"],
-                       (FLAG2_ATTN_OUT_GATE if sh["gate"] else 0) | FLAG2_NORMS_1PW_BAKED, 0)
+                       (FLAG2_ATTN_OUT_GATE if sh["gate"] else 0) | FLAG2_NORMS_1PW_BAKED
+                       | (FLAG2_EXT_QUANT if qtypes_of else 0), 0)
     hdr += struct.pack("<10I", *(ids[k] for k in ("endoftext", "im_start", "im_end", "think_start", "think_end",
                                                   "user", "assistant", "nl", "nl2", "argmax_limit")))
     hdr += b"\x00" * (HEADER_SIZE_V3 - len(hdr))
@@ -788,7 +805,7 @@ def write_model_v3(path, shape, fp16, tok_blob, seed):
     with open(path, "wb") as f:
         f.write(out)
     return dict(file=os.path.basename(path), shape=shape, version=3, fp16=fp16, bytes=len(out),
-                sha256=hashlib.sha256(out).hexdigest(), ids=ids, layers=L, **sh)
+                sha256=hashlib.sha256(out).hexdigest(), ids=ids, layers=L, q40=bool(qtypes_of), **sh)
 
 
 # Edits of synth-q3-v3.asmbin that the v3 part of model_check must reject
@@ -825,6 +842,12 @@ Q35_ERRORS = {
     "version_9": [(4, "<I", 9)],
     # layer table (the Qwen3.5 layout) with a Q4 flag of the other version 3 layout
     "q4_flags": [(60, "<I", FLAG_TIED_EMB | FLAG_QK_NORM | FLAG_FP16_SCALES | FLAG_Q4_LAYERS)],
+    # descriptor weight types (flags2 EXT_QUANT): Q4_0 without the flag, type 2, a Q4_0 norm slot,
+    # and Q4_0 where a row length (q3: dim 32) is not a multiple of 64
+    "qtype_no_ext": [("desc", 4, "<I", 0x10)],
+    "qtype_2": [(168, "<I", FLAG2_NORMS_1PW_BAKED | FLAG2_EXT_QUANT), ("desc", 4, "<I", 0x20)],
+    "qtype_norm_slot": [(168, "<I", FLAG2_NORMS_1PW_BAKED | FLAG2_EXT_QUANT), ("desc", 4, "<I", 0x1)],
+    "qtype_k_not_64": [(168, "<I", FLAG2_NORMS_1PW_BAKED | FLAG2_EXT_QUANT), ("desc", 4, "<I", 0x10)],
     "short_header": "short",
     **TOK_ERRORS,
 }
@@ -862,6 +885,12 @@ def main_q35(args):
         for fp16 in ((True,) if args.fp16_only else (False, True)):
             p = os.path.join(args.out, f"synth-{shape}-v3{'' if fp16 else '-fp32'}.asmbin")
             models.append(write_model_v3(p, shape, fp16, toks[vname][0], args.seed))
+            print(f"wrote {p} ({models[-1]['bytes']:,} B)", file=sys.stderr)
+    for shape, qt in Q35_Q40.items():
+        if shape in shapes:
+            vname = Q35_SHAPES[shape]["vocab"]
+            p = os.path.join(args.out, f"synth-{shape}-v3-q40.asmbin")
+            models.append(write_model_v3(p, shape, True, toks[vname][0], args.seed, qt))
             print(f"wrote {p} ({models[-1]['bytes']:,} B)", file=sys.stderr)
     if "q3" in shapes:
         write_q35_error_files(args.out)

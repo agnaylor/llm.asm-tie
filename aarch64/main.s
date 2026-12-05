@@ -189,11 +189,11 @@
         cbz     x0, \next
 .endm
 
-// ++idx; if idx >= argc goto usage; x0 = argv[idx]
+// ++idx; if idx >= argc: "missing value for <flag>"; x0 = argv[idx]
 .macro  NEXTARG
         add     x21, x21, #1
         cmp     x21, x19
-        b.hs    .Lusage
+        b.hs    .Lerr_missing_value
         ldr     x0, [x20, x21, lsl #3]
 .endm
 
@@ -500,11 +500,17 @@ _start:
         mov     x0, x22
         ADDR    x1, flg_h
         bl      str_eq
-        cbnz    x0, .Lusage
+        cbnz    x0, .Lhelp
         mov     x0, x22
         ADDR    x1, flg_help
         bl      str_eq
-        cbnz    x0, .Lusage
+        cbnz    x0, .Lhelp
+        ADDR    x1, msg_err_operand             // anything else: an error
+        ldrb    w9, [x22]
+        cmp     w9, #'-'
+        b.ne    .Lerr_arg
+        ADDR    x1, msg_err_option
+        b       .Lerr_arg
 .Larg_next:
         add     x21, x21, #1
         b       .Larg_lp
@@ -855,9 +861,23 @@ _start:
         mov     x0, #0
         bl      sys_exit_group
 
+.Lerr_missing_value:
+        ADDR    x1, msg_err_missing_value
+.Lerr_arg:                                      // x1 = message, x22 = the argument
+        mov     x0, #2
+        bl      write_cstr
+        mov     x0, #2
+        mov     x1, x22
+        bl      write_cstr
+        PUTS    2, msg_nl_z
 .Lusage:
         PUTS    2, msg_usage
         mov     x0, #1
+        bl      sys_exit_group
+
+.Lhelp:
+        PUTS    1, msg_usage
+        mov     x0, #0
         bl      sys_exit_group
 
 .Lerr_model:
@@ -4614,6 +4634,9 @@ msg_chat_cleared: .asciz "[chat] history cleared (ctx=0/"
 msg_ctx_full:   .asciz "[chat] context full, resetting KV-cache\n"
 msg_think_on:   .asciz "[mode] think=1\n"
 msg_think_off:  .asciz "[mode] think=0\n"
+msg_err_option: .asciz "error: unknown option: "
+msg_err_operand: .asciz "error: unexpected argument: "
+msg_err_missing_value: .asciz "error: missing value for "
 msg_err_model:  .asciz "error: failed to load .asmbin model\n"
 msg_err_prompt: .asciz "error: empty prompt\n"
 msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in 8192 (MAX_PROMPT_TOKENS)\n"
@@ -4649,7 +4672,8 @@ msg_usage:
         .ascii "  --exact              Exact arithmetic: the same bytes on every machine (default)\n"
         .ascii "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact\n"
         .ascii "  --fast-prompt        The same as --fast\n"
-        .asciz "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)\n"
+        .ascii "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)\n"
+        .asciz "  -h, --help           Show this help\n"
 
         .bss
         .balign 8

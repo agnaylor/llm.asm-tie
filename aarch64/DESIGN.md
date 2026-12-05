@@ -3217,7 +3217,7 @@ the `.asmbin`; the tests require the engine to print the same bytes for
 both (`make test-gguf-a64`: generated files, every kernel, 24 files
 that must be refused; `make test-gguf-real-a64`: a real file). A file whose
 types change by layer has no `.asmbin`, and neither has a Qwen3.5 file with
-Q4_K matrices (the version 3 layout has no Q4 form; the x86 engine does
+Q4_K matrices (the version 3 layout has no Q4_K form; the x86 engine does
 not run it); `scripts/gguf_ref.py` runs a numpy forward pass on the same
 converted weights and compares logits, for Qwen3.5 the forward pass of
 `scripts/qwen35/ref_asmbin.py`. Results

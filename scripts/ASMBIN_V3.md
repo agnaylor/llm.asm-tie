@@ -42,7 +42,7 @@ All integers are little endian. Every tensor and section start is 64-byte aligne
 | 156 | u32 | lin_v_dim | 128 |
 | 160 | u32 | conv_k | 4 |
 | 164 | u32 | rot_dim | 64 (= int(256 * partial_rotary_factor 0.25); Qwen3: head_dim) |
-| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2) |
+| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2); EXT_QUANT(4) when a descriptor has Q4_0 slots |
 | 172 | u32 | reserved | 0 |
 | **176** | u32 | **tok_endoftext** | 248044  |
 | 180 | u32 | tok_im_start | 248045 |
@@ -61,7 +61,8 @@ A reader of the format should treat `argmax_limit` as the number of sampleable i
 
 ## Descriptor table (at off_layer_table = 256, 24 x 136 B)
 
-Entry l: `u32 type; u32 reserved(0); u64 slot[16]` (slot value = absolute file offset, 0 = unused). Slot i at entry + 8 + 8*i.
+Entry l: `u32 type; u32 qtypes; u64 slot[16]` (slot value = absolute file offset, 0 = unused). Slot i at entry + 8 + 8*i.
+`qtypes` is 0 (all Q8_0) unless flags2 has EXT_QUANT (see "Q4_0 slots" below).
 Types: **0 = full attention** (same type id as in v1/v2; the gate / partial rope behaviour is selected by header flags2 / rot_dim),
 **1 = Gated DeltaNet**.
 
@@ -90,15 +91,31 @@ Details:
 - Norm `1+w` is baked (flags2 bit 1): kernel multiplies by the stored value directly. The DeltaNet gated norm uses the stored plain `w`.
 - Q8 matmul constraints satisfied: all K in {2048, 6144}, multiples of 32, <= 16384.
 
-## No Q4 form
+## Q4 in this layout
 
-Every matrix of this layout is Q8_0. The Q4 flags of the header (`flags` values 8, 16 and 32) belong to the other version 3 layout and to version 4, which have a uniform layer stride and the projection mask at offset 112 (version 3) or 120 (version 4, where 112 is the output head's offset); a file with `layer_stride` 0 and a Q4 flag is refused by every engine, and the exporter refuses the Q4 options for a Qwen3.5 checkpoint. Qwen3.5 with 4-bit weights is run from a GGUF file by both engines, which keep the file's Q4_K matrices as Q4_K (`docs/MODELS.md`, "Q4_K in Qwen3.5 files"; the x86 loader notes each matrix's type beside the image it builds, outside this layout); `scripts/gguf_to_asmbin.py` refuses to write this layout for such a file. Giving the layout a Q4 form would take a weight type per matrix in the descriptor table and exporter and quantizer support: not done.
+The matrix slots are Q8_0 unless the header's flags2 has EXT_QUANT, in which case the descriptor says which of slots 2..5 are Q4_0 ("Q4_0 slots" below). The Q4 flags of the header (`flags` values 8, 16 and 32) belong to the other version 3 layout and to version 4, which have a uniform layer stride and the projection mask at offset 112 (version 3) or 120 (version 4, where 112 is the output head's offset); a file with `layer_stride` 0 and a Q4 flag is refused by every engine. Qwen3.5 with Q4_K weights is run from a GGUF file by both engines, which keep the file's Q4_K matrices as Q4_K (`docs/MODELS.md`, "Q4_K in Qwen3.5 files"; the x86 loader notes each matrix's type beside the image it builds, outside this layout); `scripts/gguf_to_asmbin.py` refuses to write this layout for such a file.
 
 ## Q8_0 matrix encoding (identical to Qwen3 files)
 
 Per row (K elements): `K` int8 (symmetric, [-127,127], blocks of 32) followed by `K/32` fp16 scales; scale = amax/127 rounded to fp16 (q computed with the rounded scale).
 Row stride: K=2048 -> 2176 B, K=6144 -> 6528 B (both multiples of 64). Matrix bytes = M * stride.
 Blocks whose amax is so small that the fp16 scale underflows quantize to 0 (error <= amax <= ~1e-37; 896 such blocks in layer 0 `in_proj_qkv`, dead channels).
+
+## Q4_0 slots (flags2 EXT_QUANT = 4)
+
+`scripts/export_weights.py --quant q4_0 [--q8-keep qkv,o,gate_up,down]` writes the matrix slots 2..5
+(W_proj, W_out, W_gateup, W_down) as Q4_0 and sets flags2 bit 2 (value 4). The file stays version 3.
+Each descriptor's `qtypes` then holds 2 bits per slot at bit 2*slot: 0 = Q8_0, 1 = Q4_0 (the `matmul_set_wq4` type).
+Only slots 2..5 may be non-zero, and Q4_0 needs dim, hidden_dim and n_heads*head_dim to be multiples of 64.
+A kernel that does not know the bit rejects the file (unknown flags2 bit); without the bit every `qtypes` must be 0.
+The embedding / tied LM head and the fp32 tensors stay as above. Both engines here run such files (the Qwen3.5 build
+on x86-64, with the AVX2 Q4 kernels; the ARM64 fast and exact builds; the ARMv8.0 build refuses them), with the same
+bytes on both; a build without Q4 kernels refuses a file with Q4_0 slots with the line
+`error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64`.
+
+Q4_0 row (same layout as the Qwen3 `.asmbin` v4 Q4_0 rows): `K/2` bytes of 4-bit codes, then `K/32` fp16 scales,
+row stride `K/2 + K/16`. Codes come in 64-weight groups of 32 bytes: byte j of group g holds weight 64g+j in its low
+nibble and weight 64g+32+j in its high nibble; w = (code - 8) * d.
 
 ## Section order in the file
 

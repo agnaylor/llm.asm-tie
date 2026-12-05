@@ -57,6 +57,8 @@ SHAPES35 = {
     "q35b": dict(dim=96, hidden=160, pattern="LLLFLLLF", heads=3, kv_heads=1, head_dim=64, rot=0.25, lin_heads=3),
     # two value heads per key head, as in Qwen3.5-4B and 9B
     "q35g": dict(dim=64, hidden=96, pattern="LLLF", heads=4, kv_heads=2, head_dim=32, rot=0.5, lin_heads=4, lin_k_heads=2),
+    # every row length a multiple of 64 (Q4_0 slots)
+    "q35c": dict(dim=128, hidden=256, pattern="LLLF", heads=2, kv_heads=1, head_dim=64, rot=0.25, lin_heads=2),
 }
 VOCAB35 = Q35_VOCABS["small"]
 

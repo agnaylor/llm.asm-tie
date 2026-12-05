@@ -310,6 +310,8 @@ def main():
     ap.add_argument("--run", default="", help="prefix for the A64 binary (e.g. qemu-aarch64)")
     ap.add_argument("--old35", help="upstream exporter that introduced .asmbin v3 (git show <rev>:scripts/export_weights.py)")
     ap.add_argument("--engines35", nargs=2, metavar=("X86_QWEN35", "A64"))
+    ap.add_argument("--up35q4", help="upstream exporter with Qwen3.5 Q4_0 slots, upstream #116 "
+                    "(git show <rev>:scripts/export_weights.py)")
     a = ap.parse_args()
     w = a.work
     os.makedirs(w, exist_ok=True)
@@ -517,15 +519,40 @@ def qwen35(a, w):
         r = export(EXPORT, d, o)
         msg = r.stderr.decode()
         check(f"qwen35 {label} refused (exit 2, message)", r.returncode == 2 and text in msg, msg[-300:])
-    # Q4 weights are defined for the Qwen3 layout only
-    for extra in (["--quant", "q4_0"], ["--quant", "q4_k"], ["--embed-quant", "q4_0"]):
+    # Qwen3.5 takes Q4_0 slots (flags2 EXT_QUANT) and nothing else of the Q4 options
+    for extra, text in ((["--quant", "q4_k"], "supports --quant q8_0 or q4_0"),
+                        (["--embed-quant", "q4_0"], "supports --quant q8_0 or q4_0"),
+                        (["--quant", "q4_0"], "multiples of 64")):
         o = os.path.join(w, "q35-q4.asmbin")
         if os.path.exists(o):
             os.remove(o)
         r = export(EXPORT, single, o, "fp16", *extra)
         msg = r.stderr.decode()
-        check(f"qwen35 {' '.join(extra)} refused (exit 2, message, no output)",
-              r.returncode == 2 and "not supported for Qwen3.5" in msg and not os.path.exists(o), msg[-300:])
+        check(f"qwen35 q35a {' '.join(extra)} refused (exit 2, message, no output)",
+              r.returncode == 2 and text in msg and not os.path.exists(o), msg[-300:])
+    c = os.path.join(w, "q35c-single")
+    make(c, "--shape", "q35c")
+    q40 = {}
+    for label, extra, qtypes in (("q4_0", ["--quant", "q4_0"], 0x550),
+                                 ("q4_0 --q8-keep qkv,down", ["--quant", "q4_0", "--q8-keep", "qkv,down"], 0x140)):
+        o = os.path.join(w, f"q35c-{len(q40)}.asmbin")
+        r = export(EXPORT, c, o, "fp16", *extra)
+        ok = r.returncode == 0
+        if ok:
+            with open(o, "rb") as f:
+                b = f.read()
+            table = struct.unpack_from("<Q", b, 128)[0]
+            ok = struct.unpack_from("<I", b, 168)[0] & 4 and all(
+                struct.unpack_from("<I", b, table + 136 * l + 4)[0] == qtypes for l in range(4))
+        check(f"qwen35 {label}: exported, flags2 EXT_QUANT, weight types 0x{qtypes:x}", ok, r.stderr.decode()[-400:])
+        q40[label] = o
+        if a.up35q4:
+            u = os.path.join(w, "q35c-up.asmbin")
+            r = export(a.up35q4, c, u, "fp16", *extra)
+            check(f"qwen35 {label}: byte-identical to upstream's exporter", r.returncode == 0 and same(u, o),
+                  r.stderr.decode()[-400:])
+    if not a.up35q4:
+        print("SKIP qwen35 Q4_0 slots: comparison with upstream's exporter (no --up35q4)")
     ba, bb = os.path.join(w, "q35b-single"), os.path.join(w, "q35b-sharded")
     make(ba, "--shape", "q35b")
     make(bb, "--shape", "q35b", "--shards", "3")
@@ -540,7 +567,7 @@ def qwen35(a, w):
     if a.engines35:
         x86, a64 = a.engines35
         run_a64 = shlex.split(a.run) + [a64]
-        for model in (outs["fp16"], outs["fp32"], oa):
+        for model in (outs["fp16"], outs["fp32"], oa, *q40.values()):
             for t in ("1", "3"):
                 args = ["-m", model, "-p", "Hello there", "-n", "12", "-t", t, "--print-tokens"]
                 rx = run([x86] + args)

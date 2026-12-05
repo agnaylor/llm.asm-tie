@@ -2,9 +2,10 @@
 """Verify a Qwen3.5-2B .asmbin v3 against the Hugging Face weights (python only, no kernel needed).
 
 Re-reads the file only through the header + descriptor table (layout: scripts/ASMBIN_V3.md), dequantizes every
-Q8_0 tensor, applies the same de-interleave / (1+w) / transpose to the HF tensor and compares.
+Q8_0 / Q4_0 tensor, applies the same de-interleave / (1+w) / transpose to the HF tensor and compares.
   Q8 tensors : max abs err, max err in units of the block step (amax/127; must be <= ~0.56 = 0.5 rounding + fp16 scale
                rounding), relative Frobenius error.
+  Q4_0 slots (flags2 EXT_QUANT): max abs err and relative Frobenius error (must be < 15%).
   fp32 tensors: must be bit-exact.
 Usage: verify_export_qwen35.py --model-dir HF_DIR --asmbin FILE [--tokenizer tokenizer.json]
 """
@@ -13,7 +14,7 @@ import json, os, struct, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from export_weights import load_safetensors_header, read_tensor_f32, FIB_MULT, HT_BITS  # noqa: E402
+from export_weights import load_safetensors_header, read_tensor_f32, FIB_MULT, HT_BITS, dequantize_q4_0_rows  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model-dir", required=True, help="HF model directory (config.json, safetensors, tokenizer.json)")
@@ -44,7 +45,7 @@ def check(cond, msg):
 
 check(hdr[:4] == b"ASML" and H["version"] == 3, "magic/version")
 check(H["file_size"] == fsize, f"header file_size {H['file_size']} != actual {fsize}")
-check(1.9e9 < fsize < 2.1e9, f"file size {fsize} not ~2.0 GB")
+check((1.0e9 if H["flags2"] & 4 else 1.9e9) < fsize < 2.1e9, f"file size {fsize} not ~2.0 GB (Q8_0) / 1.0..2.0 GB (Q4_0 slots)")
 check(not any(hdr[216:256]), "reserved header bytes 216..255 nonzero")
 
 # ---- HF side
@@ -63,11 +64,12 @@ check((dim, ff, L, nh, nkv, hd) == (cfgj["hidden_size"], cfgj["intermediate_size
       cfgj["num_attention_heads"], cfgj["num_key_value_heads"], cfgj["head_dim"]), "header dims vs config")
 types = cfgj["layer_types"]
 check(H["type_mask"] == sum(1 << l for l, t in enumerate(types) if t == "linear_attention"), "layer_type_mask")
-check(H["rot"] == 64 and H["flags2"] == 3 and H["conv_k"] == 4 and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (16, 16, 128, 128),
+check(H["rot"] == 64 and H["flags2"] & ~4 == 3 and H["conv_k"] == 4 and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (16, 16, 128, 128),
       "linear/rotary header fields")
 check(H["flags"] & 4 and H["flags"] & 1, "flags fp16 scales + tied")
 SB = 2  # fp16 scales
 rowb = lambda K: K + (K // 32) * SB
+rowb4 = lambda K: K // 2 + K // 16  # Q4_0: packed nibbles + fp16 scales
 
 # ---- descriptor table
 tab = bytes(mm[H["off_table"]:H["off_table"] + 136 * L])
@@ -100,8 +102,10 @@ def rec(cls, **kw):
     if "exact" in kw:
         s["exact"] &= kw["exact"]
 
-def q8_compare(cls, off, mats_fn, M, K, name):
+def q8_compare(cls, off, mats_fn, M, K, name, q4=False):
     """mats_fn(r0, r1) -> expected f32 [r1-r0, K] for rows of the stored matrix (after layout transform)."""
+    if q4:
+        return q4_compare("q4:" + cls, off, mats_fn, M, K, name)
     reg(name, off, M * rowb(K))
     nb = K // 32
     mx_abs = mx_steps = 0.0; num = den = 0.0; tiny = [0]
@@ -124,6 +128,18 @@ def q8_compare(cls, off, mats_fn, M, K, name):
     rec(cls, max_abs=mx_abs, max_steps=mx_steps, rel=(num / max(den, 1e-30)) ** 0.5)
     stats[cls]["tiny"] = stats[cls].get("tiny", 0) + tiny[0]
 
+def q4_compare(cls, off, mats_fn, M, K, name):
+    reg(name, off, M * rowb4(K))
+    mx_abs = 0.0; num = den = 0.0
+    for r0 in range(0, M, 4096):
+        r1 = min(M, r0 + 4096)
+        deq = dequantize_q4_0_rows(bytes(mm[off + r0 * rowb4(K): off + r1 * rowb4(K)]), r1 - r0, K)
+        w = mats_fn(r0, r1).reshape(r1 - r0, K)
+        err = np.abs(deq - w)
+        mx_abs = max(mx_abs, float(err.max()))
+        num += float((err.astype(np.float64) ** 2).sum()); den += float((w.astype(np.float64) ** 2).sum())
+    rec(cls, max_abs=mx_abs, rel=(num / max(den, 1e-30)) ** 0.5)
+
 def f32_compare(cls, off, expected, name):
     expected = np.ascontiguousarray(expected, dtype="<f4")
     reg(name, off, expected.nbytes)
@@ -139,34 +155,40 @@ f32_compare("final_norm(1+w)", H["off_final"], hf("norm.weight") + 1.0, "final_n
 
 for l in range(L):
     d = descs[l]; s = d[2:]
+    q4 = lambda slot: (d[1] >> 2 * slot & 3) == 1
     lin = types[l] == "linear_attention"
     check(d[0] == (1 if lin else 0), f"layer {l} type")
+    check(d[1] & ~0x550 == 0 and (d[1] == 0 or H["flags2"] & 4), f"layer {l} weight types 0x{d[1]:x}")
     p = f"layers.{l}."
     f32_compare("in/post_norm(1+w)", s[0], hf(p + "input_layernorm.weight") + 1.0, f"L{l}.in_norm")
     f32_compare("in/post_norm(1+w)", s[1], hf(p + "post_attention_layernorm.weight") + 1.0, f"L{l}.post_norm")
-    q8_compare("mlp_gate", s[4], lambda a, b: hf(p + "mlp.gate_proj.weight", a, b), ff, dim, f"L{l}.gate")
-    q8_compare("mlp_up", s[4] + ff * rowb(dim), lambda a, b: hf(p + "mlp.up_proj.weight", a, b), ff, dim, f"L{l}.up")
-    check(s[4] % 64 == 0 and (s[4] + ff * rowb(dim)) % 64 == 0, f"L{l} gate|up contiguity alignment")
-    q8_compare("mlp_down", s[5], lambda a, b: hf(p + "mlp.down_proj.weight", a, b), dim, ff, f"L{l}.down")
+    rb = lambda slot, K: rowb4(K) if q4(slot) else rowb(K)
+    q8_compare("mlp_gate", s[4], lambda a, b: hf(p + "mlp.gate_proj.weight", a, b), ff, dim, f"L{l}.gate", q4(4))
+    q8_compare("mlp_up", s[4] + ff * rb(4, dim), lambda a, b: hf(p + "mlp.up_proj.weight", a, b), ff, dim, f"L{l}.up",
+               q4(4))
+    check(s[4] % 64 == 0 and (s[4] + ff * rb(4, dim)) % 64 == 0, f"L{l} gate|up contiguity alignment")
+    q8_compare("mlp_down", s[5], lambda a, b: hf(p + "mlp.down_proj.weight", a, b), dim, ff, f"L{l}.down", q4(5))
     if not lin:
         a = p + "self_attn."
         qg = hf(a + "q_proj.weight").reshape(nh, 2, hd, dim)  # HF per-head [q_h | gate_h]
         qrows, grows = qg[:, 0].reshape(nh * hd, dim), qg[:, 1].reshape(nh * hd, dim)
         QD, KD = nh * hd, nkv * hd
-        q8_compare("attn_q", s[2], lambda x, y: qrows[x:y], QD, dim, f"L{l}.q")
-        q8_compare("attn_k", s[2] + QD * rowb(dim), lambda x, y: hf(a + "k_proj.weight", x, y), KD, dim, f"L{l}.k")
-        q8_compare("attn_v", s[2] + (QD + KD) * rowb(dim), lambda x, y: hf(a + "v_proj.weight", x, y), KD, dim, f"L{l}.v")
-        q8_compare("attn_gate", s[2] + (QD + 2 * KD) * rowb(dim), lambda x, y: grows[x:y], QD, dim, f"L{l}.gate_out")
-        q8_compare("attn_o", s[3], lambda x, y: hf(a + "o_proj.weight", x, y), dim, nh * hd, f"L{l}.o")
+        r2 = rb(2, dim)
+        q8_compare("attn_q", s[2], lambda x, y: qrows[x:y], QD, dim, f"L{l}.q", q4(2))
+        q8_compare("attn_k", s[2] + QD * r2, lambda x, y: hf(a + "k_proj.weight", x, y), KD, dim, f"L{l}.k", q4(2))
+        q8_compare("attn_v", s[2] + (QD + KD) * r2, lambda x, y: hf(a + "v_proj.weight", x, y), KD, dim, f"L{l}.v", q4(2))
+        q8_compare("attn_gate", s[2] + (QD + 2 * KD) * r2, lambda x, y: grows[x:y], QD, dim, f"L{l}.gate_out", q4(2))
+        q8_compare("attn_o", s[3], lambda x, y: hf(a + "o_proj.weight", x, y), dim, nh * hd, f"L{l}.o", q4(3))
         f32_compare("q/k_norm(1+w)", s[6], hf(a + "q_norm.weight") + 1.0, f"L{l}.q_norm")
         f32_compare("q/k_norm(1+w)", s[7], hf(a + "k_norm.weight") + 1.0, f"L{l}.k_norm")
         check(not any(s[8:]), f"L{l} unused slots nonzero")
     else:
         a = p + "linear_attn."
         C = 6144
-        q8_compare("dn_qkv", s[2], lambda x, y: hf(a + "in_proj_qkv.weight", x, y), C, dim, f"L{l}.qkv")
-        q8_compare("dn_z", s[2] + C * rowb(dim), lambda x, y: hf(a + "in_proj_z.weight", x, y), 2048, dim, f"L{l}.z")
-        q8_compare("dn_out", s[3], lambda x, y: hf(a + "out_proj.weight", x, y), dim, 2048, f"L{l}.out")
+        q8_compare("dn_qkv", s[2], lambda x, y: hf(a + "in_proj_qkv.weight", x, y), C, dim, f"L{l}.qkv", q4(2))
+        q8_compare("dn_z", s[2] + C * rb(2, dim), lambda x, y: hf(a + "in_proj_z.weight", x, y), 2048, dim, f"L{l}.z",
+                   q4(2))
+        q8_compare("dn_out", s[3], lambda x, y: hf(a + "out_proj.weight", x, y), dim, 2048, f"L{l}.out", q4(3))
         cw = hf(a + "conv1d.weight")[:, 0, :]  # [6144,4]
         f32_compare("conv_w tap-major", s[6], cw.T, f"L{l}.conv")
         f32_compare("negExpA", s[7], (-np.exp(hf(a + "A_log").astype(np.float64))).astype(np.float32), f"L{l}.negExpA")
@@ -220,6 +242,9 @@ for cls, s in stats.items():
     if q:
         check(s["max_steps"] <= 0.56, f"{cls}: err/step {s['max_steps']:.3f} > 0.56")
         check(s["rel"] < 0.01, f"{cls}: rel err {s['rel']:.4f} >= 1%")
+    if cls.startswith("q4:"):
+        check(s["rel"] < 0.15, f"{cls}: rel err {s['rel']:.4f} >= 15%")
+        q = True
     print(f"{cls:22s} {s['n']:4d} {s['max_abs']:12.3e} {s['max_steps']:13.3f} {s['rel']:10.2e}  {'-' if q else s['exact']!s:10s} {s.get('tiny', '') if q else ''}")
 print("\nRESULT:", "PASS" if not fails else f"FAIL ({len(fails)})")
 sys.exit(1 if fails else 0)

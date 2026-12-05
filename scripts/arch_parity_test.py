@@ -59,8 +59,8 @@ def main():
     T = a.timeout
 
     hx, ha = run(X + ["--help"], T), run(A + ["--help"], T)
-    ux = hx[2].split(b"\n", 1)[1] if b"\n" in hx[2] else hx[2]
-    ua = ha[2].split(b"\n", 1)[1] if b"\n" in ha[2] else ha[2]
+    ux = hx[1].split(b"\n", 1)[1] if b"\n" in hx[1] else hx[1]   # --help: stdout
+    ua = ha[1].split(b"\n", 1)[1] if b"\n" in ha[1] else ha[1]
     check("usage text (past the first line)", ux == ua)
     check("--help exit status", hx[0] == ha[0], "%d vs %d" % (hx[0], ha[0]))
 
@@ -74,6 +74,8 @@ def main():
     bad.append(["-m", m, "-p", "x", "--kernel", "nosuch"])
     bad.append(["-m", m, "-p", "x", "--kv", "f8"])
     bad.append(["-m", m, "-p", "x", "--kv"])
+    bad.append(["-m", m, "-p", "x", "--bogus"])
+    bad.append(["-m", m, "-p", "x", "extra"])
     for args in bad:
         rx, ra = run(X + args, T), run(A + args, T)
         if any("use the qwen35 build" in l for l in err_lines(rx[2])):

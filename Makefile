@@ -323,12 +323,14 @@ $(OS_BUILD)/%.o: $(P2_DIR)/%.asm $(P2_DIR)/os_constants.inc $(SHARED_DIR)/consta
 
 $(OS_BUILD)/fbcon.o: $(P2_DIR)/font8x8.inc
 
+$(OS_BUILD)/boot.o $(OS_BUILD)/kernel.o: $(P2_DIR)/uefi_handoff.inc
+
 $(OS_BUILD)/kernel.o: $(CHAT_SESSIONS_STAMP)
 
 $(OS_BUILD)/math.o: $(SHARED_DIR)/math.asm $(SHARED_DIR)/isa.inc $(SHARED_DIR)/sse2_compat.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
-$(OS_BUILD)/matmul.o: $(SHARED_DIR)/$(MATMUL_SRC).asm $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
+$(OS_BUILD)/matmul.o: $(SHARED_DIR)/$(MATMUL_SRC).asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
 $(OS_BUILD)/tokenizer.o: $(SHARED_DIR)/tokenizer.asm $(SHARED_DIR)/constants.inc | $(OS_BUILD)
@@ -340,7 +342,7 @@ $(OS_BUILD)/ctxshift.o: $(SHARED_DIR)/ctxshift.asm $(SHARED_DIR)/constants.inc $
 $(OS_BUILD)/usb2ps2.o: $(SHARED_DIR)/usb2ps2.asm | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
-$(OS_BUILD)/transformer.o: $(SHARED_DIR)/transformer.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/sse2_compat.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
+$(OS_BUILD)/transformer.o: $(SHARED_DIR)/transformer.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(SHARED_DIR)/sse2_compat.inc $(FAST_Q8_STAMP) | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
 $(OS_ELF64): $(OS_OBJS) $(P2_DIR)/linker.ld
@@ -1780,6 +1782,8 @@ EXPORT_REF ?= 47808f6
 # the byte comparison; skipped with a SKIP line when the commit is not in this
 # clone.
 EXPORT_REF35 ?= b8f5612
+# Upstream's exporter with Qwen3.5 Q4_0 slots (#116), for the byte comparison of those files
+EXPORT_REF35Q4 ?= 22f9298
 .PHONY: test-export
 Q4_EXPORT_REF ?= $(COMPAT_REF)
 test-export: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET))
@@ -1790,10 +1794,14 @@ test-export: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET) $(A64_EX
 		|| rm -f $(BUILD)/export-test/export_weights_ref35.py
 	-git show $(Q4_EXPORT_REF):scripts/export_weights.py > $(BUILD)/export-test/q4ref.tmp 2>/dev/null \
 		&& mv $(BUILD)/export-test/q4ref.tmp $(BUILD)/export-test/export_weights_q4ref.py
+	rm -f $(BUILD)/export-test/export_weights_up35q4.py
+	-git show $(EXPORT_REF35Q4):scripts/export_weights.py > $(BUILD)/export-test/up35q4.tmp 2>/dev/null \
+		&& mv $(BUILD)/export-test/up35q4.tmp $(BUILD)/export-test/export_weights_up35q4.py
 	$(PYTHON) scripts/test_export.py --work $(BUILD)/export-test --old $(BUILD)/export-test/export_weights_ref.py \
 		$$(test -s $(BUILD)/export-test/export_weights_q4ref.py && echo --q4-ref $(BUILD)/export-test/export_weights_q4ref.py) \
 		$(if $(filter x86_64,$(HOST_ARCH)),--engines $(TARGET) $(A64_EXACT_TARGET) --run "$(A64_RUN)") \
 		$$(test -f $(BUILD)/export-test/export_weights_ref35.py && echo --old35 $(BUILD)/export-test/export_weights_ref35.py) \
+		$$(test -f $(BUILD)/export-test/export_weights_up35q4.py && echo --up35q4 $(BUILD)/export-test/export_weights_up35q4.py) \
 		$(if $(filter x86_64,$(HOST_ARCH)),--engines35 $(Q35_TARGET) $(A64_EXACT_TARGET))
 
 # Model files and engines of this tree against upstream's at one pinned
@@ -2375,6 +2383,15 @@ test-long-prompt-x86: $(TARGET) $(SYNTH_DIR)/models.json
 test-long-prompt-a64: $(A64_TARGET) $(SYNTH_DIR)/models.json
 	$(PYTHON) scripts/test_long_prompt.py --bin $(A64_TARGET) --model $(SYNTH_DIR)/long_ctx.asmbin --run "$(A64_RUN)" \
 		$(foreach f,$(TEST_LONG_GGUF),--gguf $(f))
+
+# Command-line errors (missing value, unknown option, unexpected argument:
+# exit status 1 with the usage text) and -h / --help (usage on stdout, exit
+# status 0), the same on both engines
+.PHONY: test-cli-x86 test-cli-a64
+test-cli-x86: $(TARGET)
+	ASMLLM_RUN="$(X86_RUN)" $(PYTHON) scripts/test_inference_cli.py $(TARGET)
+test-cli-a64: $(A64_TARGET)
+	ASMLLM_RUN="$(A64_RUN)" $(PYTHON) scripts/test_inference_cli.py $(A64_TARGET)
 
 # The load step: models streamed into the layouts of forced kernels, files the
 # engine refuses, and a case the load step leaves to the engine.

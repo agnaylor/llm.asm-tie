@@ -31,7 +31,7 @@ A Qwen3 model can be exported with 4-bit layer matrices, and optionally a 4-bit 
 - The embedding / LM head is Q8_0 by default, Q4_0 with `--embed-quant q4_0` (also in a Q4_K file).
 - Qwen3-0.6B, 1.7B and 4B fit both formats. Files with Q4 layers and a Q8_0 embedding: 423,268,544 B (0.6B), 1,133,805,760 B (1.7B), 2,467,764,416 B (4B), the same for Q4_0 and Q4_K.
 - Q4_K is the 4-bit format to use: on Qwen3-1.7B its perplexity is close to Q8_0, and Q4_0 is far from it ([Quality](#quality)). Q4_0 is at most 7% faster at its best thread count on the Gravitons.
-- The Q4 `.asmbin` formats are for Qwen3 only: the exporter refuses the Q4 options for a Qwen3.5 checkpoint. Qwen3.5 with 4-bit weights runs from a GGUF file ([Q4_K in Qwen3.5 files](#q4_k-in-qwen35-files)).
+- The Q4 `.asmbin` formats (Q4_0 and Q4_K) are for Qwen3. For a Qwen3.5 checkpoint the exporter's `--quant q4_0` (with `--q8-keep`) writes Q4_0 slots into its version 3 file (flags2 EXT_QUANT, [scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md), "Q4_0 slots"), the format of upstream's exporter; Qwen3.5 with Q4_K weights runs from a GGUF file ([Q4_K in Qwen3.5 files](#q4_k-in-qwen35-files)).
 
 | Option | Meaning |
 |---|---|
@@ -233,7 +233,7 @@ The engine computes a layer's q, k, v and gate rows (full attention), or its qkv
 
 Rows that follow each other with one type in the engine are one matrix; the layer multiplies each matrix into its part of the projection buffer. A row's result does not depend on which matrix it is in, so a file whose rows all have one type gives the bytes it gave as one matrix.
 
-There is no `.asmbin` for such a file: the version 3 layout of Qwen3.5 holds Q8_0 matrices only ([scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md), "No Q4 form"), the exporter does not quantize a Qwen3.5 checkpoint to 4 bits, and `scripts/gguf_to_asmbin.py` refuses the file. So Qwen3.5 with Q4_K weights runs as Q4_K from the GGUF file, on both engines, with the same bytes in exact mode ([On the x86-64 engine](#on-the-x86-64-engine)). The check is `scripts/gguf_ref.py`, which runs the Qwen3.5 forward pass in numpy on the weights the loader makes. GGUF's Q4_0 type is not read, in a Qwen3.5 file as in a Qwen3 one: the engine's Q4_0 rows have another block layout and no loader conversion exists.
+There is no `.asmbin` for such a file: the version 3 layout of Qwen3.5 holds Q8_0 matrices and Q4_0 slots only ([scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md), "Q4 in this layout"), and `scripts/gguf_to_asmbin.py` refuses the file. So Qwen3.5 with Q4_K weights runs as Q4_K from the GGUF file, on both engines, with the same bytes in exact mode ([On the x86-64 engine](#on-the-x86-64-engine)). The check is `scripts/gguf_ref.py`, which runs the Qwen3.5 forward pass in numpy on the weights the loader makes. GGUF's Q4_0 type is not read, in a Qwen3.5 file as in a Qwen3 one: the engine's Q4_0 rows have another block layout and no loader conversion exists.
 
 Recorded from `Qwen3.5-2B-Q4_K_M.gguf` (Unsloth's quantization, 1,280,835,840 bytes): 46 metadata keys, 320 tensors, the chat template of the Q8_0 file. `token_embd` Q6_K; `attn_qkv` and `ssm_out` Q5_K and `attn_gate` Q4_K in the 18 Gated DeltaNet layers; `attn_q`, `attn_k` and `attn_output` Q4_K in the six full-attention layers, `attn_v` Q6_K in layers 3, 7, 11 and 23 and Q4_K in 15 and 19; `ffn_gate` and `ffn_up` Q4_K in all layers; `ffn_down` Q6_K in layers 0, 1, 2, 5, 8, 11, 14, 17, 20 to 23 and Q4_K in the others; `ssm_alpha` and `ssm_beta` Q8_0.
 
@@ -638,7 +638,7 @@ The prebuilt images carry exported weights: `qwen3-0.6b`, `qwen3-1.7b` (1.8 GB o
 - Its output for Qwen3-0.6B is byte-identical to upstream's exporter (`make test-export`).
 - It writes `.asmbin` v3 for Qwen3.5, with the same shard and streaming support.
 - It writes Q4_0 and Q4_K files for Qwen3 with the quantizers of upstream pull request #64; every option gives the same bytes as that exporter (`make test-export`).
-- It refuses Q4 on row lengths that do not fit (multiples of 64 for Q4_0, 256 for Q4_K), Q4 with fp32 scales, an importance matrix of another model, and the Q4 options on a Qwen3.5 checkpoint.
+- It refuses Q4 on row lengths that do not fit (multiples of 64 for Q4_0, 256 for Q4_K), Q4 with fp32 scales, an importance matrix of another model, and on a Qwen3.5 checkpoint every Q4 option but `--quant q4_0` and `--q8-keep`.
 - `--kev DIR` (Qwen3.5 only) merges the LoRA of a Kev checkpoint and writes its head next to the model: [Kev decision models](#kev-decision-models). A plain LoRA only; DoRA, rsLoRA, per-module ranks, biases, trained token rows, an adapter matrix without a base tensor or of another shape, and a head with trained delimiter rows are refused before anything is written. On a fabricated checkpoint the output is byte-identical to an export of the same checkpoint with the adapter merged into its tensors beforehand (`make test-kev-export`).
 - For a Qwen3.5 base model whose `tokenizer.json` lacks `<think>` and `</think>` (Qwen3.5-0.8B-Base), the ids come from `tokenizer_config.json`.
 

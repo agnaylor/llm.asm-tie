@@ -1563,9 +1563,13 @@ model_check:
 ; (model_init then returns -5 and main prints it). Same checks, order and text
 ; as the v3 part of aarch64/transformer.s model_check. 64-bit arithmetic.
 ; Frame: [rsp + 0..95] byte length of slots 0..11 of a type 0 layer (0 = slot
-; not used), [rsp + 96..191] the same for a type 1 layer.
+; not used), [rsp + 96..191] the same for a type 1 layer, [rsp + 192..223]
+; the Q4_0 length of slots 2..5 of a type 0 layer (HDR_FLAG2_EXT_QUANT),
+; [rsp + 224..255] of a type 1 layer, [rsp + 256] 1 when dim, hidden_dim and
+; q_dim are multiples of 64 (what Q4_0 slots need).
 ; ----------------------------------------------------------------------------
-%define MC_FRAME 200
+%define MC_FRAME 264
+%define Q35_Q4_0 (FAST_Q8 && SSE2 == 0 && AVX1 == 0)   ; Q4_0 slots: the AVX2 Q4 kernels
 model_check:
     push    rbx
     push    rbp
@@ -1732,6 +1736,46 @@ model_check:
     lea     rax, [r11*4]                ; type 0, 6 q_norm, 7 k_norm: head_dim floats
     mov     [rsp + 48], rax
     mov     [rsp + 56], rax
+    ; Q4_0 lengths (rows * (K/2 + K/16)) of slots 2..5, and whether every K is
+    ; a multiple of 64
+    mov     eax, r9d
+    or      eax, r10d
+    or      eax, ebx
+    test    eax, 63
+    setz    al
+    movzx   eax, al
+    mov     [rsp + 256], rax
+    mov     rdx, r9
+    shr     rdx, 1
+    mov     rax, r9
+    shr     rax, 4
+    add     rdx, rax                    ; rdx = Q4_0 row of dim
+    lea     rax, [r10 + r10]            ; 4 W_gateup
+    imul    rax, rdx
+    mov     [rsp + 192 + 16], rax
+    mov     [rsp + 224 + 16], rax
+    lea     rax, [rbx + r13*2]          ; type 0, 2 W_proj
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_ATTN_OUT_GATE
+    jz      .mc_nogate4
+    add     rax, rbx
+.mc_nogate4:
+    imul    rax, rdx
+    mov     [rsp + 192], rax
+    mov     rax, r10                    ; 5 W_down: dim rows of hidden
+    shr     rax, 1
+    mov     rdx, r10
+    shr     rdx, 4
+    add     rax, rdx
+    imul    rax, r9
+    mov     [rsp + 192 + 24], rax
+    mov     [rsp + 224 + 24], rax
+    mov     rax, rbx                    ; type 0, 3 W_out: dim rows of q_dim
+    shr     rax, 1
+    mov     rdx, rbx
+    shr     rdx, 4
+    add     rax, rdx
+    imul    rax, r9
+    mov     [rsp + 192 + 8], rax
 
     test    r15, r15
     jz      .mc_layers
@@ -1776,6 +1820,25 @@ model_check:
     add     rax, rsi
     imul    rax, r9
     mov     [rsp + 96 + 24], rax
+    mov     rax, r9                     ; their Q4_0 lengths
+    shr     rax, 1
+    mov     r8, r9
+    shr     r8, 4
+    add     r8, rax                     ; Q4_0 row of dim
+    lea     rax, [rsi + rbp]
+    add     rax, rax
+    imul    rax, r8
+    mov     [rsp + 224], rax
+    mov     rax, rsi
+    shr     rax, 1
+    mov     r8, rsi
+    shr     r8, 4
+    add     rax, r8
+    imul    rax, r9
+    mov     [rsp + 224 + 8], rax
+    mov     r8, r9
+    shr     r8, cl
+    add     r8, r9                      ; r8 = row_stride(dim) again
     lea     rax, [rsi + rbp*2]          ; type 1, 6 conv_w: 4 taps * conv_dim floats
     shl     rax, 4
     mov     [rsp + 96 + 48], rax
@@ -1794,8 +1857,43 @@ model_check:
     add     r15, rdi                    ; descriptor
 .mc_layer:
     mov     eax, [r15 + DESC_TYPE]
+    lea     r11, [rax*4]
+    lea     r11, [rsp + r11*8 + 192]    ; this type's Q4_0 lengths of slots 2..5
     imul    eax, eax, 96
     lea     rbx, [rsp + rax]            ; this type's slot lengths
+    ; weight types: 0 without HDR_FLAG2_EXT_QUANT, else Q8_0 (0) or Q4_0 (1)
+    ; on slots 2..5 with every K a multiple of 64; the layer's q35_lt entry
+    ; gets 1 for its Q4_0 slots
+    mov     edx, [r15 + DESC_QTYPES]
+    test    edx, edx
+    jz      .mc_qt_ok
+    lea     rax, [rel me_qtype]
+%if Q35_Q4_0
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_EXT_QUANT
+    jz      .mc_ret
+    test    edx, ~0x550                 ; value 1 at bits 4, 6, 8, 10
+    jnz     .mc_ret
+    cmp     qword [rsp + 256], 0
+    je      .mc_ret
+    mov     ecx, [rdi + HDR_N_LAYERS]
+    sub     rcx, r12
+    imul    rcx, rcx, LT_SZ
+    lea     rsi, [rel q35_lt]
+    add     rcx, rsi
+    shr     edx, 4                      ; slot 2's type in bits 0..1
+    xor     esi, esi
+.mc_qt:
+    mov     eax, edx
+    and     eax, 3
+    mov     [rcx + LT_WT + rsi], al
+    shr     edx, 2
+    inc     esi
+    cmp     esi, 4
+    jb      .mc_qt
+%else
+    jmp     .mc_ret                     ; no Q4 kernels in this build
+%endif
+.mc_qt_ok:
     xor     r13d, r13d                  ; slot
 .mc_slot:
     mov     rsi, [rbx + r13*8]
@@ -1816,13 +1914,25 @@ model_check:
     lea     rsi, [rel q35_lt]
     add     rcx, rsi
     cmp     byte [rcx + LT_WT + rax], 0
-    jne     .mc_slot_next
+    jne     .mc_slot_q4
     test    eax, eax
     jnz     .mc_slot_q8
     cmp     dword [rcx + LT_NPC], 0
     jne     .mc_slot_next
 .mc_slot_q8:
     mov     rsi, [rbx + r13*8]
+    lea     rax, [rel me_range]
+    call    .mc_in_file
+    jmp     .mc_slot_next
+.mc_slot_q4:
+    ; an .asmbin's Q4_0 slot (DESC_QTYPES): its Q4_0 length; else a GGUF
+    ; image's matrix
+    lea     ecx, [rax*2 + 4]
+    mov     esi, [r15 + DESC_QTYPES]
+    shr     esi, cl
+    test    esi, 3
+    jz      .mc_slot_next
+    mov     rsi, [r11 + rax*8]
     lea     rax, [rel me_range]
     call    .mc_in_file
 .mc_slot_next:
@@ -7075,6 +7185,7 @@ me_tokid:  db "error: a token id or the sampling limit in the model header is ou
 me_ltype:  db "error: unknown layer type in the layer table", 10, 0
 me_lin:    db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 me_slot:   db "error: a layer tensor is missing from the layer table", 10, 0
+me_qtype:  db "error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64", 10, 0
 me_range:  db "error: a tensor in the model header lies outside the file", 10, 0
 me_tokhdr: db "error: tokenizer section header lies outside the file", 10, 0
 me_tok:    db "error: a tokenizer table lies outside the file", 10, 0

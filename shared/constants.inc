@@ -128,6 +128,7 @@
 %define HDR_FLAGS2          168         ; u32, see HDR_FLAG2_*
 %define HDR_FLAG2_ATTN_OUT_GATE 1       ; full-attn q_proj also carries a sigmoid output gate
 %define HDR_FLAG2_NORMS_1PW_BAKED 2     ; exporter already stored (1+w) for zero-centered norms
+%define HDR_FLAG2_EXT_QUANT 4           ; DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180
@@ -158,8 +159,10 @@
 
 %ifdef QWEN35
 ; --- Per-layer descriptor table (HDR_OFF_LAYER_TABLE, n_layers entries) ---
-%define DESC_STRIDE         136         ; u32 type, u32 reserved, 16 x u64 absolute file offsets
+%define DESC_STRIDE         136         ; u32 type, u32 qtypes, 16 x u64 absolute file offsets
 %define DESC_TYPE           0
+%define DESC_QTYPES         4           ; 2 bits per slot i at bit 2i (slots 2..5): 0 Q8_0, 1 Q4_0
+                                        ; (the matmul_set_wq4 type); 0 unless HDR_FLAG2_EXT_QUANT
 %define DESC_OFFS           8
 %define LAYER_TYPE_FULL_ATTN 0          ; Qwen3 full attention (only type the kernel runs)
 %define LAYER_TYPE_LINEAR_ATTN 1        ; Qwen3.5 gated DeltaNet
@@ -177,14 +180,16 @@
 ; 9 gnorm_w f32[Dv], 10 W_b f32[H][dim], 11 W_a f32[H][dim]   (see scripts/ASMBIN_V3.md)
 %define N_DESC_SLOTS        12
 ; Weight types of a layer's matrices (q35_lt, one entry per layer, filled by
-; gguf.asm for a GGUF file; zero, all Q8_0, for an .asmbin): Q4_K matrices of
-; the file stay Q4_K rows (K / 2 codes, K / 16 header bytes), as on aarch64.
+; gguf.asm for a GGUF file, by model_check from DESC_QTYPES for an .asmbin):
+; Q4_K matrices of the file stay Q4_K rows (K / 2 codes, K / 16 header
+; bytes), as on aarch64; Q4_0 slots of an .asmbin are Q4_0 rows (K / 2 codes,
+; K / 32 fp16 scales).
 ; W_proj runs of one type that follow each other are one matrix: the first is
 ; slot 2 (LT_PROJM rows, 0: all), each further one a piece for its rows of the
 ; projection buffer.
 %define LT_SZ               64
 %define LT_PROJM            0           ; u32
-%define LT_WT               4           ; u8 per slot 2..5: 0 Q8_0, 2 Q4_K
+%define LT_WT               4           ; u8 per slot 2..5: 0 Q8_0, 1 Q4_0, 2 Q4_K
 %define LT_NPC              8           ; u32 pieces
 %define LT_PCWT             12          ; u8 per piece
 %define LT_PC               16          ; pieces of 16 bytes:

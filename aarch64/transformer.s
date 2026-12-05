@@ -563,7 +563,10 @@ model_layer_table:
 // a table the slot lengths are left in g_slot_len. Same checks, order
 // and text as shared/transformer.asm model_check (QWEN35). 64-bit arithmetic.
 // Frame: [sp + 0..95] byte length of slots 0..11 of a type 0 layer (0 = slot
-// not used), [sp + 96..191] the same for a type 1 layer. Leaf; clobbers x0-x17.
+// not used), [sp + 96..191] the same for a type 1 layer, [sp + 208..239] the
+// Q4_0 length of slots 2..5 of a type 0 layer (HDR_FLAG2_EXT_QUANT), [sp +
+// 240..271] of a type 1 layer, [sp + 272] 1 when dim, hidden_dim and q_dim are
+// multiples of 64 (what Q4_0 slots need). Leaf; clobbers x0-x17.
 // ----------------------------------------------------------------------------
 .macro  M3_FAIL cond, msg
         adr     x0, \msg
@@ -581,7 +584,7 @@ model_layer_table:
 
         .type model_check_v3, %function
 model_check_v3:
-        sub     sp, sp, #208
+        sub     sp, sp, #288
         str     x2, [sp, #192]                  // table
         mov     x15, x0                         // base
         mov     x14, x1                         // file size
@@ -725,6 +728,35 @@ model_check_v3:
         lsl     x0, x11, #2                     // type 0, 6 q_norm, 7 k_norm: head_dim floats
         str     x0, [sp, #48]
         str     x0, [sp, #56]
+        // Q4_0 lengths (rows * (K/2 + K/16)) of slots 2..5, and whether every K
+        // is a multiple of 64
+        orr     x0, x9, x10
+        orr     x0, x0, x13
+        tst     x0, #63
+        cset    x0, eq
+        str     x0, [sp, #272]
+        lsr     x1, x9, #1
+        add     x1, x1, x9, lsr #4              // Q4_0 row of dim
+        add     x0, x10, x10                    // 4 W_gateup
+        mul     x0, x0, x1
+        str     x0, [sp, #208 + 16]
+        str     x0, [sp, #240 + 16]
+        lsr     x0, x10, #1                     // 5 W_down: dim rows of hidden
+        add     x0, x0, x10, lsr #4
+        mul     x0, x0, x9
+        str     x0, [sp, #208 + 24]
+        str     x0, [sp, #240 + 24]
+        add     x0, x13, x16, lsl #1            // type 0, 2 W_proj
+        ldr     w2, [x15, #HDR_FLAGS2]
+        tbz     w2, #0, 12f                     // HDR_FLAG2_ATTN_OUT_GATE
+        add     x0, x0, x13
+12:
+        mul     x0, x0, x1
+        str     x0, [sp, #208]
+        lsr     x0, x13, #1                     // type 0, 3 W_out: dim rows of q_dim
+        add     x0, x0, x13, lsr #4
+        mul     x0, x0, x9
+        str     x0, [sp, #208 + 8]
 
         cbz     x5, 6f
         // DeltaNet shape the kernels implement: 1..32 value heads, a whole number of value heads
@@ -763,6 +795,16 @@ model_check_v3:
         add     x0, x0, x3
         mul     x0, x0, x9
         str     x0, [sp, #96 + 24]
+        lsr     x1, x9, #1                      // their Q4_0 lengths
+        add     x1, x1, x9, lsr #4
+        add     x0, x3, x4
+        lsl     x0, x0, #1
+        mul     x0, x0, x1
+        str     x0, [sp, #240]
+        lsr     x0, x3, #1
+        add     x0, x0, x3, lsr #4
+        mul     x0, x0, x9
+        str     x0, [sp, #240 + 8]
         add     x0, x3, x4, lsl #1              // type 1, 6 conv_w: 4 taps * conv_dim floats
         lsl     x0, x0, #4
         str     x0, [sp, #96 + 48]
@@ -782,10 +824,41 @@ model_check_v3:
         mov     x2, #96
         mul     x1, x1, x2
         add     x1, sp, x1                      // this type's slot lengths
+        // weight types: 0 without HDR_FLAG2_EXT_QUANT, else Q8_0 (0) or Q4_0
+        // (1) on slots 2..5 with every K a multiple of 64
+        ldr     w5, [x7, #DESC_QTYPES]
+        cbz     w5, 13f
+        .ifdef  A64_PORTABLE
+        adr     x0, me_qtype                    // no Q4 kernels in this build
+        b       .Lmc3_ret
+        .else
+        ldr     w3, [x15, #HDR_FLAGS2]
+        tst     w3, #HDR_FLAG2_EXT_QUANT
+        M3_FAIL eq, me_qtype
+        mov     w3, #0x550                      // value 1 at bits 4, 6, 8, 10
+        bics    wzr, w5, w3
+        M3_FAIL ne, me_qtype
+        ldr     x3, [sp, #272]
+        cmp     x3, #0
+        M3_FAIL eq, me_qtype
+        .endif
+13:
         mov     x2, #0                          // slot
 8:
         ldr     x3, [x1, x2, lsl #3]
         cbz     x3, 9f
+        sub     x4, x2, #2                      // a Q4_0 slot: its Q4_0 length
+        cmp     x4, #3
+        b.hi    14f
+        lsl     x0, x2, #1
+        lsr     w0, w5, w0
+        tst     w0, #3
+        b.eq    14f
+        ldr     w0, [x7, #DESC_TYPE]
+        add     x0, x4, x0, lsl #2
+        add     x0, sp, x0, lsl #3
+        ldr     x3, [x0, #208]
+14:
         add     x4, x7, x2, lsl #3
         ldr     x4, [x4, #DESC_OFFS]
         cmp     x4, #0
@@ -828,7 +901,7 @@ model_check_v3:
 .Lmc3_range:
         adr     x0, me_range
 .Lmc3_ret:
-        add     sp, sp, #208
+        add     sp, sp, #288
         ret
         .size model_check_v3, . - model_check_v3
 
@@ -1099,6 +1172,7 @@ me_v3_q35q4: .asciz "error: Qwen3.5 model file with Q4 flags, which is not suppo
 me_v3_q4tab: .asciz "error: .asmbin v3 with a uniform layer stride and a 256-byte header: neither a Q4 nor a Qwen3.5 file\n"
 me_lin:    .asciz "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)\n"
 me_slot:   .asciz "error: a layer tensor is missing from the layer table\n"
+me_qtype:  .asciz "error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64\n"
 me_layout: .asciz "error: the model was loaded for another kernel than the one selected\n"
         .balign 4
 // Qwen3 template ids, in the order of the v3 header fields (HDR_TOK_ENDOFTEXT ..)
