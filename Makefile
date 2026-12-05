@@ -1056,7 +1056,7 @@ A64_TINY         := $(A64_BUILD)/tiny
 A64_P1_TINY_OBJS := $(filter-out $(A64_BUILD)/threads.o %/matmul.o,$(A64_P1_OBJS)) $(A64_XDIR)/matmul.o $(A64_TINY)/threads.o
 
 .PHONY: inference-a64-tiny test-e2e-a64-tiny test-tp-stress-a64 test-tp-stress-a64-all soak-a64 \
-        tp-stress-vars test-tp-stress-var tp-stress-plant test-tp-stress-plant
+        tp-stress-vars test-tp-stress-var tp-stress-plant test-tp-stress-plant test-tp-stress-plant-all
 
 $(A64_TINY):
 	mkdir -p $(A64_TINY)
@@ -1206,6 +1206,11 @@ tp-stress-plant: $(A64_BUILD)/tp_stress.o $(TP_STRESS_OBJS)
 
 test-tp-stress-plant: tp-stress-plant
 	$(A64_RUN) $(A64_BUILD)/plant/$(PLANT)/tp_stress $(TP_RUN_ARGS)
+
+# Every planted bug with its own arguments for TP_SECONDS: each logic bug must be caught, the
+# controls must pass, the ordering bugs are reported (plant_bugs.py --run).
+test-tp-stress-plant-all: tp-stress-plant
+	$(PYTHON) $(PLANT_PY) --run --out $(A64_BUILD)/plant --runner "$(A64_RUN)" --seconds $(TP_SECONDS)
 
 # Full-binary soak: loops the thread-determinism e2e invocations at many -t
 # values for SOAK_SECONDS, byte-comparing every run against the x86 golden.
