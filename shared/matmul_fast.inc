@@ -791,22 +791,21 @@ q8f_amx_prep:
     lea     r8, [r8 + rdi*4]            ; group B tables + 4 * token
     imul    r9, rax, Q8F_SG_STRIDE
     lea     r9, [r9 + rdi*4]            ; group's scale tables + 4 * token
-    xor     eax, eax                    ; 4-byte group i
-    shr     rcx, 2
+    mov     r10, rcx
+    shr     r10, 5                      ; blocks
+    mov     rax, r8
 .b:
-    mov     r10d, [rsi + rax*4]
-    mov     r11, rax
-    shr     r11, 3
-    shl     r11, 9                      ; (i / 8) * 512
-    mov     edi, eax
-    and     edi, 7
-    shl     edi, 6                      ; (i % 8) * 64
-    add     r11, rdi
-    mov     [r8 + r11], r10d
-    inc     rax
-    cmp     rax, rcx
-    jb      .b
-    shr     rcx, 3                      ; blocks
+%assign qp_q 0
+%rep 8
+    mov     r11d, [rsi + qp_q*4]
+    mov     [rax + qp_q*64], r11d       ; row q of block b's table
+%assign qp_q qp_q + 1
+%endrep
+    add     rsi, 32
+    add     rax, 512
+    dec     r10
+    jnz     .b
+    shr     rcx, 5                      ; blocks
     lea     r8, [rel q8f_s]
     add     r8, r9
     lea     rsi, [rel q8f_m]
