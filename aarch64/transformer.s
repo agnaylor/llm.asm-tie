@@ -43,6 +43,7 @@
         .global g_ctx
         .global g_model_err
         .global g_kv_f16
+        .global g_gb_widen
         .global model_init
         .global model_free
         .global transformer_forward
@@ -3980,11 +3981,16 @@ gqa_attn_range:
         .equ    GB_QQ,     (GB_QT1 + 8 * GB_QMAX)   // its q
         .equ    GB_QO,     (GB_QQ + 8 * GB_QMAX)    // its output
         .equ    GB_NQUAD,  (GB_QO + 8 * GB_QMAX)
-        .equ    GB_SPILL,  ((GB_NQUAD + 8 + 15) & ~15)  // 8 vectors
+        .equ    GB_RBV,    (GB_NQUAD + 8)           // gb_v_tiled: bytes of a row of this block
+        .equ    GB_SPILL,  ((GB_RBV + 8 + 15) & ~15)    // 8 vectors
         .equ    GB_PT,     (GB_SPILL + 128)         // a quad's p, transposed (GB_VBLK x 16)
         .equ    GB_QTB,    ((GB_PT + 16 * GB_VBLK + 63) & ~63)
         .equ    GB_QTMAXHD, 256                     // head_dim of the kernel, at most
-        .equ    GB_FRAME,  (GB_QTB + (GB_QMAX / 4) * GB_QTMAXHD * 16)
+        // 16-bit cached rows (head_dim <= GB_KWHD): a block of GB_VBLK K or V
+        // rows widened once for all the item's quads
+        .equ    GB_KWHD,   128
+        .equ    GB_KW,     ((GB_QTB + (GB_QMAX / 4) * GB_QTMAXHD * 16 + 63) & ~63)
+        .equ    GB_FRAME,  (GB_KW + GB_VBLK * GB_KWHD * 4)
 
 // GB_DONE hreg: GA_DONE for head hreg of row x28 (chunks x22 > 1). hreg
 // must be callee-saved. Clobbers x0-x2, x9-x15, v0-v7, v16, v17, v24-v31.
@@ -4678,13 +4684,19 @@ ga_block_range:
 .Lgbqs\@:
 .endm
 
-// GBT_QLOOP h: gb_scores_tiled's quads (h: 16-bit cached rows, widened
+// GBT_QLOOP h, blk: gb_scores_tiled's quads (h: 16-bit cached rows, widened
 // exactly before the same multiply-adds). x13 = bytes of a cached row.
-.macro  GBT_QLOOP h
-.Lgbt_q\h:
+// blk: only keys x0..x1 (a block of rows widened into GB_KW), then on to
+// .Lgbt_bn.
+.macro  GBT_QLOOP h, blk=0
+.Lgbt_q\h\blk:
         ldr     x9, [x8, #GB_NQUAD]
         cmp     x22, x9
+.if \blk
+        b.hs    .Lgbt_bn
+.else
         b.hs    .Lgbt_done
+.endif
         add     x23, x8, #GB_QTB
         mul     x10, x22, x20
         add     x23, x23, x10, lsl #2           // Qt of the quad
@@ -4693,10 +4705,16 @@ ga_block_range:
         add     x16, x8, #GB_QS
         add     x16, x16, x22, lsl #5           // its scores
         ldr     x24, [x15, #24]                 // the quad's last position (lane 3)
+.if \blk
+        cmp     x24, x1
+        csel    x24, x24, x1, ls                // ... within the block
+        mov     x26, x0
+.else
         ldr     x26, [x8, #GB_T0]
-.Lgbt_t\h:
+.endif
+.Lgbt_t\h\blk:
         cmp     x26, x24
-        b.hi    .Lgbt_qn\h
+        b.hi    .Lgbt_qn\h\blk
         madd    x25, x26, x13, x28              // K row of t
         add     x14, x25, x13                   // of t + 1, or t again past x24
         cmp     x26, x24
@@ -4799,10 +4817,25 @@ ga_block_range:
         GBQST   2
         GBQST   3
         add     x26, x26, #2
-        b       .Lgbt_t\h
-.Lgbt_qn\h:
+        b       .Lgbt_t\h\blk
+.Lgbt_qn\h\blk:
         add     x22, x22, #1
-        b       .Lgbt_q\h
+        b       .Lgbt_q\h\blk
+.endm
+
+// GB_WIDEN src, dst, bytes: the 16-bit floats of bytes (> 0, a multiple of
+// 32) at src widened exactly to float32 at dst. Advances src and dst;
+// clobbers bytes, v0-v3, v6, v7.
+.macro  GB_WIDEN src, dst, bytes
+.Lgbw\@:
+        ldp     q6, q7, [\src], #32
+        fcvtl   v0.4s, v6.4h
+        fcvtl2  v1.4s, v6.8h
+        fcvtl   v2.4s, v7.4h
+        fcvtl2  v3.4s, v7.8h
+        st1     {v0.4s, v1.4s, v2.4s, v3.4s}, [\dst], #64
+        subs    \bytes, \bytes, #32
+        b.ne    .Lgbw\@
 .endm
 
 // ----------------------------------------------------------------------------
@@ -4932,7 +4965,41 @@ gb_scores_tiled:
         b.ne    .Lgbt_h
         GBT_QLOOP 0
 .Lgbt_h:
+        ADDR    x9, g_gb_widen
+        ldr     x9, [x9]
+        cbz     x9, .Lgbt_h1
+        cmp     x20, #(GB_KWHD * 4)
+        b.ls    .Lgbt_w
+.Lgbt_h1:
         GBT_QLOOP 1
+        // 16-bit rows, head_dim <= GB_KWHD, g_gb_widen: per block of GB_VBLK keys x0..x1,
+        // its rows widened once into GB_KW, then every quad's scores of them
+        // from there (the widening is exact: the same products as GBT_QLOOP 1)
+.Lgbt_w:
+        mov     x2, x28                         // 16-bit K of the KV head
+        mov     x3, x13                         // its row bytes
+        add     x4, x8, #(GB_KW & ~0xfff)
+        add     x4, x4, #(GB_KW & 0xfff)
+        ldr     x0, [x8, #GB_T0]                // block start
+.Lgbt_blk:
+        ldr     x9, [x8, #GB_TL]
+        cmp     x0, x9
+        b.hi    .Lgbt_done
+        add     x1, x0, #(GB_VBLK - 1)
+        cmp     x1, x9
+        csel    x1, x1, x9, ls                  // block end
+        madd    x6, x0, x3, x2
+        mov     x7, x4
+        sub     x17, x1, x0
+        madd    x17, x17, x3, x3                // its bytes
+        GB_WIDEN x6, x7, x17
+        msub    x28, x0, x20, x4                // row t at x28 + t * head_bytes
+        mov     x13, x20
+        mov     x22, #0
+        GBT_QLOOP 0, 1
+.Lgbt_bn:
+        add     x0, x1, #1
+        b       .Lgbt_blk
 .Lgbt_done:
         ldp     x29, x30, [sp], #16
         ret
@@ -4955,7 +5022,6 @@ gb_scores_tiled:
 gb_v_tiled:
         stp     x29, x30, [sp, #-16]!
         add     x8, sp, #16
-        ldr     x28, [x8, #GB_VS]
         ldr     x27, [x8, #GB_T0]               // block start
 .Lgbv_b:
         ldr     x9, [x8, #GB_TL]
@@ -4964,6 +5030,28 @@ gb_v_tiled:
         add     x26, x27, #(GB_VBLK - 1)
         cmp     x26, x9
         csel    x26, x26, x9, ls                // block end
+        ldr     x28, [x8, #GB_VS]
+        ldr     x10, [x8, #GB_RB]
+        str     x10, [x8, #GB_RBV]
+        cmp     x10, x20
+        b.eq    10f
+        ADDR    x9, g_gb_widen
+        ldr     x9, [x9]
+        cbz     x9, 10f
+        cmp     x20, #(GB_KWHD * 4)
+        b.hi    10f
+        // 16-bit rows, head_dim <= GB_KWHD, g_gb_widen: the block's rows widened once
+        // into GB_KW, then every quad's outputs read them as float32 rows
+        madd    x9, x27, x10, x28
+        add     x11, x8, #(GB_KW & ~0xfff)
+        add     x11, x11, #(GB_KW & 0xfff)
+        mov     x12, x11
+        sub     x13, x26, x27
+        madd    x13, x13, x10, x10
+        GB_WIDEN x9, x12, x13
+        msub    x28, x27, x20, x11              // row t at x28 + t * head_bytes
+        str     x20, [x8, #GB_RBV]
+10:
         mov     x22, #0                         // quad
 .Lgbv_q:
         ldr     x9, [x8, #GB_NQUAD]
@@ -5036,7 +5124,7 @@ gb_v_tiled:
         add     x13, x8, #GB_PT
         sub     x12, x25, x27
         add     x12, x12, #1
-        ldr     x10, [x8, #GB_RB]
+        ldr     x10, [x8, #GB_RBV]
         cmp     x10, x20
         b.ne    .Lgbv_4h
         madd    x24, x27, x20, x28
@@ -5119,7 +5207,7 @@ gb_v_tiled:
         ld1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x9]
 7:
         mov     x5, x2
-        ldr     x10, [x8, #GB_RB]
+        ldr     x10, [x8, #GB_RBV]
         cmp     x10, x20
         b.ne    .Lgbv_8h
         madd    x24, x2, x20, x28
@@ -5444,6 +5532,7 @@ g_ctx:
 g_slot_len:                                     // byte length of the 12 slots of a type 0 layer,
         .skip   192                             // then of a type 1 layer (0: slot not used)
 g_kv_f16:  .skip  8                          // KV cache: 0 f32, 1 f16 (main: 2 = --kv f16)
+g_gb_widen: .skip 8                          // 1: prompt attention widens 16-bit K / V blocks once per item (main: no i8mm)
         .balign 8
 g_model_err:                                    // message of the last model_init -5
         .skip   8

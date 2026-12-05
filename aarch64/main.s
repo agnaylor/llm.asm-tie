@@ -222,6 +222,16 @@ _start:
         b       2b
 3:
         STQ     x13, g_hwcap2
+        // Without i8mm (Neoverse N1: Graviton2, Ampere Altra) prompt attention
+        // over a 16-bit KV cache widens each block of K and V rows once for
+        // all of an item's queries (g_gb_widen); faster there, not on V1 / V2.
+        // The ARMv8.0 build (other cores, not measured) keeps the old path.
+        .ifndef A64_PORTABLE
+        tbnz    x13, #13, 4f                    // HWCAP2_I8MM
+        mov     x10, #1
+        STQ     x10, g_gb_widen
+4:
+        .endif
         .ifdef A64_PORTABLE
         tbz     x11, #HWCAP_ASIMD_BIT, .Lerr_cpu
         .else
