@@ -111,12 +111,13 @@ On ARM:
 | Publish job (bump generation)     | lock xadd          | `ldaddal` after plain stores     |
 | Worker reads generation           | plain mov          | `ldar`                           |
 | Worker signals done               | plain store        | `stlr`                           |
-| Main waits on done slots          | plain cmp          | `ldar` then cmp                  |
+| Main waits on done slots          | plain cmp          | plain loads, then `dmb ishld`    |
 | Sleep/wake (Dekker) re-check      | lock inc; re-read  | atomic; `dmb ish`; `ldar`        |
-| Spin hint                         | pause              | `isb`                            |
+| Spin hint                         | pause              | none (workers), `isb` (main)     |
 
 Rows are independent, so output is identical across thread counts whatever
-the partition; the pool claims chunks dynamically (see "Thread pool").
+the partition; each thread takes its range in chunks, then others' leftovers
+(see "Ranges per thread").
 Shared words sit on their own 128-byte lines. Worker stacks via mmap.
 
 ## Verification
@@ -361,7 +362,8 @@ spin-then-futex waiting. Differences, all for performance under real core
 counts (the x86 design, measured natively on ARM, fell from ~250 to 4.4 tok/s
 at `-t 18` on 18 vCPUs):
 
-1. **Dynamic chunk claiming (default).** Every participant, main thread
+1. **Ranges per thread (default, `A64_POOL=1`).** See "Ranges per thread"
+   below. With `A64_POOL=0`, **dynamic chunk claiming**: every participant, main thread
    included, claims the next chunk of rows (matmul) or heads (attention) from
    a shared counter until the job is exhausted; a slow or descheduled thread
    holds at most one chunk. Rows and heads are independent, so who
@@ -399,7 +401,9 @@ have 128-byte L2 lines, Neoverse 64):
 | `tp_claim.CLAIM_DONE` u64 | main plain (publish, = 0); all participants `ldaddal` +rows | main `ldar` (join) |
 | `tp_join.JOIN_WAIT` u32 | main `swpal` 1 / `stlr` 0 | completing thread `ldr` after `dmb ish` |
 | `tp_join.JOIN_WORD` u32 (futex word, never reset) | completing thread `ldaddal` +1 | main `ldar`; kernel futex |
-| `tp_done_arr[t]` u32, 128 B stride | worker t `stlr` (static mode per job; both modes: exit ack); tp_init plain | main `ldar` |
+| `tp_done_arr[t]` u32, 128 B stride (ranges: u64 `rows<<32\|G`) | worker t `stlr` (static and ranges per job; every mode: exit ack); tp_init plain | main `ldar` (ranges: plain, then `dmb ishld`) |
+| `tp_ctl.dgen` u32 (ranges) | main plain (`G + 2^31`, `dmb ishst`, fields, `G`) | all `ldar` |
+| `tp_rng[t]` `G<<32\|next`, `G<<32\|end`, chunk (ranges) | all `casal` (first look sets it up for G; end word `stlr`) | all `ldr` / `ldar` |
 | `tp_stacks[t]` | main | main |
 
 Register/stack details: the worker's tid is in callee-saved `x21` at the
@@ -407,6 +411,63 @@ Register/stack details: the worker's tid is in callee-saved `x21` at the
 stack top differ), so nothing is popped from the new stack; the stack top is
 page aligned, so `sp` is 16-byte aligned at the first instruction. The worker
 zeroes `x29`/`x30` and keeps its state in x19-x27 across AAPCS64 calls.
+
+### Ranges per thread
+
+The default work split (`A64_POOL=1`, the x86 pool's design of
+`shared/threads.asm` without its topology): thread t of N owns the range
+`[ceil(t*U/N), ceil((t+1)*U/N))` of a job's U units, llama.cpp's static
+slice, kept in a word on a 128-byte line of its own (`tp_rng[t]`:
+`G<<32 | next`, then `G<<32 | end` and the chunk). It takes the range in
+`A64_NCH` chunks (4) by `casal` on that word, which no other thread touches
+while the owner keeps up, then what is left of the ranges of the next
+`A64_STEAL_WIN - 1` threads (7): one look at a range's word (and, with
+`ldar`, its end word, stored last) skips a range already used up. It
+reports the rows it ran in its done slot (`stlr rows<<32 | G`); the job is
+done when the rows reported for G add up to M, so a thread that has not
+seen the job, or was preempted, holds up at most the chunk it is running.
+The caller runs its range as tid 0, then sums the slots with plain loads
+(their misses overlap; `dmb ishld` once they add up) and, still waiting
+twice its own time after its range (+ about 2 us), takes what is left in
+every range. A matmul's unit is 4 rows (`A64_MM_UNIT_SHIFT=2`), the row
+group of the interleaved copies (q8il.inc, q4il.inc), whose kernels read a
+group whole for any of its rows; attention items are their own unit; a
+prompt chunk's matmul takes at least `A64_MM_CHUNK_MIN` rows per claim.
+
+Ordering, in addition to edges 1-9 below (which hold as they are for the
+generation, the sleep paths and shutdown):
+- **Descriptor generation.** `CTL_DGEN` is G while job G's fields are in
+  `tp_ctl`. The caller writes `G + 2^31` (no job's), `dmb ishst`, the fields,
+  `CTL_DGEN = G`, then `ldaddal gen`. A thread reads `ldar CTL_DGEN` before
+  it reads M and N; after every successful claim it runs `dmb ishld` (the
+  bounds it computed came from fields read before) and `ldar CTL_DGEN`; if
+  that is not G it leaves without running the chunk. A chunk claimed for G
+  that is not reported keeps G from completing, so while it holds one the
+  caller cannot have started G+1's fields: a thread that passes the check
+  computes G's rows with G's fields, and a thread late for G (the case
+  that made the shared claim word self-describing, above) finds every range
+  of G used up, a later job's word, or the descriptor changed.
+- **Range words.** A word is set up for G (`casal` from an older tag to
+  `G<<32 | start`) by whoever looks at it first; once tagged G it is only
+  advanced, so every unit of G is claimed once. A later tag means G is over.
+- **Completion.** Each thread's rows are computed before its `stlr` of the
+  slot; the caller counts a slot once, for G only, and its `dmb ishld`
+  after the sum orders the rows before everything after the job; a slot
+  still holding an earlier G' (a thread late for G' that reported after G'
+  was done) is not counted.
+
+Why: on a c8g.12xlarge (48 cores) the shared claim word (one line,
+`casal` per 16-row chunk plus `ldaddal` of the rows on the same line, which
+the caller polls) decoded Qwen3-0.6B Q8_0 at 332 tok/s with 48 threads and
+372 with 32; a static slice per thread (`A64_STATIC_PARTITION`) at 487 with
+32 threads but 331 with 48, where a few threads come late and nobody takes
+their rows. Ranges in chunks with steals: 464 with 48 (BENCHMARKS.md, "ARM,
+decode ranges per thread"). The workers' wait polls without `isb`
+(`A64_SPIN_ISB=1` puts it back): with it 48 threads decoded 3-7% slower.
+Removing the `isb` from the caller's wait too gave one decode of 0.4 of its
+speed in 24, so it stays there.
+`A64_TP_PROF=1` builds print per-kind caller and wait times and per-worker
+start latency and work time (timer ticks) at tp_shutdown.
 
 ### ARMv8.0 build
 
@@ -632,7 +693,9 @@ uses head_dim in {32, 64, 96, 128}.
 `A64_SPIN_LIMIT` (1000000), `A64_SPIN_US` / `A64_JOIN_SPIN_US` (unset: chosen
 at run time, see below; set: that fixed budget in us), `A64_SPIN_US_FIT` (500),
 `A64_SPIN_US_OVER` (50), `A64_STATIC_PARTITION` (0), `A64_MM_CHUNK_MIN` (16),
-`A64_CHUNKS_PER_THREAD` (4), `A64_ATTN_CHUNK` (1). `make ... NAME=value` for
+`A64_CHUNKS_PER_THREAD` (4), `A64_ATTN_CHUNK` (1), `A64_POOL` (1: ranges per
+thread), `A64_NCH` (4), `A64_STEAL_WIN` (8), `A64_MM_UNIT_SHIFT` (2),
+`A64_SPIN_ISB` (0), `A64_TP_PROF` (0). `make ... NAME=value` for
 the main build (a stamp file rebuilds `threads.o` when the set changes); the
 `build/a64/tiny/` binaries use `A64_SPIN_LIMIT=$(A64_TINY_SPIN)` (2), which
 sends nearly every wait through both futex paths. `tp_spin_limit` (.rodata)
@@ -716,7 +779,9 @@ same `U`.
 
 ### Differences from the x86 pool
 
-- Dynamic chunk claiming by default, static x86 partition behind a switch.
+- The same ranges per thread, chunks, steals and completion by rows as the
+  x86 pool, without its L3-domain and SMT ranking (Graviton has one of each);
+  the shared claim word and the static partition behind switches.
 - Bounded spins with a timer budget on both sides, chosen from the usable CPU
   count, and a main-thread join futex (x86, upstream 66c4ed5: a spin count
   chosen from the pool size against the available CPUs, then `sched_yield`

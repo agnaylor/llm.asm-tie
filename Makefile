@@ -631,9 +631,16 @@ $(A64_VDIR)/matmul_t-v%.o: $(A64_VDIR)/matmul-v%.o
 #   A64_MM_CHUNK_MIN=N       min rows per matmul chunk (default 16)
 #   A64_CHUNKS_PER_THREAD=N  target matmul chunks per thread (default 4)
 #   A64_ATTN_CHUNK=N         heads per attention chunk (default 1)
+#   A64_POOL=0               the shared claim word instead of per-thread ranges
+#   A64_NCH=N                chunks per thread's range (default 4)
+#   A64_STEAL_WIN=N          ranges a thread takes leftovers from, its own included (default 8)
+#   A64_MM_UNIT_SHIFT=N      matmul ranges and chunks in units of 2^N rows (default 2)
+#   A64_SPIN_ISB=1           isb in the workers' wait for a job (default 0)
+#   A64_TP_PROF=1            timing build: per-job times to stderr at tp_shutdown
 # A stamp file rebuilds threads.o when the set of values changes.
 A64_TP_KNOBS    := A64_SPIN_LIMIT A64_SPIN_US A64_JOIN_SPIN_US A64_STATIC_PARTITION \
-                   A64_MM_CHUNK_MIN A64_CHUNKS_PER_THREAD A64_ATTN_CHUNK
+                   A64_MM_CHUNK_MIN A64_CHUNKS_PER_THREAD A64_ATTN_CHUNK \
+                   A64_POOL A64_NCH A64_STEAL_WIN A64_TP_PROF A64_SPIN_ISB A64_MM_UNIT_SHIFT
 A64_SPIN_DEFSYM := $(foreach k,$(A64_TP_KNOBS),$(if $(strip $($(k))),--defsym $(k)=$(strip $($(k)))))
 
 $(A64_BUILD)/spin.stamp: FORCE | $(A64_BUILD)
