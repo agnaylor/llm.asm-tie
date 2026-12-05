@@ -190,10 +190,11 @@ def analyse(c, r, a, models_dir, g_out, g_err, problems, notes):
         return
     # KV contents before turn t: every earlier turn's prompt + generated tokens
     # (all are fed) + <|im_end|> \n unless --raw; checked against the ctx=N/
-    # position printed after each turn (a reset or full context fails here).
+    # position printed after each turn (anything else that moves it fails here).
     close = [] if "--raw" in args else model_close(arg_value(args, "-m"))
-    # /clear (and /new, /reset) empties the sequence: "[chat] history cleared".
-    events = re.findall(rb"threads=[0-9]+\) ctx=([0-9]+)/|(\[chat\] history cleared)", e_err)
+    # /clear (and /new, /reset) empties the sequence: "[chat] history cleared";
+    # so does a turn that would not fit: "[chat] context full, resetting KV-cache".
+    events = re.findall(rb"threads=[0-9]+\) ctx=([0-9]+)/|(\[chat\] history cleared|\[chat\] context full)", e_err)
     prev = []
     i = 0
     for ctx_n, cleared in events:
