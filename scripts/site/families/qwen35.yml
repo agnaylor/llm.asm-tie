@@ -20,8 +20,9 @@ what:
     doesn't grow with the context. Only the full-attention layers, one in four, read a cache that grows.
     [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen35)
   - >-
-    TIE loads its own `.asmbin` files and the standard Qwen3.5 GGUF files, including 4-bit (Q4_K_M) ones on
-    ARM64. The exact ARM64 build and the x86 build give identical output.
+    TIE loads its own `.asmbin` files, 8-bit or with 4-bit (Q4_0) layer matrices, and the standard Qwen3.5
+    GGUF files, including 4-bit (Q4_K_M) ones, on both engines. The exact ARM64 build and the x86 build give
+    identical output.
 variants:
   - name: "[Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B)"
     recipe: qwen35-2b
@@ -125,7 +126,10 @@ numbers:
   - what: Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)
     value: about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output
     where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens
-  - what: Reading prompts on x86 vs llama.cpp
+  - what: Reading prompts on Intel with AMX vs llama.cpp (4-bit GGUF)
+    value: 1.20x in exact mode, 1.42 to 1.44x in fast mode at 16 threads; 1.07x or more at 8
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 512 and 2,048 tokens, llama.cpp b12855 on the same instance
+  - what: Reading prompts on x86 vs llama.cpp, before Intel's 4-bit AMX kernels
     value: 1.00 to 1.76x at 8 threads, 0.90 to 1.74x at 16 (Intel and AMD, 4-bit and 8-bit GGUF; fast mode 1.04x and up), same output as ARM
     where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance
 how: [terms, q8, threads, chunks, decide, exact, tiers]
@@ -134,7 +138,7 @@ licence:
   - TIE itself is MIT.
 limits:
   - No released container or bare-metal image yet.
-  - TIE's own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file.
+  - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
   - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
   - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.
   - The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.

@@ -30,7 +30,7 @@ variants:
     recipe: mistral-7b-q4
     status: source
     size: 4.37 GB
-    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts 1.5 to 1.8x as fast. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.23 to 1.30x llama.cpp on c7i and 0.88 to 0.94x on c7a; reads prompts in the images' default mode at 1.07 to 1.21x on c7i and 1.30 to 1.34x on c7a, and in exact mode at 0.87 to 1.02x and 1.13 to 1.17x."
+    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts 1.5 to 1.8x as fast. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.23 to 1.30x llama.cpp on c7i and 0.88 to 0.94x on c7a; reads prompts on c7i at 1.21 to 1.28x llama.cpp in the images' default mode and 1.05 to 1.08x in exact mode at 16 threads (1.07x or more at 8 in both), and on c7a at 1.30 to 1.34x and 1.13 to 1.17x."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
@@ -180,7 +180,7 @@ numbers:
     value: "1.55 to 1.62x on c7a, 1.16 to 1.23x on c7i at 8 threads and 0.96 to 0.99x at 16, in every mode"
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, prompts of 596 and 2,324 tokens
   - what: x86, 4-bit file (Q4_K_M), vs llama.cpp
-    value: "writing 1.23 to 1.30x on c7i, 0.88 to 0.94x on c7a; reading a prompt in the images' default mode (`--fast-prompt`) 1.30 to 1.34x on c7a, 1.07x on c7i at 8 threads and 1.20 to 1.21x at 16; exact mode 1.13 to 1.17x on c7a, 0.87 to 1.02x on c7i"
+    value: "writing 1.23 to 1.30x on c7i, 0.88 to 0.94x on c7a; reading a prompt in the images' default mode (`--fast-prompt`) 1.30 to 1.34x on c7a, 1.21 to 1.28x on c7i at 16 threads; exact mode 1.13 to 1.17x on c7a, 1.05 to 1.08x on c7i at 16 threads; 1.07x or more on c7i at 8 threads in both"
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads, prompts of 512 and 2,048 tokens
 how: [terms, threads, chunks, context, decide, tiers]
 licence:

@@ -2,14 +2,14 @@ slug: phi4
 order: 6
 name: Phi-4-mini
 title: Phi-4-mini-instruct (GGUF)
-summary: Microsoft's 3.8B chat model from the standard GGUF file, on both engines. On Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp's speed, and reads prompts faster on AMD and more slowly on Intel.
+summary: Microsoft's 3.8B chat model from the standard GGUF file, on both engines. On Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp's speed, and reads prompts faster on AMD and on Intel.
 card: 3.8B from the standard GGUF file. Both engines.
 lede: >-
   Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard
   model-file format on Hugging Face. On AWS Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp
   on the same file and writes at about the same speed or faster. On x86 it writes at about llama.cpp's speed;
-  it reads prompts 1.4 to 1.7 times as fast on AMD EPYC Genoa, and up to a quarter slower on Intel Sapphire
-  Rapids, where llama.cpp uses AMX.
+  it reads prompts 1.4 to 1.7 times as fast on AMD EPYC Genoa, and 1.1 to 1.2 times as fast at 16 threads on
+  Intel Sapphire Rapids, where both use AMX.
 glance:
   What it is: A 3.8-billion-parameter chat model from Microsoft, with a 200,064-token vocabulary. MIT.
   Good for: A small model with a large vocabulary, for when Qwen3 1.7B isn't enough and 7B is too much.
@@ -144,7 +144,7 @@ numbers:
     value: 0.97 to 1.04x with an empty context; 0.99 to 1.05x with 2,048 tokens in the cache
     where: c7i.4xlarge and c7a.4xlarge, 8 and 16 threads
   - what: x86 reading the prompt, vs llama.cpp
-    value: 1.44 to 1.70x on c7a; 0.76 to 1.08x on c7i, where llama.cpp uses AMX
+    value: 1.44 to 1.70x on c7a; on c7i, where both use AMX, 1.14 to 1.23x at 16 threads and 1.07x or more at 8
     where: c7a.4xlarge and c7i.4xlarge, 8 and 16 threads, both modes, prompts of 512 and 2,048 tokens
 how: [terms, threads, context, decide, tiers]
 licence:
@@ -152,7 +152,6 @@ licence:
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - "Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs."
-  - "On Intel CPUs with AMX, long prompts are read more slowly than llama.cpp (0.76 to 0.79x at 2,048 tokens)."
   - "The context is limited to 4,096 tokens, though the model supports 131,072."
 docs:
   - label: Phi-4-mini in MODELS.md
