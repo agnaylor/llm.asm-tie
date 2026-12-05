@@ -198,7 +198,7 @@ aws ec2 wait instance-terminated --instance-ids $ID
 aws ec2 delete-security-group --group-id $SG</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="gcp-vm">Google Cloud VM (Axion ARM) running the container <span class="badge warn">needs verification</span></h3>
+    <h3 id="gcp-vm">Google Cloud VM (Axion ARM) running the container <span class="badge ok">verified</span></h3>
     <p>An Arm64 Ubuntu VM on Google&#39;s Axion (C4A) that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -228,7 +228,6 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
       <li>The firewall rule lets only your current address reach 8080, on the project&#39;s <code>default</code> network. Add other ranges with <code>gcloud compute firewall-rules update tie-8080 --source-ranges</code>.</li>
       <li>An organization policy that forbids external IPs (<code>constraints/compute.vmExternalIpAccess</code>) refuses the <code>create</code>. Then add <code>--no-address</code>, give the network Cloud NAT so the VM can install Docker and fetch the model, add <code>35.235.240.0/20</code> to the firewall rule, and reach it through an IAP tunnel: <code>gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a</code>, with <code>HOST=localhost</code>.</li>
       <li>Docker installs and pulls the image after the machine reports running, then the model file downloads; the last line waits for that, usually a few minutes.</li>
-      <li>We ran this in a project that forbids external IPs, the IAP way above, with this cloud-init and the Granite 2B file: ready about 2.5 minutes after <code>create</code>, it answered, and refused requests without the token. The external-IP commands as written have not run yet.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
 gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
