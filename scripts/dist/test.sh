@@ -97,8 +97,8 @@ for a in "$@"; do
 	[ "$prev" = -C ] && dir=$a; prev=$a
 done
 case " $* " in *" baremetal-a64 "*)
-	mkdir -p "$dir/build/a64/bm/asmllm-fast"
-	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-fast/BOOTAA64.EFI" ;;
+	mkdir -p "$dir/build/a64/bm/asmllm-dual"
+	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
 esac
 eval "set -- $flags"
 while [ $# -gt 0 ]; do
@@ -439,7 +439,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 
 	reset; ri STEPS="build pack"
 	check "raw-image build pack" rc_is 0
-	check "raw-image: built through make baremetal-a64" calls_have "baremetal-a64 BM_ENGINE=asmllm A64_EXACT=0"
+	check "raw-image: built through make baremetal-a64" calls_have "baremetal-a64 BM_ENGINE=asmllm"
 	check "raw-image: image" [ -s "$RI" ]
 	check "raw-image: manifest" [ -s "$RI.json" ]
 	check "raw-image: checksum matches" [ "$(cut -d ' ' -f 1 < "$RI.sha256")" = "$(sha256sum "$RI" | cut -d ' ' -f 1)" ]
