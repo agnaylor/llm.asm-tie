@@ -335,12 +335,9 @@ tp_init:
     jle     .store_n
     mov     rdi, MAX_THREADS
 .store_n:
-    mov     [rel tp_n_threads], rdi
-    push    rdi
-    sub     rsp, 8
     call    tp_plan
-    add     rsp, 8
-    pop     rdi
+    mov     rdi, rax                    ; the pool's threads (tp_plan)
+    mov     [rel tp_n_threads], rdi
     mov     eax, [rel tp_shared]
     mov     [rel g_q8v1_paired], eax    ; matmul_q8_0_range: AVX2 rows on SMT pairs
     mov     dword [rel tp_gen], 0
@@ -1367,9 +1364,13 @@ tp_wt_init:
 ; otherwise stack the threads on one domain or one core. Topology comes from
 ; /sys/devices/system/cpu/cpuN/{cache/index3/id, topology/core_id,
 ; topology/physical_package_id}; without it, or with one L3 domain and no SMT,
-; or with --cpus, nothing is pinned.
+; or with --cpus, nothing is pinned. A pool of one thread per CPU on several
+; L3 domains without SMT gets one thread less per domain, pinned, so that
+; each domain keeps a core for the rest of the system.
 ; ----------------------------------------------------------------------------
-; void tp_plan(uint64 n_threads): tp_place[0..n) and tp_pin = 1, or tp_pin = 0
+; uint64 tp_plan(uint64 n_threads): tp_place[0..n) and tp_pin = 1, or tp_pin
+; = 0; returns the pool's threads n (n_threads, or fewer: one core per L3
+; domain left free when n_threads is every CPU of several domains, no SMT)
 tp_plan:
     push    rbx
     push    rbp
@@ -1492,11 +1493,20 @@ tp_plan:
     je      .choose
     mov     [rel tp_shared], r14d       ; every CPU: threads share cores on SMT
     cmp     r13, r12                    ; one thread per CPU of several L3
-    jne     .out                        ; domains, no SMT: pinned, so the
-    cmp     rbp, 1                      ; domains' threads are known (tp_q8cap)
-    jbe     .out
+    jne     .out                        ; domains, no SMT: one core of each
+    cmp     rbp, 1                      ; domain is left to the system and
+    jbe     .out                        ; the rest pinned (tp_q8cap)
     test    r14d, r14d
     jnz     .out
+%ifndef TP_ALL_CORES
+    ; With every core of a domain busy, the scheduler (which looks for an
+    ; idle CPU in the waker's L3 domain) runs the system's periodic tasks on
+    ; the pool's cores, and the preempted thread holds up the job: on the
+    ; c7a.16xlarge 64 threads decoded after 2,000 tokens at 0.8 of 56
+    cmp     r12, rbp
+    jbe     .order
+    sub     r12, rbp
+%endif
     jmp     .order
 .choose:
     cmp     rbp, 1
@@ -1633,6 +1643,7 @@ tp_plan:
     mov     rdi, r12
     call    tp_wt_init
 %endif
+    mov     rax, r12                    ; the pool's threads
     add     rsp, 8
     pop     r15
     pop     r14
@@ -1863,6 +1874,7 @@ tp_place_report:
 .plan:
     mov     rdi, r12
     call    tp_plan
+    mov     r12, rax                    ; the pool's threads
     mov     edi, 2
     lea     rsi, [rel s_pl_rep]
     call    write_cstr

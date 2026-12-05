@@ -11,13 +11,17 @@ the rule (e2e.cgroup_cpu_limit, e2e.x86_default_threads) with fake cgroup
 trees and /proc/self/cgroup files (--cgroup-root, --proc-cgroup), --cpus
 (replaces U), and taskset (when available and the host has more than one
 CPU). With -t N > 0 the pool has N threads (clamped to [1, 64]) whatever the
-quota or mask. stdout is the same in every run.
+quota or mask. Either way, a count equal to every CPU of the mask on several
+L3 domains without SMT leaves one core per domain free (e2e.x86_pool_threads).
+stdout is the same in every run.
 
 Thread placement (tp_plan): over fake topologies (--sysfs-cpu, with
 --placement-test printing the plan for CPUs 0..n-1) the pool's CPUs go
 round-robin over the L3 domains, first hardware threads of cores before
 siblings, and nothing is pinned with one L3 domain and no SMT, with as many
-threads as CPUs, or when the topology files are missing; then a real run on
+threads as CPUs (but on several L3 domains without SMT, where the pool has
+one thread per CPU less one per domain, pinned), or when the topology files
+are missing; then a real run on
 a fake two-domain topology has its one thread pinned to CPU 0. With -t 0,
 --placement-test also prints the automatic count over those CPUs ("auto:
 <n>"): one per CPU, 32 at most.
@@ -108,7 +112,7 @@ def main():
             lim = e2e.cgroup_cpu_limit(root, proc) or 0
             check(lim == want, "%s: harness limit %d, want %d" % (name, lim, want))
             u = min(aff, want) if want else aff
-            exp = e2e.auto_threads(u)
+            exp = e2e.x86_pool_threads(e2e.auto_threads(u))
             check(exp == e2e.x86_default_threads(root, proc), "%s: harness default differs" % name)
             out, t = llm("--cgroup-root", root, "--proc-cgroup", proc)
             check(t == exp, "%s: threads=%r want %d" % (name, t, exp))
@@ -126,6 +130,8 @@ def main():
                            (["-t", "0"], e2e.x86_default_threads()), (["-t", "64"], 64),
                            (["-t", "100"], 64), (["-t", "18446744073709551615"], 1),
                            ([], e2e.x86_default_threads())]:
+            if "--cpus" not in args:  # --cpus: no placement, so no core left free
+                want = e2e.x86_pool_threads(want)
             out, t = llm(*args)
             check(t == want, "%s: threads=%r want %d" % (args, t, want))
             check(out == ref, "%s: stdout differs" % (args,))
@@ -167,7 +173,7 @@ def main():
         write(tmp, {"broken/cpu0/topology/core_id": "0\n"})
         topos["broken"] = os.path.join(tmp, "broken", "cpu")
         cases = [("amd16", 16, 8, "0,8,1,9,2,10,3,11"), ("amd16", 16, 4, "0,8,1,9"),
-                 ("amd16", 16, 15, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7"), ("amd16", 16, 16, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7,15"),
+                 ("amd16", 16, 15, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7"), ("amd16", 16, 16, "0,8,1,9,2,10,3,11,4,12,5,13,6,14"),
                  ("amd16", 16, 1, "0"), ("smt16", 16, 8, "0,1,2,3,4,5,6,7"),
                  ("smt16", 16, 12, "0,1,2,3,4,5,6,7,8,9,10,11"), ("flat8", 8, 4, "none"),
                  ("dual16", 16, 4, "0,4,1,5"), ("dual16", 16, 10, "0,4,1,5,2,6,3,7,8,12"),
@@ -179,7 +185,7 @@ def main():
             check(p.returncode == 0 and got == "placement: " + want,
                   "placement %s %d CPUs -t %d: %r, want %r" % (name, ncpu, nthr, got, want))
         topos["big40"] = topo("big40", [(0, 0, i) for i in range(40)])
-        for name, ncpu, want in [("amd16", 16, "auto: 16\nplacement: 0,8,1,9,2,10,3,11,4,12,5,13,6,14,7,15"),
+        for name, ncpu, want in [("amd16", 16, "auto: 16\nplacement: 0,8,1,9,2,10,3,11,4,12,5,13,6,14"),
                                  ("smt16", 16, "auto: 16\nplacement: none"),
                                  ("smt16", 6, "auto: 6\nplacement: none"),
                                  ("dual16", 16, "auto: 16\nplacement: none"),
