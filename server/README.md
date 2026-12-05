@@ -649,7 +649,7 @@ its own contiguous share of the usable CPUs (the affinity mask, cut to the
 cgroup quota), and up to N requests run at once. Each engine loads its own
 copy of the model, so N is lowered, with a warning, to as many copies as fit
 in 85% of the available memory. With `THREADS=0` each engine runs one thread
-per CPU of its share (at most 32); with one worker nothing is pinned and the
+per CPU of its share (at most 64); with one worker nothing is pinned and the
 thread rule is the usual one ([Thread count](#thread-count)). A worker that
 dies is restarted on its own; requests go to the others meanwhile, and
 `/readyz` holds while at least one is up. `asmllm_workers` and
@@ -685,7 +685,7 @@ Every flag has an environment variable; the flag wins.
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64) or `--fast-prompt` (Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
-| `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 32; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
+| `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length) |
@@ -747,7 +747,7 @@ curl --cacert ca.pem https://HOST:8443/v1/models
 
 ### Thread count
 
-With `THREADS=0` the server passes `-t min(32, U)`, U = min(CPUs in its
+With `THREADS=0` the server passes `-t min(64, U)`, U = min(CPUs in its
 affinity mask (`runtime.NumCPU`), cgroup CPU quota): the rule both engines
 apply themselves without `-t`. The quota is read
 from the process's own cgroup as listed in `/proc/self/cgroup`, and from its

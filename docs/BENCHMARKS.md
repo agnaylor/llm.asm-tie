@@ -296,7 +296,7 @@ What the automatic `-t` picks, against one thread fewer (upstream's rule) and, w
 | | 15 | 133.3 | 73.1 | 814.2 |
 | | **16** | 106.0 | 64.2 | 692.6 |
 
-Bold: the automatic count (on AMD with several CCDs it is now one core per CCD less: [below](#x86-amd-a-core-per-ccd-left-to-the-system)). Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads then lost to both 15 and 8, and the engine kept one CPU free with SMT until the measurement below. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
+Bold: the automatic count (every usable CPU, up to 64: [below](#x86-every-cpu)). Where each vCPU is a core, every CPU wins or ties (0.6B decode on the c7a.4xlarge is within 2.5%; Qwen3-1.7B: c8g.4xlarge +6% decode and +10% prompt at 16; c7a.4xlarge +3% decode and +9% prompt). On the c7i.4xlarge, 16 threads then lost to both 15 and 8, and the engine kept one CPU free with SMT until the measurement below. Raw output: `threads-hw/20261203-124237` in the benchmark bucket.
 
 Measured again on the c7i.4xlarge after the pool change in [x86, decode at 16 threads](#x86-decode-at-16-threads) (main 7a74b1f, best of 3, 750-token prompt, decode with an empty cache and after about 2,100 tokens), 16 threads against 15: Qwen3-0.6B prompt +4%, decode +4% empty and -3% at 2,100; Qwen3-1.7B +5%, +5%, +1%; Phi-4-mini +4%, +5%, +40% (13.1 to 18.3 tok/s); Qwen3-8B +3%, +5%, +5%. So the automatic count is 16 there too. Known small loss: Qwen3-0.6B decode with a long context, 68.2 tok/s at 16 threads against 70.1 at 15. Since [x86, decode shares by core and L3 domain](#x86-decode-shares-by-core-and-l3-domain), 16 threads beat 15 there (87.5 against 83.1 tok/s). Raw output: `threads-all/20261203-2159`.
 
@@ -645,7 +645,7 @@ Qwen's own `Qwen3-14B-Q4_K_M.gguf` and `Qwen3-32B-Q4_K_M.gguf` beside the Q8_0 f
 
 - Qwen3-32B writes at 10.7 tok/s with Q4_K_M on 16 vCPU, and at 17.1 (Q4_K_M) or 11.6 (Q8_0) with 32 threads on 48 vCPU, against 7.78 for Q8_0 on 16 vCPU above. Before the exact Q4_K prompt kernel, the Q4_K_M prompt columns were 0.80 to 0.83× llama.cpp.
 - The Qwen3-14B Q8_0 point at 8 threads, 0.90× in the run above, is 1.04× here (same instance type, another instance and day).
-- Writing stops gaining past 32 threads, the default thread count's cap, while llama.cpp keeps gaining to 47. Qwen3-32B Q4_K_M on the c8g.12xlarge, 3 interleaved rounds, median, this engine / llama.cpp (`-n 128`, flash attention on): 32 threads 16.7 / 15.5, 40: 16.8 / 16.6, 44: 16.4 / 16.9, 46: 16.9 / 17.0, 47: 16.7 / 17.1, 48: 16.2 / 17.1. Best against best, 0.99×. At this size writing is bound by memory bandwidth, and the engine reads more bytes per token than the file holds: the file's Q6_K tensors (`ffn_down` and `attn_v` in 32 of the 64 layers, and the output matrix) become Q8_0 rows at load ([MODELS.md](MODELS.md#tensor-types)), and the interleaved Q4_K copy keeps each sub-block's scale and min as a byte. By the tensor shapes that is about 21.0 GB a token against 19.3 GB for llama.cpp (+9%).
+- Writing stops gaining past 32 threads, then the default thread count's cap (now every CPU, 48 there), while llama.cpp keeps gaining to 47. Qwen3-32B Q4_K_M on the c8g.12xlarge, 3 interleaved rounds, median, this engine / llama.cpp (`-n 128`, flash attention on): 32 threads 16.7 / 15.5, 40: 16.8 / 16.6, 44: 16.4 / 16.9, 46: 16.9 / 17.0, 47: 16.7 / 17.1, 48: 16.2 / 17.1. Best against best, 0.99×. At this size writing is bound by memory bandwidth, and the engine reads more bytes per token than the file holds: the file's Q6_K tensors (`ffn_down` and `attn_v` in 32 of the 64 layers, and the output matrix) become Q8_0 rows at load ([MODELS.md](MODELS.md#tensor-types)), and the interleaved Q4_K copy keeps each sub-block's scale and min as a byte. By the tensor shapes that is about 21.0 GB a token against 19.3 GB for llama.cpp (+9%).
 
 ## x86, Mistral v0.3
 
@@ -1645,6 +1645,8 @@ Checks on both machines: `test-gguf-x86` (the image the loader builds equals `gg
 
 ### x86, Q8_0 decode on AMD at 4 threads per CCD
 
+Superseded: the pool now runs these matmuls on every thread ([below](#x86-every-cpu)).
+
 On the c7a.4xlarge (two CCDs, no SMT) a read-bandwidth probe levels off at about 77 GB/s from 2 to 4 threads per CCD, and Qwen3-0.6B Q8_0 decoded slower at 16 threads than at 8. A pool spread over several L3 domains without SMT now runs 1-token Q8_0 matmuls on its first 4 threads of each domain; Q4_K rows, with more work per byte, and attention keep every thread. A pool of one thread per CPU there is now pinned, so the domains' threads are known. Same bytes (Qwen3-0.6B Q8_0, Qwen3-1.7B Q4_K_M and SmolLM2-1.7B Q8_0 logits and text identical at 1, 8, 9 and 16 threads, c7i and c7a); `test-threads-x86`, `test-worker-x86`, `test-gguf-x86` pass on both, `make all` and `test-q8b` on the c7i.
 
 c7a.4xlarge, 16 threads, before / after on the same instance with llama.cpp b12855 interleaved per round, best of 3; 2048: after a prompt of about 2,000 tokens. At 8 threads nothing changes (the cap is 8). Decode tok/s:
@@ -1689,7 +1691,7 @@ Decode tok/s, this engine / llama.cpp b12855 interleaved, best of 2, `-n 32 -c 4
 | Qwen3-32B | c7a.16xlarge | 32 | 12.1 / 12.7 (0.95×) | 11.2 / 10.4 (1.07×) |
 | Qwen3-32B | c7a.16xlarge | 64 | 12.2 / 12.9 (0.95×) | 9.8 / 11.2 (0.88×) |
 
-Decode of these files is bound by memory bandwidth: 17.4 tok/s on the c7i.8xlarge reads about 180 GB/s, the instance's measured ceiling (173 GB/s with a plain read probe). Qwen3-14B is usable (10 tok/s and up) from the c7i.8xlarge and good (20 and up) on the c7i.16xlarge at 32 threads and on the c7a.16xlarge; Qwen3-32B is usable on the c7a.16xlarge and just below 10 tok/s on the c7i.16xlarge. The 64-thread rows after 2,000 tokens were run before the thread-pool fix [below](#x86-the-thread-pool-after-a-long-prompt): on the c7i.16xlarge Qwen3-14B then ran at half the speed of 32 threads; after the fix it ran 17.5 to 17.8 tok/s there (19.1 at 32 threads, another instance). The automatic thread count on these machines is 32. Raw output: `opt-x86-decode/bg2-20261204-1851` (c7i.4xlarge), `fin-20261204-1929` (c7i.4xlarge at 8 threads, c7i.8xlarge, c7a.4xlarge Qwen3-32B), `big-20261204-1950` (16xlarge), `bg3-20261204-1857` (c7a.4xlarge).
+Decode of these files is bound by memory bandwidth: 17.4 tok/s on the c7i.8xlarge reads about 180 GB/s, the instance's measured ceiling (173 GB/s with a plain read probe). Qwen3-14B is usable (10 tok/s and up) from the c7i.8xlarge and good (20 and up) on the c7i.16xlarge at 32 threads and on the c7a.16xlarge; Qwen3-32B is usable on the c7a.16xlarge and just below 10 tok/s on the c7i.16xlarge. The 64-thread rows after 2,000 tokens were run before the thread-pool fix [below](#x86-the-thread-pool-after-a-long-prompt): on the c7i.16xlarge Qwen3-14B then ran at half the speed of 32 threads; after the fix it ran 17.5 to 17.8 tok/s there (19.1 at 32 threads, another instance). The automatic thread count on these machines was then 32; it is now 64. Raw output: `opt-x86-decode/bg2-20261204-1851` (c7i.4xlarge), `fin-20261204-1929` (c7i.4xlarge at 8 threads, c7i.8xlarge, c7a.4xlarge Qwen3-32B), `big-20261204-1950` (16xlarge), `bg3-20261204-1857` (c7a.4xlarge).
 
 ### x86, the thread pool after a long prompt
 
@@ -1709,6 +1711,8 @@ Qwen3-14B Q4_K_M after 2,000 tokens, 64 threads, c7i.16xlarge: 10.5 and 17.7 bef
 
 ### x86, AMD: a core per CCD left to the system
 
+Superseded: the loss was the split of attention over the CCDs, not preemption, and every core is used again ([below](#x86-every-cpu)).
+
 On the c7a.16xlarge (64 cores, 8 CCDs) decode after 2,000 tokens fell from 56 threads on: Qwen3-0.6B ran at 185 tok/s with 56, 175 with 60, 158 with 63 and 148 with 64. The loss tracks the number of CCDs with every core busy, not the thread count: with no idle core in a CCD, the scheduler, which looks for an idle CPU in the waking task's own L3 domain, runs the system's periodic tasks on the pool's cores, and a preempted thread holds up the job. Spin loops with `pause` pinned to the other CCDs barely slowed a pool on four CCDs (99 to 101 tok/s, 95 to 99 with them; loops without `pause` cost 18%); unpinned ones sharing its CCDs cost 25%. A pool of one thread per CPU on several L3 domains without SMT now has one thread less per domain (`-t 64` on the c7a.16xlarge runs 56 threads, the automatic count on the c7a.4xlarge 14 of 16), pinned 7 per CCD. Intel (SMT, one L3) and pools smaller than the CPU count are unchanged. Same bytes (Qwen3-0.6B Q8_0 and Qwen3-1.7B Q4_K_M logits and text identical at 1 thread, the automatic count and every CPU, c7a.4xlarge, c7a.16xlarge, c7i.4xlarge); `test-threads-x86`, `test-worker-x86`, `test-slots-x86`, `test-gguf-x86` pass on all three, `test-server-x86` on the c7a.4xlarge.
 
 Fork main 6307814 before / after on the same instance, interleaved, best of 2 (c7a.4xlarge) or 3 (c7a.16xlarge); 2048: after a prompt of about 2,000 tokens. Decode tok/s:
@@ -1724,6 +1728,51 @@ Fork main 6307814 before / after on the same instance, interleaved, best of 2 (c
 
 With an empty context nothing moves by more than 1% (Mistral-7B on the c7a.4xlarge 15.1 to 15.0), and the c7i.4xlarge is unchanged. Raw output: `opt-x86-decode/lt2-20261204-2046`, `lt4-20261204-2104`, `lt5-20261204-2110`, `lt6-20261204-2123`.
 
+### x86, every CPU
+
+An engine runs in a container or a VM of its own, so the automatic thread count is now every usable CPU, up to 64, on both engines and in the server (it was at most 32, upstream's cap), and the x86 pool leaves no core idle: the core per CCD that a pool of every CPU left free on AMD ([above](#x86-amd-a-core-per-ccd-left-to-the-system)) and the cap of 4 threads per CCD on Q8_0 matmuls ([above](#x86-q8_0-decode-on-amd-at-4-threads-per-ccd)) are gone.
+
+The loss they worked around was the split of attention. A decode attention job has few items (a pair of query heads and 512 positions each: 40 for Qwen3-0.6B after 2,000 tokens), and the pool gave thread t the items [ceil(P[t]M/W), ceil(P[t+1]M/W)), with the prefix sums P in thread order, while the placement put thread t on CCD t mod 8. At 64 threads the non-empty shares fell on threads 0, 1, 3, 4 and 6 mod 8: five CCDs read the whole cache and three none, and attention took 1.58 times its time at 48 threads (519 against 329 million cycles; the matmuls were level). On the c7a.4xlarge the 16 threads split the items 24 / 16 between the two CCDs.
+
+The pool now:
+- ranks the threads L3 domain by domain and core by core, and gives each a range of the job by weight in rank order, so each domain gets one contiguous part and a job with fewer items than threads has a thread per core before any core gets two;
+- has each thread take its range in 4 chunks from a word in its own cache line (generation and next row), then what is left in the ranges of its own domain; on a pool over several domains 4 ranks share one range, so 4 cores of a CCD read one region of the weights (c7a.16xlarge, Qwen3-1.7B Q4_K_M: 184 against 176 tok/s empty, 135 against 128 after 2,000 tokens);
+- ends a job when the rows the threads report add up to its rows, not when every thread has reported: a thread that is preempted, or has not seen the job, holds up at most the chunk it is running, and a caller still waiting after twice its own time takes what is left anywhere. After each claim a thread checks that the job descriptor is still its job's;
+- pins a pool of one thread per CPU on SMT too, and on SMT runs an attention job with fewer items than threads on the first thread of each core: two items on the two threads of a core ran slower than one after the other (c7i.16xlarge, Qwen3-0.6B after 2,000 tokens: 170 against 153 tok/s), while with at least as many items as threads both threads gain (c7i.4xlarge: 83 against 76).
+
+llama.cpp b12855, for comparison, gives each thread one equal slice of a decode matmul when there are fewer than 4 chunks of 64 rows per thread (most matrices of these models) and claims 64-row chunks from one counter otherwise; every thread walks the whole graph and meets the others at a counting barrier after each op. It is not pinned and does not know the CCDs.
+
+Fork main 79764d4 before / after on the same instance, 3 interleaved rounds, median, decode tok/s; 2048: after a prompt of about 2,000 tokens; llama.cpp `llama-bench` at the same thread count, the faster of flash attention off and on. Main runs 56 threads for `-t 64` on the c7a.16xlarge and 14 automatically on the c7a.4xlarge; its automatic count on the 16xlarge machines is 32.
+
+| machine | threads (after) | model | context | before | after | llama.cpp |
+|---|---|---|---:|---:|---:|---:|
+| c7a.16xlarge | `-t 64` (64) | Qwen3-0.6B Q8_0 | 0 | 344.2 | 378.3 | 227.6 |
+| c7a.16xlarge | `-t 64` (64) | Qwen3-0.6B Q8_0 | 2048 | 193.7 | 212.8 | 159.9 |
+| c7a.16xlarge | `-t 64` (64) | Qwen3-1.7B Q4_K_M | 0 | 174.1 | 184.1 | 142.8 |
+| c7a.16xlarge | `-t 64` (64) | Qwen3-1.7B Q4_K_M | 2048 | 122.4 | 134.2 | 103.7 |
+| c7a.16xlarge | `-t 64` (64) | Mistral-7B Q4_K_M | 0 | 50.0 | 52.1 | 51.2 |
+| c7a.16xlarge | `-t 64` (64) | Mistral-7B Q4_K_M | 2048 | 39.2 | 44.8 | 43.3 |
+| c7a.4xlarge | automatic (16) | Qwen3-0.6B Q8_0 | 0 | 112.5 | 108.3 | 102.0 |
+| c7a.4xlarge | automatic (16) | Qwen3-0.6B Q8_0 | 2048 | 62.8 | 65.0 | 69.2 |
+| c7a.4xlarge | automatic (16) | Qwen3-1.7B Q4_K_M | 0 | 54.8 | 55.5 | 58.8 |
+| c7a.4xlarge | automatic (16) | Qwen3-1.7B Q4_K_M | 2048 | 40.3 | 41.5 | 45.1 |
+| c7a.4xlarge | automatic (16) | Mistral-7B Q4_K_M | 0 | 15.1 | 15.3 | 16.6 |
+| c7a.4xlarge | automatic (16) | Mistral-7B Q4_K_M | 2048 | 13.3 | 13.7 | 14.5 |
+| c7i.16xlarge | automatic (64) | Qwen3-0.6B Q8_0 | 0 | 287.1 | 285.2 | 182.0 |
+| c7i.16xlarge | automatic (64) | Qwen3-0.6B Q8_0 | 2048 | 166.9 | 169.2 | 138.2 |
+| c7i.16xlarge | automatic (64) | Qwen3-1.7B Q4_K_M | 0 | 141.0 | 148.1 | 106.8 |
+| c7i.16xlarge | automatic (64) | Qwen3-1.7B Q4_K_M | 2048 | 104.7 | 110.3 | 87.9 |
+| c7i.16xlarge | automatic (64) | Mistral-7B Q4_K_M | 0 | 41.1 | 42.4 | 36.1 |
+| c7i.16xlarge | automatic (64) | Mistral-7B Q4_K_M | 2048 | 33.2 | 35.3 | 31.7 |
+| c7i.4xlarge | automatic (16) | Qwen3-0.6B Q8_0 | 0 | 140.0 | 142.5 | 130.4 |
+| c7i.4xlarge | automatic (16) | Qwen3-0.6B Q8_0 | 2048 | 82.4 | 81.5 | 71.7 |
+| c7i.4xlarge | automatic (16) | Qwen3-1.7B Q4_K_M | 0 | 68.7 | 68.7 | 55.7 |
+| c7i.4xlarge | automatic (16) | Qwen3-1.7B Q4_K_M | 2048 | 51.0 | 50.9 | 41.2 |
+| c7i.4xlarge | automatic (16) | Mistral-7B Q4_K_M | 0 | 19.3 | 19.2 | 15.8 |
+| c7i.4xlarge | automatic (16) | Mistral-7B Q4_K_M | 2048 | 16.2 | 16.2 | 13.0 |
+
+Every CPU is now the fastest count, or level, on the c7a.16xlarge (after, Qwen3-0.6B: 378.3 / 212.8 at 64, 370.5 / 213.2 at 48, 359.1 / 212.7 at 32; Qwen3-1.7B 184.1 / 134.2, 182.3 / 134.4, 179.7 / 134.1; Mistral-7B 52.1 / 44.8, 51.6 / 44.5, 49.8 / 42.2) and on the c7i machines except Qwen3-0.6B after 2,000 tokens on the c7i.16xlarge (169.2 at 64, 173.5 at 32). The exceptions are listed [below](#where-llamacpp-wins-or-ties-and-other-caveats). Same bytes: Qwen3-0.6B Q8_0, Qwen3-1.7B Q4_K_M and Mistral-7B Q4_K_M logits and text identical before and after at 1 thread, the automatic count, half and all CPUs but one and all CPUs, on all four machines; `test-threads-x86`, `test-worker-x86`, `test-slots-x86`, `test-gguf-x86` pass on all four, `test-server-x86` on the c7a.4xlarge. On Graviton (ARM code unchanged but for the default) Qwen3-0.6B and Qwen3-1.7B text and logits are identical at 1 thread, the automatic count and every CPU on a c8g.4xlarge and a c8g.12xlarge; `test-worker-a64`, `test-slots-a64`, `test-tp-stress-a64` and `test-cpus-a64` pass (`test-cpus-a64` with the 48-thread default on the c8g.12xlarge); `test-gguf-a64` has the same two failures on main. Raw output: `opt-x86-decode/fin2-20261205-0039`, `od1-20261204-2317` to `od7-20261205-0056`.
+
 ## Where llama.cpp wins or ties, and other caveats
 
 - In the Q4 sweeps: Qwen3-4B with Q8_0 on Graviton5 at every thread count from 8 up when llama.cpp is interleaved, and a few 4-bit points, all listed [above](#graviton5-with-llamacpp-interleaved).
@@ -1731,7 +1780,9 @@ With an empty context nothing moves by more than 1% (Mistral-7B on the c7a.4xlar
 - Qwen3-32B writing on a 48-vCPU Graviton4 (c8g.12xlarge) from 44 threads: 0.95 to 0.99× with Q4_K_M, 0.99× with Q8_0 at 48; best thread count against best, 0.99× ([above](#qwen3-14b-and-32b-with-q4_k_m-and-qwen3-32b-on-48-vcpus)). The engine reads about 9% more bytes per token on that file.
 - x86 from 8 threads up is a tie on all three models (the x86 engine is upstream's, with a worker mode added).
 - AMD (c7a) decode of Q4_K_M files: Mistral-7B, Qwen3-1.7B and Qwen3-14B, mostly at 0.90 to 0.98 of llama.cpp, from the 8-bit rows the loader makes of their 6-bit tensors ([above](#x86-q8_0-decode-on-amd-at-4-threads-per-ccd)).
-- The c7i.16xlarge with 64 threads (both hardware threads of every core) decodes after 2,000 tokens below 32 threads: 157 tok/s against 168 (Qwen3-0.6B); the automatic count there is 32.
+- The c7i.16xlarge with 64 threads (both hardware threads of every core, now the automatic count) decodes Qwen3-0.6B after 2,000 tokens at 0.98 of 32 threads (169.2 against 173.5 tok/s); Qwen3-1.7B Q4_K_M and Mistral-7B are faster at 64 ([above](#x86-every-cpu)).
+- Qwen3-0.6B Q8_0 with an empty context on the c7a.4xlarge: 108.3 tok/s at 16 threads against 113.3 at 8. Decode there is bound by memory bandwidth (a read probe levels off at about 77 GB/s from 2 to 4 threads per CCD) and more streams only add contention; llama.cpp: 102.0 at 16.
+- Graviton4 c8g.12xlarge (48 vCPU), where the automatic count is now 48: small models decode slower at 48 than at 32 (Qwen3-0.6B 335 against 376 tok/s empty, 252 against 278 after 2,000 tokens), with every way of splitting the work tried (static slices too) and in llama.cpp (Qwen3-0.6B empty: 249 at 48, 287 at 24). Qwen3-32B Q4_K_M is level or faster at 48 (15.1 to 15.3 against 15.1 to 15.2 empty, 13.8 against 13.3 after 2,000 tokens). On the same machine the ARM pool's static slices beat its dynamic chunks by 12 to 30% at 32 threads (Qwen3-0.6B empty 487 against 371): the ARM pool is next. Raw output: `opt-x86-decode/la2-20261204-2342`, `la3-20261205-0001`.
 - The M5 numbers come from a Linux VM on a laptop with other work running. Treat them as indicative. Qwen3-4B there swung by up to 2x between rounds; its row is the median of 3.
 - llama.cpp was built without OpenMP. It also degrades badly when given more threads than cores (0.13 tok/s with 12 threads on 8 cores); that case is not in the tables.
 - llama.cpp built without SVE, and without SVE and i8mm, is as fast as its native build.

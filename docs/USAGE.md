@@ -182,7 +182,7 @@ With the interleaved placement on, the weights of the interleaved kernels (`il16
 
 ## Thread count and CPU quotas
 
-- Without `-t` (or with `-t 0`), both engines run one thread per usable CPU, at most 32. Under a CPU quota (`docker run --cpus=N`) they run N threads: N beat N - 1 by 10 to 35%, and by 1 to 24% with another process busy in the container. On x86 with SMT (hyperthreads) too: 16 threads on 8 cores beat 15 in all but one case measured. Upstream left one CPU free everywhere, which cost up to 30% on a 4-vCPU instance. On x86 with several L3 domains and no SMT (AMD EPYC), a thread count equal to every CPU leaves one core per CCD free: 14 threads on the 16-core c7a.4xlarge, 56 for `-t 64` on the c7a.16xlarge ([BENCHMARKS.md](BENCHMARKS.md#x86-amd-a-core-per-ccd-left-to-the-system)).
+- Without `-t` (or with `-t 0`), both engines run one thread per usable CPU, at most 64 (the most `-t` takes). Under a CPU quota (`docker run --cpus=N`) they run N threads: N beat N - 1 by 10 to 35%, and by 1 to 24% with another process busy in the container. On x86 with SMT (hyperthreads) too: 16 threads on 8 cores beat 15 in all but one case measured. Upstream left one CPU free everywhere, which cost up to 30% on a 4-vCPU instance. Every CPU means every CPU on AMD EPYC too: `-t 64` on the c7a.16xlarge runs 64 threads ([BENCHMARKS.md](BENCHMARKS.md#x86-every-cpu)).
 - Usable CPUs are the CPUs in the process's affinity mask, capped by the CPU quota of its cgroup. The quota is found through `/proc/self/cgroup`, including quotas set on parent cgroups. The quota cap is this repository's addition.
 - The server with `THREADS=0` passes the same count.
 - So `docker run --cpus=4` on a larger host gives 3 threads.

@@ -56,7 +56,7 @@ Against the 32-bit cache, exact mode, last-position logits after prompts of 450 
 
 ## Threads, CPU quotas, NUMA
 
-The thread rule: one thread per usable CPU, a CPU quota included, at most 32; on x86 with several L3 domains and no SMT, a pool of every CPU leaves one core per domain free ([USAGE.md](USAGE.md)). Upstream's rule was one less than the usable CPUs everywhere.
+The thread rule: one thread per usable CPU, a CPU quota included, at most 64, the same on x86 and ARM ([USAGE.md](USAGE.md)). Upstream's rule was one less than the usable CPUs everywhere.
 
 | Check | Where | Result |
 |---|---|---|

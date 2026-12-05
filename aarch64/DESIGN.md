@@ -739,7 +739,11 @@ same `U`.
 
 Without `-t`, or with `-t 0`, both engines run one thread per usable CPU
 `U` ("Spin budget and usable CPUs": the affinity mask capped by the cgroup
-CPU quota), at most 32 (upstream's cap), SMT or not. Under a quota
+CPU quota), at most 64 (MAX_THREADS), SMT or not: a TIE engine runs in
+a container or a VM of its own, so it uses every CPU, and a setup where more
+CPUs decode slower is fixed rather than left with idle cores (the x86 pool's
+attention split by L3 domain, BENCHMARKS.md "x86, every CPU"). Upstream's cap
+of 32 is gone. Under a quota
 (`docker run --cpus=N`) N threads beat N - 1 by 10 to 35%, and by 1 to 24%
 with another process busy in the cgroup (BENCHMARKS.md, "Under a CPU
 quota").
