@@ -29,7 +29,15 @@ Accuracy: against an f64 dot product of the same 8-bit inputs (real Qwen3-0.6B r
 
 Hashes and fingerprints recorded below before December 2026 are of the previous definition. Under the current one, the logits of 32 tokens from `--raw -p "Explain why the sky is blue, briefly." --exact` have one md5 per file on c7i, c7a, c6g, c7g and c8g at 1, 8 and 16 threads: Qwen3-0.6B Q8_0 `41844d28`, Qwen3-1.7B Q8_0 `40b9b2b0`, Qwen3-1.7B Q4_K_M `3d6ee86f`, Mistral-7B-Instruct-v0.3 Q4_K_M `cb1dcec6`, Qwen3-8B Q8_0 `5b90e1be` (first 8 hex digits).
 
-Fast mode (`--fast`, `--fast-prompt`) differs only in Q4_K prompt chunks, which it reads with activations rounded per 256 values (llama.cpp's q8_K); for Qwen3.5 the x86 build gives the tokens the ARM engine reads in a chunk that arithmetic one token at a time, so the bytes match. The AVX1 and SSE2 x86 builds have no fused multiply-add and are outside this definition.
+Fast mode (`--fast`, `--fast-prompt`) differs in Q4_K prompt chunks, which it reads with activations rounded per 256 values (llama.cpp's q8_K), and in its KV cache, 16-bit floats unless `--kv f32` is given ([16-bit KV cache](#16-bit-kv-cache)); for Qwen3.5 the x86 build gives the tokens the ARM engine reads in a chunk that arithmetic one token at a time, so the bytes match. The AVX1 and SSE2 x86 builds have no fused multiply-add and are outside this definition.
+
+## 16-bit KV cache
+
+`--kv f16` (the default with `--fast` and `--fast-prompt`) rounds each K and V row to 16-bit floats when it is stored (round to nearest even: `vcvtps2ph` on x86, `fcvtn` on ARM) and widens it exactly when attention reads it (`vcvtph2ps`, `fcvtl`), before the arithmetic of the 32-bit cache in the same order. The same bytes on every machine and thread count, as with 32 bits.
+
+Same bytes (December 2026): Qwen3-1.7B Q8_0 and Mistral-7B-Instruct-v0.3 Q4_K_M, a prompt of 2,300 to 2,600 tokens of this repository's docs, 48 tokens written, `--exact` and `--fast`, `--kv f16` and `--kv f32`, at 1, 8 and 16 threads: one md5 of the text and one of the logits per case on c7i, c7a, c7g and c8g (Qwen3-1.7B `--fast --kv f16` also with `--no-batch`). Against the engine before the change, on c7i, c7a and c8g, 32 tokens after a 300-word prompt: with no mode flag and with `--exact` the text and logits are unchanged for Qwen3-0.6B Q8_0, Qwen3-1.7B Q4_K_M, SmolLM2-1.7B Q8_0, Phi-4-mini Q8_0 and Qwen3.5-2B Q8_0, and so are they with `--fast --kv f32`; Qwen3.5 is unchanged in every mode. `make test-arch-parity` compares the two engines on the synthetic models in every mode, so with the 16-bit cache in fast mode.
+
+Against the 32-bit cache, exact mode, last-position logits after prompts of 450 to 6,700 tokens (two texts per length; Qwen3-0.6B, 1.7B and 8B Q8_0, Mistral-7B Q4_K_M): the same top token in 24 of 24 cases, KL divergence 1.0e-4 to 3.3e-3 (median 5.5e-4), largest logit difference 0.11 to 0.45. Greedy writing of 256 tokens after a 450- or 730-token prompt first differs at token 11 to 59 in six of eight cases and not at all in two (Mistral, Qwen3-8B), as with any change of rounding.
 
 ## Same output on every machine: Qwen3
 

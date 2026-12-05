@@ -555,9 +555,11 @@ worker is busy, then runs alone, and new requests for that worker wait
 behind it, so a long chat request delays both. The wait ends with the
 request's timeout or when its client goes away.
 
-Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in float32:
-Qwen3-0.6B 224 KiB per token (448 MiB at 2,048 tokens), Qwen3-4B 288 KiB
-per token. The pages are given back when its request ends, so memory
+Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
+floats where the server starts the engine with `--fast` or `--fast-prompt`
+(Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
+and in 32-bit floats in exact mode, twice that; `--kv f16` or `--kv f32`
+in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
 follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
 the model plus `SLOTS` full caches fit.
 
@@ -616,13 +618,16 @@ copies that are not per slot.
 
 Exact mode is the engine's arithmetic for every Q8_0 matrix in every mode
 ([VERIFICATION.md](../docs/VERIFICATION.md#what-exact-means)): the same bytes
-on every machine and at any thread count, at full speed. The mode flags only
+on every machine and at any thread count, at full speed. The mode flags
 change how prompt chunks read Q4_K matrices (activations rounded per 256
-values, not exact). On Intel CPUs with AMX-INT8 and AMD CPUs with AVX-512
+values, not exact) and keep the KV cache in 16-bit floats
+([VERIFICATION.md](../docs/VERIFICATION.md#16-bit-kv-cache)); both modes give
+the same bytes on every machine. On Intel CPUs with AMX-INT8 and AMD CPUs with AVX-512
 VNNI the server starts the engine with `--fast-prompt`, on arm64 with
 `--fast`; on other x86-64 CPUs and any engine run through `ENGINE_RUN` the
 engine keeps its exact default. For the released images, which hold Q8_0
-weights, every mode gives the same bytes. Qwen3.5 models (Kev included) keep
+weights, the modes differ only in the KV cache (`--kv f32` in `ENGINE_ARGS`
+gives exact mode's bytes in fast mode). Qwen3.5 models (Kev included) keep
 exact mode on x86-64. Both engines take the same three flags with the same
 meaning (`--exact`, the default; `--fast`; `--fast-prompt`), with
 slots in every mode on both.
@@ -635,6 +640,7 @@ slots in every mode on both.
   on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`,
   and the `listening` line shows the engine's full command.
 - The engine's own default (`asm-llm` on the command line) stays exact.
+- The KV cache follows the mode: 16-bit floats with `--fast` and `--fast-prompt`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16` or `--kv f32` in `ENGINE_ARGS` is passed as given.
 
 ## Workers
 

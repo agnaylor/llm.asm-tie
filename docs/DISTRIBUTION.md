@@ -842,9 +842,12 @@ Container images, read from the `Dockerfile` (no image was built here):
   as well. The weights and the licences come in as named contexts that
   hold exactly those files.
 - Both engines have the same three modes (`--exact`, the default; `--fast`;
-  `--fast-prompt`). They differ only for Q4_K matrices in prompt chunks
-  ([VERIFICATION.md](VERIFICATION.md#what-exact-means)), so the released
-  images, which hold Q8_0 weights, give exact output in every mode. The
+  `--fast-prompt`). They differ for Q4_K matrices in prompt chunks
+  ([VERIFICATION.md](VERIFICATION.md#what-exact-means)) and in the KV
+  cache, 16-bit floats in fast mode
+  ([VERIFICATION.md](VERIFICATION.md#16-bit-kv-cache)); the released
+  images, which hold Q8_0 weights, give exact output in fast mode with
+  `--kv f32`, and the same bytes on every machine in both modes. The
   server image starts the engine with `--fast` on arm64 and `--fast-prompt`
   on x86-64 CPUs with AMX-INT8 or AVX-512 VNNI; `TIE_EXACT=1` keeps exact
   mode ([server/README.md](../server/README.md#engine-mode)). The AMIs and

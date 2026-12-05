@@ -43,6 +43,34 @@ Exact mode now does one float step per block of 32 ([What exact means](VERIFICAT
 
 On c7i at 8 threads decode is 3 to 9% slower than before (the previous exact mode read one token with a VNNI kernel of its own order); at 16 threads it is level or faster. In the sections below, `--fast-prompt` rows for 8-bit files are what exact mode now gives, and "exact" columns are the previous definition.
 
+## 16-bit KV cache, December 2026
+
+`--kv f16`, the default with `--fast` and `--fast-prompt`, keeps K and V in 16-bit floats and widens them exactly as attention reads them ([VERIFICATION.md](VERIFICATION.md#16-bit-kv-cache)). Decode tok/s writing 64 tokens after a one-word prompt, or one of about 2,300 or 6,100 tokens of this repository's docs (`-c 8192`), the server's mode (`--fast-prompt` on x86, `--fast` on ARM), 16 threads, best of 3: `--kv f32` / `--kv f16` / llama.cpp b12855 `llama-bench -ctk f16 -ctv f16` at depth 0, 2,048 or 6,144, the faster of `-fa 0` and `-fa 1`, on the same instance:
+
+| instance | model | no context | ~2,300 tokens | ~6,100 tokens |
+|---|---|---:|---:|---:|
+| c7i.4xlarge | Qwen3-0.6B Q8_0 | 132.9 / 134.9 / 121.9 | 68.0 / 85.5 / 67.5 | 31.8 / 48.8 / 38.7 |
+| c7i.4xlarge | Qwen3-1.7B Q8_0 | 49.6 / 49.8 / 46.2 | 36.9 / 41.2 / 35.7 | 24.4 / 30.4 / 25.3 |
+| c7i.4xlarge | Mistral-7B Q4_K_M | 18.4 / 18.5 / 14.9 | 14.8 / 16.2 / 12.3 | 11.2 / 13.3 / 9.5 |
+| c7i.4xlarge | Qwen3-8B Q8_0 | 11.6 / 11.6 / 10.9 | 10.2 / 10.7 / 9.4 | 8.4 / 9.2 / 7.4 |
+| c7a.4xlarge | Qwen3-0.6B Q8_0 | 107.0 / 97.9 / 105.0 | 61.3 / 77.1 / 67.1 | 35.5 / 50.4 / 41.9 |
+| c7a.4xlarge | Qwen3-1.7B Q8_0 | 39.3 / 39.6 / 39.4 | 30.2 / 33.5 / 32.9 | 22.8 / 28.7 / 25.1 |
+| c7a.4xlarge | Mistral-7B Q4_K_M | 15.5 / 15.8 / 16.9 | 13.5 / 14.6 / 14.9 | 11.3 / 13.1 / 12.0 |
+| c7a.4xlarge | Qwen3-8B Q8_0 | 9.3 / 9.3 / 9.4 | 8.4 / 8.9 / 8.6 | 7.6 / 8.3 / 7.4 |
+| c8g.4xlarge | Qwen3-0.6B Q8_0 | 301.1 / 302.1 / 255.7 | 151.5 / 174.2 / 109.5 | 92.7 / 113.8 / 53.9 |
+| c8g.4xlarge | Qwen3-1.7B Q8_0 | 125.9 / 126.2 / 115.7 | 88.2 / 94.9 / 73.0 | 64.5 / 73.9 / 42.4 |
+| c8g.4xlarge | Mistral-7B Q4_K_M | 45.1 / 45.1 / 38.2 | 32.5 / 36.3 / 26.7 | 23.7 / 27.9 / 17.1 |
+| c8g.4xlarge | Qwen3-8B Q8_0 | 30.8 / 30.9 / 29.9 |  |  |
+| c7g.4xlarge | Qwen3-0.6B Q8_0 | 220.4 / 236.7 / 212.8 | 123.2 / 147.2 / 93.2 | 75.1 / 97.1 / 48.4 |
+| c7g.4xlarge | Qwen3-1.7B Q8_0 | 96.1 / 96.0 / 90.1 | 69.2 / 76.1 / 58.9 | 50.9 / 60.0 / 35.0 |
+| c7g.4xlarge | Mistral-7B Q4_K_M | 37.8 / 38.0 / 32.2 | 29.6 / 31.3 / 22.0 |  |
+
+At 8 threads the gains are alike: on c7i +19 to +31% for Qwen3-0.6B at 2,300 and 6,100 tokens, +6 to +12% for Mistral; on c8g +8 to +23%. With no context the two caches are within the rounds' noise (-9 to +8%). Prompt reading (723 and 2,302 tokens, 8 and 16 threads) changes by -3 to +1% on c7i, 0 to +8% on c7a, 0 to +3% on c8g and -3 to +1% on c7g. Memory: [MODELS.md](MODELS.md#memory).
+
+The table is of the change over an earlier main. On the build as merged, with Q8_0 decode on AMD at 4 threads per CCD, c7a.4xlarge Qwen3-0.6B, `--kv f32` / `--kv f16` / llama.cpp: 2,300 tokens 59.7 / 77.0 / 61.0 at 8 threads and 54.1 / 73.3 / 65.9 at 16; 6,100 tokens 34.6 / 51.3 / 35.7 and 34.1 / 51.8 / 40.8. On c7i 68.2 / 82.0 / 66.2 and 72.0 / 89.9 / 68.5 at 2,300 tokens, 36.5 / 47.7 / 36.5 and 35.2 / 51.3 / 39.7 at 6,100.
+
+SmolLM2-1.7B and Phi-4-mini Q8_0 (c7i, 2,200 to 2,500-token prompt, `--kv f32` / `--kv f16`): SmolLM2 prompt 261 / 353 at 8 threads and 343 / 378 at 16, decode at that depth 28.2 / 35.9 and 33.5 / 40.6; Phi-4-mini prompt 212 / 244 and 237 / 250, decode 18.5 / 19.7 and 19.1 / 20.9. Peak RSS after a 3,600-word prompt: SmolLM2 4.44 / 3.19 GB, Phi-4-mini 5.13 / 4.60 GB.
+
 ## Graviton, Qwen3
 
 `.16xlarge` instances (64 vCPU).
@@ -496,6 +524,19 @@ The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.
 | c7i.4xlarge | granite-3.1-8b-instruct, `--fast-prompt` | 16 | 139 / 148 | 118 / 132 | 10.7 / 10.2 | 8.9 / 8.9 |
 
 On c7i llama.cpp reads prompts with AMX; `--fast-prompt` (on by itself in the server images on AMX CPUs) closes most of the gap. The checks: [MODELS.md](MODELS.md#x86-on-the-real-files).
+
+### x86, prompt attention in groups of tokens with one head per item
+
+Models with an odd number of query heads per KV head (SmolLM2: one, Phi-4-mini: three, Qwen2.5-0.5B: seven) read a prompt chunk's attention one token at a time. They now walk the cached K and V once for each group of 8 tokens, as the models with pairs of heads do, with the operations of one head per token in the same order: text and logits identical to the build before in `--exact` and `--fast`, `--kv f16` and `--kv f32` (SmolLM2-1.7B, Phi-4-mini, Qwen2.5-0.5B, Qwen3-0.6B Q8_0; about 800-token prompts at 1, 7 and 16 threads, 2,500 at 16; c7i and c7a). SmolLM2-1.7B Q8_0, `--fast-prompt` with the 16-bit cache, best of 3, prompt tok/s, before / after / llama.cpp b12855 (the faster of `-fa 0` and `-fa 1`, 750, 2,048 and 6,144 tokens) on the same instance:
+
+| machine | threads | ~800 tokens | ~2,500 tokens | ~6,500 tokens |
+|---|---:|---:|---:|---:|
+| c7i.4xlarge | 8 | 454 / 505 / 445 | 295 / 360 / 370 | 159 / 207 / 234 |
+| c7i.4xlarge | 16 | 424 / 464 / 508 | 289 / 346 / 436 | 165 / 213 / 291 |
+| c7a.4xlarge | 8 | 420 / 454 / 259 | 301 / 356 / 232 | 169 / 232 / 170 |
+| c7a.4xlarge | 16 | 750 / 831 / 492 | 548 / 662 / 438 | 277 / 439 / 324 |
+
+SmolLM2 prompts on c7i at 8 threads are now 0.88 to 1.13x llama.cpp (were 0.68 to 1.02x), at 16 threads 0.73 to 0.91x (were 0.57 to 0.83x); on c7a 1.35 to 1.75x.
 
 ## Graviton4, Phi-4-mini
 
