@@ -775,9 +775,37 @@ softmax_body:
     mov     r12, rdi                    ; x
     mov     rbx, rsi                    ; n
 
-    ; Pass 1: find max_val in xmm6
+    ; Pass 1: find max_val in xmm6. The largest value does not depend on the
+    ; order it is looked for in: 32 at a time in four vectors, then the rest
     vmovss  xmm6, [r12]
     mov     rcx, 1
+    cmp     rbx, 64
+    jb      .max_lp
+    vmovups ymm0, [r12]
+    vmovups ymm1, [r12 + 32]
+    vmovups ymm2, [r12 + 64]
+    vmovups ymm3, [r12 + 96]
+    mov     ecx, 32
+.max32:
+    lea     rax, [rcx + 32]
+    cmp     rax, rbx
+    ja      .max32_done
+    vmaxps  ymm0, ymm0, [r12 + rcx*4]
+    vmaxps  ymm1, ymm1, [r12 + rcx*4 + 32]
+    vmaxps  ymm2, ymm2, [r12 + rcx*4 + 64]
+    vmaxps  ymm3, ymm3, [r12 + rcx*4 + 96]
+    mov     rcx, rax
+    jmp     .max32
+.max32_done:
+    vmaxps  ymm0, ymm0, ymm1
+    vmaxps  ymm2, ymm2, ymm3
+    vmaxps  ymm0, ymm0, ymm2
+    vextractf128 xmm1, ymm0, 1
+    vmaxps  xmm0, xmm0, xmm1
+    vshufps xmm1, xmm0, xmm0, 0x4E
+    vmaxps  xmm0, xmm0, xmm1
+    vshufps xmm1, xmm0, xmm0, 0xB1
+    vmaxps  xmm6, xmm0, xmm1
 .max_lp:
     cmp     rcx, rbx
     jae     .max_done

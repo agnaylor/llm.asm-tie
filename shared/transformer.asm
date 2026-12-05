@@ -972,6 +972,27 @@ model_init:
     setnz   al
     movzx   eax, al
     mov     [rel g_kv_f16], rax
+%if SSE2 == 0 && AVX1 == 0 && PREFILL_BATCHED
+    ; attention on AVX-512 where it applies (gbz_on)
+    push    rcx
+    push    rdx
+    push    rsi
+    push    rdi
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    call    gbz_on
+    mov     [rel g_gbz_dec], eax
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdi
+    pop     rsi
+    pop     rdx
+    pop     rcx
+%endif
 %endif
     mov     rax, [rbx + CTX_MAX_SEQ]
     add     rax, KV_BLOCK_MASK
@@ -3979,6 +4000,16 @@ transformer_forward_batch:
     lea     rcx, [rel ga_block1]
     test    eax, eax
     cmovz   rdi, rcx
+%if AVX1 == 0
+    ; AVX-512 where the CPU has it and head_dim is 64 or 128 (gbz_on)
+    cmp     dword [rel g_gbz_dec], 0
+    je      .gbz_no
+    lea     rdi, [rel ga_block_z]
+    lea     rcx, [rel ga_block1_z]
+    test    eax, eax
+    cmovz   rdi, rcx
+.gbz_no:
+%endif
     lea     rcx, [rel bb_ppos]
     cmp     [rsp + 208], rcx
     jne     .att_rows
@@ -6023,6 +6054,12 @@ gqa_attn_ctx:
     mov     rdx, [rsp + 72]
 .t1_ok:
     mov     [rsp + 8], rdx              ; t1
+%if AVX1 == 0 && PREFILL_BATCHED
+%ifndef BARE_METAL
+    cmp     dword [rel g_gbz_dec], 0
+    jne     .z_item
+%endif
+%endif
     cmp     qword [rel ga_pair], 0
     jne     .p_item
 %endif
@@ -6455,6 +6492,204 @@ gqa_attn_ctx:
     jmp     .h_next
 %endif
 
+%if SSE2 == 0 && AVX1 == 0 && PREFILL_BATCHED
+%define GZD_FRAME (128 + 64 + KV_BLOCK_TOKENS * 128 * 4)
+%ifndef BARE_METAL
+    ; Item r12 (one head, or a pair of heads with ga_pair) on AVX-512: the
+    ; same operations as below in the same order (gbz_*), per KV block of
+    ; the chunk: the K rows staged once for the item's heads, eight scores'
+    ; horizontal sums together, the V rows shared by the two heads
+.z_item:
+    mov     rax, r12
+    cmp     qword [rel ga_pair], 0
+    je      .z_h
+    add     rax, rax
+.z_h:
+    mov     [rsp + 40], rax             ; first head h
+    xor     edx, edx
+    div     dword [rsp + 20]            ; kv_h = h / gqa_ratio
+    imul    rax, [rsp + 32]
+    add     rax, [rsp + 0]
+    mov     r13, rax                    ; K strip offset inside a block
+    mov     rax, [rsp + 40]
+    GA_OUT  rax, r14
+    mov     [rsp + 80], r14             ; out of h
+    mov     qword [rsp + 48], 0
+    cmp     qword [rel ga_pair], 0
+    je      .z_fr
+    mov     rax, [rsp + 40]
+    inc     rax
+    GA_OUT  rax, r15
+    mov     [rsp + 48], r15             ; out of h + 1
+.z_fr:
+    sub     rsp, GZD_FRAME
+    ; frame: 0 stage, 8 tb, 16 te, 24 q of h, 32 scores of h, 40 scores of
+    ; h + 1, 48 scores helper, 56 V helper; the item's at rsp + GZD_FRAME
+    lea     rax, [rsp + 128 + 63]
+    and     rax, -64
+    mov     [rsp + 0], rax
+    lea     rcx, [rel gbz_sc2]
+    lea     rdx, [rel gbz_v2]
+    cmp     rbp, 256
+    je      .z_fn
+    lea     rcx, [rel gbz_sc4]
+    lea     rdx, [rel gbz_v4]
+.z_fn:
+    mov     [rsp + 48], rcx
+    mov     [rsp + 56], rdx
+    mov     rax, [rsp + GZD_FRAME + 40]
+    mov     rcx, rax
+    imul    rax, rbp
+    add     rax, [rbx + CTX_BUF_Q]
+    mov     [rsp + 24], rax             ; q of h
+    imul    rcx, [rbx + CTX_MAX_SEQ]
+    shl     rcx, 2
+    add     rcx, [rbx + CTX_BUF_ATT_SCR]
+    mov     [rsp + 32], rcx             ; scores of h
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    lea     rcx, [rcx + rax * 4]
+    mov     [rsp + 40], rcx             ; scores of h + 1
+    ; scores, block by block
+    mov     rax, [rsp + GZD_FRAME + 64]
+    mov     [rsp + 8], rax
+.zk_b:
+    mov     rcx, [rsp + 8]
+    cmp     rcx, [rsp + GZD_FRAME + 8]
+    ja      .zk_done
+    lea     rax, [rcx + KV_BLOCK_TOKENS - 1]
+    cmp     rax, [rsp + GZD_FRAME + 8]
+    cmova   rax, [rsp + GZD_FRAME + 8]
+    mov     [rsp + 16], rax             ; te
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rsi, [rax + rdx * 8]
+    add     rsi, r13                    ; K row of tb
+    mov     rdi, [rsp + 0]
+    mov     rdx, [rsp + 16]
+    sub     rdx, rcx
+    inc     rdx
+    mov     rcx, rbp
+    mov     r8, [rsp + GZD_FRAME + 96]
+    call    gbz_kstage
+    mov     rax, [rsp + 8]
+    mov     rcx, [rsp + 16]
+    sub     rcx, rax
+    inc     rcx
+    mov     rdi, [rsp + 24]
+    mov     rsi, [rsp + 32]
+    lea     rsi, [rsi + rax * 4]
+    mov     rdx, [rsp + 0]
+    lea     r10, [rsp + GZD_FRAME + 16]
+    call    [rsp + 48]
+    cmp     qword [rel ga_pair], 0
+    je      .zk_next
+    mov     rax, [rsp + 8]
+    mov     rcx, [rsp + 16]
+    sub     rcx, rax
+    inc     rcx
+    mov     rdi, [rsp + 24]
+    add     rdi, rbp                    ; q of h + 1
+    mov     rsi, [rsp + 40]
+    lea     rsi, [rsi + rax * 4]
+    mov     rdx, [rsp + 0]
+    lea     r10, [rsp + GZD_FRAME + 16]
+    call    [rsp + 48]
+.zk_next:
+    mov     rax, [rsp + 16]
+    inc     rax
+    mov     [rsp + 8], rax
+    jmp     .zk_b
+.zk_done:
+    ; softmax per head over t0 .. t1
+    mov     rax, [rsp + GZD_FRAME + 64]
+    mov     rdi, [rsp + 32]
+    lea     rdi, [rdi + rax * 4]
+    mov     rsi, [rsp + GZD_FRAME + 8]
+    sub     rsi, rax
+    inc     rsi
+    xor     edx, edx
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
+    je      .zsm1
+    mov     rdx, [rsp + GZD_FRAME + 80]
+    add     rdx, rbp                    ; max, sum after the outputs
+.zsm1:
+    call    softmax_ml_avx2
+    cmp     qword [rel ga_pair], 0
+    je      .zsm_done
+    mov     rax, [rsp + GZD_FRAME + 64]
+    mov     rdi, [rsp + 40]
+    lea     rdi, [rdi + rax * 4]
+    mov     rsi, [rsp + GZD_FRAME + 8]
+    sub     rsi, rax
+    inc     rsi
+    xor     edx, edx
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
+    je      .zsm2
+    mov     rdx, [rsp + GZD_FRAME + 48]
+    add     rdx, rbp
+.zsm2:
+    call    softmax_ml_avx2
+.zsm_done:
+    ; V, block by block
+    mov     rax, [rsp + GZD_FRAME + 64]
+    mov     [rsp + 8], rax
+.zv_b:
+    mov     rcx, [rsp + 8]
+    cmp     rcx, [rsp + GZD_FRAME + 8]
+    ja      .zv_done
+    lea     rax, [rcx + KV_BLOCK_TOKENS - 1]
+    cmp     rax, [rsp + GZD_FRAME + 8]
+    cmova   rax, [rsp + GZD_FRAME + 8]
+    mov     [rsp + 16], rax             ; te
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rsi, [rax + rdx * 8]
+    add     rsi, r13
+    add     rsi, [rbx + CTX_KV_V_OFF]   ; V row of tb
+    cmp     dword [rel g_kv_f16], 0
+    je      .zv_st
+    mov     rdi, [rsp + 0]
+    mov     rdx, [rsp + 16]
+    sub     rdx, rcx
+    inc     rdx
+    mov     rcx, rbp
+    call    gbz_vstage
+    mov     rsi, [rsp + 0]
+.zv_st:
+    mov     rdx, rsi                    ; V rows of the block, float32
+    mov     rax, [rsp + 8]
+    mov     rcx, [rsp + 16]
+    sub     rcx, rax
+    inc     rcx
+    mov     r8, [rsp + 32]
+    lea     r8, [r8 + rax * 4]
+    mov     r9, [rsp + 40]
+    lea     r9, [r9 + rax * 4]
+    xor     r11d, r11d
+    cmp     rax, [rsp + GZD_FRAME + 64]
+    sete    r11b                        ; first block: outputs from 0
+    xor     r10d, r10d
+    mov     rdi, [rsp + GZD_FRAME + 80]
+    mov     rsi, [rsp + GZD_FRAME + 48] ; 0 for a one-head item
+    call    [rsp + 56]
+    mov     rax, [rsp + 16]
+    inc     rax
+    mov     [rsp + 8], rax
+    jmp     .zv_b
+.zv_done:
+    add     rsp, GZD_FRAME
+    mov     r8, [rsp + 40]
+    GA_DONE r8
+    cmp     qword [rel ga_pair], 0
+    je      .h_next
+    mov     r8, [rsp + 40]
+    inc     r8
+    GA_DONE r8
+    jmp     .h_next
+%endif
+%endif
 .h_done:
 %if SSE2
     add     rsp, 40
@@ -6496,10 +6731,26 @@ gqa_attn_ctx:
 %define GB_T1    264
 %define GB_OA    328
 %define GB_OB    392
-; GA_BLOCK pairs: ga_block's body, for items of two query heads (pairs 1)
+; GA_BLOCK pairs, z: ga_block's body, for items of two query heads (pairs 1)
 ; or one (pairs 0); the one-head items do the head h part of the pairs'.
-%macro GA_BLOCK 1
+; z 1: the scores and V phases on AVX-512 (gbz_*, the same bytes); frame
+; past 456: 456 K stage, 464 V stage, 472 scores helper, 480 V helper,
+; 488 count, 496 V rows of the block, the stages from GBZ_BUF.
+%define GBZ_KS      456
+%define GBZ_VS      464
+%define GBZ_SCF     472
+%define GBZ_VF      480
+%define GBZ_N       488
+%define GBZ_T       496
+%define GBZ_BUF     512
+%define GBZ_STAGE   (KV_BLOCK_TOKENS * 128 * 4)
+%define GBZ_FRAME   (GBZ_BUF + 64 + 2 * GBZ_STAGE + 8)
+%macro GA_BLOCK 2
+%if %2
+    BB_JOB_ENTER GBZ_FRAME
+%else
     BB_JOB_ENTER 456
+%endif
     mov     [rsp + 0], r12
     mov     [rsp + 8], r13
     mov     rax, [rbx + CTX_HEAD_DIM]
@@ -6513,6 +6764,26 @@ gqa_attn_ctx:
     mov     [rsp + 104], rax
     mov     eax, [rbp + 112]
     mov     [rsp + 112], eax            ; att_scale
+%if %2
+    ; AVX-512 phases: the K and V stages (64-byte aligned, past the frame)
+    ; and the helpers for this head size (head_dim / 32 = 2 or 4)
+    lea     rax, [rsp + GBZ_BUF + 63]
+    and     rax, -64
+    mov     [rsp + GBZ_KS], rax
+    add     rax, GBZ_STAGE
+    mov     [rsp + GBZ_VS], rax
+    mov     rax, [rsp + 16]
+    shr     rax, 7                      ; head_dim / 32
+    lea     rcx, [rel gbz_sc2]
+    lea     rdx, [rel gbz_v2]
+    cmp     eax, 4
+    jb      .z_fn
+    lea     rcx, [rel gbz_sc4]
+    lea     rdx, [rel gbz_v4]
+.z_fn:
+    mov     [rsp + GBZ_SCF], rcx
+    mov     [rsp + GBZ_VF], rdx
+%endif
 
 .item:
     mov     rax, [rsp + 0]
@@ -6625,6 +6896,78 @@ gqa_attn_ctx:
     mov     rax, [rsp + GB_T1 + rax * 8]
     mov     [rsp + 48], rax             ; last position of the group
 
+%if %2
+    ; Scores, AVX-512: per KV block, its K rows widened (16-bit cache) and
+    ; staged in the order of the dot products' four accumulators (gbz_sc),
+    ; then per row and head the scores of the block's positions it reaches
+    mov     rax, [rsp + 24]
+    mov     [rsp + 80], rax             ; tb
+.zs_b:
+    mov     rcx, [rsp + 80]
+    cmp     rcx, [rsp + 48]
+    ja      .s_done
+    lea     rax, [rcx + KV_BLOCK_TOKENS - 1]
+    cmp     rax, [rsp + 48]
+    cmova   rax, [rsp + 48]
+    mov     [rsp + 96], rax             ; te
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rsi, [rax + rdx * 8]
+    add     rsi, [rsp + 56]             ; K row of tb (block aligned)
+    mov     rdi, [rsp + GBZ_KS]
+    mov     rdx, [rsp + 96]
+    sub     rdx, rcx
+    inc     rdx                         ; rows
+    mov     rcx, [rsp + 16]
+    mov     r8, [rsp + 128]
+    call    gbz_kstage
+    mov     r8, [rsp + 32]
+.zs_r:
+    cmp     r8, [rsp + 40]
+    jae     .zs_bnext
+    mov     [rsp + 88], r8
+    mov     rdx, r8
+    and     rdx, GB_ROWS - 1
+    mov     rcx, [rsp + GB_T1 + rdx * 8]
+    cmp     rcx, [rsp + 96]
+    cmova   rcx, [rsp + 96]             ; last t of this row in the block
+    mov     rax, [rsp + 80]
+    sub     rcx, rax
+    jb      .zs_rnext
+    inc     rcx                         ; scores of this row in the block
+    mov     [rsp + GBZ_N], rcx
+    mov     rdi, [rsp + GB_Q + rdx * 8] ; q of h
+    mov     rsi, [rsp + GB_SC + rdx * 8]
+    lea     rsi, [rsi + rax * 4]        ; scores of h from tb
+    mov     rdx, [rsp + GBZ_KS]
+    lea     r10, [rsp + 112]
+    call    [rsp + GBZ_SCF]
+%if %1
+    mov     r8, [rsp + 88]
+    mov     rdx, r8
+    and     rdx, GB_ROWS - 1
+    mov     rdi, [rsp + GB_Q + rdx * 8]
+    add     rdi, [rsp + 16]             ; q of h + 1
+    mov     rsi, [rsp + GB_SC + rdx * 8]
+    add     rsi, [rsp + 104]
+    mov     rax, [rsp + 80]
+    lea     rsi, [rsi + rax * 4]        ; scores of h + 1 from tb
+    mov     rcx, [rsp + GBZ_N]
+    mov     rdx, [rsp + GBZ_KS]
+    lea     r10, [rsp + 112]
+    call    [rsp + GBZ_SCF]
+%endif
+.zs_rnext:
+    mov     r8, [rsp + 88]
+    inc     r8
+    jmp     .zs_r
+.zs_bnext:
+    mov     rax, [rsp + 96]
+    inc     rax
+    mov     [rsp + 80], rax
+    jmp     .zs_b
+%else
     ; Scores: per position, every row that reaches it
     mov     rax, [rsp + 24]
     mov     [rsp + 80], rax
@@ -6732,6 +7075,7 @@ gqa_attn_ctx:
 .s_next:
     inc     qword [rsp + 80]
     jmp     .s_t
+%endif
 .s_done:
 
     ; Softmax per row and head, over t0 .. its last position
@@ -6787,6 +7131,100 @@ gqa_attn_ctx:
     jmp     .m_r
 .m_done:
 
+%if %2
+    ; V, AVX-512: per KV block, its V rows (widened into the stage with a
+    ; 16-bit cache, else read in place), then per two rows or heads the
+    ; outputs' fused multiply-adds over the block's positions (gbz_v)
+    mov     rax, [rsp + 24]
+    mov     [rsp + 80], rax             ; tb
+.zv_b:
+    mov     rcx, [rsp + 80]
+    cmp     rcx, [rsp + 48]
+    ja      .v_done
+    lea     rax, [rcx + KV_BLOCK_TOKENS - 1]
+    cmp     rax, [rsp + 48]
+    cmova   rax, [rsp + 48]
+    mov     [rsp + 96], rax             ; te
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     rsi, [rax + rdx * 8]
+    add     rsi, [rsp + 120]            ; V row of tb (block aligned)
+    cmp     dword [rel g_kv_f16], 0
+    je      .zv_st
+    mov     rdi, [rsp + GBZ_VS]
+    mov     rdx, [rsp + 96]
+    sub     rdx, rcx
+    inc     rdx
+    mov     rcx, [rsp + 16]
+    call    gbz_vstage
+    mov     rsi, [rsp + GBZ_VS]
+.zv_st:
+    mov     [rsp + GBZ_T], rsi          ; V rows of the block, float32
+    mov     r8, [rsp + 32]
+.zv_r:
+    cmp     r8, [rsp + 40]
+    jae     .zv_bnext
+    mov     [rsp + 88], r8
+    mov     rdx, r8
+    and     rdx, GB_ROWS - 1
+    mov     rcx, [rsp + GB_T1 + rdx * 8]
+    cmp     rcx, [rsp + 96]
+    cmova   rcx, [rsp + 96]             ; last t of this row in the block
+    mov     rax, [rsp + 80]
+    sub     rcx, rax
+    jb      .zv_skip
+    inc     rcx                         ; positions of this row in the block
+    xor     r11d, r11d
+    cmp     rax, [rsp + 24]
+    sete    r11b                        ; first block: outputs from 0
+    mov     rdi, [rsp + GB_OA + rdx * 8]
+    mov     r8, [rsp + GB_SC + rdx * 8]
+    lea     r8, [r8 + rax * 4]          ; p of h from tb
+    xor     r10d, r10d
+%if %1
+    ; the row's two heads
+    mov     rsi, [rsp + GB_OB + rdx * 8]
+    mov     r9, r8
+    add     r9, [rsp + 104]             ; p of h + 1
+    mov     rdx, [rsp + GBZ_T]
+    call    [rsp + GBZ_VF]
+%else
+    ; this row and the next (its positions reach the same or one further)
+    mov     qword [rsp + GBZ_N], 1
+    xor     esi, esi
+    mov     r9, [rsp + 88]
+    inc     r9
+    cmp     r9, [rsp + 40]
+    jae     .zv_one
+    mov     qword [rsp + GBZ_N], 2
+    and     r9, GB_ROWS - 1
+    mov     r10, [rsp + GB_T1 + r9 * 8]
+    cmp     r10, [rsp + 96]
+    cmova   r10, [rsp + 96]
+    sub     r10, rax
+    inc     r10
+    sub     r10, rcx                    ; positions of the next row past this one's
+    mov     rsi, [rsp + GB_OA + r9 * 8]
+    mov     r9, [rsp + GB_SC + r9 * 8]
+    lea     r9, [r9 + rax * 4]
+.zv_one:
+    mov     rdx, [rsp + GBZ_T]
+    call    [rsp + GBZ_VF]
+    mov     r8, [rsp + 88]
+    add     r8, [rsp + GBZ_N]
+    jmp     .zv_r
+%endif
+.zv_skip:
+    mov     r8, [rsp + 88]
+    inc     r8
+    jmp     .zv_r
+.zv_bnext:
+    mov     rax, [rsp + 96]
+    inc     rax
+    mov     [rsp + 80], rax
+    jmp     .zv_b
+%else
     ; V: blocks of KV_BLOCK_TOKENS positions (t0 is block aligned); per row
     ; and 128-byte column strip, 8 accumulators from 0 (first block) or from
     ; the row's outputs, fused multiply-adds over t ascending, stored back
@@ -6926,6 +7364,7 @@ gqa_attn_ctx:
     inc     rax
     mov     [rsp + 80], rax
     jmp     .v_b
+%endif
 .v_done:
 
     ; Each row's two heads are done for chunk c (GA_DONE with the row's context)
@@ -6953,15 +7392,686 @@ gqa_attn_ctx:
     inc     qword [rsp + 0]
     jmp     .item
 .done:
+%if %2
+    BB_JOB_LEAVE GBZ_FRAME
+%else
     BB_JOB_LEAVE 456
+%endif
 %endmacro
 ga_block:
-    GA_BLOCK 1
+    GA_BLOCK 1, 0
 ; ga_block1: the same with one query head per item (an odd GQA ratio):
 ; item i = (c * gb_units + h) * gb_groups + g, the operations of
 ; gqa_attn_ctx's one-head item per token, in its order.
 ga_block1:
-    GA_BLOCK 0
+    GA_BLOCK 0, 0
+%if AVX1 == 0
+; ga_block_z, ga_block1_z: the same on AVX-512 (head_dim 64 or 128)
+ga_block_z:
+    GA_BLOCK 1, 1
+ga_block1_z:
+    GA_BLOCK 0, 1
+; ----------------------------------------------------------------------------
+; AVX-512 helpers of ga_block_z / ga_block1_z (gbz_*). Per score, softmax and
+; output element they do the operations of the AVX2 phases in the same order,
+; so the bytes are the same; they are faster in how the work is laid out:
+; a KV block's K rows are widened once for all of an item's rows and heads,
+; eight scores' horizontal sums are done together, and two rows or heads
+; share each V row's loads.
+;
+; The dot products: dot_f32_avx2 keeps four accumulators acc0..acc3 of 8
+; lanes, acc_j lane l summing dims 32i + 8j + l over i by fused multiply-
+; adds from zero, then ((acc0 + acc1) + (acc2 + acc3)), the two halves, and
+; two horizontal adds. Here a zmm pair holds them as [acc0 | acc2] and
+; [acc1 | acc3]: K rows are staged and q loaded with dims 8..15 and 16..23 of
+; each 32 swapped, so one add gives [acc0 + acc1 | acc2 + acc3].
+; ----------------------------------------------------------------------------
+
+; void gbz_kstage(float *stage, const void *k, uint64 rows, uint64 hb,
+;                 uint64 row_bytes): rdi, rsi, rdx, rcx, r8. Each K row
+; widened to float32 (16-bit cache) with its 32-dim groups as [0..7 16..23]
+; [8..15 24..31]; rows up to the next multiple of 8 are zero.
+gbz_kstage:
+    mov     r10, rdx
+    cmp     dword [rel g_kv_f16], 0
+    je      .f32
+.h_row:
+    xor     eax, eax
+    xor     r9d, r9d
+.h_k:
+    vcvtph2ps zmm16, [rsi + r9]
+    vcvtph2ps zmm17, [rsi + r9 + 32]
+    vshuff64x2 zmm18, zmm16, zmm17, 0x44
+    vshuff64x2 zmm19, zmm16, zmm17, 0xEE
+    vmovaps [rdi + rax], zmm18
+    vmovaps [rdi + rax + 64], zmm19
+    add     r9, 64
+    add     rax, 128
+    cmp     rax, rcx
+    jb      .h_k
+    add     rsi, r8
+    add     rdi, rcx
+    dec     rdx
+    jnz     .h_row
+    jmp     .tail
+.f32:
+    xor     eax, eax
+.f_k:
+    vmovups zmm16, [rsi + rax]
+    vmovups zmm17, [rsi + rax + 64]
+    vshuff64x2 zmm18, zmm16, zmm17, 0x44
+    vshuff64x2 zmm19, zmm16, zmm17, 0xEE
+    vmovaps [rdi + rax], zmm18
+    vmovaps [rdi + rax + 64], zmm19
+    add     rax, 128
+    cmp     rax, rcx
+    jb      .f_k
+    add     rsi, r8
+    add     rdi, rcx
+    dec     rdx
+    jnz     .f32
+.tail:
+    ; zero the rows up to the next multiple of 8 (gbz_sc reads 8 at a time)
+    vpxord  zmm16, zmm16, zmm16
+.z_row:
+    test    r10, 7
+    jz      .z_done
+    xor     eax, eax
+.z_k:
+    vmovaps [rdi + rax], zmm16
+    add     rax, 64
+    cmp     rax, rcx
+    jb      .z_k
+    add     rdi, rcx
+    inc     r10
+    jmp     .z_row
+.z_done:
+    vzeroupper
+    ret
+
+; void gbz_vstage(float *stage, const uint16 *v, uint64 rows, uint64 hb):
+; rdi, rsi, rdx, rcx. V rows of the 16-bit cache widened to float32.
+gbz_vstage:
+    mov     r8, rcx
+    shr     r8, 1                       ; bytes of a cached row
+.row:
+    xor     eax, eax
+    xor     r9d, r9d
+.k:
+    vcvtph2ps zmm16, [rsi + r9]
+    vmovaps [rdi + rax], zmm16
+    add     r9, 32
+    add     rax, 64
+    cmp     rax, rcx
+    jb      .k
+    add     rsi, r8
+    add     rdi, rcx
+    dec     rdx
+    jnz     .row
+    ret
+
+; void gbz_sc2 / gbz_sc4(const float *q, float *sc, const float *stage,
+;                        uint64 n, const float *scale): rdi, rsi, rdx, rcx,
+; r10, head_dim 64 / 128. sc[t] = dot(q, K row t) * scale for t < n, the K
+; rows staged by gbz_kstage.
+gbz_sc2:
+    vmovups zmm16, [rdi + 0]
+    vmovups zmm17, [rdi + 64]
+    vshuff64x2 zmm24, zmm16, zmm17, 0x44
+    vshuff64x2 zmm25, zmm16, zmm17, 0xEE
+    vmovups zmm16, [rdi + 128]
+    vmovups zmm17, [rdi + 192]
+    vshuff64x2 zmm26, zmm16, zmm17, 0x44
+    vshuff64x2 zmm27, zmm16, zmm17, 0xEE
+    xor     eax, eax
+.g8:
+    vpxord  zmm0, zmm0, zmm0
+    vpxord  zmm1, zmm1, zmm1
+    vpxord  zmm2, zmm2, zmm2
+    vpxord  zmm3, zmm3, zmm3
+    vpxord  zmm4, zmm4, zmm4
+    vpxord  zmm5, zmm5, zmm5
+    vpxord  zmm6, zmm6, zmm6
+    vpxord  zmm7, zmm7, zmm7
+    vpxord  zmm8, zmm8, zmm8
+    vpxord  zmm9, zmm9, zmm9
+    vpxord  zmm10, zmm10, zmm10
+    vpxord  zmm11, zmm11, zmm11
+    vpxord  zmm12, zmm12, zmm12
+    vpxord  zmm13, zmm13, zmm13
+    vpxord  zmm14, zmm14, zmm14
+    vpxord  zmm15, zmm15, zmm15
+    vfmadd231ps zmm0, zmm24, [rdx + 0]
+    vfmadd231ps zmm1, zmm25, [rdx + 64]
+    vfmadd231ps zmm0, zmm26, [rdx + 128]
+    vfmadd231ps zmm1, zmm27, [rdx + 192]
+    vfmadd231ps zmm2, zmm24, [rdx + 256]
+    vfmadd231ps zmm3, zmm25, [rdx + 320]
+    vfmadd231ps zmm2, zmm26, [rdx + 384]
+    vfmadd231ps zmm3, zmm27, [rdx + 448]
+    vfmadd231ps zmm4, zmm24, [rdx + 512]
+    vfmadd231ps zmm5, zmm25, [rdx + 576]
+    vfmadd231ps zmm4, zmm26, [rdx + 640]
+    vfmadd231ps zmm5, zmm27, [rdx + 704]
+    vfmadd231ps zmm6, zmm24, [rdx + 768]
+    vfmadd231ps zmm7, zmm25, [rdx + 832]
+    vfmadd231ps zmm6, zmm26, [rdx + 896]
+    vfmadd231ps zmm7, zmm27, [rdx + 960]
+    vfmadd231ps zmm8, zmm24, [rdx + 1024]
+    vfmadd231ps zmm9, zmm25, [rdx + 1088]
+    vfmadd231ps zmm8, zmm26, [rdx + 1152]
+    vfmadd231ps zmm9, zmm27, [rdx + 1216]
+    vfmadd231ps zmm10, zmm24, [rdx + 1280]
+    vfmadd231ps zmm11, zmm25, [rdx + 1344]
+    vfmadd231ps zmm10, zmm26, [rdx + 1408]
+    vfmadd231ps zmm11, zmm27, [rdx + 1472]
+    vfmadd231ps zmm12, zmm24, [rdx + 1536]
+    vfmadd231ps zmm13, zmm25, [rdx + 1600]
+    vfmadd231ps zmm12, zmm26, [rdx + 1664]
+    vfmadd231ps zmm13, zmm27, [rdx + 1728]
+    vfmadd231ps zmm14, zmm24, [rdx + 1792]
+    vfmadd231ps zmm15, zmm25, [rdx + 1856]
+    vfmadd231ps zmm14, zmm26, [rdx + 1920]
+    vfmadd231ps zmm15, zmm27, [rdx + 1984]
+    ; [acc0 + acc1 | acc2 + acc3] per position
+    vaddps  zmm0, zmm0, zmm1
+    vaddps  zmm2, zmm2, zmm3
+    vaddps  zmm4, zmm4, zmm5
+    vaddps  zmm6, zmm6, zmm7
+    vaddps  zmm8, zmm8, zmm9
+    vaddps  zmm10, zmm10, zmm11
+    vaddps  zmm12, zmm12, zmm13
+    vaddps  zmm14, zmm14, zmm15
+    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
+    vshuff64x2 zmm16, zmm0, zmm2, 0x44
+    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
+    vaddps  zmm18, zmm16, zmm17
+    vshuff64x2 zmm16, zmm4, zmm6, 0x44
+    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
+    vaddps  zmm19, zmm16, zmm17
+    vshuff64x2 zmm16, zmm8, zmm10, 0x44
+    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
+    vaddps  zmm20, zmm16, zmm17
+    vshuff64x2 zmm16, zmm12, zmm14, 0x44
+    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
+    vaddps  zmm21, zmm16, zmm17
+    ; u = low half + high half of s, four positions per register
+    vshuff64x2 zmm16, zmm18, zmm19, 0x88
+    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
+    vaddps  zmm22, zmm16, zmm17
+    vshuff64x2 zmm16, zmm20, zmm21, 0x88
+    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
+    vaddps  zmm23, zmm16, zmm17
+    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
+    vshufps zmm16, zmm22, zmm23, 0x88
+    vshufps zmm17, zmm22, zmm23, 0xDD
+    vaddps  zmm16, zmm16, zmm17
+    vshufps zmm17, zmm16, zmm16, 0x88
+    vshufps zmm18, zmm16, zmm16, 0xDD
+    vaddps  zmm17, zmm17, zmm18
+    vmovdqu32 zmm18, [rel gbz_perm]
+    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
+    vmulps  ymm17, ymm17, [r10]{1to8}
+    mov     r8, rcx
+    sub     r8, rax
+    cmp     r8, 8
+    jb      .part
+    vmovups [rsi + rax * 4], ymm17
+    add     rax, 8
+    add     rdx, 2048
+    cmp     rax, rcx
+    jb      .g8
+    vzeroupper
+    ret
+.part:
+    mov     r9, rcx
+    mov     ecx, r8d
+    mov     r8d, 1
+    shl     r8d, cl
+    dec     r8d
+    kmovw   k1, r8d
+    vmovups [rsi + rax * 4]{k1}, ymm17
+    mov     rcx, r9
+    vzeroupper
+    ret
+
+gbz_sc4:
+    vmovups zmm16, [rdi + 0]
+    vmovups zmm17, [rdi + 64]
+    vshuff64x2 zmm24, zmm16, zmm17, 0x44
+    vshuff64x2 zmm25, zmm16, zmm17, 0xEE
+    vmovups zmm16, [rdi + 128]
+    vmovups zmm17, [rdi + 192]
+    vshuff64x2 zmm26, zmm16, zmm17, 0x44
+    vshuff64x2 zmm27, zmm16, zmm17, 0xEE
+    vmovups zmm16, [rdi + 256]
+    vmovups zmm17, [rdi + 320]
+    vshuff64x2 zmm28, zmm16, zmm17, 0x44
+    vshuff64x2 zmm29, zmm16, zmm17, 0xEE
+    vmovups zmm16, [rdi + 384]
+    vmovups zmm17, [rdi + 448]
+    vshuff64x2 zmm30, zmm16, zmm17, 0x44
+    vshuff64x2 zmm31, zmm16, zmm17, 0xEE
+    xor     eax, eax
+.g8:
+    vpxord  zmm0, zmm0, zmm0
+    vpxord  zmm1, zmm1, zmm1
+    vpxord  zmm2, zmm2, zmm2
+    vpxord  zmm3, zmm3, zmm3
+    vpxord  zmm4, zmm4, zmm4
+    vpxord  zmm5, zmm5, zmm5
+    vpxord  zmm6, zmm6, zmm6
+    vpxord  zmm7, zmm7, zmm7
+    vpxord  zmm8, zmm8, zmm8
+    vpxord  zmm9, zmm9, zmm9
+    vpxord  zmm10, zmm10, zmm10
+    vpxord  zmm11, zmm11, zmm11
+    vpxord  zmm12, zmm12, zmm12
+    vpxord  zmm13, zmm13, zmm13
+    vpxord  zmm14, zmm14, zmm14
+    vpxord  zmm15, zmm15, zmm15
+    vfmadd231ps zmm0, zmm24, [rdx + 0]
+    vfmadd231ps zmm1, zmm25, [rdx + 64]
+    vfmadd231ps zmm0, zmm26, [rdx + 128]
+    vfmadd231ps zmm1, zmm27, [rdx + 192]
+    vfmadd231ps zmm0, zmm28, [rdx + 256]
+    vfmadd231ps zmm1, zmm29, [rdx + 320]
+    vfmadd231ps zmm0, zmm30, [rdx + 384]
+    vfmadd231ps zmm1, zmm31, [rdx + 448]
+    vfmadd231ps zmm2, zmm24, [rdx + 512]
+    vfmadd231ps zmm3, zmm25, [rdx + 576]
+    vfmadd231ps zmm2, zmm26, [rdx + 640]
+    vfmadd231ps zmm3, zmm27, [rdx + 704]
+    vfmadd231ps zmm2, zmm28, [rdx + 768]
+    vfmadd231ps zmm3, zmm29, [rdx + 832]
+    vfmadd231ps zmm2, zmm30, [rdx + 896]
+    vfmadd231ps zmm3, zmm31, [rdx + 960]
+    vfmadd231ps zmm4, zmm24, [rdx + 1024]
+    vfmadd231ps zmm5, zmm25, [rdx + 1088]
+    vfmadd231ps zmm4, zmm26, [rdx + 1152]
+    vfmadd231ps zmm5, zmm27, [rdx + 1216]
+    vfmadd231ps zmm4, zmm28, [rdx + 1280]
+    vfmadd231ps zmm5, zmm29, [rdx + 1344]
+    vfmadd231ps zmm4, zmm30, [rdx + 1408]
+    vfmadd231ps zmm5, zmm31, [rdx + 1472]
+    vfmadd231ps zmm6, zmm24, [rdx + 1536]
+    vfmadd231ps zmm7, zmm25, [rdx + 1600]
+    vfmadd231ps zmm6, zmm26, [rdx + 1664]
+    vfmadd231ps zmm7, zmm27, [rdx + 1728]
+    vfmadd231ps zmm6, zmm28, [rdx + 1792]
+    vfmadd231ps zmm7, zmm29, [rdx + 1856]
+    vfmadd231ps zmm6, zmm30, [rdx + 1920]
+    vfmadd231ps zmm7, zmm31, [rdx + 1984]
+    vfmadd231ps zmm8, zmm24, [rdx + 2048]
+    vfmadd231ps zmm9, zmm25, [rdx + 2112]
+    vfmadd231ps zmm8, zmm26, [rdx + 2176]
+    vfmadd231ps zmm9, zmm27, [rdx + 2240]
+    vfmadd231ps zmm8, zmm28, [rdx + 2304]
+    vfmadd231ps zmm9, zmm29, [rdx + 2368]
+    vfmadd231ps zmm8, zmm30, [rdx + 2432]
+    vfmadd231ps zmm9, zmm31, [rdx + 2496]
+    vfmadd231ps zmm10, zmm24, [rdx + 2560]
+    vfmadd231ps zmm11, zmm25, [rdx + 2624]
+    vfmadd231ps zmm10, zmm26, [rdx + 2688]
+    vfmadd231ps zmm11, zmm27, [rdx + 2752]
+    vfmadd231ps zmm10, zmm28, [rdx + 2816]
+    vfmadd231ps zmm11, zmm29, [rdx + 2880]
+    vfmadd231ps zmm10, zmm30, [rdx + 2944]
+    vfmadd231ps zmm11, zmm31, [rdx + 3008]
+    vfmadd231ps zmm12, zmm24, [rdx + 3072]
+    vfmadd231ps zmm13, zmm25, [rdx + 3136]
+    vfmadd231ps zmm12, zmm26, [rdx + 3200]
+    vfmadd231ps zmm13, zmm27, [rdx + 3264]
+    vfmadd231ps zmm12, zmm28, [rdx + 3328]
+    vfmadd231ps zmm13, zmm29, [rdx + 3392]
+    vfmadd231ps zmm12, zmm30, [rdx + 3456]
+    vfmadd231ps zmm13, zmm31, [rdx + 3520]
+    vfmadd231ps zmm14, zmm24, [rdx + 3584]
+    vfmadd231ps zmm15, zmm25, [rdx + 3648]
+    vfmadd231ps zmm14, zmm26, [rdx + 3712]
+    vfmadd231ps zmm15, zmm27, [rdx + 3776]
+    vfmadd231ps zmm14, zmm28, [rdx + 3840]
+    vfmadd231ps zmm15, zmm29, [rdx + 3904]
+    vfmadd231ps zmm14, zmm30, [rdx + 3968]
+    vfmadd231ps zmm15, zmm31, [rdx + 4032]
+    ; [acc0 + acc1 | acc2 + acc3] per position
+    vaddps  zmm0, zmm0, zmm1
+    vaddps  zmm2, zmm2, zmm3
+    vaddps  zmm4, zmm4, zmm5
+    vaddps  zmm6, zmm6, zmm7
+    vaddps  zmm8, zmm8, zmm9
+    vaddps  zmm10, zmm10, zmm11
+    vaddps  zmm12, zmm12, zmm13
+    vaddps  zmm14, zmm14, zmm15
+    ; s = (acc0 + acc1) + (acc2 + acc3), two positions per register
+    vshuff64x2 zmm16, zmm0, zmm2, 0x44
+    vshuff64x2 zmm17, zmm0, zmm2, 0xEE
+    vaddps  zmm18, zmm16, zmm17
+    vshuff64x2 zmm16, zmm4, zmm6, 0x44
+    vshuff64x2 zmm17, zmm4, zmm6, 0xEE
+    vaddps  zmm19, zmm16, zmm17
+    vshuff64x2 zmm16, zmm8, zmm10, 0x44
+    vshuff64x2 zmm17, zmm8, zmm10, 0xEE
+    vaddps  zmm20, zmm16, zmm17
+    vshuff64x2 zmm16, zmm12, zmm14, 0x44
+    vshuff64x2 zmm17, zmm12, zmm14, 0xEE
+    vaddps  zmm21, zmm16, zmm17
+    ; u = low half + high half of s, four positions per register
+    vshuff64x2 zmm16, zmm18, zmm19, 0x88
+    vshuff64x2 zmm17, zmm18, zmm19, 0xDD
+    vaddps  zmm22, zmm16, zmm17
+    vshuff64x2 zmm16, zmm20, zmm21, 0x88
+    vshuff64x2 zmm17, zmm20, zmm21, 0xDD
+    vaddps  zmm23, zmm16, zmm17
+    ; the two horizontal adds: (u0 + u1), (u2 + u3), then their sum
+    vshufps zmm16, zmm22, zmm23, 0x88
+    vshufps zmm17, zmm22, zmm23, 0xDD
+    vaddps  zmm16, zmm16, zmm17
+    vshufps zmm17, zmm16, zmm16, 0x88
+    vshufps zmm18, zmm16, zmm16, 0xDD
+    vaddps  zmm17, zmm17, zmm18
+    vmovdqu32 zmm18, [rel gbz_perm]
+    vpermps zmm17, zmm18, zmm17         ; positions 0..7 in order
+    vmulps  ymm17, ymm17, [r10]{1to8}
+    mov     r8, rcx
+    sub     r8, rax
+    cmp     r8, 8
+    jb      .part
+    vmovups [rsi + rax * 4], ymm17
+    add     rax, 8
+    add     rdx, 4096
+    cmp     rax, rcx
+    jb      .g8
+    vzeroupper
+    ret
+.part:
+    mov     r9, rcx
+    mov     ecx, r8d
+    mov     r8d, 1
+    shl     r8d, cl
+    dec     r8d
+    kmovw   k1, r8d
+    vmovups [rsi + rax * 4]{k1}, ymm17
+    mov     rcx, r9
+    vzeroupper
+    ret
+
+; void gbz_v2 / gbz_v4(float *out_a, float *out_b, const float *p_a,
+;                      const float *p_b, const float *v, uint64 n,
+;                      uint64 extra, uint64 first): rdi, rsi, r8, r9, rdx,
+; rcx, r10, r11, head_dim 64 / 128. out_a += p_a[t] * V row t for t < n,
+; out_b (rsi != 0) the same for t < n + extra, fused multiply-adds over t
+; ascending from the outputs (first = 0) or from 0 (first = 1); V rows
+; float32, head_dim apart.
+gbz_v2:
+    test    r11, r11
+    jz      .load
+    vpxord  zmm0, zmm0, zmm0
+    vpxord  zmm8, zmm8, zmm8
+    vpxord  zmm1, zmm1, zmm1
+    vpxord  zmm9, zmm9, zmm9
+    vpxord  zmm2, zmm2, zmm2
+    vpxord  zmm10, zmm10, zmm10
+    vpxord  zmm3, zmm3, zmm3
+    vpxord  zmm11, zmm11, zmm11
+    jmp     .go
+.load:
+    vmovups zmm0, [rdi + 0]
+    vmovups zmm1, [rdi + 64]
+    vmovups zmm2, [rdi + 128]
+    vmovups zmm3, [rdi + 192]
+    test    rsi, rsi
+    jz      .go
+    vmovups zmm8, [rsi + 0]
+    vmovups zmm9, [rsi + 64]
+    vmovups zmm10, [rsi + 128]
+    vmovups zmm11, [rsi + 192]
+.go:
+    xor     eax, eax
+    test    rsi, rsi
+    jz      .one
+.two:
+    cmp     rax, rcx
+    jae     .two_done
+    vbroadcastss zmm16, [r8 + rax * 4]
+    vbroadcastss zmm17, [r9 + rax * 4]
+    vmovups zmm18, [rdx + 0]
+    vfmadd231ps zmm0, zmm16, zmm18
+    vfmadd231ps zmm8, zmm17, zmm18
+    vmovups zmm18, [rdx + 64]
+    vfmadd231ps zmm1, zmm16, zmm18
+    vfmadd231ps zmm9, zmm17, zmm18
+    vmovups zmm18, [rdx + 128]
+    vfmadd231ps zmm2, zmm16, zmm18
+    vfmadd231ps zmm10, zmm17, zmm18
+    vmovups zmm18, [rdx + 192]
+    vfmadd231ps zmm3, zmm16, zmm18
+    vfmadd231ps zmm11, zmm17, zmm18
+    add     rdx, 256
+    inc     rax
+    jmp     .two
+.two_done:
+    add     rcx, r10
+.btail:
+    cmp     rax, rcx
+    jae     .store2
+    vbroadcastss zmm17, [r9 + rax * 4]
+    vfmadd231ps zmm8, zmm17, [rdx + 0]
+    vfmadd231ps zmm9, zmm17, [rdx + 64]
+    vfmadd231ps zmm10, zmm17, [rdx + 128]
+    vfmadd231ps zmm11, zmm17, [rdx + 192]
+    add     rdx, 256
+    inc     rax
+    jmp     .btail
+.store2:
+    vmovups [rsi + 0], zmm8
+    vmovups [rsi + 64], zmm9
+    vmovups [rsi + 128], zmm10
+    vmovups [rsi + 192], zmm11
+    jmp     .store1
+.one:
+    cmp     rax, rcx
+    jae     .store1
+    vbroadcastss zmm16, [r8 + rax * 4]
+    vfmadd231ps zmm0, zmm16, [rdx + 0]
+    vfmadd231ps zmm1, zmm16, [rdx + 64]
+    vfmadd231ps zmm2, zmm16, [rdx + 128]
+    vfmadd231ps zmm3, zmm16, [rdx + 192]
+    add     rdx, 256
+    inc     rax
+    jmp     .one
+.store1:
+    vmovups [rdi + 0], zmm0
+    vmovups [rdi + 64], zmm1
+    vmovups [rdi + 128], zmm2
+    vmovups [rdi + 192], zmm3
+    vzeroupper
+    ret
+
+gbz_v4:
+    test    r11, r11
+    jz      .load
+    vpxord  zmm0, zmm0, zmm0
+    vpxord  zmm8, zmm8, zmm8
+    vpxord  zmm1, zmm1, zmm1
+    vpxord  zmm9, zmm9, zmm9
+    vpxord  zmm2, zmm2, zmm2
+    vpxord  zmm10, zmm10, zmm10
+    vpxord  zmm3, zmm3, zmm3
+    vpxord  zmm11, zmm11, zmm11
+    vpxord  zmm4, zmm4, zmm4
+    vpxord  zmm12, zmm12, zmm12
+    vpxord  zmm5, zmm5, zmm5
+    vpxord  zmm13, zmm13, zmm13
+    vpxord  zmm6, zmm6, zmm6
+    vpxord  zmm14, zmm14, zmm14
+    vpxord  zmm7, zmm7, zmm7
+    vpxord  zmm15, zmm15, zmm15
+    jmp     .go
+.load:
+    vmovups zmm0, [rdi + 0]
+    vmovups zmm1, [rdi + 64]
+    vmovups zmm2, [rdi + 128]
+    vmovups zmm3, [rdi + 192]
+    vmovups zmm4, [rdi + 256]
+    vmovups zmm5, [rdi + 320]
+    vmovups zmm6, [rdi + 384]
+    vmovups zmm7, [rdi + 448]
+    test    rsi, rsi
+    jz      .go
+    vmovups zmm8, [rsi + 0]
+    vmovups zmm9, [rsi + 64]
+    vmovups zmm10, [rsi + 128]
+    vmovups zmm11, [rsi + 192]
+    vmovups zmm12, [rsi + 256]
+    vmovups zmm13, [rsi + 320]
+    vmovups zmm14, [rsi + 384]
+    vmovups zmm15, [rsi + 448]
+.go:
+    xor     eax, eax
+    test    rsi, rsi
+    jz      .one
+.two:
+    cmp     rax, rcx
+    jae     .two_done
+    vbroadcastss zmm16, [r8 + rax * 4]
+    vbroadcastss zmm17, [r9 + rax * 4]
+    vmovups zmm18, [rdx + 0]
+    vfmadd231ps zmm0, zmm16, zmm18
+    vfmadd231ps zmm8, zmm17, zmm18
+    vmovups zmm18, [rdx + 64]
+    vfmadd231ps zmm1, zmm16, zmm18
+    vfmadd231ps zmm9, zmm17, zmm18
+    vmovups zmm18, [rdx + 128]
+    vfmadd231ps zmm2, zmm16, zmm18
+    vfmadd231ps zmm10, zmm17, zmm18
+    vmovups zmm18, [rdx + 192]
+    vfmadd231ps zmm3, zmm16, zmm18
+    vfmadd231ps zmm11, zmm17, zmm18
+    vmovups zmm18, [rdx + 256]
+    vfmadd231ps zmm4, zmm16, zmm18
+    vfmadd231ps zmm12, zmm17, zmm18
+    vmovups zmm18, [rdx + 320]
+    vfmadd231ps zmm5, zmm16, zmm18
+    vfmadd231ps zmm13, zmm17, zmm18
+    vmovups zmm18, [rdx + 384]
+    vfmadd231ps zmm6, zmm16, zmm18
+    vfmadd231ps zmm14, zmm17, zmm18
+    vmovups zmm18, [rdx + 448]
+    vfmadd231ps zmm7, zmm16, zmm18
+    vfmadd231ps zmm15, zmm17, zmm18
+    add     rdx, 512
+    inc     rax
+    jmp     .two
+.two_done:
+    add     rcx, r10
+.btail:
+    cmp     rax, rcx
+    jae     .store2
+    vbroadcastss zmm17, [r9 + rax * 4]
+    vfmadd231ps zmm8, zmm17, [rdx + 0]
+    vfmadd231ps zmm9, zmm17, [rdx + 64]
+    vfmadd231ps zmm10, zmm17, [rdx + 128]
+    vfmadd231ps zmm11, zmm17, [rdx + 192]
+    vfmadd231ps zmm12, zmm17, [rdx + 256]
+    vfmadd231ps zmm13, zmm17, [rdx + 320]
+    vfmadd231ps zmm14, zmm17, [rdx + 384]
+    vfmadd231ps zmm15, zmm17, [rdx + 448]
+    add     rdx, 512
+    inc     rax
+    jmp     .btail
+.store2:
+    vmovups [rsi + 0], zmm8
+    vmovups [rsi + 64], zmm9
+    vmovups [rsi + 128], zmm10
+    vmovups [rsi + 192], zmm11
+    vmovups [rsi + 256], zmm12
+    vmovups [rsi + 320], zmm13
+    vmovups [rsi + 384], zmm14
+    vmovups [rsi + 448], zmm15
+    jmp     .store1
+.one:
+    cmp     rax, rcx
+    jae     .store1
+    vbroadcastss zmm16, [r8 + rax * 4]
+    vfmadd231ps zmm0, zmm16, [rdx + 0]
+    vfmadd231ps zmm1, zmm16, [rdx + 64]
+    vfmadd231ps zmm2, zmm16, [rdx + 128]
+    vfmadd231ps zmm3, zmm16, [rdx + 192]
+    vfmadd231ps zmm4, zmm16, [rdx + 256]
+    vfmadd231ps zmm5, zmm16, [rdx + 320]
+    vfmadd231ps zmm6, zmm16, [rdx + 384]
+    vfmadd231ps zmm7, zmm16, [rdx + 448]
+    add     rdx, 512
+    inc     rax
+    jmp     .one
+.store1:
+    vmovups [rdi + 0], zmm0
+    vmovups [rdi + 64], zmm1
+    vmovups [rdi + 128], zmm2
+    vmovups [rdi + 192], zmm3
+    vmovups [rdi + 256], zmm4
+    vmovups [rdi + 320], zmm5
+    vmovups [rdi + 384], zmm6
+    vmovups [rdi + 448], zmm7
+    vzeroupper
+    ret
+
+
+; uint32 gbz_detect(): 1 where the CPU and the OS give AVX-512 F and VL
+gbz_detect:
+    push    rbx
+    xor     r8d, r8d
+    xor     eax, eax
+    cpuid
+    cmp     eax, 7
+    jb      .no
+    mov     eax, 1
+    cpuid
+    test    ecx, 1 << 27                ; OSXSAVE
+    jz      .no
+    mov     eax, 7
+    xor     ecx, ecx
+    cpuid
+    mov     eax, ebx
+    and     eax, 0x80010000             ; AVX512F(16) VL(31)
+    cmp     eax, 0x80010000
+    jne     .no
+    xor     ecx, ecx
+    xgetbv
+    and     eax, 0xE6                   ; SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM
+    cmp     eax, 0xE6
+    jne     .no
+    mov     r8d, 1
+.no:
+    mov     eax, r8d
+    pop     rbx
+    ret
+
+; uint32 gbz_on(rbx = context): 1 where attention takes the AVX-512 paths:
+; head_dim 64 or 128 and a CPU with AVX-512 F and VL (looked up once)
+gbz_on:
+    mov     eax, [rel g_gbz]
+    test    eax, eax
+    jnz     .known
+    call    gbz_detect
+    inc     eax
+    mov     [rel g_gbz], eax            ; 1 no, 2 yes
+.known:
+    cmp     eax, 2
+    jne     .no
+    mov     rax, [rbx + CTX_HEAD_DIM]
+    cmp     rax, 64
+    je      .yes
+    cmp     rax, 128
+    je      .yes
+.no:
+    xor     eax, eax
+    ret
+.yes:
+    mov     eax, 1
+    ret
+%endif
 %endif
 %endif
 
@@ -7109,6 +8219,14 @@ ga_merge:
 %endif
 
 section .rodata
+%if SSE2 == 0
+%if PREFILL_BATCHED
+%ifndef BARE_METAL
+align 64
+gbz_perm: dd 0, 4, 8, 12, 1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0
+%endif
+%endif
+%endif
 %if Q35B
 align 8
 q35b_fld: dq CTX_BUF_X, CTX_BUF_XB, CTX_BUF_Q, CTX_BUF_K, CTX_BUF_V, CTX_BUF_ATT_OUT, CTX_BUF_GATE, CTX_BUF_UP, CTX_BUF_COS, CTX_BUF_SIN
@@ -7275,6 +8393,9 @@ alignb 64
 bb_rctx: resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; row contexts
 %if SSE2 == 0
 %ifndef BARE_METAL
+g_gbz: resd 1                           ; gbz_on: 0 not looked, 1 no AVX-512, 2 yes
+g_gbz_dec: resd 1                       ; 1: attention on AVX-512 (gbz_on)
+alignb 8
 gb_units: resq 1                        ; ga_block: pairs of query heads
 gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
 %endif
