@@ -449,6 +449,25 @@ Stock Qwen3.5 GGUF files. The Q8_0 file (unsloth `Qwen3.5-2B-Q8_0.gguf`) already
 
 and on c9g.16xlarge 395 / 160 at 16 threads, 711 / 177 at 32 and 1,107 / 169 at 64 (512 tokens); on c6g.4xlarge (Graviton2) 109 / 71 at 8 threads and 211 / 98 at 16 (512 tokens), 103 / 65 and 201 / 94 (2000 tokens). Decode is unchanged (84 to 90 tok/s on c9g.4xlarge, 47 to 71 on c6g.4xlarge).
 
+### x86, Qwen3.5 decode: the DeltaNet step on the thread pool
+
+Writing a token, the x86 Qwen3.5 build ran each DeltaNet layer's work between its two matmuls on the calling thread alone: the causal conv and SiLU of the q, k and v channels, the l2norms, the a and b dots, the 16 heads' state updates, the gated norm and silu(z) * o. The pool's threads waited for it: at 8 threads on c7i, `perf` put 19% of all samples in their spin loop (12.5% for Qwen3-1.7B Q8_0). llama.cpp splits its gated delta net over the threads by head. That work is now one pool job over the key heads, each doing for its own channels and value heads what a prompt chunk's job does for each token ([above](#x86-qwen35-chunk-work-between-the-matmuls)). Every channel and head keeps its operations: Qwen3.5-2B Q8_0 and Q4_K_M, `--fast-prompt` and `--exact`, 64 tokens after "Hi" and 32 after a 2,000-token prompt, logits and text identical to the build before at 1, 5, 8 and 16 threads on c7i and c7a. Prompt reading is unchanged (within 1%).
+
+c7i.4xlarge and c7a.4xlarge, `--fast-prompt` (the images' mode), median of 3, llama.cpp b12855 `llama-bench -n 32` at depth 0 and 2,048 interleaved with the engine on the same instance, the faster of `-fa 0` and `-fa 1`. Decode tok/s, before / after / llama.cpp:
+
+| machine | model | threads | empty | after 2,000 tokens |
+|---|---|---:|---:|---:|
+| c7i | Qwen3.5-2B Q8_0 | 8 | 35.7 / 39.2 / 39.3 | 34.4 / 37.1 / 37.7 |
+| c7i | Qwen3.5-2B Q8_0 | 16 | 41.4 / 46.6 / 41.3 | 39.4 / 44.2 / 39.7 |
+| c7i | Qwen3.5-2B Q4_K_M | 8 | 40.8 / 45.2 / 37.2 | 38.6 / 42.5 / 35.2 |
+| c7i | Qwen3.5-2B Q4_K_M | 16 | 49.3 / 56.5 / 44.6 | 46.7 / 52.8 / 42.6 |
+| c7a | Qwen3.5-2B Q8_0 | 8 | 35.1 / 36.8 / 33.1 | 34.0 / 35.6 / 32.2 |
+| c7a | Qwen3.5-2B Q8_0 | 16 | 35.2 / 37.0 / 34.8 | 34.3 / 36.0 / 34.1 |
+| c7a | Qwen3.5-2B Q4_K_M | 8 | 44.2 / 46.8 / 47.1 | 42.2 / 44.7 / 45.6 |
+| c7a | Qwen3.5-2B Q4_K_M | 16 | 44.3 / 47.1 / 50.6 | 42.8 / 45.4 / 49.2 |
+
+`--exact` gives the same rows within 1% (c7i Q8_0 at 8 threads after 2,000 tokens: 37.4). Still behind: c7i Q8_0 at 8 threads after 2,000 tokens (0.98 to 0.99x), and the Q4_K_M file on c7a (0.92 to 0.99x), whose 5- and 6-bit tensors the loader makes 8-bit rows, as with the other Q4_K_M files there.
+
 ## Embeddings and reranking, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B
 
 Through the server against llama.cpp b12855's `llama-server` (`--embedding --pooling last`, `--reranking`) on the same machine and thread count, one request at a time, Q8_0 on both sides: TIE's `.asmbin` export; for llama.cpp, Qwen's `Qwen3-Embedding-0.6B-Q8_0.gguf` and its own conversion of the reranker. Embeddings and the x86 reranking rows: TIE on main ac05032 with the embedding and reranking commits; the Graviton reranking rows: the same commits on the previous main, f77b2bd.
@@ -646,6 +665,29 @@ Qwen's own `Qwen3-14B-Q4_K_M.gguf` and `Qwen3-32B-Q4_K_M.gguf` beside the Q8_0 f
 - Qwen3-32B writes at 10.7 tok/s with Q4_K_M on 16 vCPU, and at 17.1 (Q4_K_M) or 11.6 (Q8_0) with 32 threads on 48 vCPU, against 7.78 for Q8_0 on 16 vCPU above. Before the exact Q4_K prompt kernel, the Q4_K_M prompt columns were 0.80 to 0.83× llama.cpp.
 - The Qwen3-14B Q8_0 point at 8 threads, 0.90× in the run above, is 1.04× here (same instance type, another instance and day).
 - Writing stops gaining past 32 threads, then the default thread count's cap (now every CPU, 48 there), while llama.cpp keeps gaining to 47. Qwen3-32B Q4_K_M on the c8g.12xlarge, 3 interleaved rounds, median, this engine / llama.cpp (`-n 128`, flash attention on): 32 threads 16.7 / 15.5, 40: 16.8 / 16.6, 44: 16.4 / 16.9, 46: 16.9 / 17.0, 47: 16.7 / 17.1, 48: 16.2 / 17.1. Best against best, 0.99×. At this size writing is bound by memory bandwidth, and the engine reads more bytes per token than the file holds: the file's Q6_K tensors (`ffn_down` and `attn_v` in 32 of the 64 layers, and the output matrix) become Q8_0 rows at load ([MODELS.md](MODELS.md#tensor-types)), and the interleaved Q4_K copy keeps each sub-block's scale and min as a byte. By the tensor shapes that is about 21.0 GB a token against 19.3 GB for llama.cpp (+9%).
+
+### Sapphire Rapids prompts, 7B to 14B, on main with AMX
+
+The c7i prompt figures above and in the Mistral section below predate AMX for every prompt matrix ([below](#x86-amx-for-every-prompt-matrix-q4_k-included)). Measured again on main 77d39a0, one c7i.4xlarge per file group, the engine and llama.cpp b12855 `llama-bench -p 512,2048 -n 0` interleaved round by round on the same instance, median of 3, llama.cpp the faster of `-fa 0` and `-fa 1`. Prompts of 501 and 2,001 tokens against llama.cpp's 512 and 2,048. Prompt tok/s, `--fast-prompt` (the images' mode) / `--exact` / llama.cpp, and the engine's range against llama.cpp:
+
+| file | threads | 512 tokens | 2,048 tokens |
+|---|---:|---:|---:|
+| Mistral-7B-Instruct-v0.3 Q8_0 | 8 | 187 / 188 / 123 (1.52x) | 166 / 167 / 109 (1.52 to 1.53x) |
+| Mistral-7B-Instruct-v0.3 Q8_0 | 16 | 182 / 181 / 137 (1.32 to 1.33x) | 162 / 162 / 120 (1.35x) |
+| Mistral-7B-Instruct-v0.3 Q4_K_M | 8 | 193 / 149 / 122 (1.22 to 1.58x) | 173 / 136 / 108 (1.26 to 1.60x) |
+| Mistral-7B-Instruct-v0.3 Q4_K_M | 16 | 193 / 157 / 142 (1.10 to 1.36x) | 173 / 142 / 126 (1.13 to 1.38x) |
+| Qwen3-8B Q8_0 | 8 | 203 / 202 / 125 (1.62 to 1.63x) | 175 / 177 / 109 (1.61 to 1.62x) |
+| Qwen3-8B Q8_0 | 16 | 196 / 192 / 139 (1.38 to 1.41x) | 171 / 171 / 122 (1.40x) |
+| Qwen3-8B Q4_K_M | 8 | 208 / 159 / 123 (1.30 to 1.70x) | 181 / 143 / 115 (1.24 to 1.57x) |
+| Qwen3-8B Q4_K_M | 16 | 204 / 164 / 150 (1.09 to 1.36x) | 177 / 147 / 129 (1.14 to 1.36x) |
+| granite-3.1-8b-instruct Q8_0 | 8 | 170 / 173 / 116 (1.47 to 1.49x) | 152 / 153 / 100 (1.52 to 1.53x) |
+| granite-3.1-8b-instruct Q8_0 | 16 | 168 / 166 / 119 (1.40 to 1.42x) | 152 / 149 / 111 (1.34 to 1.36x) |
+| Qwen3-14B Q8_0 | 8 | 106 / 106 / 66 (1.60 to 1.61x) | 94 / 95 / 59 (1.59 to 1.61x) |
+| Qwen3-14B Q8_0 | 16 | 105 / 105 / 73 (1.44x) | 93 / 94 / 66 (1.41 to 1.42x) |
+| Qwen3-14B Q4_K_M | 8 | 109 / 81 / 65 (1.24 to 1.67x) | 97 / 75 / 59 (1.27 to 1.64x) |
+| Qwen3-14B Q4_K_M | 16 | 109 / 89 / 77 (1.15 to 1.42x) | 97 / 81 / 70 (1.16 to 1.39x) |
+
+Every one of these prompt points is now ahead of llama.cpp, in both modes; the 0.84 to 0.99x c7i prompt ratios for Mistral-7B Q8_0 and Qwen3-8B / 14B in the older tables are superseded. Files: Qwen's own `Qwen3-8B-*.gguf` and `Qwen3-14B-*.gguf`, bartowski's Mistral (61fd416) and Granite (7a0f633) files. Raw output: `gapsweep/gs-20261205-1058` in the benchmark bucket.
 
 ## x86, Mistral v0.3
 
