@@ -75,6 +75,14 @@ container:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
     speed: "This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and Kev is slow on it: we measured 5.6 s per request here (median of 3), where a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms. Use 16 vCPU for real use, and ask Azure to raise the vCPU limit first."
+  ec2:
+    size: c8g.4xlarge
+    desc: AWS Graviton4, 16 vCPU, 32 GiB
+    speed: "A request takes 452 ms on this size."
+  gce:
+    size: c4a-highcpu-16
+    desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
+    speed: "Not measured on Google Cloud."
 call_intro: Set `HOST` to the address (`localhost` for Docker) and `TOKEN` to the token you gave the server.
 endpoints:
   - path: POST /v1/systemone

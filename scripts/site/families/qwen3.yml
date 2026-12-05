@@ -132,6 +132,14 @@ container:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
     speed: Speed not measured on Azure. A c7g.xlarge (AWS Graviton3, 4 vCPU) writes about 129 tok/s with Qwen3-0.6B.
+  ec2:
+    size: c7g.xlarge
+    desc: AWS Graviton3, 4 vCPU, 8 GiB
+    speed: "Writes about 129 tok/s with Qwen3-0.6B. For the larger models, pick a size from [Sizing and speed](#sizing)."
+  gce:
+    size: c4a-highcpu-4
+    desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 4 vCPU, 8 GB
+    speed: "Not measured on Google Cloud. For the larger models, pick a size from [Sizing and speed](#sizing)."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

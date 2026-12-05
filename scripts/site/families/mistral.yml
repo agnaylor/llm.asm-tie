@@ -78,6 +78,14 @@ container:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
     speed: "The smallest Arm VM a new Azure subscription can start (a free trial is capped at 4 vCPU per region and can't raise that until it's upgraded to pay-as-you-go). Writing is limited by memory bandwidth: every token reads the whole 7.7 GB file. Measured here, 4 threads: TIE writes 6.3 tok/s (llama.cpp 6.0) and reads a prompt at 16.5 tok/s (llama.cpp 24.0); a 64-token answer to a short question took 14.8 s end to end. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 33.7 tok/s. Use 16 vCPU or more for a 7B model."
+  ec2:
+    size: c8g.4xlarge
+    desc: AWS Graviton4, 16 vCPU, 32 GiB
+    speed: "At 16 threads Mistral 7B writes 33.7 tok/s (Q8_0) and 45.2 tok/s (Q4_K_M) on this size."
+  gce:
+    size: c4a-highcpu-16
+    desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
+    speed: "Not measured on Google Cloud."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

@@ -59,6 +59,18 @@ container:
   docker_gotchas:
     - "Needs a release that includes Phi-4-mini support (on x86-64, a later one than on ARM64). Earlier engines refuse the file."
     - "Give it at least 6 GB of memory: the model alone takes about 3.8 GB."
+  vm:
+    size: Standard_D4ps_v5
+    desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
+    speed: "Not measured on Azure. This is the smallest Arm VM a new Azure subscription can start (4 vCPU per region by default). A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes 59.7 tok/s; use 16 vCPU if you can."
+  ec2:
+    size: c8g.4xlarge
+    desc: AWS Graviton4, 16 vCPU, 32 GiB
+    speed: "At 16 threads Phi-4-mini writes 59.7 tok/s on this size."
+  gce:
+    size: c4a-highcpu-16
+    desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
+    speed: "Not measured on Google Cloud."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

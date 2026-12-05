@@ -130,28 +130,33 @@ class Page
         'teardown' => 'az group delete --name tie-rg --yes --no-wait'
       }
     end
+    # The same cloud-init for every VM: install Docker, fetch the model file if there is one, start the container.
+    cloud_init = [
+      'TOKEN=$(openssl rand -hex 24)',
+      'cat > cloud-init.yaml <<EOF',
+      '#cloud-config',
+      'package_update: true',
+      'packages: [docker.io]',
+      'runcmd:',
+      '  - systemctl enable --now docker',
+      (c['mount'] && c['mount']['url'] ? "  - mkdir -p /models && curl -L -o /models/#{c['mount']['file']} #{c['mount']['url']}" : nil),
+      "  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN #{env.gsub('$PWD/models', '/models')}#{img['ref']}",
+      'EOF'
+    ].compact
+    ready = 'until curl -fs $HOST:8080/readyz >/dev/null; do sleep 5; done   # Docker, the image and the model come first'
+    pull = "Docker installs and pulls the image after the machine reports running#{c['mount'] && c['mount']['url'] ? ', then the model file downloads' : ''}; the last line waits for that, usually a few minutes."
     if c['vm']
       out << {
         'id' => 'azure-vm', 'title' => 'Azure ARM VM running the container', 'status' => c['vm_status'] || 'untested',
         'text' => "An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.",
-        'code' => [
-          'TOKEN=$(openssl rand -hex 24)',
-          'cat > cloud-init.yaml <<EOF',
-          '#cloud-config',
-          'package_update: true',
-          'packages: [docker.io]',
-          'runcmd:',
-          '  - systemctl enable --now docker',
-          (c['mount'] && c['mount']['url'] ? "  - mkdir -p /models && curl -L -o /models/#{c['mount']['file']} #{c['mount']['url']}" : nil),
-          "  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN #{env.gsub('$PWD/models', '/models')}#{img['ref']}",
-          'EOF',
+        'code' => (cloud_init + [
           'az group create --name tie-rg --location westus2',
           'az vm create --resource-group tie-rg --name tie \\',
           "  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size #{c['vm']['size']} \\",
           '  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys',
           'az vm open-port --resource-group tie-rg --name tie --port 8080',
           'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)'
-        ].compact.join("\n"),
+        ]).join("\n"),
         'gotchas' => [
           "#{c['vm']['size']}: #{c['vm']['desc']}. #{c['vm']['speed']}",
           "A new subscription gets 4 vCPU per region and often can't use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.",
@@ -160,6 +165,71 @@ class Page
           "Docker installs and pulls the image after the VM reports running; give it a few minutes."
         ],
         'teardown' => 'az group delete --name tie-rg --yes --no-wait'
+      }
+    end
+    if (e = c['ec2'])
+      out << {
+        'id' => 'aws-ec2', 'title' => 'AWS EC2 (Graviton) running the container', 'status' => c['ec2_status'] || 'untested',
+        'text' => "An arm64 Ubuntu instance that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.",
+        'code' => (cloud_init + [
+          'export AWS_REGION=us-west-2',
+          'AMI=$(aws ec2 describe-images --owners 099720109477 \\',
+          "  --filters 'Name=name,Values=ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*' \\",
+          "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)   # newest Ubuntu 24.04 arm64, Canonical's account",
+          'SG=$(aws ec2 create-security-group --group-name tie-sg --description "TIE 8080" --query GroupId --output text)',
+          'aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 8080 \\',
+          '  --cidr $(curl -s https://checkip.amazonaws.com)/32',
+          "ID=$(aws ec2 run-instances --image-id $AMI --instance-type #{e['size']} \\",
+          '  --security-group-ids $SG --user-data file://cloud-init.yaml \\',
+          '  --metadata-options HttpTokens=required \\',
+          "  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3}' \\",
+          "  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=tie}]' \\",
+          "  --query 'Instances[0].InstanceId' --output text)",
+          'aws ec2 wait instance-running --instance-ids $ID',
+          "HOST=$(aws ec2 describe-instances --instance-ids $ID \\",
+          "  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)",
+          ready
+        ]).join("\n"),
+        'gotchas' => [
+          "#{e['size']}: #{e['desc']}. #{e['speed']}",
+          "It uses the region's default VPC. Without one, give `create-security-group` a `--vpc-id` and `run-instances` a `--subnet-id` in a public subnet.",
+          "User data, and the token in it, is readable by anyone who can describe the instance's attributes in the account. Use Secrets Manager for anything that matters.",
+          "Only your current address can reach 8080. Add other clients with `authorize-security-group-ingress`; for anything public, put a load balancer that terminates TLS in front.",
+          pull,
+          "No key pair, so no SSH: to change anything, replace the instance. Add `--key-name` and open port 22 if you want a shell."
+        ],
+        'teardown' => "aws ec2 terminate-instances --instance-ids $ID\n" \
+                      "aws ec2 wait instance-terminated --instance-ids $ID\n" \
+                      'aws ec2 delete-security-group --group-id $SG'
+      }
+    end
+    if (g = c['gce'])
+      out << {
+        'id' => 'gcp-vm', 'title' => 'Google Cloud VM (Axion ARM) running the container', 'status' => c['gce_status'] || 'untested',
+        'text' => "An Arm64 Ubuntu VM on Google's Axion (C4A) that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.",
+        'code' => (cloud_init + [
+          'export CLOUDSDK_CORE_PROJECT=your-project',
+          'gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \\',
+          '  --source-ranges $(curl -s https://checkip.amazonaws.com)/32',
+          "gcloud compute instances create tie --zone us-central1-a --machine-type #{g['size']} \\",
+          '  --image-family ubuntu-2404-lts-arm64 --image-project ubuntu-os-cloud \\',
+          '  --boot-disk-size 30GB --boot-disk-type hyperdisk-balanced \\',
+          '  --tags tie --metadata-from-file user-data=cloud-init.yaml',
+          "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\",
+          "  --format 'get(networkInterfaces[0].accessConfigs[0].natIP)')",
+          ready
+        ]).join("\n"),
+        'gotchas' => [
+          "#{g['size']}: #{g['desc']}. #{g['speed']}",
+          "C4A is offered in some zones only: `gcloud compute machine-types list --filter name=#{g['size']}` lists them. Where it isn't, T2A (Ampere Altra) is the older Arm choice: `#{g['size'].sub(/\Ac4a-highcpu/, 't2a-standard')}` with `--boot-disk-type pd-balanced`.",
+          "A new project has a small vCPU quota per region; `gcloud compute regions describe us-central1` shows it.",
+          "Metadata, and the token in it, is readable by anyone with read access to the instance in the project. Use Secret Manager for anything that matters.",
+          "The firewall rule lets only your current address reach 8080, on the project's `default` network. Add other ranges with `gcloud compute firewall-rules update tie-8080 --source-ranges`.",
+          "An organization policy that forbids external IPs blocks this; then reach it from inside the VPC instead.",
+          pull
+        ],
+        'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
+                      'gcloud compute firewall-rules delete tie-8080 --quiet'
       }
     end
     out

@@ -82,10 +82,20 @@ container:
     - "Needs release 0.5.5 or later."
     - "Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
     - "Azure Container Instances (x86-64) hasn't been tried with these files."
+  vm_status: tested
+  ec2_status: tested
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
     speed: "Not measured on Azure. This is the smallest Arm VM a new Azure subscription can start (4 vCPU per region by default); it suits SmolLM2 and Granite 2B, but use 16 vCPU for Granite 8B, whose writing speed is limited by memory bandwidth. A c8g.4xlarge (AWS Graviton4, 16 vCPU) writes about 82 tok/s with Granite 2B and 27.6 tok/s with Granite 8B at 16 threads."
+  ec2:
+    size: c8g.4xlarge
+    desc: AWS Graviton4, 16 vCPU, 32 GiB
+    speed: "The smallest size we measured where all three are good: at 16 threads it writes 125.5 tok/s with SmolLM2-1.7B, 85.5 with Granite 2B and 27.6 with Granite 8B."
+  gce:
+    size: c4a-highcpu-16
+    desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB
+    speed: "Not measured on Google Cloud."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
