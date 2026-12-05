@@ -1,35 +1,33 @@
 ; ============================================================================
-; usb2ps2.asm - USB keyboard/mouse presented as PS/2 bytes (xHCI, polled)
+; xhci.asm - xHCI host controller driver (polled), generic USB device bring-up
 ;
-; Why: in UEFI mode the firmware's SMM USB->PS/2 emulation is usually off
-; (and dies at ExitBootServices anyway), so a USB keyboard is dead for any
-; bare-metal kernel that only reads i8042 ports 0x60/0x64. This module is a
-; minimal real xHCI host driver that turns HID *boot protocol* keyboards and
-; mice into the byte streams an i8042 would deliver:
-;   keyboard -> scancode set 1 (make/break, E0 prefixes)
-;   mouse    -> standard 3-byte PS/2 packets
-; The consumer's PS/2 decode path stays untouched: it just takes bytes from
-; usb2ps2_kbd_byte / usb2ps2_mouse_byte when the i8042 has none.
+; The controller half of the old usb2ps2.asm. It finds every xHCI controller
+; (PCI class 0C/03/30), takes it over from the firmware, resets it, runs the ports,
+; addresses each device and reads its descriptors, then offers the device to the
+; class drivers in `xhci_drivers` (see xhci.inc). Class drivers set up their
+; endpoints through xhci_configure and move data with xhci_ctrl / xhci_submit;
+; completions come back through a callback from xhci_poll.
 ;
-; API (System V, callee-saved rbx rbp r12-r15 preserved)
-;   int usb2ps2_init(uint32 tsc_mhz /*edi, 0 = unknown*/)
-;                                 eax = number of HID devices found (0 = none)
-;   void usb2ps2_poll(void)       drain xHCI events; safe from timer ISR
-;   int usb2ps2_kbd_byte(void)    eax = set-1 byte or -1
-;   int usb2ps2_mouse_byte(void)  eax = PS/2 packet byte or -1
+; Public API:
+;   int  xhci_start(uint32 tsc_mhz /*edi, 0 = unknown*/)
+;                        bring up all controllers and enumerate; eax = devices claimed
+;   void xhci_poll(void) drain xHCI events and call the drivers' callbacks;
+;                        safe from a timer ISR (re-entrancy guard inside)
+;   plus the driver calls listed in xhci.inc
 ;
-; Consumer must export pml4_table: the kernel's identity-mapped, writable
-; PML4. Slot 3 must be free; the module uses it for an uncached window onto
-; the xHCI registers (the BAR may be above the identity map).
+; Consumer must export pml4_table: the kernel's identity-mapped, writable PML4.
+; Slot 3 must be free; the module uses it for an uncached window onto the xHCI
+; registers (the BAR may be above the identity map), and must link a table
+; `xhci_drivers` (e.g. xhci_drivers_hid.asm).
 ;
-; Assumptions: kernel image virtual address == physical address (the bss
-; blocks below are used for DMA, so they must be below 4 GiB); no hubs;
-; no hotplug;
-; one boot keyboard and one boot mouse interface per device are used.
+; Assumptions: kernel image virtual address == physical address (the bss blocks
+; below are used for DMA, so they must be below 4 GiB); no hubs; no hotplug.
 ; ============================================================================
 
 bits 64
 default rel
+
+%include "xhci.inc"
 
 %define MAXCTRL         2
 %define MAXDEV          4
@@ -43,18 +41,8 @@ default rel
 %define CB_INCTX        0x03000
 %define CB_SPPAGES      0x04000         ; 16 scratchpad pages
 %define CB_DEV          0x14000         ; MAXDEV * DEV_STRIDE
-%define DEV_STRIDE      0x6000
-%define CB_STATE        0x2C000
-%define CB_SIZE         0x2D000
-
-; per-device DMA region: +0 out ctx, +0x1000 ep0 ring, +0x2000 kbd ring,
-; +0x3000 mouse ring, +0x4100 descriptor buffer, +0x4800 kbd rpt, +0x4840 mouse rpt
-%define DV_EP0          0x1000
-%define DV_KRING        0x2000
-%define DV_MRING        0x3000
-%define DV_BUF          0x4100
-%define DV_KRPT         0x4800
-%define DV_MRPT         0x4840
+%define CB_STATE        0x30000
+%define CB_SIZE         0x31000
 
 ; ---- controller state (relative to block base) ----------------------------
 %define S_MMIO          (CB_STATE+0x00)
@@ -70,49 +58,31 @@ default rel
 %define S_ETRB          (CB_STATE+0x40)         ; last event TRB (16)
 %define S_EVTIDX        (CB_STATE+0x50)
 %define S_EVTCYC        (CB_STATE+0x54)
-%define S_DEVS          (CB_STATE+0x100)
+%define S_DEVS          (CB_STATE+0x100)        ; MAXDEV device states of DEVSZ bytes
 
 ; ring state
 %define R_IDX           0
 %define R_CYC           4
 %define R_BASE          8
 
-; device state (0x80 each)
-%define D_SLOT          0x00
-%define D_SPEED         0x04
-%define D_PORT          0x08
-%define D_KDCI          0x0C
-%define D_MDCI          0x10
-%define D_KMPS          0x14
-%define D_MMPS          0x18
-%define D_KINT          0x1C
-%define D_EP0R          0x20
-%define D_KR            0x30
-%define D_MR            0x40
-%define D_MINT          0x50
-%define D_KIF           0x54
-%define D_MIF           0x58
-%define D_CFGVAL        0x5C
-%define D_CFGLEN        0x60
-%define D_KLEN          0x64
-%define D_MLEN          0x68
-%define D_KPREV         0x70
-
 ; PORTSC bits to keep when writing (RO/RWS), everything RW1C written as 0
 %define PORTSC_KEEP     ((1<<0)|(1<<9)|(0xF<<10)|(7<<25))
 %define PORTSC_CLRCHG   (0x7F<<17)
 
-global usb2ps2_init
-global usb2ps2_poll
-global usb2ps2_kbd_byte
-global usb2ps2_mouse_byte
+global xhci_start
+global xhci_poll
+global xhci_ctrl
+global xhci_configure
+global xhci_submit
+global xhci_cfgdesc
 extern pml4_table
+extern xhci_drivers
 
 section .text
 
 ; ---------------------------------------------------------------------------
 ; delays: busy-wait on the TSC when the consumer passes its calibrated rate to
-; usb2ps2_init, else on port 0x80 reads (~1 us on real hardware, but a VM exit
+; xhci_start, else on port 0x80 reads (~1 us on real hardware, but a VM exit
 ; under a hypervisor, so several times longer there)
 ; ---------------------------------------------------------------------------
 usb_udelay:                             ; ecx = us (>0); clobbers eax, ecx
@@ -411,6 +381,7 @@ arm_ep:
     ret
 
 ; cfg_ep: edi=dci esi=mps edx=bInterval rcx=ring base r8=ring state
+;         r10d = xHCI endpoint type (2 bulk OUT, 3 int OUT, 6 bulk IN, 7 int IN)
 ;         (uses rbx, r13d = speed) fills input context endpoint entry
 cfg_ep:
     push    rdi
@@ -429,6 +400,11 @@ cfg_ep:
     inc     r9d
     imul    r9, rax
     lea     r9, [rbx + CB_INCTX + r9]
+    xor     eax, eax                    ; bulk endpoints: no interval
+    cmp     r10d, 2
+    je      .set
+    cmp     r10d, 6
+    je      .set
     mov     eax, edx
     test    eax, eax
     jnz     .iv
@@ -456,20 +432,28 @@ cfg_ep:
     mov     [r9], eax
     mov     eax, esi
     shl     eax, 16
-    or      eax, (7 << 3) | (3 << 1)    ; Interrupt IN, CErr=3
+    mov     r11d, r10d
+    shl     r11d, 3
+    or      eax, r11d
+    or      eax, 3 << 1                 ; CErr=3
     mov     [r9 + 4], eax
     mov     rax, rcx
     or      rax, 1                      ; DCS
     mov     [r9 + 8], rax
-    mov     eax, esi
-    shl     eax, 16
+    mov     eax, esi                    ; average TRB length = max packet size
+    cmp     r10d, 2
+    je      .bk
+    cmp     r10d, 6
+    je      .bk
+    shl     eax, 16                     ; interrupt: max ESIT payload = max packet size
     or      eax, esi
+.bk:
     mov     [r9 + 16], eax
     ret
 
 ; ---------------------------------------------------------------------------
 ; enum_dev: edi = root port (1-based), esi = port speed id, rbx = controller
-; -> eax 0 registered as HID, 1 not a boot HID device, -1 error
+; -> eax 0 claimed by a class driver, 1 no driver wanted it, -1 error
 ; ---------------------------------------------------------------------------
 enum_dev:
     push    rbp
@@ -482,7 +466,7 @@ enum_dev:
     mov     eax, [rbx + S_NDEV]
     cmp     eax, MAXDEV
     jae     .fail0
-    imul    edx, eax, 0x80
+    imul    edx, eax, DEVSZ
     lea     r14, [rbx + S_DEVS]
     add     r14, rdx
     imul    edx, eax, DEV_STRIDE
@@ -490,8 +474,10 @@ enum_dev:
     add     r15, rdx
     mov     rdi, r14
     xor     eax, eax
-    mov     ecx, 16
+    mov     ecx, DEVSZ / 8
     rep     stosq
+    mov     [r14 + D_CTRL], rbx
+    mov     [r14 + D_DMA], r15
     ; Enable Slot
     xor     esi, esi
     xor     edx, edx
@@ -598,6 +584,29 @@ enum_dev:
     cmp     eax, 1
     jne     .fail
 .cfg:
+    ; full device descriptor: vendor, product, class (a failure here is tolerated)
+    mov     rdi, r14
+    mov     rsi, 0x0012000001000680
+    lea     rdx, [r15 + DV_DEVD]
+    mov     ecx, 18
+    mov     r8d, 1
+    call    ctrl_xfer
+    test    eax, eax
+    jnz     .nodd
+    movzx   eax, word [r15 + DV_DEVD + 8]
+    movzx   ecx, word [r15 + DV_DEVD + 10]
+    shl     ecx, 16
+    or      eax, ecx
+    mov     [r14 + D_VIDPID], eax
+    movzx   eax, byte [r15 + DV_DEVD + 4]
+    movzx   ecx, byte [r15 + DV_DEVD + 5]
+    shl     ecx, 8
+    or      eax, ecx
+    movzx   ecx, byte [r15 + DV_DEVD + 6]
+    shl     ecx, 16
+    or      eax, ecx
+    mov     [r14 + D_CLASS], eax
+.nodd:
     ; configuration descriptor: header, then full
     mov     rdi, r14
     mov     rsi, 0x0009000002000680
@@ -615,6 +624,12 @@ enum_dev:
     mov     ecx, 512
 .tl:
     mov     [r14 + D_CFGLEN], ecx
+    lea     rdi, [r15 + DV_BUF]         ; zero the buffer: after a short read the rest
+    xor     eax, eax                    ; has bLength 0, not an older descriptor
+    push    rcx
+    mov     ecx, 512 / 8
+    rep     stosq
+    pop     rcx
     mov     rsi, 0x02000680
     mov     rax, rcx
     shl     rax, 48
@@ -625,199 +640,28 @@ enum_dev:
     call    ctrl_xfer
     test    eax, eax
     jnz     .fail
-    ; parse descriptors for boot keyboard / mouse interrupt-IN endpoints
-    lea     rsi, [r15 + DV_BUF]
-    mov     ecx, [r14 + D_CFGLEN]
-    lea     r9, [rsi + rcx]
-    xor     r10d, r10d                  ; 0 none, 1 kbd, 2 mouse
-    xor     r11d, r11d                  ; interface number
-.pl:
-    lea     rax, [rsi + 2]
-    cmp     rax, r9
-    ja      .pd
-    movzx   eax, byte [rsi]
-    test    eax, eax
-    jz      .pd
-    movzx   edx, byte [rsi + 1]
-    cmp     edx, 2
-    jne     .n2
-    movzx   ecx, byte [rsi + 5]
-    mov     [r14 + D_CFGVAL], ecx
-    jmp     .pn
-.n2:
-    cmp     edx, 4
-    jne     .n4
-    xor     r10d, r10d
-    cmp     byte [rsi + 5], 3           ; HID class
-    jne     .pn
-    cmp     byte [rsi + 6], 1           ; boot subclass
-    jne     .pn
-    movzx   r11d, byte [rsi + 2]
-    cmp     byte [rsi + 7], 1
-    jne     .m2
-    mov     r10d, 1
-    jmp     .pn
-.m2:
-    cmp     byte [rsi + 7], 2
-    jne     .pn
-    mov     r10d, 2
-    jmp     .pn
-.n4:
-    cmp     edx, 5
-    jne     .pn
-    test    r10d, r10d
-    jz      .pn
-    movzx   ecx, byte [rsi + 3]
-    and     ecx, 3
-    cmp     ecx, 3                      ; interrupt
-    jne     .pn
-    test    byte [rsi + 2], 0x80        ; IN
-    jz      .pn
-    movzx   ecx, byte [rsi + 2]
-    and     ecx, 15
-    lea     ecx, [rcx*2 + 1]            ; DCI
-    movzx   edx, word [rsi + 4]
-    and     edx, 0x7FF
-    cmp     edx, 64
-    jbe     .mp
-    mov     edx, 64
-.mp:
-    movzx   r8d, byte [rsi + 6]
-    cmp     r10d, 1
-    jne     .ms
-    cmp     dword [r14 + D_KDCI], 0
-    jne     .cl
-    mov     [r14 + D_KDCI], ecx
-    mov     [r14 + D_KMPS], edx
-    mov     [r14 + D_KINT], r8d
-    mov     [r14 + D_KIF], r11d
-    jmp     .cl
-.ms:
-    cmp     dword [r14 + D_MDCI], 0
-    jne     .cl
-    mov     [r14 + D_MDCI], ecx
-    mov     [r14 + D_MMPS], edx
-    mov     [r14 + D_MINT], r8d
-    mov     [r14 + D_MIF], r11d
-.cl:
-    xor     r10d, r10d
-.pn:
-    movzx   eax, byte [rsi]
-    add     rsi, rax
-    jmp     .pl
-.pd:
-    mov     eax, [r14 + D_KDCI]
-    or      eax, [r14 + D_MDCI]
+    ; descriptors are in place: offer the device to the class drivers
+    lea     rsi, [rel xhci_drivers]
+.dl:
+    mov     rax, [rsi]
+    test    rax, rax
     jz      .nothid
-    ; Configure Endpoint
-    lea     rdi, [rbx + CB_INCTX]
-    xor     eax, eax
-    mov     ecx, 512
-    rep     stosq
-    mov     eax, [r14 + D_KDCI]
-    mov     ecx, [r14 + D_MDCI]
-    cmp     ecx, eax
-    cmova   eax, ecx
-    mov     ebp, eax                    ; highest DCI
-    mov     edx, 1
-    mov     ecx, [r14 + D_KDCI]
-    test    ecx, ecx
-    jz      .nk
-    mov     r8d, 1
-    shl     r8d, cl
-    or      edx, r8d
-.nk:
-    mov     ecx, [r14 + D_MDCI]
-    test    ecx, ecx
-    jz      .nm
-    mov     r8d, 1
-    shl     r8d, cl
-    or      edx, r8d
-.nm:
-    lea     rdi, [rbx + CB_INCTX]
-    mov     [rdi + 4], edx
-    mov     eax, [rbx + S_CSZ]
-    lea     rdi, [rdi + rax]            ; slot context <- output slot context
-    mov     rsi, r15
-    mov     ecx, 8
-    rep     movsd
-    lea     rdi, [rbx + CB_INCTX]
-    mov     eax, [rbx + S_CSZ]
-    mov     ecx, [rdi + rax]
-    and     ecx, 0x07FFFFFF
-    mov     edx, ebp
-    shl     edx, 27
-    or      ecx, edx
-    mov     [rdi + rax], ecx
-    mov     edi, [r14 + D_KDCI]
-    test    edi, edi
-    jz      .ck
-    mov     esi, [r14 + D_KMPS]
-    mov     edx, [r14 + D_KINT]
-    lea     rcx, [r15 + DV_KRING]
-    lea     r8, [r14 + D_KR]
-    call    cfg_ep
-    mov     eax, [r14 + D_KMPS]
-    mov     [r14 + D_KLEN], eax
-.ck:
-    mov     edi, [r14 + D_MDCI]
-    test    edi, edi
-    jz      .cm
-    mov     esi, [r14 + D_MMPS]
-    mov     edx, [r14 + D_MINT]
-    lea     rcx, [r15 + DV_MRING]
-    lea     r8, [r14 + D_MR]
-    call    cfg_ep
-    mov     eax, [r14 + D_MMPS]
-    mov     [r14 + D_MLEN], eax
-.cm:
-    lea     rsi, [rbx + CB_INCTX]
-    xor     edx, edx
-    mov     ecx, 12 << 10               ; Configure Endpoint
-    mov     eax, [r14 + D_SLOT]
-    shl     eax, 24
-    or      ecx, eax
-    call    cmd_submit
+    push    rsi
+    mov     rdi, r14
+    call    rax
+    pop     rsi
+    test    eax, eax
+    jz      .claimed
     cmp     eax, 1
-    jne     .fail
-    ; SET_CONFIGURATION
-    mov     rdi, r14
-    mov     esi, [r14 + D_CFGVAL]
-    shl     esi, 16
-    or      esi, 0x0900
-    xor     edx, edx
-    xor     ecx, ecx
-    xor     r8d, r8d
-    call    ctrl_xfer
-    ; SET_PROTOCOL(boot) per interface (failure is tolerated)
-    cmp     dword [r14 + D_KDCI], 0
-    je      .sp2
-    mov     rdi, r14
-    mov     esi, [r14 + D_KIF]
-    and     esi, 0xFF
-    shl     rsi, 32
-    or      rsi, 0x0B21
-    xor     edx, edx
-    xor     ecx, ecx
-    xor     r8d, r8d
-    call    ctrl_xfer
-.sp2:
-    cmp     dword [r14 + D_MDCI], 0
-    je      .reg
-    mov     rdi, r14
-    mov     esi, [r14 + D_MIF]
-    and     esi, 0xFF
-    shl     rsi, 32
-    or      rsi, 0x0B21
-    xor     edx, edx
-    xor     ecx, ecx
-    xor     r8d, r8d
-    call    ctrl_xfer
-.reg:
+    jne     .fail                       ; a driver took it but could not set it up
+    add     rsi, 16
+    jmp     .dl
+.claimed:
+    mov     [r14 + D_DRV], rsi
     inc     dword [rbx + S_NDEV]
     xor     eax, eax
     jmp     .out
-.nothid:
+.nothid:                                ; no class driver wanted it
     call    disable_slot
     mov     eax, 1
     jmp     .out
@@ -849,7 +693,7 @@ disable_slot:
 .r: ret
 
 ; ---------------------------------------------------------------------------
-; ctrl_bringup: rbx = controller block, edi = PCI bdf -> eax = HID dev count
+; ctrl_bringup: rbx = controller block, edi = PCI bdf -> eax = devices claimed
 ; ---------------------------------------------------------------------------
 ctrl_bringup:
     push    rbp
@@ -1189,32 +1033,20 @@ ctrl_bringup:
     inc     r12d
     jmp     .sc
 .scd:
-    ; ---- arm interrupt endpoints ----
+    ; ---- let each class driver queue its first transfers ----
     xor     r12d, r12d
 .ar:
     cmp     r12d, [rbx + S_NDEV]
     jae     .ard
-    imul    eax, r12d, 0x80
+    imul    eax, r12d, DEVSZ
     lea     r14, [rbx + S_DEVS]
     add     r14, rax
-    imul    eax, r12d, DEV_STRIDE
-    lea     r13, [rbx + CB_DEV]
-    add     r13, rax
-    mov     ecx, [r14 + D_KDCI]
-    test    ecx, ecx
-    jz      .am
-    lea     rdi, [r14 + D_KR]
-    lea     rsi, [r13 + DV_KRPT]
-    mov     edx, [r14 + D_KLEN]
-    call    arm_ep
-.am:
-    mov     ecx, [r14 + D_MDCI]
-    test    ecx, ecx
+    mov     rax, [r14 + D_DRV]
+    mov     rax, [rax + 8]              ; start
+    test    rax, rax
     jz      .an
-    lea     rdi, [r14 + D_MR]
-    lea     rsi, [r13 + DV_MRPT]
-    mov     edx, [r14 + D_MLEN]
-    call    arm_ep
+    mov     rdi, r14
+    call    rax
 .an:
     inc     r12d
     jmp     .ar
@@ -1239,9 +1071,9 @@ port_addr:                              ; eax = port (1-based) -> rax = PORTSC a
     ret
 
 ; ---------------------------------------------------------------------------
-; usb2ps2_init: scan PCI for xHCI (class 0C/03/30), bring up each
+; xhci_start: scan PCI for xHCI (class 0C/03/30), bring up each
 ; ---------------------------------------------------------------------------
-usb2ps2_init:
+xhci_start:
     mov     [rel g_tscmhz], edi         ; TSC cycles per us (0 = unknown: port 0x80 delays)
     push    rbx
     push    rbp
@@ -1251,10 +1083,6 @@ usb2ps2_init:
     push    r15
     cld
     mov     dword [rel g_nctrl], 0
-    mov     dword [rel g_kbd_head], 0
-    mov     dword [rel g_kbd_tail], 0
-    mov     dword [rel g_ms_head], 0
-    mov     dword [rel g_ms_tail], 0
     xor     r12d, r12d                  ; bus
 .bus:
     xor     r13d, r13d                  ; device
@@ -1293,8 +1121,19 @@ usb2ps2_init:
     mov     edi, r15d
     call    ctrl_bringup
     test    eax, eax
-    jz      .notx
+    jz      .unused
     inc     dword [rel g_nctrl]
+    jmp     .notx
+.unused:                                ; the next controller reuses this block: stop this one
+    mov     rdi, [rbx + S_OP]           ; first, or it goes on writing events into it
+    test    rdi, rdi                    ; (0: it failed before its registers were mapped)
+    jz      .notx
+    and     dword [rdi], ~1             ; Run/Stop
+    add     rdi, 4
+    mov     esi, 1                      ; wait for HCHalted
+    mov     edx, 1
+    mov     ecx, 200
+    call    mmio_wait
 .notx:
     test    r14d, r14d
     jnz     .nextfn
@@ -1335,9 +1174,9 @@ usb2ps2_init:
     ret
 
 ; ---------------------------------------------------------------------------
-; usb2ps2_poll: drain events (bounded), translate reports into byte rings
+; xhci_poll: drain events (bounded), run the class drivers' completion callbacks
 ; ---------------------------------------------------------------------------
-usb2ps2_poll:
+xhci_poll:
     push    rbx
     push    r12
     push    r13
@@ -1383,6 +1222,9 @@ usb2ps2_poll:
     ret
 
 handle_xfer:                            ; rbx = controller, event in S_ETRB
+    push    r12
+    push    r13
+    push    r14
     mov     eax, [rbx + S_ETRB + 12]
     mov     edx, eax
     shr     edx, 24                     ; slot
@@ -1395,8 +1237,7 @@ handle_xfer:                            ; rbx = controller, event in S_ETRB
 .dl:
     cmp     r9d, [rbx + S_NDEV]
     jae     .out
-    mov     r10d, r9d
-    shl     r10d, 7
+    imul    r10d, r9d, DEVSZ
     lea     r14, [rbx + S_DEVS]
     add     r14, r10
     cmp     edx, [r14 + D_SLOT]
@@ -1404,57 +1245,56 @@ handle_xfer:                            ; rbx = controller, event in S_ETRB
     inc     r9d
     jmp     .dl
 .found:
-    imul    r10d, r9d, DEV_STRIDE
-    lea     r15, [rbx + CB_DEV]
-    add     r15, r10
+    xor     r12d, r12d                  ; endpoint index
+.fe:
+    cmp     r12d, [r14 + D_NEPS]
+    jae     .out
+    imul    eax, r12d, EPSZ
+    lea     r9, [r14 + D_EP]
+    add     r9, rax
+    cmp     r8d, [r9 + EP_DCI]
+    je      .gotep
+    inc     r12d
+    jmp     .fe
+.gotep:
+    mov     r13d, ecx                   ; completion code for the callback
     cmp     ecx, 1
     je      .okc
     cmp     ecx, 13
     je      .okc
-    mov     r11d, ecx                   ; transfer error: no report, recover
-    cmp     r8d, [r14 + D_KDCI]
-    jne     .em
-    lea     rdi, [r14 + D_KR]
-    lea     rsi, [r15 + DV_KRPT]
-    mov     edx, [r14 + D_KLEN]
-    mov     ecx, [r14 + D_KDCI]
-    jmp     ep_recover
-.em:
-    cmp     r8d, [r14 + D_MDCI]
-    jne     .out
-    lea     rdi, [r14 + D_MR]
-    lea     rsi, [r15 + DV_MRPT]
-    mov     edx, [r14 + D_MLEN]
-    mov     ecx, [r14 + D_MDCI]
-    jmp     ep_recover
+    mov     r11d, ecx                   ; transfer error: recover the endpoint
+    lea     rdi, [r9 + EP_RING]
+    mov     ecx, [r9 + EP_DCI]
+    call    ep_recover
+    xor     ecx, ecx                    ; nothing transferred
+    jmp     .cb
 .okc:
-    cmp     r8d, [r14 + D_KDCI]
-    jne     .tm
-    lea     rsi, [r15 + DV_KRPT]
-    call    kbd_report
-    lea     rdi, [r14 + D_KR]
-    lea     rsi, [r15 + DV_KRPT]
-    mov     edx, [r14 + D_KLEN]
-    mov     ecx, [r14 + D_KDCI]
-    jmp     arm_ep
-.tm:
-    cmp     r8d, [r14 + D_MDCI]
-    jne     .out
-    lea     rsi, [r15 + DV_MRPT]
-    call    mouse_report
-    lea     rdi, [r14 + D_MR]
-    lea     rsi, [r15 + DV_MRPT]
-    mov     edx, [r14 + D_MLEN]
-    mov     ecx, [r14 + D_MDCI]
-    jmp     arm_ep
+    mov     ecx, [r9 + EP_LEN]
+    mov     eax, [rbx + S_ETRB + 8]
+    and     eax, 0xFFFFFF               ; residual
+    sub     ecx, eax
+    jae     .cb
+    xor     ecx, ecx
+.cb:
+    mov     rax, [r14 + D_CB]
+    test    rax, rax
+    jz      .out
+    mov     rdi, r14
+    mov     esi, r12d
+    mov     edx, r13d
+    call    rax
 .out:
+    pop     r14
+    pop     r13
+    pop     r12
     ret
 
 ; ---------------------------------------------------------------------------
 ; ep_recover: a Transfer Event ended in an error. Data Buffer Error (2) leaves
 ; the endpoint running, so it is only re-armed. Anything else halts it: Reset
 ; Endpoint (Stop Endpoint if it was not halted), Set TR Dequeue Pointer past
-; the failed TRB, then re-arm. Same arguments as arm_ep, r11d = completion code.
+; the failed TRB; the class driver then re-arms. edi = ring state, ecx = dci,
+; r14 = dev state, rbx = controller, r11d = completion code.
 ep_recover:
     push    rdi
     push    rsi
@@ -1498,198 +1338,190 @@ ep_recover:
     pop     rdx
     pop     rsi
     pop     rdi
-    jmp     arm_ep
-
-; ---------------------------------------------------------------------------
-; keyboard: HID boot report (8 bytes) -> set-1 bytes
-; ---------------------------------------------------------------------------
-kbd_put:                                ; al = byte; preserves all but r11
-    push    rcx
-    push    rdx
-    mov     ecx, [rel g_kbd_head]
-    mov     edx, ecx
-    inc     edx
-    and     edx, 127
-    cmp     edx, [rel g_kbd_tail]
-    je      .full
-    lea     r11, [rel g_kbd_buf]
-    mov     [r11 + rcx], al
-    mov     [rel g_kbd_head], edx
-.full:
-    pop     rdx
-    pop     rcx
     ret
 
-kbd_emit:                               ; r10d: bit8 = E0 prefix, low byte = code
-    push    rax
-    test    r10d, 0x100
-    jz      .n
-    mov     al, 0xE0
-    call    kbd_put
-.n:
-    mov     al, r10b
-    call    kbd_put
-    pop     rax
+
+; ---------------------------------------------------------------------------
+; driver API (see xhci.inc). Each wrapper loads rbx = the device's controller and
+; keeps the internal register conventions (rbx controller, r14 device state).
+; ---------------------------------------------------------------------------
+xhci_cfgdesc:                           ; rdi = dev -> rax = descriptors, edx = length
+    mov     rax, [rdi + D_DMA]
+    add     rax, DV_BUF
+    mov     edx, [rdi + D_CFGLEN]
     ret
 
-hid_to_set1:                            ; eax = usage -> eax = code | E0<<8, 0 = none
-    cmp     eax, 0x66
-    jae     .none
-    lea     rdx, [rel hid_tbl]
-    movzx   eax, byte [rdx + rax]
-    test    al, 0x80
+xhci_ctrl:                              ; rdi = dev, rsi = setup, rdx = buf, ecx = len, r8d = in
+    push    rbx
+    push    r14
+    mov     r14, rdi
+    mov     rbx, [rdi + D_CTRL]
+    call    ctrl_xfer
+    test    eax, eax
     jz      .r
-    and     eax, 0x7F
-    or      eax, 0x100
-.r: ret
-.none:
+    cmp     eax, 0xFF                   ; no answer at all: nothing to recover
+    je      .r
+    push    rax                         ; the request failed (a STALL halts endpoint 0 until it is
+    mov     r11d, eax                   ; reset): put the control ring back in working order
+    lea     rdi, [r14 + D_EP0R]
+    mov     ecx, 1
+    call    ep_recover
+    pop     rax
+.r: pop     r14
+    pop     rbx
+    ret
+
+xhci_submit:                            ; rdi = dev, esi = ep index, rdx = buf, ecx = len
+    push    rbx
+    push    r14
+    mov     r14, rdi
+    mov     rbx, [rdi + D_CTRL]
+    imul    eax, esi, EPSZ
+    lea     r8, [r14 + D_EP]
+    add     r8, rax
+    mov     [r8 + EP_LEN], ecx
+    lea     rdi, [r8 + EP_RING]
+    mov     rsi, rdx
+    mov     edx, ecx
+    mov     ecx, [r8 + EP_DCI]
+    call    arm_ep
+    pop     r14
+    pop     rbx
+    ret
+
+; xhci_configure: rdi = dev, rsi = endpoint table (EPT_*), edx = count, ecx = cfgval
+;   -> eax 0 / -1. Sets up the transfer rings, issues Configure Endpoint, then
+;   SET_CONFIGURATION (the order the HID driver always used).
+xhci_configure:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r14, rdi
+    mov     rbx, [rdi + D_CTRL]
+    mov     r15, [rdi + D_DMA]
+    mov     r12, rsi
+    mov     ebp, edx
+    mov     [r14 + D_CFGVAL], ecx
+    mov     r13d, [r14 + D_SPEED]
+    test    ebp, ebp
+    jz      .fail
+    cmp     ebp, MAXEP
+    ja      .fail
+    xor     r9d, r9d                    ; i
+    mov     r11d, 1                     ; add flags: slot context
+    xor     r10d, r10d                  ; highest DCI
+.fe:
+    movzx   eax, byte [r12 + r9*8 + EPT_ADDR]
+    mov     ecx, eax
+    and     ecx, 15
+    shl     ecx, 1
+    test    al, 0x80
+    jz      .o
+    inc     ecx                         ; IN: DCI = 2n + 1
+.o:
+    cmp     ecx, 2                      ; endpoint 0 here would overwrite the slot / EP0 context
+    jb      .fail
+    imul    edx, r9d, EPSZ
+    lea     r8, [r14 + D_EP]
+    add     r8, rdx
+    mov     [r8 + EP_DCI], ecx
+    movzx   eax, word [r12 + r9*8 + EPT_MPS]
+    and     eax, 0x7FF
+    jz      .fail
+    mov     [r8 + EP_MPS], eax
+    movzx   eax, byte [r12 + r9*8 + EPT_INTV]
+    mov     [r8 + EP_INTV], eax
+    mov     dword [r8 + EP_LEN], 0
+    mov     eax, 1
+    shl     eax, cl
+    or      r11d, eax
+    cmp     ecx, r10d
+    cmova   r10d, ecx
+    inc     r9d
+    cmp     r9d, ebp
+    jb      .fe
+    mov     [r14 + D_NEPS], ebp
+    lea     rdi, [rbx + CB_INCTX]       ; input context
     xor     eax, eax
-    ret
-
-kbd_report:                             ; rsi = 8-byte report, r14 = dev state
-    movzx   eax, byte [rsi]
-    movzx   ecx, byte [r14 + D_KPREV]
-    mov     edx, eax
-    xor     edx, ecx                    ; changed modifier bits
+    mov     ecx, 512
+    rep     stosq
+    lea     rdi, [rbx + CB_INCTX]
+    mov     [rdi + 4], r11d
+    mov     eax, [rbx + S_CSZ]
+    lea     rdi, [rdi + rax]            ; slot context <- output slot context
+    mov     rsi, r15
+    mov     ecx, 8
+    rep     movsd
+    lea     rdi, [rbx + CB_INCTX]
+    mov     eax, [rbx + S_CSZ]
+    mov     ecx, [rdi + rax]
+    and     ecx, 0x07FFFFFF
+    mov     edx, r10d
+    shl     edx, 27                     ; context entries = highest DCI
+    or      ecx, edx
+    mov     [rdi + rax], ecx
+    mov     dword [rsp], 0
+.ce:
+    mov     eax, [rsp]
+    imul    edx, eax, EPSZ
+    lea     r8, [r14 + D_EP]
+    add     r8, rdx                     ; endpoint entry
+    mov     edi, [r8 + EP_DCI]
+    mov     esi, [r8 + EP_MPS]
+    mov     edx, [r8 + EP_INTV]
+    shl     eax, 12
+    lea     rcx, [r15 + DV_RING0 + rax]
+    mov     eax, [rsp]
+    movzx   r10d, byte [r12 + rax*8 + EPT_TYPE]
+    mov     r9d, edi
+    and     r9d, 1                      ; direction: IN endpoints have an odd DCI
+    cmp     r10d, 2
+    jne     .xi
+    lea     r10d, [r9*4 + 2]            ; bulk: OUT 2, IN 6
+    jmp     .xt
+.xi:
+    lea     r10d, [r9*4 + 3]            ; interrupt: OUT 3, IN 7
+.xt:
+    lea     r8, [r8 + EP_RING]
+    call    cfg_ep
+    inc     dword [rsp]
+    mov     eax, [rsp]
+    cmp     eax, ebp
+    jb      .ce
+    lea     rsi, [rbx + CB_INCTX]
+    xor     edx, edx
+    mov     ecx, 12 << 10               ; Configure Endpoint
+    mov     eax, [r14 + D_SLOT]
+    shl     eax, 24
+    or      ecx, eax
+    call    cmd_submit
+    cmp     eax, 1
+    jne     .fail
+    mov     rdi, r14                    ; SET_CONFIGURATION
+    mov     esi, [r14 + D_CFGVAL]
+    shl     esi, 16
+    or      esi, 0x0900
+    xor     edx, edx
+    xor     ecx, ecx
     xor     r8d, r8d
-.mb:
-    bt      edx, r8d
-    jnc     .mn
-    lea     r9, [rel mod_tbl]
-    movzx   r10d, word [r9 + r8*2]
-    bt      eax, r8d
-    jc      .mk
-    or      r10d, 0x80                  ; break
-.mk:
-    call    kbd_emit
-.mn:
-    inc     r8d
-    cmp     r8d, 8
-    jb      .mb
-    mov     r8d, 2                      ; keys released
-.bk:
-    movzx   eax, byte [r14 + r8 + D_KPREV]
-    cmp     eax, 4
-    jb      .bkn
-    lea     rdi, [rsi + 2]
-    mov     ecx, 6
-    repne   scasb
-    je      .bkn
-    movzx   eax, byte [r14 + r8 + D_KPREV]
-    call    hid_to_set1
+    call    xhci_ctrl                   ; recovers endpoint 0 on failure
     test    eax, eax
-    jz      .bkn
-    or      eax, 0x80
-    mov     r10d, eax
-    call    kbd_emit
-.bkn:
-    inc     r8d
-    cmp     r8d, 8
-    jb      .bk
-    mov     r8d, 2                      ; keys pressed
-.ml:
-    movzx   eax, byte [rsi + r8]
-    cmp     eax, 4
-    jb      .mln
-    lea     rdi, [r14 + D_KPREV + 2]
-    mov     ecx, 6
-    repne   scasb
-    je      .mln
-    movzx   eax, byte [rsi + r8]
-    call    hid_to_set1
-    test    eax, eax
-    jz      .mln
-    mov     r10d, eax
-    call    kbd_emit
-.mln:
-    inc     r8d
-    cmp     r8d, 8
-    jb      .ml
-    mov     rax, [rsi]
-    mov     [r14 + D_KPREV], rax
-    ret
-
-; ---------------------------------------------------------------------------
-; mouse: HID boot report (buttons, dx, dy) -> 3-byte PS/2 packet
-; ---------------------------------------------------------------------------
-mouse_report:                           ; rsi = report
-    movsx   eax, byte [rsi + 1]         ; dx
-    movsx   ecx, byte [rsi + 2]
-    neg     ecx                         ; PS/2 Y is up-positive
-    cmp     ecx, 127
-    jle     .y
-    mov     ecx, 127
-.y:
-    movzx   edx, byte [rsi]
-    and     edx, 7
-    or      edx, 8
-    test    eax, eax
-    jns     .xp
-    or      edx, 0x10
-.xp:
-    test    ecx, ecx
-    jns     .yp
-    or      edx, 0x20
-.yp:
-    mov     r8d, [rel g_ms_head]
-    mov     r9d, [rel g_ms_tail]
-    mov     r10d, r9d
-    sub     r10d, r8d
-    dec     r10d
-    and     r10d, 63
-    cmp     r10d, 3
-    jb      .drop
-    lea     r11, [rel g_ms_buf]
-    mov     [r11 + r8], dl
-    inc     r8d
-    and     r8d, 63
-    mov     [r11 + r8], al
-    inc     r8d
-    and     r8d, 63
-    mov     [r11 + r8], cl
-    inc     r8d
-    and     r8d, 63
-    mov     [rel g_ms_head], r8d
-.drop:
-    ret
-
-; ---------------------------------------------------------------------------
-; consumer readers (interrupt-safe against nested use)
-; ---------------------------------------------------------------------------
-usb2ps2_kbd_byte:
-    pushfq
-    cli
-    mov     ecx, [rel g_kbd_tail]
-    cmp     ecx, [rel g_kbd_head]
-    je      .none
-    lea     rdx, [rel g_kbd_buf]
-    movzx   eax, byte [rdx + rcx]
-    inc     ecx
-    and     ecx, 127
-    mov     [rel g_kbd_tail], ecx
-    popfq
-    ret
-.none:
-    popfq
+    jnz     .fail
+    jmp     .ret                        ; eax = 0
+.fail:
     mov     eax, -1
-    ret
-
-usb2ps2_mouse_byte:
-    pushfq
-    cli
-    mov     ecx, [rel g_ms_tail]
-    cmp     ecx, [rel g_ms_head]
-    je      .none
-    lea     rdx, [rel g_ms_buf]
-    movzx   eax, byte [rdx + rcx]
-    inc     ecx
-    and     ecx, 63
-    mov     [rel g_ms_tail], ecx
-    popfq
-    ret
-.none:
-    popfq
-    mov     eax, -1
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
     ret
 
 ; ---------------------------------------------------------------------------
@@ -1747,31 +1579,12 @@ usb_map_mmio:
     pop     rbx
     ret
 
-section .rodata
-align 4
-; HID usage (0x00..0x65) -> set-1 code, bit 7 = E0 prefix, 0 = unmapped
-hid_tbl:
-    db 0x00,0x00,0x00,0x00,0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26 ; 00-0F
-    db 0x32,0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C,0x02,0x03 ; 10-1F
-    db 0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0x1C,0x01,0x0E,0x0F,0x39,0x0C,0x0D,0x1A ; 20-2F
-    db 0x1B,0x2B,0x2B,0x27,0x28,0x29,0x33,0x34,0x35,0x3A,0x3B,0x3C,0x3D,0x3E,0x3F,0x40 ; 30-3F
-    db 0x41,0x42,0x43,0x44,0x57,0x58,0x00,0x46,0x00,0xD2,0xC7,0xC9,0xD3,0xCF,0xD1,0xCD ; 40-4F
-    db 0xCB,0xD0,0xC8,0x45,0xB5,0x37,0x4A,0x4E,0x9C,0x4F,0x50,0x51,0x4B,0x4C,0x4D,0x47 ; 50-5F
-    db 0x48,0x49,0x52,0x53,0x56,0xDD                                                    ; 60-65
-align 2
-; modifier bit -> code | (E0 << 8): LCtrl LShift LAlt LGui RCtrl RShift RAlt RGui
-mod_tbl:
-    dw 0x1D, 0x2A, 0x38, 0x15B, 0x11D, 0x36, 0x138, 0x15C
 
 section .bss
 alignb 4096
 g_cb:           resb CB_SIZE * MAXCTRL
 alignb 8
 g_nctrl:        resd 1
-g_kbd_head:     resd 1
-g_kbd_tail:     resd 1
-g_ms_head:      resd 1
-g_ms_tail:      resd 1
 g_busy:         resb 1
 alignb 4096
 usbmmio_pdpt:   resb 4096
@@ -1780,5 +1593,3 @@ usbmmio_next:   resq 1
 usbmmio_ready:  resb 1
 alignb 4
 g_tscmhz:       resd 1
-g_kbd_buf:      resb 128
-g_ms_buf:       resb 64
