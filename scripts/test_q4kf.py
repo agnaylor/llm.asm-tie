@@ -144,7 +144,7 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     if args.bench:
-        print("Q4_K shape (rows x K), tokens: exact batched ms / q4kf ms (fastest of --reps calls, one thread)")
+        print("Q4_K shape (rows x K), tokens: exact batched ms / q4kf ms, VNNI kernels and default (AMX where present) (fastest of --reps calls, one thread)")
         for M, K in ((2048, 1024), (1024, 3072), (2048, 2048)):
             for n in (128, 32, 16):
                 if n * M > (1 << 18):
@@ -152,8 +152,10 @@ def main():
                 x = make_x(rng, n, K)
                 w = make_rows(rng, M, K)
                 on, a, c, tm = run(args.bin, M, K, n, n, M // 2, args.reps, x, w)
-                sp = tm[0] / tm[1] if tm[1] else 0
-                print(f"{M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}  on={on}")
+                _, a2, _, tm2 = run(args.bin, M, K, n, n | (1 << 32), M // 2, args.reps, x, w)
+                same = a.tobytes() == a2.tobytes()
+                print(f"{M:5d} x {K:5d}, {n:3d}: VNNI {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  "
+                      f"default {tm2[0]/1e6:8.3f} / {tm2[1]/1e6:8.3f}  on={on} same={same}")
         return 0
 
     shapes = [(1, 256), (7, 256), (33, 512), (17, 1024), (5, 1280), (9, 3072), (3, 16384), (6, 768)]

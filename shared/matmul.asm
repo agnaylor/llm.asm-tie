@@ -2155,6 +2155,7 @@ q8v_quant:
 %include "matmul_q4ka.inc"
 %include "matmul_q8e.inc"
 %include "matmul_q4kf.inc"
+%include "matmul_q4kfa.inc"
 %endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
@@ -2186,6 +2187,9 @@ matmul_q8_0_range_any_lone:
 %endif
 %if Q4KF35
 %include "matmul_q4kf.inc"
+%if Q8V
+%include "matmul_q4kfa.inc"
+%endif
 %endif
 matmul_q8_0_range_any:
 matmul_q8_0_range_any_lone:
@@ -2906,6 +2910,8 @@ q4kf_inv127:  dd 0x3C010204             ; fl(1/127)
 q4kf_f127:    dd 127.0
 q4kf_dw15:    dd 15
 q4e_magic:    dd 0x4B400000             ; 1.5 * 2^23 (matmul_q4kv.inc)
+q4kfa_w0f:    dd 0x000F000F             ; q4kfa_range: a nibble per word
+q4kfa_wff:    dd 0x00FF00FF             ; ... a byte per word
 align 64
 q4kf_plo:     dq 0, 1, 8, 9, 4, 5, 12, 13      ; q4kf_batch_range: chunks of two
 q4kf_phi:     dq 2, 3, 10, 11, 6, 7, 14, 15    ; registers interleaved

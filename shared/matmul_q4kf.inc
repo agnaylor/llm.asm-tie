@@ -215,6 +215,13 @@
 ; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1.
 ; ----------------------------------------------------------------------------
 q4kf_batch_range:
+%if Q8V
+    cmp     dword [rel g_q8amx], 0
+    je      .vnni
+    cmp     qword [rel q4kf_nf], 16
+    jae     q4kfa_range                 ; AMX-INT8, 16 tokens or more: the same bytes
+.vnni:
+%endif
     push    rbx
     push    rbp
     push    r12
