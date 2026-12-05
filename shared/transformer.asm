@@ -3688,7 +3688,7 @@ transformer_forward_batch:
     ; [rsp + 224] = logits, vocab floats per row
     ; [rsp + 248] = attention items of all rows (one job, ga_rows), else 0
     ; bb_j_norm: [rsp + 256] = norm weights, [rsp + 264] = add BXB first,
-    ; [rsp + 272] = output rows (BXB or BX)
+    ; [rsp + 272] = output rows (BXB or BX); [rsp + 280] = the prompt attention job
     mov     [rel bb_frame], rsp
     mov     [rsp + 0], rsi
     mov     [rsp + 8], rcx
@@ -3863,15 +3863,20 @@ transformer_forward_batch:
     mov     [rel ga_pair], rax
 %if SSE2 == 0
 %ifndef BARE_METAL
-    ; a prompt chunk with pairs of heads: blocked over its tokens (ga_block)
+    ; a prompt chunk: blocked over its tokens, with pairs of heads (ga_block)
+    ; or, with an odd GQA ratio, one head per item (ga_block1)
+    lea     rdi, [rel ga_block]
+    lea     rcx, [rel ga_block1]
     test    eax, eax
-    jz      .att_rows
-    lea     rax, [rel bb_ppos]
-    cmp     [rsp + 208], rax
+    cmovz   rdi, rcx
+    lea     rcx, [rel bb_ppos]
+    cmp     [rsp + 208], rcx
     jne     .att_rows
+    mov     [rsp + 280], rdi
+    mov     rcx, rax
     mov     rax, [rbx + CTX_N_HEADS]
-    shr     rax, 1
-    mov     [rel gb_units], rax         ; pairs of heads
+    shr     rax, cl
+    mov     [rel gb_units], rax         ; pairs of heads, or heads
     mov     rax, [rsp + 136]
     add     rax, GB_ROWS - 1
     shr     rax, GB_ROWS_SHIFT
@@ -3883,7 +3888,7 @@ transformer_forward_batch:
     inc     rsi                         ; chunks of the last token
     imul    rsi, [rel gb_units]
     imul    rsi, rax
-    lea     rdi, [rel ga_block]
+    mov     rdi, [rsp + 280]
     call    tp_run
     mov     qword [rel ga_pair], 0
     jmp     .att_tok_done
@@ -6381,7 +6386,9 @@ gqa_attn_ctx:
 %define GB_T1    264
 %define GB_OA    328
 %define GB_OB    392
-ga_block:
+; GA_BLOCK pairs: ga_block's body, for items of two query heads (pairs 1)
+; or one (pairs 0); the one-head items do the head h part of the pairs'.
+%macro GA_BLOCK 1
     BB_JOB_ENTER 456
     mov     [rsp + 0], r12
     mov     [rsp + 8], r13
@@ -6410,8 +6417,12 @@ ga_block:
     mov     [rsp + 72], rax             ; c
     shl     rax, ATT_CHUNK_SHIFT
     mov     [rsp + 24], rax             ; t0
+%if %1
     lea     rax, [r13 + r13]
-    mov     [rsp + 64], rax             ; h = 2u
+%else
+    mov     rax, r13
+%endif
+    mov     [rsp + 64], rax             ; h = 2u (pairs) or u
     ; KV strip: layer_off + (h / gqa_ratio) * kv_head_stride
     xor     edx, edx
     div     dword [rbp + 116]
@@ -6554,10 +6565,12 @@ ga_block:
     VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
     VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
     VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
+%if %1
     VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
     VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
     VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
     VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
+%endif
     add     rax, 128
     add     r11, 64
     cmp     rax, r9
@@ -6572,10 +6585,12 @@ ga_block:
     VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
     VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
     VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
+%if %1
     VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
     VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
     VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
     VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
+%endif
     add     rax, 128
     cmp     rax, r9
     jb      .s_c
@@ -6589,6 +6604,7 @@ ga_block:
     vhaddps xmm0, xmm0, xmm0
     vmulss  xmm0, xmm0, [rsp + 112]
     vmovss  [rsi + rcx * 4], xmm0
+%if %1
     vaddps  ymm4, ymm4, ymm5
     vaddps  ymm6, ymm6, ymm7
     vaddps  ymm4, ymm4, ymm6
@@ -6599,6 +6615,7 @@ ga_block:
     vmulss  xmm4, xmm4, [rsp + 112]
     add     rsi, [rsp + 104]            ; scores of h + 1
     vmovss  [rsi + rcx * 4], xmm4
+%endif
 .s_rnext:
     inc     r8
     jmp     .s_r
@@ -6633,6 +6650,7 @@ ga_block:
     add     rdx, [rsp + 16]             ; max, sum after the outputs
 .m1:
     call    softmax_ml_avx2
+%if %1
     mov     r8, [rsp + 88]
     mov     r9, r8
     and     r9, GB_ROWS - 1
@@ -6654,6 +6672,7 @@ ga_block:
     add     rdx, [rsp + 16]
 .m2:
     call    softmax_ml_avx2
+%endif
     inc     qword [rsp + 88]
     jmp     .m_r
 .m_done:
@@ -6704,20 +6723,24 @@ ga_block:
     vxorps  ymm1, ymm1, ymm1
     vxorps  ymm2, ymm2, ymm2
     vxorps  ymm3, ymm3, ymm3
+%if %1
     vxorps  ymm4, ymm4, ymm4
     vxorps  ymm5, ymm5, ymm5
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
+%endif
     jmp     .v_go
 .v_load:
     vmovups ymm0, [r14 + r8]
     vmovups ymm1, [r14 + r8 + 32]
     vmovups ymm2, [r14 + r8 + 64]
     vmovups ymm3, [r14 + r8 + 96]
+%if %1
     vmovups ymm4, [r13 + r8]
     vmovups ymm5, [r13 + r8 + 32]
     vmovups ymm6, [r13 + r8 + 64]
     vmovups ymm7, [r13 + r8 + 96]
+%endif
 .v_go:
     mov     rcx, [rsp + 80]
     cmp     dword [rel g_kv_f16], 0
@@ -6725,15 +6748,19 @@ ga_block:
     lea     r9, [r15 + r8]
 .v_t:
     vbroadcastss ymm8, [r11 + rcx * 4]
+%if %1
     vbroadcastss ymm9, [r10 + rcx * 4]
+%endif
     VFMADD231PS ymm0, ymm8, [r9], ymm10
     VFMADD231PS ymm1, ymm8, [r9 + 32], ymm10
     VFMADD231PS ymm2, ymm8, [r9 + 64], ymm10
     VFMADD231PS ymm3, ymm8, [r9 + 96], ymm10
+%if %1
     VFMADD231PS ymm4, ymm9, [r9], ymm10
     VFMADD231PS ymm5, ymm9, [r9 + 32], ymm10
     VFMADD231PS ymm6, ymm9, [r9 + 64], ymm10
     VFMADD231PS ymm7, ymm9, [r9 + 96], ymm10
+%endif
     add     r9, [rsp + 16]
     inc     rcx
     cmp     rcx, r12
@@ -6746,7 +6773,9 @@ ga_block:
     add     r9, r15
 .v_tht:
     vbroadcastss ymm8, [r11 + rcx * 4]
+%if %1
     vbroadcastss ymm9, [r10 + rcx * 4]
+%endif
     vcvtph2ps ymm11, [r9]
     vcvtph2ps ymm12, [r9 + 16]
     vcvtph2ps ymm13, [r9 + 32]
@@ -6755,10 +6784,12 @@ ga_block:
     VFMADD231PS ymm1, ymm8, ymm12, ymm10
     VFMADD231PS ymm2, ymm8, ymm13, ymm10
     VFMADD231PS ymm3, ymm8, ymm14, ymm10
+%if %1
     VFMADD231PS ymm4, ymm9, ymm11, ymm10
     VFMADD231PS ymm5, ymm9, ymm12, ymm10
     VFMADD231PS ymm6, ymm9, ymm13, ymm10
     VFMADD231PS ymm7, ymm9, ymm14, ymm10
+%endif
     add     r9, [rsp + 128]
     inc     rcx
     cmp     rcx, r12
@@ -6768,10 +6799,12 @@ ga_block:
     vmovups [r14 + r8 + 32], ymm1
     vmovups [r14 + r8 + 64], ymm2
     vmovups [r14 + r8 + 96], ymm3
+%if %1
     vmovups [r13 + r8], ymm4
     vmovups [r13 + r8 + 32], ymm5
     vmovups [r13 + r8 + 64], ymm6
     vmovups [r13 + r8 + 96], ymm7
+%endif
     add     r8, 128
     cmp     r8, [rsp + 16]
     jb      .v_c
@@ -6797,9 +6830,11 @@ ga_block:
     add     rbx, rax
     mov     r8, [rsp + 64]
     GA_DONE r8
+%if %1
     mov     r8, [rsp + 64]
     inc     r8
     GA_DONE r8
+%endif
     inc     qword [rsp + 88]
     jmp     .d_r
 .d_done:
@@ -6809,6 +6844,14 @@ ga_block:
     jmp     .item
 .done:
     BB_JOB_LEAVE 456
+%endmacro
+ga_block:
+    GA_BLOCK 1
+; ga_block1: the same with one query head per item (an odd GQA ratio):
+; item i = (c * gb_units + h) * gb_groups + g, the operations of
+; gqa_attn_ctx's one-head item per token, in its order.
+ga_block1:
+    GA_BLOCK 0
 %endif
 %endif
 
