@@ -86,7 +86,7 @@
         <th scope="row">What you take on</th>
         <td data-label="Call someone's API">Their outages, rate limits, price changes, deprecations and retention terms.</td>
         <td data-label="Host it yourself">A kernel, a C library, a Python runtime, a tensor framework, GPU drivers and packages. Over 40 million lines to accept, patch and track.</td>
-        <td class="ok tie" data-label="Run TIE">About 35,000 lines of assembly, small enough for one person to audit.</td>
+        <td class="ok tie" data-label="Run TIE">Under 50,000 lines of assembly code, small enough for one person to audit.</td>
       </tr>
     </tbody>
   </table>
@@ -110,15 +110,15 @@
       <div class="stack">
         <p class="stack-title">TIE bare-metal images</p>
         <div class="spacer"></div>
-        <div class="layer lit a">Inference engine · ~19k lines</div>
-        <div class="layer lit b">Boot, NIC drivers, TCP/IP, HTTP · ~15k</div>
+        <div class="layer lit a">Inference engine · ~31–33k lines</div>
+        <div class="layer lit b">Boot, NIC drivers, TCP/IP, HTTP · ~12–14k</div>
         <p class="stack-foot">firmware</p>
       </div>
     </div>
   </figure>
   <p>Three things you can check for yourself.</p>
   <dl class="spec trust">
-    <div><dt>A tiny surface to secure</dt><dd>About 35,000 lines of assembly, where a typical self-hosted stack runs to tens of millions: the inference engine (~19,000) and the boot code, network drivers, TCP/IP and HTTP (~15,000), comments included. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image.</dd></div>
+    <div><dt>A tiny surface to secure</dt><dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image.</dd></div>
     <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image.</dd></div>
     <div><dt>Data never leaves your network</dt><dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped.</dd></div>
   </dl>
