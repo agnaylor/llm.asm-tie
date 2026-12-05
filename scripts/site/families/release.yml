@@ -4,6 +4,13 @@ registry: ghcr.io/jpr5/tie
 mirror: public.ecr.aws/l8v8o8l0/tie
 release_url: https://github.com/jpr5/llm.asm/releases
 ami_owner: "035136508051"
+# limited: AWS holds our account to 5 public AMIs per region, so only the
+# newest release is public and the pages, README, docs and /images show the
+# import image (your own AMI). open: every release public, the text from
+# before the limit. Flip with: python3 scripts/site/public-amis.py open
+public_amis: limited
+# status badge of the "AWS, your own AMI" recipe
+import_status: tested
 
 images:
   server-qwen3-0.6b-q8_0:

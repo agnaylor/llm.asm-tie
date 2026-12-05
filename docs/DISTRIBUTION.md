@@ -536,6 +536,7 @@ What the clouds' documents say:
   quota is raised (500 requested), the same order makes the arm64 0.6B and
   1.7B public before any x86 one.
 
+<!-- public-amis:limited -->
   To launch the newest released AMI of a model without an id, look it up
   by owner and name (the owner is `tie-release`, 035136508051). End the
   name with the architecture: from 0.5.7 `tie-<row>-v*` alone also matches
@@ -552,6 +553,29 @@ What the clouds' documents say:
   The name filter is `tie-<row>-v*-arm64` (or `-amd64`, with a c7i or c7a
   instance type); adding `--include-deprecated` also
   finds AMIs past their deprecation time.
+
+  While AWS holds the account to its default public AMI quota, only recent
+  releases are public; any release can be made into an AMI in the user's own
+  account: [Your own AMI](#your-own-ami).
+<!-- /public-amis:limited -->
+<!-- public-amis:open (switched off)
+  To launch the newest released AMI of a model without an id, look it up
+  by owner and name (the owner is `tie-release`, 035136508051). End the
+  name with the architecture: from 0.5.7 `tie-<row>-v*` alone also matches
+  the x86 AMI.
+
+  ```bash
+  AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+    --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64' \
+    --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
+  aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
+    --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+  ```
+
+  The name filter is `tie-<row>-v*-arm64` (or `-amd64`, with a c7i or c7a
+  instance type); adding `--include-deprecated` also
+  finds AMIs past their deprecation time.
+/public-amis:open -->
 - **Azure.** A community gallery is public to every Azure user, and its
   prefix, support address, publisher URL and legal agreement URL are shown
   to them. Microsoft gives no support for community images. The gallery,
@@ -598,6 +622,136 @@ in `LLM.CFG` for one test run (with `TOKEN_FROM=metadata` the token is
 left out of `LLM.CFG` and passed as user data at launch). `publish-*.sh` reuse their pieces (`vhd.py`,
 `pack.py`, the `register-image` and `images create` parameters) on the
 released file instead.
+
+## Your own AMI
+
+Any release's bare-metal image can be made into a private AMI in the user's
+own AWS account, in any region, without our public AMIs. Two ways.
+
+**With the import image** (`ghcr.io/jpr5/tie:import-vVERSION`, also on the
+mirrors; linux/amd64 and linux/arm64; built, signed and verified by the
+release workflow like the other images; one tag per release, nothing moves):
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
+AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
+  ghcr.io/jpr5/tie:import-$V qwen3-0.6b-q8_0 --region us-west-2)
+```
+
+`docker/import/tie-import` runs inside it:
+
+1. checks the credentials (`sts get-caller-identity`) and the region, and
+   refuses if the account has an AMI of that name there already;
+2. downloads `PROJECT-ROW-vV-arm64.img.gz`, its bundle, the bundle of the
+   unpacked image and its `.sha256` from the GitHub release `vV`;
+3. `cosign verify-blob` on the `.img.gz` and, unpacked, on the `.img`, with
+   the certificate identity `https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/vV`
+   exactly and the GitHub Actions issuer, and compares the sha256;
+4. `coldsnap upload --wait` (EBS direct APIs) makes the snapshot: no S3
+   bucket, no `vmimport` role;
+5. `aws ec2 register-image` with the settings of `publish-aws.sh` (arm64,
+   UEFI, ENA, HVM, `--imds-support v2.0`, `/dev/xvda`, gp3, delete on
+   termination), the raw image's sha256 in the description; tags the
+   snapshot and the AMI (`tie:version`, `tie:row`, `tie:sha256`);
+6. prints the AMI id on stdout, and on stderr a launch command and the two
+   commands that remove the AMI and its snapshot.
+
+Options: `--region`, `--version` (another release), `--kms-key-id` (an
+encrypted snapshot; the key must be in that region), `--name`,
+`--keep-files`. Run without a row it lists the release's rows. The
+credentials need `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`,
+`ebs:CompleteSnapshot`, `ec2:DescribeSnapshots`, `ec2:RegisterImage`,
+`ec2:DescribeImages` and `ec2:CreateTags`
+(with a KMS key also `kms:GenerateDataKeyWithoutPlaintext`,
+`kms:CreateGrant` and `kms:Decrypt` on it). An AWS SSO login is read from the
+mounted `~/.aws` but cannot be renewed in the container: `aws sso login`
+first. Keys work as `-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e
+AWS_SESSION_TOKEN`. On an EC2 instance using its role, the container is one
+network hop further from the instance metadata than the instance: set its
+hop limit to 2 (`aws ec2 modify-instance-metadata-options
+--http-put-response-hop-limit 2`).
+
+Tested on 2026-12-03 in our development account, with an image built from
+this Dockerfile for v0.5.4: on a c7g.xlarge (arm64) with the instance role's
+credentials passed as `-e` variables (qwen3-0.6b-q8_0, 30 s), and on a
+c7i.xlarge (amd64) with the instance role reached from the container at hop
+limit 2 (qwen3-1.7b-q8_0, 87 s); at hop limit 1 without variables it stops
+with the hop limit message. On a Mac with an AWS SSO profile it got as far
+as the upload (that account lacked the EBS permissions; the message listed
+them). Each AMI booted on a c7g.large, answered a chat with its token and
+answered 401 without it. Not tested: an account or region with EBS encryption
+by default, `--kms-key-id`, `--network host`.
+
+To check the import image before running it, with Docker alone (Sigstore's
+own cosign image):
+
+```bash
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.6 verify ghcr.io/jpr5/tie:import-$V \
+  --certificate-identity-regexp '^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Its build pins Debian and Rust by digest, coldsnap by version (built from
+crates.io with `--locked`), and the cosign and AWS CLI downloads by sha256
+(`docker/import/Dockerfile`).
+
+**By hand, without Docker** (AWS CLI and cosign; the route `publish-aws.sh`
+takes):
+
+```bash
+V=v0.5.6; F=tie-qwen3-0.6b-q8_0-$V-arm64.img; R=https://github.com/jpr5/llm.asm/releases/download/$V
+curl -LO $R/$F.gz -LO $R/$F.gz.sigstore.json
+cosign verify-blob --bundle $F.gz.sigstore.json $F.gz \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gunzip $F.gz
+aws s3 cp $F s3://BUCKET/$F            # a bucket in the AMI's region
+T=$(aws ec2 import-snapshot --disk-container "Format=RAW,UserBucket={S3Bucket=BUCKET,S3Key=$F}" \
+  --query ImportTaskId --output text)
+aws ec2 describe-import-snapshot-tasks --import-task-ids $T \
+  --query 'ImportSnapshotTasks[0].SnapshotTaskDetail.[Status,SnapshotId]' --output text   # until completed
+aws ec2 register-image --name tie-qwen3-0.6b-q8_0-$V-arm64 --architecture arm64 --boot-mode uefi \
+  --ena-support --virtualization-type hvm --imds-support v2.0 --root-device-name /dev/xvda \
+  --block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=snap-...,VolumeType=gp3,DeleteOnTermination=true}"
+aws s3 rm s3://BUCKET/$F
+```
+
+`import-snapshot` needs the `vmimport` service role in the account, once:
+trusted by `vmie.amazonaws.com` with `sts:Externalid` = `vmimport`, allowed
+`s3:GetBucketLocation`, `s3:GetObject` and `s3:ListBucket` on the bucket and
+`ec2:ModifySnapshotAttribute`, `ec2:CopySnapshot`, `ec2:RegisterImage` and
+`ec2:Describe*`; the caller needs `iam:PassRole` on it. That role is the
+step most accounts trip on, which is why the import image uses coldsnap
+instead.
+
+## Public AMIs: the limit and the switch
+
+An account may make only so many AMIs public per region (Service Quotas,
+`ec2` `L-0E3CBAB9`, 5 by default, deprecated ones counted). The release
+account asked for 500 in us-west-2, us-east-1 and eu-west-1 on 2026-12-03.
+Until AWS raises it, a release makes as many of its AMIs public as fit and
+leaves the rest private (the release workflow's `public` job runs
+`scripts/dist/public-amis.sh` once, after the raw jobs made every AMI with
+`publish-aws.sh DEFER_PUBLIC=yes`; rows go public in `models.tsv` order, a
+row is public in all its regions or none, and a full quota is a warning,
+not a failure; `boot` then boots the AMI by name, public or not), and everything a user
+reads says so and offers the import image.
+
+One switch covers all of it: `public_amis:` in
+`scripts/site/families/release.yml`, `limited` now, `open` once the raise
+is approved:
+
+```bash
+python3 scripts/site/public-amis.py open      # or limited; status prints the current one
+```
+
+It sets that line (the model pages and `/images` read it) and switches the
+marked blocks in `README.md` and this file between their two texts; the
+inactive one is kept in an HTML comment beside the active one. Then
+regenerate the site (`ruby scripts/site/models.rb <gh-pages checkout>`; the
+next release, or `scripts/dist/site-images.sh`, rewrites `/images`). The
+text from before the limit is also kept verbatim in
+[archive/public-amis-open.md](archive/public-amis-open.md).
 
 ## Licences of what is shipped
 

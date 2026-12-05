@@ -14,6 +14,8 @@ require 'cgi'
 require 'fileutils'
 
 DATA = File.join(__dir__, 'families')
+# Sigstore's own cosign image, for checking our images with Docker alone.
+COSIGN_IMAGE = 'ghcr.io/sigstore/cosign/cosign:v3.1.6'
 
 out = ARGV[0] or abort 'usage: models.rb OUTDIR'
 abort "#{out}: not a directory" unless File.directory?(out)
@@ -163,6 +165,40 @@ class Page
     out
   end
 
+  # release.yml `public_amis`: limited while AWS holds our account to a few
+  # public AMIs per region (only the newest release is public; the pages add
+  # the import image), open once the limit is raised (today's text before
+  # the limit hit). scripts/site/public-amis.py flips it with the docs.
+  def public_amis_limited?
+    case r['public_amis']
+    when 'limited' then true
+    when 'open', nil then false
+    else raise "release.yml: public_amis is limited or open, not #{r['public_amis'].inspect}"
+    end
+  end
+
+  # Your own AMI from the released raw image, with the import image.
+  def aws_import_recipe(row, b)
+    img = "#{r['registry']}:import-$V"
+    {
+      'id' => 'aws-import', 'title' => 'AWS, your own AMI', 'status' => r['import_status'] || 'untested',
+      'text' => "Our AWS account is new, and AWS lets a new account make only 5 AMIs public per region until it raises the limit. We've asked for more; until then only recent releases are public. For any release in any region, this makes a private AMI in your own account. The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above. Once AWS raises our limit, every release will be public again.",
+      'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+                "AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \\\n" \
+                "  #{img} #{row} --region us-west-2)",
+      'gotchas' => [
+        "Your AWS credentials need `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`, `ebs:CompleteSnapshot`, `ec2:RegisterImage`, `ec2:DescribeImages`, `ec2:DescribeSnapshots` and `ec2:CreateTags`. No S3 bucket, no import role.",
+        "With AWS SSO, run `aws sso login` first: the container reads your login but can't renew it. Keys in the environment work too: `-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN` in place of the `~/.aws` mount.",
+        "On an EC2 instance using its role, set the instance's metadata hop limit to 2 (`aws ec2 modify-instance-metadata-options --http-put-response-hop-limit 2`): the container is one network hop further from the instance's credentials than the instance is.",
+        "We ran it on Graviton (c7g) and Intel (c7i) instances, with the instance's role and with keys passed in, for Qwen3-0.6B and 1.7B: 30 and 90 seconds there, then each AMI booted and answered, and refused requests without the token. Not tried: an account that encrypts new disks by default, and `--kms-key-id`.",
+        "To check the import image yourself first: `docker run --rm #{COSIGN_IMAGE} verify #{img} --certificate-identity-regexp '^https://github\\.com/jpr5/llm\\.asm/\\.github/workflows/release\\.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com`. It checks the bare-metal image's signature itself either way.",
+        "The snapshot is billed to you as EBS snapshot storage. Any other release: put its tag in place of `$V`."
+      ],
+      'teardown' => "aws ec2 deregister-image --region us-west-2 --image-id $AMI\n" \
+                    "aws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX   # printed by the import"
+    }
+  end
+
   # The bare-metal image: public AMIs, and the raw image for Azure and Google Cloud.
   def baremetal_recipes(b)
     row = b['rows'].first
@@ -172,9 +208,15 @@ class Page
             "curl -LO #{r['release_url']}/download/$V/$F -LO #{r['release_url']}/download/$V/$F.sha256\n" \
             "shasum -a 256 -c $F.sha256 && gunzip $F\n"
     out = []
+    limited = public_amis_limited?
+    ami_text = if limited
+      "Public arm64 AMIs, no operating system, of recent releases, in us-west-2, us-east-1 and eu-west-1. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For an older release or another region, make the AMI in your own account (next)."
+    else
+      "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`."
+    end
     out << {
       'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI', 'status' => 'tested',
-      'text' => "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`.",
+      'text' => ami_text,
       'code' => "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
                 "  --filters 'Name=name,Values=tie-#{row}-v*-arm64' \\\n" \
                 "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
@@ -191,6 +233,7 @@ class Page
       ],
       'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX'
     }
+    out << aws_import_recipe(row, b) if limited
     out << {
       'id' => 'azure-bm', 'title' => 'Azure, bare-metal image', 'status' => b['azure_status'] || 'untested',
       'text' => "There is no Azure Marketplace image. The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",

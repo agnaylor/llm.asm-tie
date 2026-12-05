@@ -11,7 +11,11 @@
 # KIND-MODEL), a line
 # saying what it is, the versions, and for a server image its docker run
 # line. Tags that match no row are listed at the end as they are. MIRRORS
-# are named, and the footer links the package page.
+# are named, and the footer links the package page. The import image
+# (import-vVERSION: an AMI of a bare-metal image in your own AWS account) is
+# listed with its newest version tag; while public_amis is limited
+# (scripts/site/families/release.yml) a note on the public AMI limit with
+# its docker run line follows.
 # The output holds no date, so it changes only when the tags change.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 0 ] || die "usage: images.sh [--dry-run]   (TAGS_FILE=file)"
@@ -27,9 +31,10 @@ else
 	TAGS=$(crane ls "$IMAGE_REPO") || die "crane ls $IMAGE_REPO failed"
 fi
 : "${PACKAGE_URL:=$SOURCE_URL/pkgs/container/$IMAGE_NAME}"
+PUBLIC_AMIS=$(sed -n 's/^public_amis: *\([a-z]*\).*/\1/p' "$REPO/scripts/site/families/release.yml")
 printf '%s\n' "$TAGS" | python3 -c '
 import csv, re, sys
-repo, mirrors, pkg, src, project, tsv = sys.argv[1:7]
+repo, mirrors, pkg, src, project, tsv, public_amis = sys.argv[1:8]
 tags = sorted({t.strip() for t in sys.stdin if t.strip() and not t.startswith("sha256-")})
 rows = list(csv.DictReader(open(tsv), delimiter="\t"))
 def vkey(v):
@@ -71,6 +76,15 @@ for kind in ("server", "eval"):
         if kind == "server":
             out.append("  docker run --rm -p 8080:8080 " + ref)
         out.append("")
+imports = sorted((t[len("import-v"):] for t in tags if t.startswith("import-v")), key=vkey)
+if imports:
+    used.update("import-v" + v for v in imports)
+    ref = repo + ":import-v" + imports[-1]
+    out.append(ref)
+    out.append("  import image: makes an AMI of a bare-metal image in your own AWS account")
+    out.append("  versions " + " ".join("v" + v for v in imports))
+    out.append("  docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE " + ref + " qwen3-0.6b-q8_0 --region us-west-2")
+    out.append("")
 other = [t for t in tags if t not in used]
 print("%s container images (linux/amd64, linux/arm64), cosign-signed: %s/blob/main/docs/DISTRIBUTION.md" % (project.upper(), src))
 print()
@@ -84,4 +98,10 @@ if mirrors.split():
 print()
 print("Bare-metal raw images: " + src + "/releases")
 print("All tags: " + pkg)
-' "$IMAGE_REPO" "$MIRRORS" "$PACKAGE_URL" "$SOURCE_URL" "$PROJECT" "$DIST/models.tsv"
+if public_amis == "limited" and imports:
+    print()
+    print("AWS: our account is new, and AWS lets a new account make only 5 AMIs public per region")
+    print("until it raises the limit; we asked for more. Recent releases are public AMIs in us-west-2,")
+    print("us-east-1 and eu-west-1; for any release in any region, the import image above makes the")
+    print("AMI in your own account and prints its id: " + src + "/blob/main/docs/DISTRIBUTION.md#your-own-ami")
+' "$IMAGE_REPO" "$MIRRORS" "$PACKAGE_URL" "$SOURCE_URL" "$PROJECT" "$DIST/models.tsv" "${PUBLIC_AMIS:-open}"

@@ -50,6 +50,28 @@ Larger models: put `qwen3-1.7b` (1.8 GB of weights) or `qwen3-4b` (4.3 GB) in th
 
 Every published image, with its `docker run` line: `curl https://trustedinference.ai/images`. The bare-metal image of each released model is on the [GitHub release](https://github.com/jpr5/llm.asm/releases) as `tie-<model>-v<version>-arm64.img.gz`, with its checksum and signature: how to check it and make a cloud image of it is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#the-raw-image).
 
+<!-- public-amis:limited -->
+On AWS recent releases are also public AMIs in us-west-2, us-east-1 and eu-west-1. Look up the newest one by owner and name rather than copying an id:
+
+```bash
+AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+  --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*' \
+  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)
+aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.xlarge \
+  --metadata-options HttpTokens=required --user-data 'TIE_TOKEN=<token>'
+```
+
+Our AWS account is new, and AWS lets a new account make only 5 AMIs public per region until it raises the limit. We've asked for more; until then older releases aren't public. For any release in any region, make the AMI in your own account with our import image. It downloads the bare-metal image from the release, checks its signature and checksum, uploads it as a snapshot and prints the AMI id:
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
+AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
+  ghcr.io/jpr5/tie:import-$V qwen3-0.6b-q8_0 --region us-west-2)
+```
+
+The permissions it needs, checking the import image yourself, and the manual steps without Docker: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#your-own-ami). Once AWS raises our limit, every release will be public again.
+<!-- /public-amis:limited -->
+<!-- public-amis:open (switched off)
 On AWS each release is also a public AMI in us-west-2, us-east-1 and eu-west-1. Look up the newest one by owner and name rather than copying an id:
 
 ```bash
@@ -61,6 +83,7 @@ aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.x
 ```
 
 The ids of each version are in the release's `*.aws.txt`; an older id keeps launching after its deprecation date.
+/public-amis:open -->
 
 Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
 
