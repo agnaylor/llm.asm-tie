@@ -107,13 +107,16 @@ numbers:
   - what: Reading prompts in chunks vs one token at a time
     value: 3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output
     where: 512 and 2,000 tokens, 16 threads; 4-bit GGUF files get this in the next release
+  - what: Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)
+    value: about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output
+    where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens
 how: [terms, q8, threads, chunks, decide, exact, tiers]
 licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
   - No released container or bare-metal image yet.
-  - TIE's own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file, on ARM64.
+  - TIE's own 4-bit format is Qwen3-only; 4-bit Qwen3.5 runs from a GGUF file.
   - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
   - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.
   - The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.

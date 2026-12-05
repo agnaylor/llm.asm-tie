@@ -333,6 +333,23 @@ Kev-4B on Kev's `transfer-v4` test suite through `/v1/systemone` (the server's S
 
 The answers and logits are the same as one token at a time on every question (150 compared on each machine, and all 764 against the earlier Graviton4 run), so accuracy stays 0.840. Graviton3 is 2.6 s per request in [MODELS.md](MODELS.md#kev-decision-models) with 12 threads and one token at a time. In a 32-token chunk of the Kev export at 16 threads on Graviton4, the DeltaNet head jobs and phases take 7% of the time and the serial part (embeddings, the conv over the chunk's tokens) 4%; the rest is the batched matmuls.
 
+### x86, Qwen3.5 prompts in chunks
+
+The x86 Qwen3.5 build read prompts one token at a time. It now reads them in the ARM engine's chunks (up to 128 tokens): each token runs its layers on its own stack, parks at every matmul, and one batched matmul serves the chunk; a chunk's DeltaNet heads run across the thread pool. The arithmetic per token is unchanged, so the bytes are those of one token at a time and of the ARM engine: Qwen3.5-2B Q4_K_M logits and text identical to the previous build and to Graviton3 in `--exact`, `--fast` and `--fast-prompt`, at 1, 8 and 16 threads, for 10, 500 and 2,000-token prompts, on c7i and c7a.
+
+c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (Zen 4), 16 vCPU, prompts of repeated English prose, best of 3, prompt tok/s, this build / one token at a time / llama.cpp b12855 `llama-bench` on the same instance (`-fa` 0 and 1, the faster):
+
+| model | mode | threads | prompt | c7i | c7a |
+|---|---|---:|---:|---:|---:|
+| Qwen3.5-2B Q4_K_M | fast | 8 | 500 | 315 / 41 / 580 | 224 / 28 / 330 |
+| Qwen3.5-2B Q4_K_M | fast | 16 | 500 | 319 / 46 / 701 | 321 / 40 / 555 |
+| Qwen3.5-2B Q4_K_M | fast | 16 | 2,000 | 307 / 45 / 682 | 298 / 39 / 552 |
+| Qwen3.5-2B Q4_K_M | exact | 16 | 500 | 169 / 76 / 701 | 211 / 48 / 555 |
+| Qwen3.5-2B Q4_K_M | exact | 16 | 2,000 | 170 / 74 / 682 | 214 / 46 / 552 |
+| Qwen3.5-2B Q8_0 | exact | 16 | 500 | 189 / — / 510 | 247 / — / 530 |
+
+The c7a column comes from an instance that ran about 25% slower than another c7a with the same binaries; the Q8_0 c7a row is from that other instance (llama.cpp 530 there). In fast mode x86 Qwen3.5 prompts went from about 0.07 of llama.cpp to 0.45 to 0.68; the rest of the gap is in the per-token layers between matmuls, which still run one token at a time.
+
 Graviton5 and Graviton2. Same prompts and answers, median of 3, prompt tok/s with chunks / one token at a time (`--no-batch-prompt`), decode tok/s with chunks. The logits and the 48 generated tokens are the same in every mode, at every thread count and on all three machines, and on c9g.16xlarge also with `--numa-interleave=0`:
 
 | model | machine | threads | prompt 512 | prompt 2000 | decode |
