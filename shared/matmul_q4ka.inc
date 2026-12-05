@@ -8,44 +8,44 @@
 ; in order of j, and out = ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3)).
 ;
 ; Tiles of up to 16 rows x 16 tokens (a group of q8f_amx_prep's tables: q8f_b
-; codes, q8f_s scales, q8f_m block sums). Per chunk of two super-blocks (16
-; sub-blocks) the rows' codes are unpacked to bytes (A tiles, 16 rows x 32 B
-; per sub-block) and the rows' scales decoded; then 16 tdpbssd give T_j of
-; the 16 rows x 16 tokens, stored, and each row runs its float steps over the
-; chunk with its F0..3 and G0..3 in registers. The 16 x 16 result is
-; transposed so that each token's rows leave in one masked store.
+; codes, q8f_s scales, q8f_m block sums). The rows' scales are decoded once
+; per tile (the first KA_HCN super-blocks; past those, per group). Per half
+; super-block (4 sub-blocks) the rows' codes are unpacked to bytes (A tiles,
+; 16 rows x 32 B per sub-block), 4 tdpbssd give T_j of the 16 rows x 16
+; tokens, stored, and each row runs its float steps over the half with its
+; F0..3 and G0..3 in registers. Half super-blocks keep the frame at 15 KB
+; plus the scales, read 1 KB per super-block: the two hyperthreads of a core
+; share its 48 KB L1. The 16 x 16 result is transposed so that each token's
+; rows leave in one masked store.
 ; In: rdi = W, rdx = out (token 0), rcx = K, r8 = r0, r9 = r1. First token
 ; q4k_tstart.
 ; ============================================================================
 
 %define KA_CFG    0                     ; 64 B tile config
-%define KA_LOC    64                    ; 128 B locals
-%define KA_IDX    192                   ; row r's offset r * stride (gathers)
-%define KA_DSC    256                   ; 16 x 64: fl(sc_j * d), [j][row]
-%define KA_DM     1280                  ; 16 x 64: fl(m_j * dmin)
-%define KA_FG     2304                  ; 16 rows x 8 x 64 B: F0..F3, G0..G3
-%ifndef KA_NSB
-%define KA_NSB    1                     ; super-blocks per chunk
-%endif
-%define KA_A      10496                 ; 8 * KA_NSB sub-blocks x 16 rows x 32 B codes
-%define KA_C      (KA_A + KA_NSB * 4096)  ; 8 * KA_NSB x 1 KiB C stores
-%define KA_FRAME  (KA_C + KA_NSB * 8192)
+%define KA_LOC    64                    ; 192 B locals
+%define KA_IDX    256                   ; row r's offset r * stride (gathers)
+%define KA_HS     320                   ; a super-block's scales past KA_HCN (layout of KA_HC)
+%define KA_FG     1344                  ; 16 rows x 8 x 64 B: F0..F3, G0..G3
+%define KA_A      9536                  ; 4 sub-blocks x 16 rows x 32 B codes (half a super-block)
+%define KA_C      11584                 ; 4 x 1 KiB C stores
+%define KA_HC     15680                 ; per super-block s < KA_HCN, decoded once per tile:
+                                        ; +1024 s: 8 x 64 fl(sc_j * d) [j][row], then 8 x 64 fl(m_j * dmin)
+%define KA_HCN    16
+%define KA_FRAME  (KA_HC + KA_HCN * 1024)
 ; locals: +0 W of the tile's row 0, +8 rows in the tile m, +16 out of the
 ; tile's row 0 (token 0), +24 row stride, +32 rows left, +40 group, +48 first
 ; token of the group to store, +56 tokens of the group, +64 super-blocks,
-; +72 chunk's first super-block, +80 out stride, +88 configured m, +96
-; sub-blocks in the chunk, +104 K, +112 group's q8f_m table
+; +72 super-block, +80 out stride, +88 configured m, +104 K, +112 group's
+; q8f_m table, +120 1 once the tile's first group ran (KA_HC filled), +128
+; the super-block's scales (KA_HC or KA_HS), +136 half (0, 1)
 
-; KA_HDR s: decode super-block (chunk + s)'s scales of the tile's rows into
-; KA_DSC / KA_DM rows 8s .. 8s + 7. k1 = the tile's rows.
-%macro KA_HDR 1
+; KA_HDR: decode super-block +72's scales of the tile's rows to [r11]
+; (fl(sc_j * d)) and [r11 + 512] (fl(m_j * dmin)). k1 = the tile's rows.
+%macro KA_HDR 0
     mov         r14, [rsp + KA_LOC + 104]
     shr         r14, 1
     add         r14, [rsp + KA_LOC + 0]
     mov         rax, [rsp + KA_LOC + 72]
-%if %1
-    inc         rax
-%endif
     shl         rax, 4
     add         r14, rax                        ; header of the super-block, row 0
     vmovdqa32   zmm29, [rsp + KA_IDX]
@@ -90,46 +90,61 @@
     vcvtdq2ps   zmm5, zmm5
     vmulps      zmm4, zmm4, zmm30               ; fl(sc_j * d)
     vmulps      zmm5, zmm5, zmm31               ; fl(m_j * dmin)
-    vmovaps     [rsp + KA_DSC + 64 * (8 * %1 + ka_j)], zmm4
-    vmovaps     [rsp + KA_DM + 64 * (8 * %1 + ka_j)], zmm5
+    vmovaps     [r11 + 64 * ka_j], zmm4
+    vmovaps     [r11 + 512 + 64 * ka_j], zmm5
 %assign ka_j ka_j + 1
 %endrep
 %endmacro
 
-; KA_UNPACK s: super-block (chunk + s)'s codes of the tile's m rows as bytes:
-; sub-block 8s + 2g (low nibbles of group g) and 8s + 2g + 1 (high nibbles)
-; to KA_A + sub-block * 512 + row * 32.
-%macro KA_UNPACK 1
+; KA_UNPACK: half +136 of super-block +72's codes of the tile's m rows as
+; bytes: sub-block 2g (low nibbles of the half's group g) and 2g + 1 (high
+; nibbles) to KA_A + sub-block * 512 + row * 32; two rows per 64 B store.
+%macro KA_UNPACK 0
     mov         rsi, [rsp + KA_LOC + 72]
-%if %1
-    inc         rsi
-%endif
     shl         rsi, 7
     add         rsi, [rsp + KA_LOC + 0]         ; codes of the super-block, row 0
-    lea         rdi, [rsp + KA_A + 8 * %1 * 512]
+    mov         rax, [rsp + KA_LOC + 136]
+    shl         rax, 6
+    add         rsi, rax                        ; the half's two groups
+    lea         rdi, [rsp + KA_A]
     mov         rcx, [rsp + KA_LOC + 8]
     vpbroadcastb zmm27, [rel q4_mask0f]
-%%row:
-    vmovdqu64   zmm0, [rsi]                     ; groups 0, 1
-    vmovdqu64   zmm1, [rsi + 64]                ; groups 2, 3
+    mov         rdx, [rsp + KA_LOC + 24]       ; row stride
+    shr         rcx, 1
+    jz          %%one
+%%pair:                                         ; rows r, r + 1
+    vmovdqu64   zmm0, [rsi]
+    vmovdqu64   zmm4, [rsi + rdx]
     vpsrlw      zmm2, zmm0, 4
-    vpsrlw      zmm3, zmm1, 4
+    vpsrlw      zmm6, zmm4, 4
     vpandd      zmm0, zmm0, zmm27
-    vpandd      zmm1, zmm1, zmm27
     vpandd      zmm2, zmm2, zmm27
-    vpandd      zmm3, zmm3, zmm27
-    vmovdqu     [rdi + 0 * 512], ymm0           ; sub-block 0: group 0 low
-    vextracti64x4 [rdi + 2 * 512], zmm0, 1      ; 2: group 1 low
-    vmovdqu     [rdi + 1 * 512], ymm2           ; 1: group 0 high
-    vextracti64x4 [rdi + 3 * 512], zmm2, 1      ; 3: group 1 high
-    vmovdqu     [rdi + 4 * 512], ymm1
-    vextracti64x4 [rdi + 6 * 512], zmm1, 1
-    vmovdqu     [rdi + 5 * 512], ymm3
-    vextracti64x4 [rdi + 7 * 512], zmm3, 1
-    add         rsi, [rsp + KA_LOC + 24]
-    add         rdi, 32
+    vpandd      zmm4, zmm4, zmm27
+    vpandd      zmm6, zmm6, zmm27
+    vshufi64x2  zmm8, zmm0, zmm4, 0x44          ; sub-block 0: group 0 low of r | r + 1
+    vshufi64x2  zmm9, zmm0, zmm4, 0xEE          ; 2: group 1 low
+    vshufi64x2  zmm10, zmm2, zmm6, 0x44         ; 1: group 0 high
+    vshufi64x2  zmm11, zmm2, zmm6, 0xEE         ; 3: group 1 high
+    vmovdqu64   [rdi + 0 * 512], zmm8
+    vmovdqu64   [rdi + 2 * 512], zmm9
+    vmovdqu64   [rdi + 1 * 512], zmm10
+    vmovdqu64   [rdi + 3 * 512], zmm11
+    lea         rsi, [rsi + 2 * rdx]
+    add         rdi, 64
     dec         rcx
-    jnz         %%row
+    jnz         %%pair
+%%one:
+    test        qword [rsp + KA_LOC + 8], 1
+    jz          %%done
+    vmovdqu64   zmm0, [rsi]                     ; the odd last row
+    vpsrlw      zmm2, zmm0, 4
+    vpandd      zmm0, zmm0, zmm27
+    vpandd      zmm2, zmm2, zmm27
+    vmovdqu     [rdi + 0 * 512], ymm0
+    vextracti64x4 [rdi + 2 * 512], zmm0, 1
+    vmovdqu     [rdi + 1 * 512], ymm2
+    vextracti64x4 [rdi + 3 * 512], zmm2, 1
+%%done:
 %endmacro
 
 q4ka_range:
@@ -204,6 +219,7 @@ q4ka_range:
     mov     byte [rsp + KA_CFG + 55], 8
     ldtilecfg [rsp + KA_CFG]
 .cfg_ok:
+    mov     qword [rsp + KA_LOC + 120], 0
     mov     rax, [rel q4k_tstart]
     shr     rax, 4
     mov     [rsp + KA_LOC + 40], rax
@@ -247,31 +263,32 @@ q4ka_range:
     mov     qword [rsp + KA_LOC + 72], 0
 .chunk:
     mov     rax, [rsp + KA_LOC + 72]
-    mov     rcx, [rsp + KA_LOC + 64]
-    sub     rcx, rax
-    jbe     .reduce
-    cmp     rcx, KA_NSB
-    jbe     .c2
-    mov     ecx, KA_NSB
-.c2:
-    shl     rcx, 3
-    mov     [rsp + KA_LOC + 96], rcx    ; sub-blocks in the chunk: 8 or 16
-    KA_HDR 0
-    KA_UNPACK 0
-    cmp     qword [rsp + KA_LOC + 96], 8
-    je      .one
-    KA_HDR 1
-    KA_UNPACK 1
-.one:
-    ; T_j of the chunk's sub-blocks, 4 C tiles at a time
+    cmp     rax, [rsp + KA_LOC + 64]
+    jae     .reduce
+    cmp     rax, KA_HCN
+    jae     .hs
+    shl     rax, 10
+    lea     r11, [rsp + KA_HC + rax]
+    mov     [rsp + KA_LOC + 128], r11
+    cmp     qword [rsp + KA_LOC + 120], 0
+    jne     .hdone                      ; decoded by the tile's first group
+    jmp     .hdr
+.hs:
+    lea     r11, [rsp + KA_HS]
+    mov     [rsp + KA_LOC + 128], r11
+.hdr:
+    KA_HDR
+.hdone:
+    mov     qword [rsp + KA_LOC + 136], 0
+.half:
+    KA_UNPACK
+    ; T_j of the half's 4 sub-blocks
     mov     r15, [rsp + KA_LOC + 72]
-    shl     r15, 3                      ; first block (sub-block) of the chunk
-    xor     ebx, ebx                    ; j
+    shl     r15, 1
+    add     r15, [rsp + KA_LOC + 136]
+    shl     r15, 2                      ; first sub-block of the half
     mov     r10d, 32                    ; A stride
     mov     r11d, 64
-.t4:
-    cmp     rbx, [rsp + KA_LOC + 96]
-    jae     .t4_done
     tilezero tmm0
     tilezero tmm1
     tilezero tmm2
@@ -280,49 +297,37 @@ q4ka_range:
 %rep 4
 %assign ka_ta 4 + (ka_q & 1)
 %assign ka_tb 6 + (ka_q & 1)
-    lea     rax, [rbx + ka_q]
-    mov     rsi, rax
-    shl     rax, 9
-    lea     rax, [rsp + KA_A + rax]
+    lea     rax, [rsp + KA_A + ka_q*512]
     tileloadd tmm%[ka_ta], [rax + r10]
-    add     rsi, r15
+    lea     rsi, [r15 + ka_q]
     shl     rsi, 9
     add     rsi, r12
     tileloadd tmm%[ka_tb], [rsi + r11]
     tdpbssd tmm%[ka_q], tmm%[ka_ta], tmm%[ka_tb]
 %assign ka_q ka_q + 1
 %endrep
-    mov     rax, rbx
-    shl     rax, 10
-    lea     rdi, [rsp + KA_C + rax]
+    lea     rdi, [rsp + KA_C]
     tilestored [rdi + r11], tmm0
     tilestored [rdi + r11 + 1024], tmm1
     tilestored [rdi + r11 + 2048], tmm2
     tilestored [rdi + r11 + 3072], tmm3
-    add     rbx, 4
-    jmp     .t4
-.t4_done:
-    ; xs of the chunk's sub-blocks -> zmm16 + j; r9 = their block sums
+    ; xs of the 4 sub-blocks -> zmm16 + j; r9 = their block sums
     mov     rax, r15
     shl     rax, 6
     lea     r8, [r13 + rax]
     mov     r9, [rsp + KA_LOC + 112]
     add     r9, rax
-    mov     rcx, [rsp + KA_LOC + 96]
 %assign ka_j 0
-%rep 16
-%if ka_j == 8
-    cmp     rcx, 8
-    je      .xs_done
-%endif
+%rep 4
 %assign ka_x 16 + ka_j
     vmovups zmm%[ka_x], [r8 + ka_j*64]
 %assign ka_j ka_j + 1
 %endrep
-.xs_done:
     lea     rsi, [rsp + KA_FG]          ; F, G of row 0
     lea     r8, [rsp + KA_C]            ; C of row 0
-    lea     rdi, [rsp + KA_DSC]         ; scales of row 0
+    mov     rdi, [rsp + KA_LOC + 136]
+    shl     rdi, 8
+    add     rdi, [rsp + KA_LOC + 128]   ; the half's scales, row 0
     mov     rdx, [rsp + KA_LOC + 8]
 .fr:
 %assign ka_i 0
@@ -331,12 +336,8 @@ q4ka_range:
 %assign ka_i ka_i + 1
 %endrep
 %assign ka_j 0
-%rep 16
-%if ka_j == 8
-    cmp     rcx, 8
-    je      .fr_end
-%endif
-%assign ka_f (ka_j & 3)
+%rep 4
+%assign ka_f ka_j
 %assign ka_g 4 + ka_f
 %assign ka_t 8 + ka_f
 %assign ka_s 12 + ka_f
@@ -345,10 +346,9 @@ q4ka_range:
     vmulps  zmm%[ka_s], zmm%[ka_x], [rdi + ka_j*64]{1to16}           ; fl(fl(sc_j * d) * xs_j)
     vfmadd231ps zmm%[ka_f], zmm%[ka_t], zmm%[ka_s]                  ; F[j % 4] += float(T_j) * S_j
     vmovups zmm%[ka_t], [r9 + ka_j*64]                              ; xsum_j of the tokens
-    vfmadd231ps zmm%[ka_g], zmm%[ka_t], [rdi + (KA_DM - KA_DSC) + ka_j*64]{1to16} ; G[j % 4] += fl(m_j * dmin) * xsum_j
+    vfmadd231ps zmm%[ka_g], zmm%[ka_t], [rdi + 512 + ka_j*64]{1to16} ; G[j % 4] += fl(m_j * dmin) * xsum_j
 %assign ka_j ka_j + 1
 %endrep
-.fr_end:
 %assign ka_i 0
 %rep 8
     vmovaps [rsi + ka_i*64], zmm%[ka_i]
@@ -359,7 +359,10 @@ q4ka_range:
     add     rdi, 4
     dec     rdx
     jnz     .fr
-    add     qword [rsp + KA_LOC + 72], KA_NSB
+    inc     qword [rsp + KA_LOC + 136]
+    cmp     qword [rsp + KA_LOC + 136], 2
+    jb      .half
+    inc     qword [rsp + KA_LOC + 72]
     jmp     .chunk
 .reduce:
     ; per row: ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3)) over the 16
@@ -410,6 +413,7 @@ q4ka_range:
     dec     rcx
     jnz     .stn
 .grp_next:
+    mov     qword [rsp + KA_LOC + 120], 1
     inc     qword [rsp + KA_LOC + 40]
     jmp     .grp
 .tile_next:
