@@ -203,7 +203,16 @@ _start:
     call    matmul_set_fp16
     mov     edi, 2
     call    matmul_set_wq4
+    mov     rax, [rel hdr + 24]
+    mov     edx, eax
+    mov     [rel hdr + 24], rdx         ; nf (bit 32: the engine's default
+    shr     rax, 32                     ; kernels, AMX where the CPU has it)
+    and     eax, 1
     mov     edi, 2                      ; both VNNI kernels, any vendor
+    test    eax, eax
+    jz      .mode
+    xor     edi, edi
+.mode:
     xor     esi, esi                    ; exact mode
     call    matmul_isa_init
 

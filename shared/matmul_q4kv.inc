@@ -399,10 +399,18 @@ q4ke_batch_range:
     pop     rbx
     ret
 
-; q4kv_batch_range: the rows-in-lanes kernel on Intel CPUs (g_cpu_intel,
-; matmul_isa_init), q4kvr_batch_range elsewhere. The same bytes.
+; q4kv_batch_range: q4ka_range (AMX, matmul_q4ka.inc) for 16 tokens or more
+; where the CPU has AMX-INT8, else the rows-in-lanes kernel. The same bytes.
 q4kv_batch_range:
-    jmp     q4ke_batch_range
+    cmp     dword [rel g_q8amx], 0
+    je      q4ke_batch_range
+    cmp     rcx, Q8F_AMX_MIN_K
+    jbe     q4ke_batch_range
+    mov     rax, [rel q8b_n]
+    sub     rax, [rel q4k_tstart]
+    cmp     rax, 16
+    jae     q4ka_range                  ; AMX (q8f_amx_prep filled the tables)
+    jmp     q4ke_batch_range            ; under 16 tokens
 
 ; ----------------------------------------------------------------------------
 ; q4kvr_batch_range: the same operations with one row at a time against 4

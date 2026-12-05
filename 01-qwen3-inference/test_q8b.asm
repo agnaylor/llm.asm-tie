@@ -247,7 +247,14 @@ _start:
     lea     rdi, [rel wbuf]
     call    read_all
 
-    mov     rdi, [rel hdr + 24]
+    mov     rax, [rel hdr + 24]
+    mov     rcx, rax
+    shr     rcx, 8
+    and     ecx, 1
+    mov     [rel amxf], rcx             ; fp16 bit 8: batched kernels in mode 0 (AMX where present)
+    movzx   eax, al
+    mov     [rel hdr + 24], rax
+    mov     rdi, rax
     xor     eax, eax
     cmp     rdi, 2
     jne     .wt
@@ -274,7 +281,7 @@ _start:
     call    both
 
     ; VNNI batch (the AVX2 kernel again where there is no VNNI)
-    mov     edi, 2                      ; both VNNI kernels, any vendor
+    call    batch_mode
     xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     call    quant_all
@@ -308,7 +315,7 @@ _start:
     mov     [rel tm], rax
     call    bench1
     mov     [rel tm + 16], rax
-    mov     edi, 2                      ; both VNNI kernels, any vendor
+    call    batch_mode
     xor     esi, esi                    ; exact mode
     call    matmul_isa_init
     call    quant_all
@@ -351,9 +358,20 @@ _start:
     xor     edi, edi
     call    sys_exit_group
 
+; edi = the batched kernels' matmul_isa_init mode: 2 (both VNNI kernels), or
+; 0 (the engine's default, AMX where the CPU has it) with amxf
+batch_mode:
+    mov     edi, 2
+    cmp     qword [rel amxf], 0
+    je      .r
+    xor     edi, edi
+.r:
+    ret
+
 section .bss
 alignb 64
 hdr:     resq 6
+amxf:    resq 1
 vnni:    resq 1
 rstride: resq 1
 tm:      resq 4

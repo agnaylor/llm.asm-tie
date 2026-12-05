@@ -49,7 +49,7 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     if args.bench:
-        print("Q4_K shape (rows x K), tokens: batched AVX2 ms / VNNI ms (fastest of --reps calls, one thread)")
+        print("Q4_K shape (rows x K), tokens: batched AVX2 ms / VNNI ms, default kernel (AMX where present) ms (fastest of --reps calls, one thread)")
         for M, K in ((2048, 1024), (1024, 3072), (2048, 2048)):
             for n in (128, 32, 8):
                 if n * M > (1 << 18):
@@ -57,9 +57,10 @@ def main():
                 x = make_x(rng, n, K)
                 w = make_rows(rng, M, K)
                 vnni, a, b, c, d, tm = run(args.bin, M, K, n, 2, M // 2, args.reps, x, w)
-                ok = a == b == c == d
+                _, _, e, _, _, tm2 = run(args.bin, M, K, n, 2 | 0x100, M // 2, args.reps, x, w)
+                ok = a == b == c == d == e
                 sp = tm[0] / tm[1] if tm[1] else 0
-                print(f"{M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}  vnni={vnni} same={ok}")
+                print(f"{M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}  default {tm2[1]/1e6:8.3f}  vnni={vnni} same={ok}")
         return 0
 
     shapes = [(1, 256), (7, 256), (33, 512), (64, 1024), (37, 1280), (65, 3072),
@@ -75,9 +76,10 @@ def main():
         x = make_x(rng, n, K, zero_tok=(i % 5 == 0), big=(i % 11 == 7))
         w = make_rows(rng, M, K)
         vnni, a, b, c, d, _ = run(args.bin, M, K, n, 2, split, 0, x, w)
+        _, _, e, _, _, _ = run(args.bin, M, K, n, 2 | 0x100, split, 0, x, w)
         vnni_seen = vnni
         runs += 1
-        for name, p in (("vnni batch", b), ("1-token", c), ("1-token vnni", d)):
+        for name, p in (("vnni batch", b), ("default batch (AMX)", e), ("1-token", c), ("1-token vnni", d)):
             if p != a:
                 fails += 1
                 j, va, vb = first_diff(a, p)

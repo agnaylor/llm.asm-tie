@@ -169,28 +169,36 @@ def main():
         if i % 7 == 3:
             x[:, :256] = 0                       # an all-zero super-block
         w = make_rows(rng, M, K)
-        on, a, c, _ = run(args.bin, M, K, n, nf, split, 0, x, w)
-        on_seen = on
-        if not on:
-            print("q4kf not available on this CPU (no AVX-512 VNNI kernels): nothing checked")
-            return 1 if args.need_vnni else 0
-        bad = []
-        if nf:
-            r = ref_q4kf(x, w, M, K, nf)
-            ok = same(a[:nf], r)
-            if not ok.all():
-                t, rr = map(int, np.argwhere(~ok)[0])
-                bad.append(f"q4kf token {t} row {rr}: {a[t, rr]!r} != ref {r[t, rr]!r}")
-        if nf < n:
-            ok = same(a[nf:], c[nf:])
-            if not ok.all():
-                t, rr = map(int, np.argwhere(~ok)[0])
-                bad.append(f"exact token {t + nf} row {rr}: {a[t + nf, rr]!r} != 1-token {c[t + nf, rr]!r}")
-        if bad:
-            fails += 1
-            print(f"FAIL M={M} K={K} n={n} nf={nf} split={split}: " + "; ".join(bad))
-    print(f"test_q4kf: {args.cases} cases, {fails} failures; on={'yes' if on_seen else 'no'}")
+        for amx in (0, 1 << 32):
+            bad = check(args, M, K, n, nf, split, x, w, amx)
+            if bad is None:
+                print("q4kf not available on this CPU (no AVX-512 VNNI kernels): nothing checked")
+                return 1 if args.need_vnni else 0
+            on_seen = True
+            if bad:
+                fails += 1
+                print(f"FAIL M={M} K={K} n={n} nf={nf} split={split} default={bool(amx)}: " + "; ".join(bad))
+    print(f"test_q4kf: {args.cases} cases x 2 (VNNI, default kernels), {fails} failures; on={'yes' if on_seen else 'no'}")
     return 1 if fails else 0
+
+
+def check(args, M, K, n, nf, split, x, w, amx):
+    on, a, c, _ = run(args.bin, M, K, n, nf | amx, split, 0, x, w)
+    if not on:
+        return None
+    bad = []
+    if nf:
+        r = ref_q4kf(x, w, M, K, nf)
+        ok = same(a[:nf], r)
+        if not ok.all():
+            t, rr = map(int, np.argwhere(~ok)[0])
+            bad.append(f"q4kf token {t} row {rr}: {a[t, rr]!r} != ref {r[t, rr]!r}")
+    if nf < n:
+        ok = same(a[nf:], c[nf:])
+        if not ok.all():
+            t, rr = map(int, np.argwhere(~ok)[0])
+            bad.append(f"exact token {t + nf} row {rr}: {a[t + nf, rr]!r} != 1-token {c[t + nf, rr]!r}")
+    return bad
 
 
 if __name__ == "__main__":

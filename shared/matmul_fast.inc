@@ -774,9 +774,14 @@ q8f_amx_init:
 ; q8f_amx_prep(slot n rdi, xq rsi, xs rdx, K rcx): token n's codes and block
 ; scales into its 16-token group's AMX tables: q8f_b (per block b: 8 rows of
 ; 64 bytes, row i = bytes 4i..4i+3 of the block for tokens 0..15, the B tile
-; of tdpbssd) and q8f_s (per block: the 16 tokens' scales).
+; of tdpbssd), q8f_s (per block: the 16 tokens' scales) and q8f_m (their
+; block sums, q8b_xsum, for q4ka_range).
 ; ----------------------------------------------------------------------------
 q8f_amx_prep:
+    push    rbx
+    imul    rbx, rdi, Q8B_XS_STRIDE
+    lea     r8, [rel q8b_xsum]
+    add     rbx, r8                     ; the slot's block sums
     mov     rax, rdi
     shr     rax, 4                      ; group
     and     edi, 15                     ; token in the group
@@ -785,9 +790,7 @@ q8f_amx_prep:
     add     r8, r9
     lea     r8, [r8 + rdi*4]            ; group B tables + 4 * token
     imul    r9, rax, Q8F_SG_STRIDE
-    lea     r10, [rel q8f_s]
-    add     r9, r10
-    lea     r9, [r9 + rdi*4]
+    lea     r9, [r9 + rdi*4]            ; group's scale tables + 4 * token
     xor     eax, eax                    ; 4-byte group i
     shr     rcx, 2
 .b:
@@ -804,16 +807,80 @@ q8f_amx_prep:
     cmp     rax, rcx
     jb      .b
     shr     rcx, 3                      ; blocks
+    lea     r8, [rel q8f_s]
+    add     r8, r9
+    lea     rsi, [rel q8f_m]
+    add     rsi, r9
     xor     eax, eax
 .s:
     mov     r10d, [rdx + rax*4]
-    mov     r11, rax
-    shl     r11, 6
-    mov     [r9 + r11], r10d
+    mov     r11d, [rbx + rax*4]
+    mov     rdi, rax
+    shl     rdi, 6
+    mov     [r8 + rdi], r10d
+    mov     [rsi + rdi], r11d
     inc     rax
     cmp     rax, rcx
     jb      .s
+    pop     rbx
     ret
+
+; T16X16 base: the 16 x 16 floats at base (row i at base + 64 i) transposed in
+; place: row n becomes column n. Clobbers zmm0..23.
+%macro T16X16 1
+%assign tt_i 0
+%rep 16
+    vmovaps zmm%[tt_i], [%1 + tt_i*64]
+%assign tt_i tt_i + 1
+%endrep
+%assign tt_i 0
+%rep 8
+%assign tt_a 2*tt_i
+%assign tt_b 2*tt_i + 1
+%assign tt_c 16 + 2*tt_i
+%assign tt_d 17 + 2*tt_i
+    vunpcklps zmm%[tt_c], zmm%[tt_a], zmm%[tt_b]
+    vunpckhps zmm%[tt_d], zmm%[tt_a], zmm%[tt_b]
+%assign tt_i tt_i + 1
+%endrep
+%assign tt_j 0
+%rep 4
+%assign tt_t0 16 + 4*tt_j
+%assign tt_t1 17 + 4*tt_j
+%assign tt_t2 18 + 4*tt_j
+%assign tt_t3 19 + 4*tt_j
+%assign tt_u 4*tt_j
+%assign tt_u1 tt_u + 1
+%assign tt_u2 tt_u + 2
+%assign tt_u3 tt_u + 3
+    vunpcklpd zmm%[tt_u], zmm%[tt_t0], zmm%[tt_t2]
+    vunpckhpd zmm%[tt_u1], zmm%[tt_t0], zmm%[tt_t2]
+    vunpcklpd zmm%[tt_u2], zmm%[tt_t1], zmm%[tt_t3]
+    vunpckhpd zmm%[tt_u3], zmm%[tt_t1], zmm%[tt_t3]
+%assign tt_j tt_j + 1
+%endrep
+; zmm(4j + k): lane L holds rows 4j..4j+3 of token 4L + k
+%assign tt_k 0
+%rep 4
+%assign tt_a tt_k
+%assign tt_b 4 + tt_k
+%assign tt_c 8 + tt_k
+%assign tt_d 12 + tt_k
+    vshuff32x4 zmm16, zmm%[tt_a], zmm%[tt_b], 0x44
+    vshuff32x4 zmm17, zmm%[tt_a], zmm%[tt_b], 0xEE
+    vshuff32x4 zmm18, zmm%[tt_c], zmm%[tt_d], 0x44
+    vshuff32x4 zmm19, zmm%[tt_c], zmm%[tt_d], 0xEE
+    vshuff32x4 zmm20, zmm16, zmm18, 0x88
+    vshuff32x4 zmm21, zmm16, zmm18, 0xDD
+    vshuff32x4 zmm22, zmm17, zmm19, 0x88
+    vshuff32x4 zmm23, zmm17, zmm19, 0xDD
+    vmovaps [%1 + (tt_k)*64], zmm20
+    vmovaps [%1 + (4 + tt_k)*64], zmm21
+    vmovaps [%1 + (8 + tt_k)*64], zmm22
+    vmovaps [%1 + (12 + tt_k)*64], zmm23
+%assign tt_k tt_k + 1
+%endrep
+%endmacro
 
 ; ----------------------------------------------------------------------------
 ; q8f_amx_range: q8f_batch_range on AMX-INT8. Tiles of up to 16 rows x 16
@@ -1137,58 +1204,7 @@ q8f_amx_range:
     add     rdi, 64
     dec     rcx
     jnz     .red
-%assign qa_i 0
-%rep 16
-    vmovaps zmm%[qa_i], [rsp + QA_C + qa_i*64]
-%assign qa_i qa_i + 1
-%endrep
-%assign qa_i 0
-%rep 8
-%assign qa_a 2*qa_i
-%assign qa_b 2*qa_i + 1
-%assign qa_c 16 + 2*qa_i
-%assign qa_d 17 + 2*qa_i
-    vunpcklps zmm%[qa_c], zmm%[qa_a], zmm%[qa_b]
-    vunpckhps zmm%[qa_d], zmm%[qa_a], zmm%[qa_b]
-%assign qa_i qa_i + 1
-%endrep
-%assign qa_j 0
-%rep 4
-%assign qa_t0 16 + 4*qa_j
-%assign qa_t1 17 + 4*qa_j
-%assign qa_t2 18 + 4*qa_j
-%assign qa_t3 19 + 4*qa_j
-%assign qa_u 4*qa_j
-%assign qa_u1 qa_u + 1
-%assign qa_u2 qa_u + 2
-%assign qa_u3 qa_u + 3
-    vunpcklpd zmm%[qa_u], zmm%[qa_t0], zmm%[qa_t2]
-    vunpckhpd zmm%[qa_u1], zmm%[qa_t0], zmm%[qa_t2]
-    vunpcklpd zmm%[qa_u2], zmm%[qa_t1], zmm%[qa_t3]
-    vunpckhpd zmm%[qa_u3], zmm%[qa_t1], zmm%[qa_t3]
-%assign qa_j qa_j + 1
-%endrep
-; zmm(4j + k): lane L holds rows 4j..4j+3 of token 4L + k
-%assign qa_k 0
-%rep 4
-%assign qa_a qa_k
-%assign qa_b 4 + qa_k
-%assign qa_c 8 + qa_k
-%assign qa_d 12 + qa_k
-    vshuff32x4 zmm16, zmm%[qa_a], zmm%[qa_b], 0x44
-    vshuff32x4 zmm17, zmm%[qa_a], zmm%[qa_b], 0xEE
-    vshuff32x4 zmm18, zmm%[qa_c], zmm%[qa_d], 0x44
-    vshuff32x4 zmm19, zmm%[qa_c], zmm%[qa_d], 0xEE
-    vshuff32x4 zmm20, zmm16, zmm18, 0x88
-    vshuff32x4 zmm21, zmm16, zmm18, 0xDD
-    vshuff32x4 zmm22, zmm17, zmm19, 0x88
-    vshuff32x4 zmm23, zmm17, zmm19, 0xDD
-    vmovaps [rsp + QA_C + (qa_k)*64], zmm20
-    vmovaps [rsp + QA_C + (4 + qa_k)*64], zmm21
-    vmovaps [rsp + QA_C + (8 + qa_k)*64], zmm22
-    vmovaps [rsp + QA_C + (12 + qa_k)*64], zmm23
-%assign qa_k qa_k + 1
-%endrep
+    T16X16 rsp + QA_C
     mov     rcx, [rsp + QA_LOC + 8]
     mov     edx, 1
     shl     edx, cl

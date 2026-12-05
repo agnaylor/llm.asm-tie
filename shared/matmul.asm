@@ -2152,6 +2152,7 @@ q8v_quant:
 %if Q8V
 %include "matmul_fast.inc"
 %include "matmul_q4kv.inc"
+%include "matmul_q4ka.inc"
 %include "matmul_q8e.inc"
 %include "matmul_q4kf.inc"
 %endif
@@ -2180,6 +2181,7 @@ matmul_q8_0_range_any_lone:
 %if Q8V
 %include "matmul_fast.inc"
 %include "matmul_q4kv.inc"
+%include "matmul_q4ka.inc"
 %include "matmul_q8e.inc"
 %endif
 %if Q4KF35
@@ -2958,6 +2960,8 @@ alignb 4096
 q8f_b:        resb (Q8B_MAX_N / 16) * Q8F_BG_STRIDE ; fast mode, AMX: B tiles per 16 tokens
 alignb 64
 q8f_s:        resb (Q8B_MAX_N / 16) * Q8F_SG_STRIDE ; ... their block scales
+alignb 64
+q8f_m:        resb (Q8B_MAX_N / 16) * Q8F_SG_STRIDE ; ... their block sums (q4ka_range)
 alignb 64
 q8v_xc1:      resb Q8_MAX_K             ; the 1-token vector's (q8v_quant1)
 alignb 64
