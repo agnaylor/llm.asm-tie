@@ -4819,6 +4819,35 @@ q35b_bmm:
     mov     [rel q4kf_nf], rax
     mov     dword [rel q35_kf_on], 1
 .mm:
+    ; the tokens' outputs one token's buffers apart (the same field of
+    ; each): the kernels write them in place, else into q35b_tmp, copied
+    mov     rax, [rel q35b_out]
+    mov     rdx, [rel q35b_tsz]
+    lea     rsi, [rel q35b_out]
+    mov     ecx, 1
+.ochk:
+    cmp     rcx, [rel q35b_n]
+    jae     .inplace
+    add     rax, rdx
+    cmp     rax, [rsi + rcx*8]
+    jne     .staged
+    inc     rcx
+    jmp     .ochk
+.inplace:
+    mov     [rel q8b_out_stride], rdx
+    mov     rax, [rel q35b_n]
+    mov     [rel q8b_n], rax
+    mov     rdi, rbx
+    xor     esi, esi
+    mov     rdx, [rel q35b_out]
+    add     rdx, r14
+    mov     rcx, rbp
+    mov     r8, r13
+    call    tp_matmul_q8_0
+    mov     qword [rel q8b_n], 0
+    mov     dword [rel q35_kf_on], 0
+    jmp     .sdone
+.staged:
     mov     rax, rbp
     shl     rax, 2
     mov     [rel q8b_out_stride], rax
