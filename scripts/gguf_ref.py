@@ -21,10 +21,12 @@ The engine's Q8_0 kernels round the input vector of every matmul to 127
 steps per block of 32 values; the reference computes with the float values
 unless --act-quant is given, which makes it round the same way. Without it
 single positions of a random-weight model can differ by a few percent of
-the spread; with it what is left is float summation order, the engine's
-own exp and a rounding that falls the other way here and there (the two
-generated test files: 3e-5 and 2e-3 of the spread; the test uses --tol 5e-3;
-a real Qwen3-1.7B Q4_K_M file: 1.4e-2 with it as without).
+the spread; with it what is left is the engine's own exp and an 8-bit
+rounding that falls the other way here and there: the generated Q4_K_M- and
+Q4_K_S-shaped files agree with the exact build to 1.3e-7 of the spread, the
+Q6_K one to 4e-3; the test uses --tol 5e-3; a real Qwen3-1.7B Q4_K_M file:
+1.4e-2 with it as without. The products are float64: in float32 the
+reference's own sums push such roundings the other way (3e-3 on those files).
 
 --kv f16 | f32 is passed to the engine and the reference follows it: with
 f16 the reference rounds every K row (after the norm and RoPE) and V row to
@@ -84,7 +86,7 @@ class GgufRef(eval_quant.Bf16Ref):
         dims, t, off = self.g.tensors[name]
         K, M = dims
         r1 = M if r1 is None else r1
-        out = np.empty((r1 - r0, K), dtype=np.float32)
+        out = np.empty((r1 - r0, K), dtype=np.float64)          # float64 products: see the docstring
         step = max(1, (1 << 22) // K)
         for r in range(r0, r1, step):
             e = min(r1, r + step)
@@ -103,7 +105,7 @@ class GgufRef(eval_quant.Bf16Ref):
             gn = "blk.%s.%s.weight" % (l, NAMES[rest[:-len(".weight")]])
         dims, t, off = self.g.tensors[gn]
         if len(dims) == 1:
-            return np.frombuffer(ga.f32_vec(self.g, gn, dims[0]), dtype="<f4")
+            return np.frombuffer(ga.f32_vec(self.g, gn, dims[0]), dtype="<f4").astype(np.float64)
         return self.matrix(gn, to_q8=self.widened(gn))
 
     def widened(self, gn):

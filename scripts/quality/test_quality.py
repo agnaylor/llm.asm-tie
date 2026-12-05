@@ -12,10 +12,12 @@
 3. quality.score (the engine, one process per chunk, the second half of
    every chunk) against the numpy forward pass of scripts/gguf_ref.py with
    --act-quant on a Q8_0 file and on a file whose types change by layer:
-   ln p of every scored token, fast and exact build.
+   ln p of every scored token, fast and exact build, each against a
+   reference with its own KV cache (fast: 16-bit rows).
 4. `quality.py run` end to end with a stand-in for llama-perplexity (this
    script with --fake-llama: the same numpy forward pass, written in
-   llama.cpp's file format and log lines): both builds agree with it, the
+   llama.cpp's file format and log lines, with a 32-bit KV cache, so both
+   builds run with --kv f32 here): both builds agree with it, the
    perplexities agree, a budget that is too small cuts the run and says so.
 5. With --llama-perplexity (a real one): `quality.py run` on the Q8_0 file,
    and llama.cpp's own --kl-divergence comparison must agree with the script.
@@ -45,11 +47,14 @@ def check(ok, what):
         FAILS.append(what)
 
 
-def ref_logits(gguf, ids):
+def ref_logits(gguf, ids, kv="f32"):
+    """kv: the KV cache of the build compared with (f16: --fast's default, rows rounded to 16 bits)."""
     import gguf_ref
     np.seterr(over="ignore")
     ref = gguf_ref.GgufRef(gguf)
     ref.act_quant = gguf_ref.eval_quant.act_q8
+    if kv == "f16":
+        ref.kv_round = lambda x: x.astype(np.float16).astype(np.float32)
     return ref.logits([int(t) for t in ids])
 
 
@@ -170,14 +175,14 @@ def test_score(a, tmp):
     for name, tol in (("synth-g1.gguf", a.tol), ("synth-g4-mix.gguf", a.tol)):
         gguf = os.path.join(a.dir, name)
         ids = rng.integers(0, 151000, 3 * ctx + 5).astype(np.int32)       # the tail after the last whole chunk is not scored
-        want_pos, want = [], []
-        for c in range(3):
-            t = ids[c * ctx:(c + 1) * ctx]
-            lp = Q.log_softmax(ref_logits(gguf, t)[ctx // 2:ctx - 1])
-            for k in range(ctx - 1 - ctx // 2):
-                want_pos.append(c * ctx + ctx // 2 + 1 + k)
-                want.append(float(lp[k, int(t[ctx // 2 + 1 + k])]))
-        for mode, binp in (("fast", a.fast), ("exact", a.exact)):
+        for mode, binp, kv in (("fast", a.fast, "f16"), ("exact", a.exact, "f32")):
+            want_pos, want = [], []
+            for c in range(3):
+                t = ids[c * ctx:(c + 1) * ctx]
+                lp = Q.log_softmax(ref_logits(gguf, t, kv)[ctx // 2:ctx - 1])
+                for k in range(ctx - 1 - ctx // 2):
+                    want_pos.append(c * ctx + ctx // 2 + 1 + k)
+                    want.append(float(lp[k, int(t[ctx // 2 + 1 + k])]))
             pos, got = Q.score(binp, a.run.split(), gguf, ids, ctx=ctx, tmpdir=tmp)
             worst = max(abs(g - w) for g, w in zip(got, want)) if len(got) == len(want) else float("inf")
             check(pos == want_pos and worst <= tol,
@@ -200,7 +205,8 @@ def test_run(a, tmp):
         f.write(bytes(range(32, 127)) * 40)
     gguf = os.path.join(a.dir, "synth-g1.gguf")
     base = ["--gguf", gguf, "--text", text, "--llama-perplexity", fake, "--fast", a.fast, "--exact", a.exact,
-            "--work", os.path.join(tmp, "w"), "--ctx", "32", "--tokens", "128", "--exact-chunks", "2", "--run", a.run]
+            "--work", os.path.join(tmp, "w"), "--ctx", "32", "--tokens", "128", "--exact-chunks", "2", "--run", a.run,
+            "--engine-arg=--kv", "--engine-arg=f32"]       # the stand-in keeps a 32-bit KV cache
     rc, r, log = run_quality(base + ["--cross-chunks", "0"], os.path.join(tmp, "r1.json"))
     ok = rc == 0 and not r.get("errors") and r["llama"]["chunks"] == 4 and r["fast"]["chunks"] == 4 and r["exact"]["chunks"] == 2
     check(ok, "run: 4 chunks from the stand-in, fast on 4, exact on 2" + ("" if ok else ": " + log[-600:]))
