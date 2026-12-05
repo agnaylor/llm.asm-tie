@@ -1,6 +1,7 @@
 :root {
   color-scheme: dark;
   --site-header-height: 104px;
+  --bar-h: 64px;
   --bg: #13131c;
   --surface: #19151f;
   --raised: #231c2c;
@@ -16,7 +17,7 @@
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   scroll-behavior: smooth;
-  scroll-padding-top: 40px;
+  scroll-padding-top: calc(var(--bar-h) + 16px);
 }
 * { box-sizing: border-box; }
 body { background: var(--bg); color: var(--text); margin: 0; }
@@ -33,18 +34,24 @@ p { line-height: 1.7; }
 .skip-link:focus { transform: none; }
 
 /* header */
-.site-header { height: var(--site-header-height); z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 25px; position: relative; }
+/* Pinned to the top of the window on every page, full width; jump targets land below it (scroll-padding-top). */
+.site-header { height: var(--bar-h); z-index: 40; display: flex; justify-content: space-between; align-items: center; gap: 25px; position: sticky; top: 0; background: var(--bg); box-shadow: 0 1px 0 var(--line), 0 6px 18px rgb(0 0 0 / .28); transition: background-color .2s, box-shadow .2s; }
+.site-header.wrap { width: auto; margin-inline: 0; padding-inline: max(56px, calc((100% - 1248px) / 2)); }
+/* Over the homepage hero it is clear until the page scrolls (nav.js); without the script it stays solid. */
+.site-header.over-hero { margin-bottom: calc(-1 * var(--bar-h)); }
+.site-header.over-hero.at-top { background-color: transparent; box-shadow: none; }
 .brand { white-space: nowrap; display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 550; letter-spacing: -0.3px; }
 .brand .mark { width: 30px; height: 36px; }
 .brand b { font-weight: 650; margin-right: 6px; }
 .brand span { font-weight: 450; }
 .site-header nav { white-space: nowrap; display: flex; align-items: center; gap: 28px; font-size: 12.5px; color: var(--muted); text-shadow: 0 1px 3px var(--bg); }
-.site-header nav a:hover { color: var(--text); }
+.site-header nav > * { flex-shrink: 0; }
+.site-header nav a:hover, .site-header nav a.on { color: var(--text); }
 .nav-cta { color: var(--text); border: 1px solid #5d4c6c; border-radius: 6px; display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #13131c99; }
 .nav-cta svg { width: 15px; height: 15px; }
 
 /* hero */
-.hero { isolation: isolate; text-align: center; min-height: 100svh; position: relative; background: var(--bg); padding-bottom: clamp(56px, 11svh, 128px); display: grid; grid-template-rows: auto 1fr; grid-template-columns: 1fr; gap: 0; padding-top: 0; align-items: start; }
+.hero { isolation: isolate; text-align: center; min-height: 100svh; position: relative; background: var(--bg); padding-bottom: clamp(56px, 11svh, 128px); display: grid; grid-template-rows: auto 1fr; grid-template-columns: 1fr; gap: 0; padding-top: var(--site-header-height); align-items: start; }
 .hero-copy { z-index: 1; position: relative; padding-top: clamp(48px, 15svh, 160px); }
 .eyebrow { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; background: #13131ccc; margin-bottom: 28px; }
 .status-dot { background: var(--jade); border-radius: 50%; width: 6px; height: 6px; display: inline-block; }
@@ -78,6 +85,7 @@ p { line-height: 1.7; }
   .hero-bg::before { background: radial-gradient(ellipse 70% 30% at 50% 42%, rgb(19 19 28 / var(--scrim)), rgb(19 19 28 / calc(var(--scrim) * .5)) 60%, transparent 100%); }
 }
 /* the header overflowed a 390px screen by ~25px */
+@media (max-width: 640px) { :root { --bar-h: 56px; } }
 @media (max-width: 440px) {
   .site-header { gap: 12px; }
   .brand { gap: 9px; font-size: 14.5px; }
@@ -175,7 +183,10 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
   .wrap { width: calc(100% - 40px); }
   section { grid-template-columns: 1fr; gap: 40px; padding-top: 80px; }
   .stats { grid-template-columns: 1fr 1fr; }
-  .site-header nav a:not(.nav-cta) { display: none; }
+  .site-header.wrap { padding-inline: 20px; }
+  /* Narrow screens: the links stay, on one line that scrolls sideways inside the bar. */
+  .site-header nav { min-width: 0; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding-inline: 12px; margin-right: -12px; mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent); }
+  .site-header nav::-webkit-scrollbar { display: none; }
   .cards, .models, .compare { grid-template-columns: 1fr; }
   .section-copy > p:not(.kicker) { max-width: none; }
   section.flip { grid-template-columns: 1fr; }

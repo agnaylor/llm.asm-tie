@@ -25,27 +25,27 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 <link rel="stylesheet" href="article.css?v=2">
 </head>
 <body>
 <a class="skip-link" href="#why">Skip to content</a>
+<header class="site-header wrap over-hero">
+  <a class="brand" href="#top" aria-label="TIE, Trusted Inference Engine, home"><span><b>TIE</b></span>
+  </a>
+  <nav aria-label="Main">
+    <a href="#why">The problem</a>
+    <a href="#trust">Why trust it</a>
+    <a href="#decide">Beyond chat</a>
+    <a href="#numbers">Benchmarks</a>
+    <a href="/models/">Models</a>
+    <a href="#start">Run it</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
 <main id="main">
 <section class="hero" id="top">
   <div class="hero-bg" aria-hidden="true"><canvas></canvas></div>
-  <header class="site-header wrap">
-    <a class="brand" href="#top" aria-label="TIE, Trusted Inference Engine, home"><span><b>TIE</b></span>
-    </a>
-    <nav aria-label="Main">
-      <a href="#why">The problem</a>
-      <a href="#trust">Why trust it</a>
-      <a href="#decide">Beyond chat</a>
-      <a href="#numbers">Benchmarks</a>
-      <a href="/models/">Models</a>
-      <a href="#start">Run it</a>
-      <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
-    </nav>
-  </header>
   <div class="hero-copy wrap">
     <div class="hero-lockup">
       <svg class="mark" viewBox="18 10 76 92" aria-hidden="true"><path d="M56 14 L90 25 L90 54 C90 75 75 89 56 98 C37 89 22 75 22 54 L22 25 Z" fill="#1c1723" stroke="#f8f3e8" stroke-width="2"/><clipPath id="herotie"><path d="M51.2 37.8 L60.8 37.8 L68.0 75.6 L56.0 88.0 L44.0 75.6 Z"/></clipPath><path d="M48.6 26.0 L63.4 26.0 L60.8 36.5 L51.2 36.5 Z" fill="#f2c14e"/><g clip-path="url(#herotie)"><path d="M32.0 13.8 L80.0 30.6 L80.0 40.4 L32.0 23.6 Z" fill="#f2c14e"/><path d="M32.0 23.6 L80.0 40.4 L80.0 50.2 L32.0 33.4 Z" fill="#ef933f"/><path d="M32.0 33.4 L80.0 50.2 L80.0 60.0 L32.0 43.2 Z" fill="#e66847"/><path d="M32.0 43.2 L80.0 60.0 L80.0 69.8 L32.0 53.0 Z" fill="#cb5a7a"/><path d="M32.0 53.0 L80.0 69.8 L80.0 79.7 L32.0 62.9 Z" fill="#a664bb"/><path d="M32.0 62.9 L80.0 79.7 L80.0 89.5 L32.0 72.7 Z" fill="#8274e2"/><path d="M32.0 72.7 L80.0 89.5 L80.0 99.3 L32.0 82.5 Z" fill="#5b8def"/><path d="M32.0 82.5 L80.0 99.3 L80.0 109.1 L32.0 92.3 Z" fill="#5b8def"/></g></svg>
@@ -310,5 +310,6 @@
 <script src="counters.js?v=3" defer></script>
 <script src="terminal-hl.js?v=2" defer></script>
 <script src="motion.js?v=2" defer></script>
+<script src="nav.js?v=1" defer></script>
 </body>
 </html>
