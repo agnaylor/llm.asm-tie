@@ -1028,13 +1028,11 @@ q8_row_tmp:                                     // one row in the file layout (q
         b.ne    30f
         ldr     x15, [sp, #Q8B_GBASE]
         ldr     x16, [sp, #Q8B_PSTRIDE]
-        adrp    x13, q8b_px
-        add     x13, x13, :lo12:q8b_px
+        ldr     x13, [sp, #Q8B_PXB]
         madd    x13, x11, x16, x13
         add     x9, x13, x16
         ldr     x16, [sp, #Q8B_SSTRIDE]
-        adrp    x14, q8b_ps
-        add     x14, x14, :lo12:q8b_ps
+        ldr     x14, [sp, #Q8B_PSB]
         madd    x14, x11, x16, x14
         add     x10, x14, x16
         movi    v16.4s, #0
@@ -1104,12 +1102,10 @@ q8_row_tmp:                                     // one row in the file layout (q
 30:
         ldr     x15, [sp, #Q8B_GBASE]
         ldr     x13, [sp, #Q8B_PSTRIDE]
-        adrp    x16, q8b_px
-        add     x16, x16, :lo12:q8b_px
+        ldr     x16, [sp, #Q8B_PXB]
         madd    x13, x11, x13, x16
         ldr     x14, [sp, #Q8B_SSTRIDE]
-        adrp    x16, q8b_ps
-        add     x16, x16, :lo12:q8b_ps
+        ldr     x16, [sp, #Q8B_PSB]
         madd    x14, x11, x14, x16
         movi    v10.4s, #0
         movi    v11.4s, #0
@@ -1184,11 +1180,34 @@ q8_row_tmp:                                     // one row in the file layout (q
         .equ    Q8B_PSTRIDE, 80
         .equ    Q8B_SSTRIDE, 88
         .equ    Q8B_B, 96
-        .equ    Q8B_FRAME, 112
+        .equ    Q8B_PXB, 104                    // pair codes / scales base
+        .equ    Q8B_PSB, 112
+        .equ    Q8B_FRAME, 128
+
+// q8b_range_q4: the same on q8b_qx / q8b_qs (q8b_quant_q4's pair copy of the
+// inputs, for the Q8_0 matrices of a model with Q4 matrices).
+        .type q8b_range_q4, %function
+q8b_range_q4:
+        sub     sp, sp, #Q8B_FRAME
+        adrp    x16, q8b_qx
+        add     x16, x16, :lo12:q8b_qx
+        str     x16, [sp, #Q8B_PXB]
+        adrp    x16, q8b_qs
+        add     x16, x16, :lo12:q8b_qs
+        str     x16, [sp, #Q8B_PSB]
+        b       1f
+        .size q8b_range_q4, . - q8b_range_q4
 
         .type q8b_range, %function
 q8b_range:
         sub     sp, sp, #Q8B_FRAME
+        adrp    x16, q8b_px
+        add     x16, x16, :lo12:q8b_px
+        str     x16, [sp, #Q8B_PXB]
+        adrp    x16, q8b_ps
+        add     x16, x16, :lo12:q8b_ps
+        str     x16, [sp, #Q8B_PSB]
+1:
         stp     d8, d9, [sp]
         stp     d10, d11, [sp, #16]
         stp     d12, d13, [sp, #32]
@@ -1485,16 +1504,19 @@ q8b_quant:
         adrp    x4, q8_hit_xfn                  // 0: il8mmla (q8b_range), else
         ldr     x4, [x4, :lo12:q8_hit_xfn]      // q8b_plain: one vector after
         cbnz    x4, q8b_quant_q4                // the other
+        adrp    x6, q8b_px
+        add     x6, x6, :lo12:q8b_px
+        adrp    x7, q8b_ps
+        add     x7, x7, :lo12:q8b_ps
+// q8b_quant_pair(x0 x, x1 K, x2 s, x3 B, x6 codes base, x7 scales base): the
+// pair layout into the given buffers.
+q8b_quant_pair:
         lsr     x10, x1, #5                     // nb
         lsr     x4, x2, #1                      // pair
         lsl     x11, x10, #6
-        adrp    x12, q8b_px
-        add     x12, x12, :lo12:q8b_px
-        madd    x11, x4, x11, x12               // pair codes
+        madd    x11, x4, x11, x6                // pair codes
         lsl     x12, x10, #3
-        adrp    x13, q8b_ps
-        add     x13, x13, :lo12:q8b_ps
-        madd    x12, x4, x12, x13               // pair scales
+        madd    x12, x4, x12, x7                // pair scales
         and     x4, x2, #1                      // half
         add     x5, x2, #1                      // both halves: last of an odd B
         cmp     x5, x3
@@ -1599,21 +1621,50 @@ q8b_quant:
         ret
         .size q8b_quant, . - q8b_quant
 
-// One vector at a time (q8b_quant_plain), and with q4kb_on also into the
-// q4kb inputs (q4kb_quant). Clobbers as q8b_quant.
+// One vector at a time (q8b_quant_plain), with q4kb_on also into the q4kb
+// inputs (q4kb_quant), and with q8b_q4p also into the pair layout of
+// q8b_qx / q8b_qs (q8b_range_q4 for the Q8_0 matrices on the il8mmla copy).
+// Clobbers as q8b_quant.
         .type q8b_quant_q4, %function
 q8b_quant_q4:
         adrp    x9, q4kb_on
         ldr     x9, [x9, :lo12:q4kb_on]
-        cbz     x9, q8b_quant_plain
+        adrp    x10, q8b_q4p
+        ldr     x10, [x10, :lo12:q8b_q4p]
+        orr     x10, x9, x10
+        cbz     x10, q8b_quant_plain
         stp     x29, x30, [sp, #-48]!
         mov     x29, sp
         stp     x0, x1, [sp, #16]
         stp     x2, x3, [sp, #32]
         bl      q8b_quant_plain
+        adrp    x9, q4kb_on
+        ldr     x9, [x9, :lo12:q4kb_on]
+        cbz     x9, 1f
+        ldp     x0, x1, [sp, #16]
+        ldp     x2, x3, [sp, #32]
+        bl      q4kb_quant
+1:
         ldp     x0, x1, [sp, #16]
         ldp     x2, x3, [sp, #32]
         ldp     x29, x30, [sp], #48
-        b       q4kb_quant
+        adrp    x9, q8b_q4p
+        ldr     x9, [x9, :lo12:q8b_q4p]
+        cbz     x9, 2f
+        adrp    x6, q8b_qx
+        add     x6, x6, :lo12:q8b_qx
+        adrp    x7, q8b_qs
+        add     x7, x7, :lo12:q8b_qs
+        b       q8b_quant_pair
+2:
+        ret
         .size q8b_quant_q4, . - q8b_quant_q4
+
+        .bss
+        .balign 64
+q8b_qx:  .skip   Q8B_MAX * Q8_MAX_K
+q8b_qs:  .skip   Q8B_MAX * (Q8_MAX_K / 32) * 4
+        .balign 8
+q8b_q4p: .skip   8
+        .text
         .endif

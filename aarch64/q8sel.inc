@@ -279,6 +279,11 @@ matmul_q8_0_range:
         b.hs    q4kq8_range
         b       q4kq_range
 96:
+        cbnz    w9, 99f                         // Q8_0 in a model with Q4 matrices:
+        adrp    x16, q8b_q4p                    // the pair copy of the inputs
+        ldr     x16, [x16, :lo12:q8b_q4p]       // (il8mmla)
+        cbnz    x16, q8b_range_q4
+99:
         adrp    x16, q8_hit_xfn
         add     x16, x16, :lo12:q8_hit_xfn
         ldr     x1, [x16, x9, lsl #3]
@@ -342,6 +347,15 @@ q8b_pf_q4:
         adr     x10, q8k_r2pf512_x
         str     x10, [x9, :lo12:q8_miss_xfn]
 1:
+        // il8mmla: its Q8_0 copies take the chunk at once (q8b_range_q4 on
+        // the pair copy of the inputs that q8b_quant_q4 writes).
+        adrp    x9, q8_hit_xfn
+        ldr     x10, [x9, :lo12:q8_hit_xfn]
+        adr     x11, q8i_range_il8m_x
+        cmp     x10, x11
+        cset    x10, eq
+        adrp    x9, q8b_q4p
+        str     x10, [x9, :lo12:q8b_q4p]
         // Q4_K projections and no --no-q4k-batch: per-256 inputs (q4kb_on),
         // written next to the plain ones, for q4kb_range (i8mm and the q4il
         // copies: q4kb_mm), q4kq_range (sdot on the copy), q4kpm_range (i8mm

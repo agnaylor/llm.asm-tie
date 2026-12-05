@@ -1860,9 +1860,13 @@ and integer sums in x7, x8, x16, x17 (`q4_kxdesc`; `q8_hit_xfn` /
 `q4_plain_dispatch`). `transformer_forward_batch` sets the weight type before
 each batched matmul, as `transformer_forward` does, and `tfb_embed` reads a
 Q4_0 embedding. In a model with Q4 matrices every input is quantized on its
-own, so where `il8mmla` is the Q8 kernel its Q8_0 matrices run its
-one-vector entry through `q8b_plain` instead of `q8b_range` (`q8b_pf_q4`,
-called by `tfb_setup`). The bytes are again those of one token at a time.
+own. Where `il8mmla` is the Q8 kernel, `q8b_quant_q4` also writes each input
+into the pair layout of `q8b_qx` / `q8b_qs` (`q8b_q4p`, set by `q8b_pf_q4`,
+called by `tfb_setup`), and the Q8_0 copies run `q8b_range_q4`: `q8b_range`
+on those buffers, 4 rows x 4 vectors per tile. A Q4_K_M file keeps its
+6-bit tensors (half of `ffn_down` and `attn_v`) as Q8_0, and these read a
+chunk one vector at a time before (the one-vector entry through
+`q8b_plain`). The bytes are again those of one token at a time.
 `--batch` and `--slots` still refuse Q4 matrices.
 
 Q4_K matrices on the `q4il` copy, in a chunk of 4 or more tokens, go to
