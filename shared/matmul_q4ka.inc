@@ -24,9 +24,12 @@
 %define KA_DSC    256                   ; 16 x 64: fl(sc_j * d), [j][row]
 %define KA_DM     1280                  ; 16 x 64: fl(m_j * dmin)
 %define KA_FG     2304                  ; 16 rows x 8 x 64 B: F0..F3, G0..G3
-%define KA_A      10496                 ; 16 sub-blocks x 16 rows x 32 B codes
-%define KA_C      18688                 ; 16 x 1 KiB C stores
-%define KA_FRAME  35072
+%ifndef KA_NSB
+%define KA_NSB    1                     ; super-blocks per chunk
+%endif
+%define KA_A      10496                 ; 8 * KA_NSB sub-blocks x 16 rows x 32 B codes
+%define KA_C      (KA_A + KA_NSB * 4096)  ; 8 * KA_NSB x 1 KiB C stores
+%define KA_FRAME  (KA_C + KA_NSB * 8192)
 ; locals: +0 W of the tile's row 0, +8 rows in the tile m, +16 out of the
 ; tile's row 0 (token 0), +24 row stride, +32 rows left, +40 group, +48 first
 ; token of the group to store, +56 tokens of the group, +64 super-blocks,
@@ -247,9 +250,9 @@ q4ka_range:
     mov     rcx, [rsp + KA_LOC + 64]
     sub     rcx, rax
     jbe     .reduce
-    cmp     rcx, 2
+    cmp     rcx, KA_NSB
     jbe     .c2
-    mov     ecx, 2
+    mov     ecx, KA_NSB
 .c2:
     shl     rcx, 3
     mov     [rsp + KA_LOC + 96], rcx    ; sub-blocks in the chunk: 8 or 16
@@ -356,7 +359,7 @@ q4ka_range:
     add     rdi, 4
     dec     rdx
     jnz     .fr
-    add     qword [rsp + KA_LOC + 72], 2
+    add     qword [rsp + KA_LOC + 72], KA_NSB
     jmp     .chunk
 .reduce:
     ; per row: ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3)) over the 16
