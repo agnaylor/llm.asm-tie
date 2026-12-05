@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=15">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=9">
+<link rel="stylesheet" href="/models.css?v=10">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -233,7 +233,7 @@ HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv
     <li>On Intel CPUs with AMX at 16 threads the 8-bit file reads prompts at about llama.cpp&#39;s speed, not faster. On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp&#39;s speed.</li>
     <li>The context can go up to the model&#39;s 32,768 tokens with <code>CTX_LEN</code>. The default is 2,048. A prompt can be at most 8,192 tokens.</li>
     <li>Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs.</li>
-    <li>With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (<code>TIE_EXACT=1</code>) gives the exact bytes of one at a time, at a little over half the prompt speed.</li>
+    <li>With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (<code>TIE_EXACT=1</code>) gives the exact bytes of one at a time, at about 0.8 of the prompt speed (1.00 to 1.31x llama.cpp on Graviton3, 1.19 to 1.44x on Graviton4).</li>
     <li>If a user types <code>[INST]</code> in a message, it stays plain text, not a turn marker, so a user can&#39;t fake a new turn.</li>
   </ul>
 

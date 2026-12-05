@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=15">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=9">
+<link rel="stylesheet" href="/models.css?v=10">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -164,9 +164,9 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <tbody>
       <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)</td><td class="q">.16xlarge (64 vCPU)</td></tr>
       <tr><td class="k">Reading prompts in chunks vs one token at a time</td><td class="n">3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output</td><td class="q">512 and 2,000 tokens, 16 threads; 4-bit GGUF files too from release 0.5.6</td></tr>
-      <tr><td class="k">4-bit file (Q4_K_M) on Graviton, vs llama.cpp on the same file</td><td class="n">writing 1.13 to 1.66x, reading a prompt 1.11 to 1.52x (exact mode 0.76 to 0.97x)</td><td class="q">c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
+      <tr><td class="k">4-bit file (Q4_K_M) on Graviton, vs llama.cpp on the same file</td><td class="n">writing 1.13 to 1.66x, reading a prompt 1.11 to 1.52x (exact mode 1.01 to 1.32x)</td><td class="q">c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens</td></tr>
       <tr><td class="k">Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)</td><td class="n">about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens</td></tr>
-      <tr><td class="k">Reading prompts on x86 vs llama.cpp</td><td class="n">0.80 to 1.33x at 8 threads, 0.66 to 1.06x at 16 (Intel and AMD, 4-bit and 8-bit GGUF), same output as ARM</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance</td></tr>
+      <tr><td class="k">Reading prompts on x86 vs llama.cpp</td><td class="n">1.00 to 1.76x at 8 threads, 0.90 to 1.74x at 16 (Intel and AMD, 4-bit and 8-bit GGUF; fast mode 1.04x and up), same output as ARM</td><td class="q">c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens, llama.cpp b12855 on the same instance</td></tr>
     </tbody>
   </table></div>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
