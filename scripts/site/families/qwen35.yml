@@ -100,13 +100,28 @@ speed:
     where: Graviton4 .16xlarge (64 vCPU), 8 threads
     vcpu: 64
     tok_s: 77.3
+  - model: Qwen3.5-2B, Q4_K_M
+    where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 70.6
+  - model: Qwen3.5-2B, Q4_K_M
+    where: c7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 98.2
+  - model: Qwen3.5-2B, Q4_K_M
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 124.2
 numbers:
   - what: Writing speed vs llama.cpp, 8-bit, best thread count
     value: 9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)
     where: .16xlarge (64 vCPU)
   - what: Reading prompts in chunks vs one token at a time
     value: 3.3 to 5.4x faster (Graviton3, Graviton4), about 10x (Graviton5), 3.5x (Graviton2), same output
-    where: 512 and 2,000 tokens, 16 threads; 4-bit GGUF files get this in the next release
+    where: 512 and 2,000 tokens, 16 threads; 4-bit GGUF files too from release 0.5.6
+  - what: 4-bit file (Q4_K_M) on Graviton, vs llama.cpp on the same file
+    value: writing 1.13 to 1.66x, reading a prompt 1.11 to 1.52x (exact mode 0.76 to 0.97x)
+    where: c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Reading prompts on x86, chunks vs one token at a time (4-bit GGUF)
     value: about 7x faster in fast mode, 2.2x in exact mode (Intel and AMD), same output
     where: c7i and c7a .4xlarge (16 vCPU), 500 and 2,000 tokens

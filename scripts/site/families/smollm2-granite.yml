@@ -2,18 +2,18 @@ slug: smollm2-granite
 order: 6
 name: SmolLM2 and Granite 3.x
 title: SmolLM2 and IBM Granite 3.x (GGUF)
-summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64 and x86-64. Faster than llama.cpp on the same files on Graviton4.
+summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64 and x86-64. Faster than llama.cpp on the same files on Graviton.
 card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 and x86-64.
 lede: >-
   SmolLM2 and Granite 3.x run on TIE's ARM64 and x86-64 engines straight from the published 8-bit GGUF files. On AWS
-  Graviton4, Granite reads prompts 1.5 to 2.0 times as fast as llama.cpp on the same file, and SmolLM2 1.4
-  to 1.9 times.
+  Graviton3 and 4, Granite 2B reads prompts 1.6 to 2.2 times as fast as llama.cpp on the same file, and SmolLM2 1.5
+  to 2.1 times.
 glance:
   What it is: SmolLM2 (Hugging Face) and Granite 3.0 / 3.1 (IBM), small open chat models. Apache-2.0.
   Good for: A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).
   Shipped: No image. Download the GGUF file and point the server at it.
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
-  Engines: ARM64 (measured on Graviton4) and x86-64 (measured on c7i and c7a), both run on the real weights.
+  Engines: ARM64 (measured on Graviton2 to 4) and x86-64 (measured on c7i and c7a), both run on the real weights.
 what:
   - >-
     TIE uses each model's own chat format: ChatML with SmolLM's default system message for SmolLM2, and
@@ -79,9 +79,9 @@ container:
     url: https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
     model_name: granite-3.1-2b-instruct
   docker_gotchas:
-    - "Needs a release newer than 0.5.4. Until then, build it yourself (above)."
+    - "Needs release 0.5.5 or later."
     - "Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
-    - "Azure Container Instances: no published image reads these files until the next release (the x86-64 image will). Until then, use the Arm VM below."
+    - "Azure Container Instances (x86-64) hasn't been tried with these files."
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
@@ -119,11 +119,35 @@ speed:
   - model: SmolLM2-1.7B-Instruct, Q8_0
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     vcpu: 16
-    tok_s: 115.1
+    tok_s: 125.5
+  - model: SmolLM2-1.7B-Instruct, Q8_0
+    where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 71.1
+  - model: SmolLM2-1.7B-Instruct, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 52.4
+  - model: SmolLM2-1.7B-Instruct, Q8_0
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 37.7
   - model: granite-3.1-2b-instruct, Q8_0
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     vcpu: 16
-    tok_s: 81.9
+    tok_s: 85.5
+  - model: granite-3.1-2b-instruct, Q8_0
+    where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 49.0
+  - model: granite-3.1-2b-instruct, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 35.6
+  - model: granite-3.1-2b-instruct, Q8_0
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 26.4
   - model: granite-3.1-8b-instruct, Q8_0
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     vcpu: 16
@@ -142,19 +166,22 @@ speed:
     tok_s: 8.6
 numbers:
   - what: Reading the prompt, vs llama.cpp on the same file
-    value: Granite 2B 1.60 to 1.98x as fast, 8B 1.45 to 1.75x; SmolLM2 1.44 to 1.89x
-    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
+    value: Granite 2B 1.64 to 2.14x as fast, 8B 1.45 to 1.75x; SmolLM2 1.51 to 2.05x
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Writing the answer, vs llama.cpp
-    value: Granite 1.05 to 1.29x; SmolLM2 0.92 to 1.23x (llama.cpp is faster only at 8 threads with an empty context)
-    where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
+    value: Granite 2B 1.13 to 1.34x; SmolLM2 1.08 to 1.36x
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads
+  - what: Graviton3 and Graviton2, vs llama.cpp
+    value: "Graviton3: Granite 2B reading a prompt 1.55 to 2.16x, writing 1.07 to 1.55x; SmolLM2 reading 1.46 to 2.08x, writing 1.03 to 1.39x. Graviton2: both read at 1.01 to 1.03x and write at 1.03 to 1.82x"
+    where: c7g.4xlarge and c6g.4xlarge (16 vCPU), 8 and 16 threads, both modes, prompts of 512 and 2,048 tokens
   - what: Writing speed at 16 threads, empty context
-    value: SmolLM2-1.7B 115 tok/s, Granite 2B 82 tok/s, Granite 8B 27.6 tok/s
+    value: SmolLM2-1.7B 126 tok/s, Granite 2B 85 tok/s, Granite 8B 27.6 tok/s
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
   - what: Reading the prompt on x86, vs llama.cpp
-    value: "c7i: 0.58 to 1.13x in every mode. c7a: 0.76 to 0.99x, measured before December 2026, when exact mode moved to the 8-bit VNNI kernels (1.5 to 1.9x faster prompts on c7a)"
+    value: "c7i: SmolLM2 0.58 to 0.87x, Granite 2B 0.89 to 1.06x. c7a: SmolLM2 1.24 to 1.73x, Granite 2B 1.57 to 1.87x. Both modes"
     where: c7a.4xlarge (AWS AMD Zen 4, 16 vCPU) and c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 and 16 threads, prompts of about 512 and 2,048 tokens
   - what: Writing the answer on x86, vs llama.cpp
-    value: 0.83 to 1.12x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a
+    value: SmolLM2 and Granite 2B 0.95 to 1.16x; Granite 8B 1.11 to 1.12x on c7i, 0.83 to 0.99x on c7a
     where: c7a.4xlarge and c7i.4xlarge
   - what: Text split into tokens, vs llama.cpp
     value: Granite identical; SmolLM2 identical but for one case (below)
@@ -166,7 +193,7 @@ licence:
 limits:
   - "On Intel (c7i) at 16 threads TIE reads prompts more slowly than llama.cpp, which uses AMX there."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
-  - "Tested on Graviton4, c7i and c7a; not on Graviton2, 3 or 5."
+  - "Tested on Graviton4, c7i and c7a; SmolLM2 and Granite 2B also measured on Graviton2 and 3. Not tried on Graviton5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."
 docs:
   - label: SmolLM2 and Granite 3.x in MODELS.md

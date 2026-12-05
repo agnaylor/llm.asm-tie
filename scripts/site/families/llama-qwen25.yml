@@ -164,6 +164,22 @@ speed:
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
     vcpu: 16
     tok_s: 41.8
+  - model: Llama-3.2-1B-Instruct, Q8_0
+    where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 97.9
+  - model: Llama-3.2-1B-Instruct, Q8_0
+    where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 178.7
+  - model: Llama-3.2-1B-Instruct, Q8_0
+    where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 74.2
+  - model: Llama-3.2-1B-Instruct, Q8_0
+    where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 54.3
   - model: Qwen2.5-7B
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads
     vcpu: 16
@@ -190,6 +206,9 @@ numbers:
   - what: The same on Intel, 8 and 16 threads
     value: "writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x"
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)
+  - what: Llama-3.2-1B vs llama.cpp, 8 and 16 threads
+    value: "Graviton3 and 4: reading a prompt 1.55 to 2.20x, writing 1.05 to 1.49x. Graviton2: reading 1.01 to 1.03x, writing 1.10 to 1.58x. AMD: reading 1.61 to 1.81x, writing 1.00 to 1.12x. Intel: reading 0.86 to 1.07x, writing 0.99 to 1.15x"
+    where: c6g, c7g, c8g, c7a and c7i (.4xlarge, 16 vCPU each), 8 and 16 threads, prompts of 512 and 2,048 tokens
 how: [terms, q8, threads, chunks, context, decide, tiers]
 licence:
   - >-
