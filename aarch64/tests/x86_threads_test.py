@@ -167,7 +167,7 @@ def main():
         write(tmp, {"broken/cpu0/topology/core_id": "0\n"})
         topos["broken"] = os.path.join(tmp, "broken", "cpu")
         cases = [("amd16", 16, 8, "0,8,1,9,2,10,3,11"), ("amd16", 16, 4, "0,8,1,9"),
-                 ("amd16", 16, 15, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7"), ("amd16", 16, 16, "none"),
+                 ("amd16", 16, 15, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7"), ("amd16", 16, 16, "0,8,1,9,2,10,3,11,4,12,5,13,6,14,7,15"),
                  ("amd16", 16, 1, "0"), ("smt16", 16, 8, "0,1,2,3,4,5,6,7"),
                  ("smt16", 16, 12, "0,1,2,3,4,5,6,7,8,9,10,11"), ("flat8", 8, 4, "none"),
                  ("dual16", 16, 4, "0,4,1,5"), ("dual16", 16, 10, "0,4,1,5,2,6,3,7,8,12"),
@@ -179,7 +179,7 @@ def main():
             check(p.returncode == 0 and got == "placement: " + want,
                   "placement %s %d CPUs -t %d: %r, want %r" % (name, ncpu, nthr, got, want))
         topos["big40"] = topo("big40", [(0, 0, i) for i in range(40)])
-        for name, ncpu, want in [("amd16", 16, "auto: 16\nplacement: none"),
+        for name, ncpu, want in [("amd16", 16, "auto: 16\nplacement: 0,8,1,9,2,10,3,11,4,12,5,13,6,14,7,15"),
                                  ("smt16", 16, "auto: 16\nplacement: none"),
                                  ("smt16", 6, "auto: 6\nplacement: none"),
                                  ("dual16", 16, "auto: 16\nplacement: none"),

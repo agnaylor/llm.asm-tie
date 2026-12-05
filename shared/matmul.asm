@@ -104,7 +104,6 @@ global g_q4kf_off
 %if Q4KF35
 global q35_kf_prep
 global g_q35_kftok
-global g_wq4
 global q35_kf_on                        ; q35b (transformer.asm): a chunk's Q4_K rows on q4kf
 global q4kf_nf
 global q4kf_quant
@@ -113,6 +112,7 @@ global g_q35vnni
 %endif
 %if FAST_Q8
 global quantize_x_q8_0
+global g_wq4
 global matmul_set_wq4
 %if Q8V
 global matmul_q4kf_set

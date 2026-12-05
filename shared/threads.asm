@@ -63,6 +63,7 @@ extern q8b_n
 %define TP_W_DOM            720720      ; divisible by 1 .. 16: per L3 domain
 %if FAST_Q8
 extern quantize_x_q8_0
+extern g_wq4
 %ifdef QWEN35
 %ifndef BARE_METAL
 extern q35_kf_prep
@@ -180,11 +181,20 @@ global tp_run
     sub     rax, [r8 + 24]
     mov     [r8 + 8], rax
 %endmacro
-; TP_SHARE_BASE: r10 = the job kind's prefix sums, r8 = their total (rax)
+; TP_SHARE_BASE: r10 = the job kind's prefix sums, r8 = their total (rax).
+; Kinds: 0 1-token matmuls, 1 attention, 2 1-token matmuls of Q8_0 rows on a
+; pool that caps them (tp_q8cap)
 %macro TP_SHARE_BASE 0
     xor     eax, eax
     cmp     qword [rel tp_K], 0
     sete    al
+    jz      %%kind
+    cmp     dword [rel tp_q8cap], 0
+    je      %%kind
+    cmp     dword [rel g_wq4], 0
+    jne     %%kind
+    mov     eax, 2
+%%kind:
     lea     r10, [rel tp_wsum2]
     mov     r8, [r10 + rax * 8]
     imul    rax, rax, (MAX_THREADS + 1) * 8
@@ -1250,7 +1260,7 @@ tp_wt_prefix:
     mov     [rax + rdi * 8], rdx
     ret
 
-; tp_wt_init(rdi = threads): both kinds' weights from tp_plan's (tp_wpre),
+; tp_wt_init(rdi = threads): the kinds' weights from tp_plan's (tp_wpre),
 ; scaled to an average of TP_WS; totals cleared
 tp_wt_init:
     push    rbx
@@ -1274,6 +1284,12 @@ tp_wt_init:
 .s:
     mov     [r10 + rcx * 8], rax
     mov     [r10 + rcx * 8 + MAX_THREADS * 8], rax
+    mov     edx, [rel tp_q8cap]
+    cmp     rcx, rdx
+    jb      .c
+    xor     eax, eax                    ; past the cap: no Q8_0 rows
+.c:
+    mov     [r10 + rcx * 8 + 2 * MAX_THREADS * 8], rax
     inc     rcx
     jmp     .l
 .d:
@@ -1286,6 +1302,9 @@ tp_wt_init:
     mov     rsi, rbx
     call    tp_wt_prefix
     mov     edi, 1
+    mov     rsi, rbx
+    call    tp_wt_prefix
+    mov     edi, 2
     mov     rsi, rbx
     call    tp_wt_prefix
     pop     rbx
@@ -1313,6 +1332,7 @@ tp_plan:
     sub     rsp, 8
     mov     r12, rdi
     mov     dword [rel tp_pin], 0
+    mov     dword [rel tp_q8cap], 0
     ; share weights: all equal (tp_wpre[i] = i) unless the plan pins threads
     ; on SMT or on several L3 domains (.placed)
     xor     eax, eax
@@ -1419,10 +1439,17 @@ tp_plan:
     inc     r15
     jmp     .prim_lp
 .prim_done:
+    mov     [rel tp_ndom], ebp
     cmp     qword [rsp], 0
     je      .choose
     mov     [rel tp_shared], r14d       ; every CPU: threads share cores on SMT
-    jmp     .out
+    cmp     r13, r12                    ; one thread per CPU of several L3
+    jne     .out                        ; domains, no SMT: pinned, so the
+    cmp     rbp, 1                      ; domains' threads are known (tp_q8cap)
+    jbe     .out
+    test    r14d, r14d
+    jnz     .out
+    jmp     .order
 .choose:
     cmp     rbp, 1
     ja      .order
@@ -1537,6 +1564,22 @@ tp_plan:
     jmp     .w_lp
 .w_done:
     mov     [rel tp_wsum], r8
+    ; Q8_0 rows reach the memory ceiling of an AMD CCD with about 4 cores
+    ; (c7a: 4 threads per CCD 113 tok/s, 8 per CCD 107 on Qwen3-0.6B Q8_0);
+    ; more only add streams and wakeups. Without SMT, on several L3 domains,
+    ; a pool of more than 4 threads per domain runs those matmuls on its
+    ; first 4 per domain (the placement takes the domains in turn, so these
+    ; are tids 0 .. 4 * domains - 1); Q4_K rows, with more work per byte,
+    ; keep every thread.
+    cmp     dword [rel tp_shared], 0
+    jne     .out
+    mov     eax, [rel tp_ndom]
+    cmp     eax, 1
+    jbe     .out
+    shl     eax, 2
+    cmp     r12, rax
+    jbe     .out
+    mov     [rel tp_q8cap], eax
 .out:
 %if FAST_Q8
     mov     rdi, r12
@@ -2309,13 +2352,15 @@ pl_tcore:     resd MAX_THREADS          ; core key of each thread id (tp_plan)
 tp_alone:     resd MAX_THREADS          ; 1: no other pool thread on this thread's core (tp_plan)
 pl_tdom:      resd MAX_THREADS          ; L3 domain of each thread id
 tp_shared:    resd 1                    ; 1: some of the pool's threads share a core
+tp_ndom:      resd 1                    ; L3 domains of the pool's CPUs (tp_plan)
+tp_q8cap:     resd 1                    ; 0, or threads that run Q8_0 1-token matmuls
 alignb 8
 tp_wpre:      resq MAX_THREADS + 1      ; prefix sums of the share weights (tp_plan)
 tp_wsum:      resq 1                    ; their total
 %if FAST_Q8
-tp_wt:        resq 2 * MAX_THREADS      ; adaptive weights per kind (tp_adapt)
-tp_wpre2:     resq 2 * (MAX_THREADS + 1) ; their prefix sums per kind
-tp_wsum2:     resq 2                    ; their totals
+tp_wt:        resq 3 * MAX_THREADS      ; weights per kind (tp_adapt: kinds 0, 1)
+tp_wpre2:     resq 3 * (MAX_THREADS + 1) ; their prefix sums per kind
+tp_wsum2:     resq 3                    ; their totals
 tp_acc:       resq 2 * MAX_THREADS * 2  ; per kind and thread: cycles, rows
 tp_rate:      resq MAX_THREADS          ; tp_adapt scratch
 tp_acnt:      resd 2                    ; jobs counted per kind
