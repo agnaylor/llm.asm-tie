@@ -30,7 +30,7 @@ variants:
     recipe: mistral-7b-q4
     status: source
     size: 4.37 GB
-    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts 1.75 to 2.03x as fast. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.23 to 1.30x llama.cpp on c7i and 0.88 to 0.94x on c7a; reads prompts on c7i at 1.21 to 1.28x llama.cpp in the images' default mode and 1.05 to 1.08x in exact mode at 16 threads (1.07x or more at 8 in both), and on c7a at 1.30 to 1.34x and 1.13 to 1.17x."
+    notes: "On Graviton4: writes 1.2 to 1.4x as fast as llama.cpp, and faster than the 8-bit file; reads prompts 1.73 to 2.16x as fast. Output matches an independent reference; perplexity within 0.4% of llama.cpp's on the same file. On x86: output matches the reference too; writes faster than the 8-bit file, at 1.23 to 1.30x llama.cpp on c7i and 0.88 to 0.94x on c7a; reads prompts on c7i at 1.21 to 1.28x llama.cpp in the images' default mode and 1.05 to 1.08x in exact mode at 16 threads (1.07x or more at 8 in both), and on c7a at 1.30 to 1.34x and 1.13 to 1.17x."
   - name: Mistral v0.1 and v0.2 files
     status: unshipped
     size: "-"
@@ -162,7 +162,7 @@ numbers:
     value: "0.98 to 0.99x (20.3 vs 20.6 tok/s at 4 threads); was 0.70x before the faster kernel for these cores"
     where: m6g.xlarge (AWS Graviton2, 4 vCPU) and c6g.4xlarge (AWS Graviton2, 16 vCPU), 4, 8 and 16 threads
   - what: 4-bit file (Q4_K_M), vs llama.cpp on the same file
-    value: "writing 1.16 to 1.38x (45.2 tok/s at 16 threads, empty context); reading a prompt 1.75 to 2.03x. Graviton3: writing 1.16 to 1.51x, reading 1.48 to 1.81x. Graviton2: writing 1.10 to 1.34x, reading 1.21 to 1.27x"
+    value: "writing 1.16 to 1.38x (45.2 tok/s at 16 threads, empty context); reading a prompt 1.85 to 2.16x with `--fast-prompt`, 1.73 to 2.02x in exact mode. Graviton3: writing 1.16 to 1.51x, reading 1.55 to 1.89x (exact mode 1.49 to 1.83x). Graviton2: writing 1.10 to 1.34x, reading 1.24 to 1.31x (exact mode 1.23 to 1.25x)"
     where: c8g.4xlarge (AWS Graviton4), c7g.4xlarge (Graviton3) and c6g.4xlarge (Graviton2), 16 vCPU each, 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Quality (perplexity on wikitext-2, lower is better), vs llama.cpp on the same file
     value: "4-bit 7.62 (llama.cpp 7.65); 8-bit 7.59 (llama.cpp 7.59)"
@@ -190,7 +190,7 @@ limits:
   - "On Intel CPUs with AMX at 16 threads the 8-bit file reads prompts at about llama.cpp's speed, not faster. On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp's speed."
   - The context can go up to the model's 32,768 tokens with `CTX_LEN`. The default is 2,048. A prompt can be at most 8,192 tokens.
   - "Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs."
-  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (`TIE_EXACT=1`) gives the exact bytes of one at a time, at about 0.9 of the prompt speed (1.34 to 1.70x llama.cpp on Graviton3, 1.55 to 1.85x on Graviton4)."
+  - "With the 4-bit file on Graviton3 and later, prompts are read with 8-bit activations, one scale per 256 values, as llama.cpp does for these files. The answers come out slightly different from reading one token at a time (KL 1e-3 to 3e-3). Exact mode (`TIE_EXACT=1`) gives the exact bytes of one at a time, at 0.92 to 0.99 of the prompt speed (1.49 to 1.83x llama.cpp on Graviton3, 1.73 to 2.02x on Graviton4)."
   - "If a user types `[INST]` in a message, it stays plain text, not a turn marker, so a user can't fake a new turn."
 docs:
   - label: Mistral v0.3 in MODELS.md

@@ -341,7 +341,7 @@ numbers:
     value: "1.7B: writing 0.93 to 0.99x, reading 1.66 to 1.92x. 0.6B: writing 0.91 to 1.06x, reading 1.42 to 1.73x"
     where: c7a.4xlarge (AWS AMD EPYC, 16 vCPU)
   - what: 4-bit (Q4_K_M) prompt reading, vs llama.cpp on the same file
-    value: "1.7B: 2.05 to 2.55x on Graviton4, 1.80 to 2.33x on Graviton3, 1.19 to 1.29x on Graviton2; in exact mode 1.88 to 2.33x, 1.68 to 2.23x and 1.20 to 1.21x; writing 1.18 to 1.70x on Graviton. x86 in the images' default mode (`--fast-prompt`, one scale per 256 values, as llama.cpp): 1.41 to 1.56x on c7a, 1.14 to 1.34x on c7i at 16 threads; exact mode 1.27 to 1.33x on c7a, 0.99 to 1.10x on c7i at 16 threads; on c7i 1.07x or more at 8 threads in both; writing 1.18 to 1.20x on c7i, 0.88 to 0.95x on c7a"
+    value: "1.7B with `--fast-prompt`: 2.18 to 2.72x on Graviton4, 1.90 to 2.45x on Graviton3, 1.20 to 1.32x on Graviton2; in exact mode 2.09 to 2.58x, 1.87 to 2.42x and 1.29 to 1.35x; writing 1.18 to 1.70x on Graviton. x86 in the images' default mode (`--fast-prompt`, one scale per 256 values, as llama.cpp): 1.41 to 1.56x on c7a, 1.14 to 1.34x on c7i at 16 threads; exact mode 1.27 to 1.33x on c7a, 0.99 to 1.10x on c7i at 16 threads; on c7i 1.07x or more at 8 threads in both; writing 1.18 to 1.20x on c7i, 0.88 to 0.95x on c7a"
     where: c6g, c7g and c8g.4xlarge (AWS Graviton2 to 4), c7i.4xlarge and c7a.4xlarge, 16 vCPU each, 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: 16 requests at once
     value: 1,221 tok/s (llama.cpp 999)
@@ -356,10 +356,13 @@ numbers:
     value: "reading a prompt 1.31 / 1.20 / 1.33x, writing 1.05 / 1.02 / 1.03x (33.4, 17.1 and 7.8 tok/s). At 8 threads llama.cpp wrote faster on 14B in one run (0.90x; 1.04x in a later one)"
     where: c8g.4xlarge (8B) and r8g.4xlarge (14B, 32B), AWS Graviton4, 16 vCPU
   - what: Qwen3-14B / 32B, Qwen's Q4_K_M files, vs llama.cpp on Graviton4
-    value: "reading a 501-token prompt 1.12 to 1.18x, writing 0.95 to 1.30x"
+    value: "reading a 501-token prompt 1.66 to 1.71x in exact mode, 1.70 to 1.88x with `--fast-prompt`; writing 0.95 to 1.30x"
     where: r8g.4xlarge (16 vCPU) and c8g.12xlarge (48 vCPU), 8 to 48 threads
   - what: Qwen3-32B Q4_K_M writing on 48 vCPU, vs llama.cpp at the same thread count
     value: "18.2 tok/s with an empty context (llama.cpp 17.6), 16.4 after a 2,000-token prompt (12.6), at 48 threads"
+    where: c8g.12xlarge (AWS Graviton4, 48 vCPU)
+  - what: Qwen3-32B Q4_K_M reading a 501-token prompt on 48 vCPU, vs llama.cpp at the same thread count
+    value: "94.4 tok/s in exact mode, 97.1 with `--fast-prompt` (llama.cpp 57.0): 1.66x and 1.70x, at 48 threads. At 32 threads 70.3 and 75.6 (llama.cpp 42.3): 1.66x and 1.79x"
     where: c8g.12xlarge (AWS Graviton4, 48 vCPU)
   - what: Qwen3-14B / 32B, Qwen's Q4_K_M files, vs llama.cpp on x86, writing with an empty context
     value: 1.23 to 1.35x on Intel, 0.90 to 0.97x on AMD
