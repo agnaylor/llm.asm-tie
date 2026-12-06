@@ -448,15 +448,22 @@ called to start the card the next way, and DHCP is tried again. A sixth,
 card refused, wrong IP and TCP checksums, connections accepted, SYNs with
 no free record, segments for no connection).
 
-TCP keeps eight connection records. A record still in its handshake is freed
-when the peer resets it or when its SYN-ACK, sent again after 0.5, 1, 2 and
-4 s, stays unanswered for 8 s more; one the image has answered and closed is
-freed when the peer has closed too, or after 5 s of silence. A SYN that finds
-all eight in use takes the oldest handshake whose SYN-ACK has already gone
-unanswered once, or else the oldest closed connection whose peer has
-acknowledged everything or been silent for a second (that one is reset);
-connections the server is still working on are never taken, and the SYN is
-then left to the client's retry (`tcp_table_full`). A SYN from an address and
+TCP keeps 32 connection records (10 MiB of buffers: requests are answered
+one at a time, and the others wait in their records). A record still in its
+handshake is freed when the peer resets it or when its SYN-ACK, sent again
+after 0.5, 1, 2 and 4 s, stays unanswered for 8 s more; one the image has
+answered and closed is freed when the peer has closed too, or after 5 s of
+silence. A SYN that finds all 32 in use takes the oldest handshake whose
+SYN-ACK has already gone unanswered once, or else the oldest closed
+connection whose peer has acknowledged everything or been silent for a
+second (that one is reset); connections the server is still working on are
+never taken. When none gives way (`tcp_table_full`), the SYN is answered
+with a SYN cookie and no record: the SYN-ACK's sequence number is 24 bits of
+SipHash-2-4 of the addresses, ports and the SYN's sequence number, a 69 s
+time slot and the peer's MSS (one of 536, 1220, 1360, 1440, 1460, 8960).
+The ACK that ends the handshake brings it back within two slots; only then
+is a record taken, before any handshake if need be, since the peer has
+answered. A flood of SYNs, spoofed or not, then holds no records. A SYN from an address and
 port that still have a record is answered: again with the same SYN-ACK if it
 is the same SYN; as a new connection in the same record if the old one was a
 handshake or is answered and closing; with an ACK of the old connection if
@@ -481,7 +488,8 @@ the client did not get the SYN-ACK in time), `tcp_synack_again` (SYN-ACKs
 sent again by the timer), `tcp_resent` (retransmission timeouts on open
 connections), `tcp_given_up` (connections ended by a timer),
 `tcp_reset_by_peer`, `tcp_reset_out_of_sequence` (ignored),
-`tcp_port_reused`, `tcp_syn_on_open`, `tcp_evicted`, and three about the
+`tcp_port_reused`, `tcp_syn_on_open`, `tcp_evicted`, `tcp_syn_cookies_sent`,
+`tcp_syn_cookies_accepted` (connections opened by a cookie), and three about the
 polling itself: `poll_gap_max_ms`, the longest time between two looks at the
 card (anything that holds the boot core shows here: the engine between two
 polls, a console that does not take bytes), `poll_gaps_over_1s`, and
@@ -1279,6 +1287,7 @@ measures speed.
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
 | Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
 | Memory protection (`make test-baremetal-wx-a64`), EL1 and EL2: stores into code and constants, branches into bss, heap and stack, recursion past the main stack and past a second core's stack | permission faults at the named addresses for the stores and branches, a translation fault in the guard page for the recursion; no fault in a control case that reads code and constants and writes data, heap and stack |
+| SYN flood (`make test-baremetal-net-a64`): 40 handshakes nobody finishes, then a client; made-up cookies and a cookie brought back on another port; a SYN with MSS 1000 through a cookie; 3000 SYNs from as many ports in 1.3 s, then a client | the client is answered through a cookie; RST for the others and no connection; segments of at most 536 bytes; the client gets in on its second SYN, an ordinary request answered at once afterwards |
 | Keyed numbers (`make test-baremetal-net-a64`): SipHash-2-4 on the 64 reference vectors (test image); initial sequence numbers of 64 connections from one peer with `RNDR` and on a Neoverse N1 model without it, the same peer and port again, two boots without `RNDR` | the reference values; all 64 different, no constant step, each bit set in 20 to 44 of 64; a little ahead with the 4 us clock; unrelated across boots |
 | Sources assemble with clang | yes |
 
@@ -1300,7 +1309,7 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   instance types (EL2 runs under QEMU only); instance types with an SMMU in
   front of the ENA or with unassigned BARs.
 - Sustained load, long uptimes, many clients. Requests are answered one at a
-  time; a request behind a long one waits without being told; at most 8
+  time; a request behind a long one waits without being told; at most 32
   connections are open at once; one request per connection.
 - Time limits on a connection, so that one client cannot hold the image
   (`platform/http.s`, `platform/tcp.s`): a request has 30 s from the moment
@@ -1308,10 +1317,10 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   it trickles in; a client that leaves the 64 kB send buffer full for 10 s
   in all (everything else waits while an answer is being sent) is reset;
   a connection the server has closed is given up 10 s later if the peer
-  has not taken what was queued, or after 5 s of silence. What they do not
-  prevent: eight connections opened again every 30 s, or a flood of SYNs,
-  still fill the table of eight records (there are no SYN cookies); keep
-  the port reachable only from the load balancer
+  has not taken what was queued, or after 5 s of silence. A flood of SYNs
+  holds no records (SYN cookies). What they do not prevent: 32 clients that
+  complete the handshake and open again every 30 s still fill the table;
+  keep the port reachable only from the load balancer
   ([SECURITY.md](SECURITY.md)).
 - No TLS. The image's HTTP server is not the Go server of `server/`, and
   the bearer token crosses the network in clear text. Keep the instance in

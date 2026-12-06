@@ -225,7 +225,9 @@ default rel
 %define NS_POLL_GAP_MS  16
 %define NS_POLL_GAPS    17
 %define NS_RX_BURST     18
-%define NS_COUNT        19
+%define NS_TCP_COOKIE_SENT 19
+%define NS_TCP_COOKIE_OK 20
+%define NS_COUNT        21
 ; NSTAT n: count one
 %macro  NSTAT 1
     inc     qword [rel g_net_stat + 8 * %1]
@@ -265,6 +267,6 @@ default rel
 %define TF_DEAD         16              ; reset or timed out
 %define TF_APP_DONE     32              ; application let go of it
 %define TF_FIN_ACKED    64
-%define TCP_MAX_CONN    8
+%define TCP_MAX_CONN    32              ; as on ARM: 10 MiB of buffers
 %define TCP_RX_SIZE     262144          ; one request
 %define TCP_TX_SIZE     65536

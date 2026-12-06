@@ -34,6 +34,8 @@
 %define SEND_STALL_NS   10000000000     ; tcp_send_all waits this long in all for one peer's window
 %define CLOSE_MAX_NS    10000000000     ; a closed connection has this long to take what is queued
 %define SILENT_NS       5000000000      ; closed by us, peer silent this long: given up
+%define COOKIE_SHIFT    36              ; a SYN cookie's time slot: 2^36 ns, 69 s; this one and the last are good
+%define MSS_ENTRIES     6
 
 extern siphash24, g_net_key
 extern plat_alloc, plat_clock_ns, k_memcpy, inet_sum, ip_send, net_poll
@@ -319,6 +321,160 @@ tcp_isn:
     ret
 
 ; ----------------------------------------------------------------------------
+; tcp_take_record(edi = 1: any handshake may give way) -> rax = a free
+; record, or 0. As tcp.s on ARM: when every record is in use, the oldest
+; handshake whose SYN-ACK has gone unanswered once already (with edi = 1, for
+; a peer whose cookie came back, any handshake), then the answered connection
+; whose close has waited longest, if the peer has acknowledged everything or
+; been silent for LINGER_NS, gives way. That one is reset.
+; ----------------------------------------------------------------------------
+tcp_take_record:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     r14d, edi
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+.free:
+    cmp     dword [rbx + T_STATE], 0
+    je      .got
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .free
+    call    plat_clock_ns
+    mov     r13, rax                    ; now
+    xor     r12d, r12d                  ; candidate
+    mov     r10, -1                     ; its T_SEEN_AT
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+.hs:
+    cmp     dword [rbx + T_STATE], TS_SYN_RCVD
+    jne     .hs_n
+    mov     eax, [rbx + T_BACKOFF]      ; not one whose first SYN-ACK is still on its way
+    or      eax, r14d
+    jz      .hs_n
+    mov     rax, [rbx + T_SEEN_AT]
+    cmp     rax, r10
+    jae     .hs_n
+    mov     r10, rax
+    mov     r12, rbx
+.hs_n:
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .hs
+    test    r12, r12
+    jnz     .evict
+    lea     rbx, [rel g_tcbs]
+    xor     ecx, ecx
+.cl:
+    mov     edx, [rbx + T_FLAGS]
+    test    edx, TF_APP_DONE            ; the application still has it
+    jz      .cl_n
+    mov     rax, [rbx + T_SEEN_AT]
+    test    edx, TF_FIN_ACKED           ; everything acknowledged
+    jnz     .cl_c
+    mov     r11, r13
+    sub     r11, rax
+    cmp     r11, LINGER_NS
+    jb      .cl_n
+.cl_c:
+    cmp     rax, r10
+    jae     .cl_n
+    mov     r10, rax
+    mov     r12, rbx
+.cl_n:
+    add     rbx, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .cl
+    xor     eax, eax
+    test    r12, r12
+    jz      .r
+.evict:
+    NSTAT   NS_TCP_EVICTED
+    mov     rbx, r12
+    mov     rdi, rbx
+    call    tcp_reset                   ; (says nothing for a handshake)
+    mov     dword [rbx + T_STATE], TS_FREE
+.got:
+    mov     rax, rbx
+.r: add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; tcp_syn_mss(rdi = TCP header, rsi = its length) -> eax = the MSS option of a
+; SYN (536 if absent), no more than our own network carries, at least 64
+tcp_syn_mss:
+    mov     r9d, 536
+    lea     rdx, [rdi + rsi]
+    lea     rsi, [rdi + 20]
+.opt:
+    cmp     rsi, rdx
+    jae     .opt_done
+    movzx   eax, byte [rsi]
+    test    eax, eax
+    jz      .opt_done                   ; end of options
+    cmp     eax, 1
+    jne     .opt_len
+    inc     rsi
+    jmp     .opt
+.opt_len:
+    lea     rcx, [rsi + 2]
+    cmp     rcx, rdx
+    ja      .opt_done
+    movzx   ecx, byte [rsi + 1]
+    cmp     ecx, 2
+    jb      .opt_done
+    cmp     eax, 2
+    jne     .opt_next
+    cmp     ecx, 4
+    jne     .opt_next
+    lea     r8, [rsi + 4]               ; the option lies inside the header
+    cmp     r8, rdx
+    ja      .opt_done
+    movzx   r9d, word [rsi + 2]
+    rol     r9w, 8
+.opt_next:
+    add     rsi, rcx
+    jmp     .opt
+.opt_done:
+    mov     rax, [rel g_nic_mtu]        ; and no more than our own network carries
+    sub     eax, IP_TCP_HDR
+    cmp     r9d, eax
+    cmova   r9d, eax
+    cmp     r9d, 64
+    jae     .r
+    mov     r9d, 64
+.r: mov     eax, r9d
+    ret
+
+; tcp_cookie(edi = peer address, esi = both ports as on the wire, edx = the
+; SYN's sequence number, rcx = time slot) -> eax = 24 bits of SipHash-2-4 of
+; those and our address under the cookie key (siphash.asm)
+tcp_cookie:
+    sub     rsp, 40
+    mov     eax, [rel g_net_ip]
+    mov     [rsp], eax
+    mov     [rsp + 4], edi
+    mov     [rsp + 8], esi
+    mov     [rsp + 12], edx
+    mov     [rsp + 16], rcx
+    lea     rdi, [rel g_net_key + 16]   ; the cookie key
+    mov     rsi, rsp
+    mov     edx, 24
+    call    siphash24
+    and     eax, 0xFFFFFF
+    add     rsp, 40
+    ret
+
+; ----------------------------------------------------------------------------
 ; tcp_input(rdi = frame, rsi = IP header, rdx = TCP header, rcx = TCP length)
 ; ----------------------------------------------------------------------------
 %define TI_HLEN         0               ; locals: header length
@@ -397,6 +553,8 @@ tcp_input:
     test    eax, F_RST                  ; RST: nothing to say
     jnz     .ret
     and     eax, F_SYN | F_ACK
+    cmp     eax, F_ACK
+    je      .cookie_ack                 ; the end of a handshake answered with a cookie?
     cmp     eax, F_SYN
     jne     .refuse
     cmp     qword [rel g_power_at], 0   ; stopping: no new connections
@@ -405,76 +563,11 @@ tcp_input:
     cmp     ax, [rel g_tcp_port]
     jne     .refuse
     NSTAT   NS_TCP_SYN
-    lea     rbx, [rel g_tcbs]
-    xor     ecx, ecx
-.free:
-    cmp     dword [rbx + T_STATE], 0
-    je      .new
-    add     rbx, T_SIZE
-    inc     ecx
-    cmp     ecx, TCP_MAX_CONN
-    jb      .free
-    ; Every record is in use. One that the application is not working on
-    ; gives way: the oldest handshake whose SYN-ACK has gone unanswered once
-    ; already (a SYN nobody followed up), then the answered connection whose
-    ; close has waited longest, if the peer has acknowledged everything or
-    ; been silent for LINGER_NS. That one is reset.
-    call    plat_clock_ns
-    mov     [rsp + TI_NOW], rax
-    xor     r9d, r9d                    ; candidate
-    mov     r10, -1                     ; its T_SEEN_AT
-    lea     rbx, [rel g_tcbs]
-    xor     ecx, ecx
-.hs:
-    cmp     dword [rbx + T_STATE], TS_SYN_RCVD
-    jne     .hs_n
-    cmp     dword [rbx + T_BACKOFF], 0  ; not one whose first SYN-ACK is still on its way
-    je      .hs_n
-    mov     rax, [rbx + T_SEEN_AT]
-    cmp     rax, r10
-    jae     .hs_n
-    mov     r10, rax
-    mov     r9, rbx
-.hs_n:
-    add     rbx, T_SIZE
-    inc     ecx
-    cmp     ecx, TCP_MAX_CONN
-    jb      .hs
-    test    r9, r9
-    jnz     .evict
-    lea     rbx, [rel g_tcbs]
-    xor     ecx, ecx
-.cl:
-    mov     edx, [rbx + T_FLAGS]
-    test    edx, TF_APP_DONE            ; the application still has it
-    jz      .cl_n
-    mov     rax, [rbx + T_SEEN_AT]
-    test    edx, TF_FIN_ACKED           ; everything acknowledged
-    jnz     .cl_c
-    mov     r11, [rsp + TI_NOW]
-    sub     r11, rax
-    cmp     r11, LINGER_NS
-    jb      .cl_n
-.cl_c:
-    cmp     rax, r10
-    jae     .cl_n
-    mov     r10, rax
-    mov     r9, rbx
-.cl_n:
-    add     rbx, T_SIZE
-    inc     ecx
-    cmp     ecx, TCP_MAX_CONN
-    jb      .cl
-    test    r9, r9
-    jnz     .evict
-    NSTAT   NS_TCP_FULL
-    jmp     .ret                        ; table full: the client will retry
-.evict:
-    NSTAT   NS_TCP_EVICTED
-    mov     rbx, r9
-    mov     rdi, rbx
-    call    tcp_reset                   ; (says nothing for a handshake)
-    mov     dword [rbx + T_STATE], TS_FREE
+    xor     edi, edi
+    call    tcp_take_record
+    test    rax, rax
+    jz      .cookie_syn                 ; table full: answer with a cookie
+    mov     rbx, rax
 .new:                                   ; rbx = the record this SYN gets
     NSTAT   NS_TCP_ACCEPT
     mov     r9, [rbx + T_RX]            ; keep the buffers
@@ -501,50 +594,10 @@ tcp_input:
     movzx   eax, word [r14 + 14]
     xchg    al, ah
     mov     [rbx + T_SND_WND], eax
-    ; MSS option of the SYN (536 if absent)
-    mov     r9d, 536
-    lea     rsi, [r14 + 20]
-    mov     rdx, r14
-    add     rdx, [rsp + TI_HLEN]
-.opt:
-    cmp     rsi, rdx
-    jae     .opt_done
-    movzx   eax, byte [rsi]
-    test    eax, eax
-    jz      .opt_done                   ; end of options
-    cmp     eax, 1
-    jne     .opt_len
-    inc     rsi
-    jmp     .opt
-.opt_len:
-    lea     rcx, [rsi + 2]
-    cmp     rcx, rdx
-    ja      .opt_done
-    movzx   ecx, byte [rsi + 1]
-    cmp     ecx, 2
-    jb      .opt_done
-    cmp     eax, 2
-    jne     .opt_next
-    cmp     ecx, 4
-    jne     .opt_next
-    lea     r8, [rsi + 4]               ; the option lies inside the header
-    cmp     r8, rdx
-    ja      .opt_done
-    movzx   r9d, word [rsi + 2]
-    rol     r9w, 8
-.opt_next:
-    add     rsi, rcx
-    jmp     .opt
-.opt_done:
-    mov     rax, [rel g_nic_mtu]        ; and no more than our own network carries
-    sub     eax, IP_TCP_HDR
-    cmp     r9d, eax
-    cmova   r9d, eax
-    cmp     r9d, 64
-    jae     .mss
-    mov     r9d, 64
-.mss:
-    mov     [rbx + T_MSS], r9d
+    mov     rdi, r14
+    mov     rsi, [rsp + TI_HLEN]
+    call    tcp_syn_mss
+    mov     [rbx + T_MSS], eax
     mov     rdi, rbx
     call    tcp_isn
     mov     [rbx + T_SND_UNA], eax
@@ -558,6 +611,140 @@ tcp_input:
     call    tcp_xmit
     call    tcp_arm
     jmp     .ret
+    ; ---- SYN cookies: as tcp.s on ARM ----
+.cookie_syn:
+    NSTAT   NS_TCP_FULL
+    NSTAT   NS_TCP_COOKIE_SENT
+    mov     rdi, r14
+    mov     rsi, [rsp + TI_HLEN]
+    call    tcp_syn_mss
+    lea     rcx, [rel mss_table]        ; the largest entry it allows
+    mov     edx, MSS_ENTRIES - 1
+.cs_e:
+    test    edx, edx
+    jz      .cs_got
+    movzx   r8d, word [rcx + rdx * 2]
+    cmp     r8d, eax
+    jbe     .cs_got
+    dec     edx
+    jmp     .cs_e
+.cs_got:
+    mov     [rsp + TI_NEW], rdx         ; (TI_NEW and TI_NOW as scratch here)
+    call    plat_clock_ns
+    shr     rax, COOKIE_SHIFT           ; the time slot
+    mov     [rsp + TI_NOW], rax
+    mov     edi, [r13 + 12]
+    mov     esi, [r14]
+    mov     edx, [rsp + TI_SEQ]
+    mov     rcx, rax
+    call    tcp_cookie
+    mov     rcx, [rsp + TI_NOW]
+    and     ecx, 31
+    shl     ecx, 3
+    or      ecx, [rsp + TI_NEW]
+    shl     eax, 8
+    or      eax, ecx                    ; the cookie
+    mov     r12d, eax
+    lea     rbx, [rel g_tcp_scratch]    ; a throwaway record for tcp_xmit
+    mov     eax, [r13 + 12]
+    mov     [rbx + T_PEER_IP], eax
+    mov     eax, [r14]
+    mov     [rbx + T_PEER_PORT], eax
+    mov     rcx, [rsp + TI_FRAME]
+    mov     eax, [rcx + 6]
+    mov     [rbx + T_MAC], eax
+    mov     ax, [rcx + 10]
+    mov     [rbx + T_MAC + 4], ax
+    mov     eax, [rsp + TI_SEQ]
+    inc     eax
+    mov     [rbx + T_RCV_NXT], eax
+    mov     qword [rbx + T_RX_LEN], 0   ; the whole window
+    mov     rdi, rbx
+    mov     esi, F_SYN | F_ACK
+    xor     ecx, ecx
+    mov     r8d, r12d
+    call    tcp_xmit
+    jmp     .ret
+.cookie_ack:                            ; an ACK for no connection
+    cmp     qword [rel g_power_at], 0
+    jne     .refuse
+    mov     ax, [r14 + 2]
+    cmp     ax, [rel g_tcp_port]
+    jne     .refuse
+    mov     r12d, [rsp + TI_ACK]
+    dec     r12d                        ; the cookie
+    mov     eax, r12d
+    and     eax, 7
+    cmp     eax, MSS_ENTRIES
+    jae     .refuse
+    call    plat_clock_ns
+    shr     rax, COOKIE_SHIFT
+    mov     ecx, r12d
+    shr     ecx, 3
+    and     ecx, 31
+    mov     rdx, rax
+    sub     rdx, rcx
+    and     edx, 31                     ; slots since it was made
+    cmp     edx, 1
+    ja      .refuse                     ; this slot or the one before only
+    sub     rax, rdx
+    mov     rcx, rax
+    mov     edi, [r13 + 12]
+    mov     esi, [r14]
+    mov     edx, [rsp + TI_SEQ]
+    dec     edx                         ; the SYN's sequence number
+    call    tcp_cookie
+    mov     ecx, r12d
+    shr     ecx, 8
+    cmp     eax, ecx
+    jne     .refuse                     ; not ours: RST, as for any stray segment
+    mov     edi, 1                      ; a peer that answers: before any handshake
+    call    tcp_take_record
+    test    rax, rax
+    jnz     .ca_rec
+    NSTAT   NS_TCP_FULL                 ; still full: the peer's next segment
+    jmp     .ret                        ; brings the cookie again
+.ca_rec:
+    mov     rbx, rax
+    NSTAT   NS_TCP_COOKIE_OK
+    NSTAT   NS_TCP_ACCEPT
+    mov     r9, [rbx + T_RX]            ; keep the buffers
+    mov     r10, [rbx + T_TX]
+    mov     rdi, rbx
+    xor     eax, eax
+    mov     ecx, T_SIZE / 8
+    rep     stosq
+    mov     [rbx + T_RX], r9
+    mov     [rbx + T_TX], r10
+    mov     dword [rbx + T_STATE], TS_OPEN
+    mov     eax, [r13 + 12]
+    mov     [rbx + T_PEER_IP], eax
+    mov     eax, [r14]
+    mov     [rbx + T_PEER_PORT], eax    ; and T_LOCAL_PORT
+    mov     rcx, [rsp + TI_FRAME]
+    mov     eax, [rcx + 6]
+    mov     [rbx + T_MAC], eax
+    mov     ax, [rcx + 10]
+    mov     [rbx + T_MAC + 4], ax
+    mov     eax, [rsp + TI_SEQ]
+    mov     [rbx + T_RCV_NXT], eax
+    mov     eax, [rsp + TI_ACK]
+    mov     [rbx + T_SND_UNA], eax      ; our SYN is acknowledged
+    movzx   eax, word [r14 + 14]
+    xchg    al, ah
+    mov     [rbx + T_SND_WND], eax
+    mov     eax, r12d
+    and     eax, 7
+    lea     rcx, [rel mss_table]
+    movzx   eax, word [rcx + rax * 2]
+    mov     rcx, [rel g_nic_mtu]        ; no more than our own network carries
+    sub     ecx, IP_TCP_HDR
+    cmp     eax, ecx
+    cmova   eax, ecx
+    mov     [rbx + T_MSS], eax
+    call    plat_clock_ns
+    mov     [rbx + T_SEEN_AT], rax
+    jmp     .open                       ; and the segment itself (data, FIN)
 .refuse:                                ; RST for a segment nobody owns
     NSTAT   NS_TCP_NOCONN
     lea     rbx, [rel g_tcp_scratch]    ; a throwaway record for tcp_xmit
@@ -1004,6 +1191,10 @@ tcp_send_all:
     pop     r12
     pop     rbx
     ret
+
+section .rodata
+align 2
+mss_table:      dw 536, 1220, 1360, 1440, 1460, 8960    ; the MSS a cookie can say
 
 section .bss
 alignb 16

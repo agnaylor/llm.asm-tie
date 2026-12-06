@@ -235,7 +235,9 @@
 .equ    NS_POLL_GAP_MS, 16              // longest time between two looks at the card (ms)
 .equ    NS_POLL_GAPS,   17              // times that was a second or more
 .equ    NS_RX_BURST,    18              // most frames found waiting at one look (32 = the limit)
-.equ    NS_COUNT,       19
+.equ    NS_TCP_COOKIE_SENT, 19          // SYNs answered with a SYN cookie (every record in use)
+.equ    NS_TCP_COOKIE_OK, 20            // connections opened by a cookie coming back
+.equ    NS_COUNT,       21
 // NSTAT n: count one. Clobbers x16, x17.
 .macro  NSTAT n
         adrp    x16, g_net_stat + 8 * \n
@@ -278,6 +280,10 @@
 .equ    TF_DEAD,        16              // reset or timed out
 .equ    TF_APP_DONE,    32              // application let go of it
 .equ    TF_FIN_ACKED,   64
-.equ    TCP_MAX_CONN,   8
+// 32 records of 320 KiB (TCP_RX_SIZE + TCP_TX_SIZE): 10 MiB. Requests are
+// answered one at a time; the rest wait in their records, so this is how many
+// clients may be connected and waiting (a load balancer's connections, the
+// power event's waiters) before a SYN is answered with a cookie instead
+.equ    TCP_MAX_CONN,   32
 .equ    TCP_RX_SIZE,    262144          // one request
 .equ    TCP_TX_SIZE,    65536

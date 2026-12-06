@@ -16,7 +16,7 @@
 ; with phase 5) every /v1/ request needs "Authorization: Bearer".
 ; Requests are handled one at a time on the boot core: a request that arrives
 ; while another is being answered waits in its connection's buffer (up to
-; TCP_MAX_CONN connections; further SYNs are left to the client's retry).
+; TCP_MAX_CONN connections; further SYNs are answered with SYN cookies, tcp.s).
 ; A port of aarch64/baremetal/platform/http.s. http_reply and http_error
 ; take the connection in rbx, as the ARM ones take it in x19.
 ; ============================================================================

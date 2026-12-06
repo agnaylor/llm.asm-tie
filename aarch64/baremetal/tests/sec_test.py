@@ -131,7 +131,7 @@ def case_path_log(t, m):
 def case_slowloris(t, m):
     """One byte every 3 s keeps the peer 'seen'; the request must still end at the deadline."""
     conns = []
-    for _ in range(8):                              # every connection record
+    for _ in range(8):                              # (before SYN cookies: every record)
         c = Conn(t.net, t.port())
         if not c.open():
             t.check(False, "slowloris: connection opened")

@@ -180,9 +180,12 @@ s_ns15:         .asciz "tcp_evicted"
 s_ns16:         .asciz "poll_gap_max_ms"
 s_ns17:         .asciz "poll_gaps_over_1s"
 s_ns18:         .asciz "rx_burst_max"
+s_ns19:         .asciz "tcp_syn_cookies_sent"
+s_ns20:         .asciz "tcp_syn_cookies_accepted"
         .balign 8
 net_stat_names: .quad s_ns0, s_ns1, s_ns2, s_ns3, s_ns4, s_ns5, s_ns6, s_ns7, s_ns8, s_ns9
                 .quad s_ns10, s_ns11, s_ns12, s_ns13, s_ns14, s_ns15, s_ns16, s_ns17, s_ns18
+                .quad s_ns19, s_ns20
 
         .bss
         .balign 8

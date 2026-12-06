@@ -33,6 +33,8 @@
         .equ    IP_TCP_HDR,     40              // segment size = g_nic_mtu (nic.s) less this
         .equ    SEND_STALL_NS,  10000000000     // tcp_send_all waits this long in all for one peer's window
         .equ    CLOSE_MAX_NS,   10000000000     // a closed connection has this long to take what is queued
+        .equ    COOKIE_SHIFT,   36              // a SYN cookie's time slot: 2^36 ns, 69 s; this one and the last are good
+        .equ    MSS_ENTRIES,    6
 
         .text
         .global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
@@ -345,6 +347,8 @@ tcp_input:
         tbnz    w25, #2, .Lti_ret               // RST: nothing to say
         mov     w9, #(F_SYN | F_ACK)
         and     w9, w25, w9
+        cmp     w9, #F_ACK
+        b.eq    .Lti_cookie_ack                 // the end of a handshake answered with a cookie?
         cmp     w9, #F_SYN
         b.ne    .Lti_refuse
         LDG     x9, g_power_at                  // stopping: no new connections
@@ -354,67 +358,10 @@ tcp_input:
         cmp     w9, w10
         b.ne    .Lti_refuse
         NSTAT   NS_TCP_SYN
-        ADRL    x19, g_tcbs
-        mov     x9, #0
-3:      ldr     w12, [x19, #T_STATE]
-        cbz     w12, .Lti_new
-        add     x19, x19, #T_SIZE
-        add     x9, x9, #1
-        cmp     x9, #TCP_MAX_CONN
-        b.lo    3b
-        // Every record is in use. One that the application is not working on
-        // gives way: the oldest handshake whose SYN-ACK has gone unanswered
-        // once already (a SYN nobody followed up), then the answered connection
-        // whose close has waited longest, if the peer has acknowledged
-        // everything or been silent for LINGER_NS. That one is reset.
-        bl      plat_clock_ns
-        str     x0, [x29, #104]
-        mov     x13, #0                         // candidate
-        mov     x14, #-1                        // its T_SEEN_AT
-        ADRL    x19, g_tcbs
-        mov     x9, #0
-31:     ldr     w12, [x19, #T_STATE]
-        cmp     w12, #TS_SYN_RCVD
-        b.ne    32f
-        ldr     w10, [x19, #T_BACKOFF]          // not one whose first SYN-ACK is still
-        cbz     w10, 32f                        // on its way (RTO_NS)
-        ldr     x10, [x19, #T_SEEN_AT]
-        cmp     x10, x14
-        b.hs    32f
-        mov     x14, x10
-        mov     x13, x19
-32:     add     x19, x19, #T_SIZE
-        add     x9, x9, #1
-        cmp     x9, #TCP_MAX_CONN
-        b.lo    31b
-        cbnz    x13, 36f
-        ADRL    x19, g_tcbs
-        mov     x9, #0
-33:     ldr     w12, [x19, #T_FLAGS]
-        tbz     w12, #5, 35f                    // the application still has it
-        ldr     x10, [x19, #T_SEEN_AT]
-        tbnz    w12, #6, 34f                    // everything acknowledged
-        ldr     x11, [x29, #104]
-        sub     x11, x11, x10
-        ldr     x15, =LINGER_NS
-        cmp     x11, x15
-        b.lo    35f
-34:     cmp     x10, x14
-        b.hs    35f
-        mov     x14, x10
-        mov     x13, x19
-35:     add     x19, x19, #T_SIZE
-        add     x9, x9, #1
-        cmp     x9, #TCP_MAX_CONN
-        b.lo    33b
-        cbnz    x13, 36f
-        NSTAT   NS_TCP_FULL
-        b       .Lti_ret                        // table full: the client will retry
-36:     NSTAT   NS_TCP_EVICTED
-        mov     x19, x13
-        mov     x0, x19
-        bl      tcp_reset                       // (says nothing for a handshake)
-        str     wzr, [x19, #T_STATE]
+        mov     w0, #0
+        bl      tcp_take_record
+        cbz     x0, .Lti_cookie_syn             // table full: answer with a cookie
+        mov     x19, x0
 .Lti_new:                                       // x19 = the record this SYN gets
         NSTAT   NS_TCP_ACCEPT
         ldp     x13, x14, [x19, #T_RX]          // keep the buffers
@@ -444,43 +391,10 @@ tcp_input:
         ldrh    w9, [x22, #14]
         rev16   w9, w9
         str     w9, [x19, #T_SND_WND]
-        // MSS option of the SYN (536 if absent)
-        mov     w13, #536
-        add     x9, x22, #20
-        add     x10, x22, x24
-5:      cmp     x9, x10
-        b.hs    7f
-        ldrb    w11, [x9]
-        cbz     w11, 7f                         // end of options
-        cmp     w11, #1
-        b.ne    6f
-        add     x9, x9, #1
-        b       5b
-6:      add     x12, x9, #2
-        cmp     x12, x10
-        b.hi    7f
-        ldrb    w12, [x9, #1]
-        cmp     w12, #2
-        b.lo    7f
-        cmp     w11, #2
-        b.ne    61f
-        cmp     w12, #4
-        b.ne    61f
-        add     x14, x9, #4                     // the option lies inside the header
-        cmp     x14, x10
-        b.hi    7f
-        ldrh    w13, [x9, #2]
-        rev16   w13, w13
-61:     add     x9, x9, x12
-        b       5b
-7:      LDG     x9, g_nic_mtu                   // and no more than our own network carries
-        sub     w9, w9, #IP_TCP_HDR
-        cmp     w13, w9
-        csel    w13, w13, w9, lo
-        cmp     w13, #64
-        mov     w9, #64
-        csel    w13, w13, w9, hs
-        str     w13, [x19, #T_MSS]
+        mov     x0, x22
+        mov     x1, x24
+        bl      tcp_syn_mss
+        str     w0, [x19, #T_MSS]
         mov     x0, x19
         bl      tcp_isn
         str     w0, [x19, #T_SND_UNA]
@@ -494,6 +408,135 @@ tcp_input:
         bl      tcp_xmit
         bl      tcp_arm
         b       .Lti_ret
+
+        // ---- SYN cookies ----
+        // Every record holds a connection the application is working on, or a
+        // handshake too young to give way: the SYN is answered without a
+        // record. The SYN-ACK's sequence number is the cookie: 24 bits of
+        // tcp_cookie, the time slot (5 bits) and the peer's MSS as an index
+        // into mss_table (3 bits). The ACK that ends the handshake brings it
+        // back; only then is a record taken.
+.Lti_cookie_syn:
+        NSTAT   NS_TCP_FULL
+        NSTAT   NS_TCP_COOKIE_SENT
+        mov     x0, x22
+        mov     x1, x24
+        bl      tcp_syn_mss
+        ADRL    x9, mss_table                   // the largest entry it allows
+        mov     x10, #MSS_ENTRIES - 1
+51:     cbz     x10, 52f
+        ldrh    w11, [x9, x10, lsl #1]
+        cmp     w11, w0
+        b.ls    52f
+        sub     x10, x10, #1
+        b       51b
+52:     str     x10, [x29, #96]
+        bl      plat_clock_ns
+        lsr     x3, x0, #COOKIE_SHIFT           // the time slot
+        str     x3, [x29, #104]
+        ldr     w0, [x21, #12]
+        ldr     w1, [x22]
+        mov     w2, w26
+        bl      tcp_cookie
+        ldr     x9, [x29, #104]
+        and     x9, x9, #31
+        ldr     x10, [x29, #96]
+        orr     w10, w10, w9, lsl #3
+        orr     w27, w10, w0, lsl #8            // the cookie
+        ADRL    x19, g_tcp_scratch              // a throwaway record for tcp_xmit
+        ldr     w9, [x21, #12]
+        str     w9, [x19, #T_PEER_IP]
+        ldr     w9, [x22]
+        str     w9, [x19, #T_PEER_PORT]
+        ldr     w9, [x20, #6]
+        ldrh    w10, [x20, #10]
+        str     w9, [x19, #T_MAC]
+        strh    w10, [x19, #T_MAC + 4]
+        add     w9, w26, #1
+        str     w9, [x19, #T_RCV_NXT]
+        str     xzr, [x19, #T_RX_LEN]           // the whole window
+        mov     x0, x19
+        mov     w1, #(F_SYN | F_ACK)
+        mov     x3, #0
+        mov     w4, w27
+        bl      tcp_xmit
+        b       .Lti_ret
+
+.Lti_cookie_ack:                                // an ACK for no connection
+        LDG     x9, g_power_at
+        cbnz    x9, .Lti_refuse
+        ldrh    w9, [x22, #2]
+        LDG     w10, g_tcp_port
+        cmp     w9, w10
+        b.ne    .Lti_refuse
+        sub     w9, w27, #1                     // the cookie
+        str     x9, [x29, #96]
+        and     w10, w9, #7
+        cmp     w10, #MSS_ENTRIES
+        b.hs    .Lti_refuse
+        bl      plat_clock_ns
+        lsr     x3, x0, #COOKIE_SHIFT
+        ldr     x9, [x29, #96]
+        ubfx    x10, x9, #3, #5
+        sub     x11, x3, x10
+        and     x11, x11, #31                   // slots since it was made
+        cmp     x11, #1
+        b.hi    .Lti_refuse                     // this slot or the one before only
+        sub     x3, x3, x11
+        ldr     w0, [x21, #12]
+        ldr     w1, [x22]
+        sub     w2, w26, #1                     // the SYN's sequence number
+        bl      tcp_cookie
+        ldr     x9, [x29, #96]
+        cmp     w0, w9, lsr #8
+        b.ne    .Lti_refuse                     // not ours: RST, as for any stray segment
+        mov     w0, #1                          // a peer that answers: before any handshake
+        bl      tcp_take_record
+        cbnz    x0, 53f
+        NSTAT   NS_TCP_FULL                     // still full: the peer's next segment
+        b       .Lti_ret                        // brings the cookie again
+53:     mov     x19, x0
+        NSTAT   NS_TCP_COOKIE_OK
+        NSTAT   NS_TCP_ACCEPT
+        ldp     x13, x14, [x19, #T_RX]          // keep the buffers
+        ldr     x15, [x19, #T_TX]
+        stp     xzr, xzr, [x19, #0]
+        stp     xzr, xzr, [x19, #16]
+        stp     xzr, xzr, [x19, #32]
+        stp     xzr, xzr, [x19, #48]
+        stp     xzr, xzr, [x19, #64]
+        stp     xzr, xzr, [x19, #80]
+        stp     xzr, xzr, [x19, #96]
+        stp     xzr, xzr, [x19, #112]
+        str     x13, [x19, #T_RX]
+        str     x15, [x19, #T_TX]
+        mov     w9, #TS_OPEN
+        str     w9, [x19, #T_STATE]
+        ldr     w9, [x21, #12]
+        str     w9, [x19, #T_PEER_IP]
+        ldr     w9, [x22]
+        str     w9, [x19, #T_PEER_PORT]         // and T_LOCAL_PORT
+        ldr     w9, [x20, #6]
+        ldrh    w10, [x20, #10]
+        str     w9, [x19, #T_MAC]
+        strh    w10, [x19, #T_MAC + 4]
+        str     w26, [x19, #T_RCV_NXT]
+        str     w27, [x19, #T_SND_UNA]          // our SYN is acknowledged
+        ldrh    w9, [x22, #14]
+        rev16   w9, w9
+        str     w9, [x19, #T_SND_WND]
+        ldr     x9, [x29, #96]
+        and     x9, x9, #7
+        ADRL    x10, mss_table
+        ldrh    w9, [x10, x9, lsl #1]
+        LDG     x10, g_nic_mtu                  // no more than our own network carries
+        sub     w10, w10, #IP_TCP_HDR
+        cmp     w9, w10
+        csel    w9, w9, w10, lo
+        str     w9, [x19, #T_MSS]
+        bl      plat_clock_ns
+        str     x0, [x19, #T_SEEN_AT]
+        b       .Lti_open                       // and the segment itself (data, FIN)
 
 .Lti_refuse:                                    // RST for a segment nobody owns
         NSTAT   NS_TCP_NOCONN
@@ -695,6 +738,143 @@ tcp_input:
         LEAVE   16
         .size tcp_input, . - tcp_input
         .ltorg
+
+// ----------------------------------------------------------------------------
+// tcp_take_record(w0 = 1: any handshake may give way) -> x0 = a free record,
+// or 0. When every record is in use, one the application is not working on
+// gives way: the oldest handshake whose SYN-ACK has gone unanswered once
+// already (a SYN nobody followed up; with w0 = 1, for a peer whose cookie
+// came back, any handshake), then the answered connection whose close has
+// waited longest, if the peer has acknowledged everything or been silent for
+// LINGER_NS. That one is reset.
+// ----------------------------------------------------------------------------
+        .type tcp_take_record, %function
+tcp_take_record:
+        ENTER
+        mov     w21, w0
+        ADRL    x19, g_tcbs
+        mov     x9, #0
+1:      ldr     w12, [x19, #T_STATE]
+        cbz     w12, 8f
+        add     x19, x19, #T_SIZE
+        add     x9, x9, #1
+        cmp     x9, #TCP_MAX_CONN
+        b.lo    1b
+        bl      plat_clock_ns
+        mov     x20, x0                         // now
+        mov     x13, #0                         // candidate
+        mov     x14, #-1                        // its T_SEEN_AT
+        ADRL    x19, g_tcbs
+        mov     x9, #0
+31:     ldr     w12, [x19, #T_STATE]
+        cmp     w12, #TS_SYN_RCVD
+        b.ne    32f
+        ldr     w10, [x19, #T_BACKOFF]          // not one whose first SYN-ACK is still
+        orr     w10, w10, w21                   // on its way (RTO_NS)
+        cbz     w10, 32f
+        ldr     x10, [x19, #T_SEEN_AT]
+        cmp     x10, x14
+        b.hs    32f
+        mov     x14, x10
+        mov     x13, x19
+32:     add     x19, x19, #T_SIZE
+        add     x9, x9, #1
+        cmp     x9, #TCP_MAX_CONN
+        b.lo    31b
+        cbnz    x13, 36f
+        ADRL    x19, g_tcbs
+        mov     x9, #0
+33:     ldr     w12, [x19, #T_FLAGS]
+        tbz     w12, #5, 35f                    // the application still has it
+        ldr     x10, [x19, #T_SEEN_AT]
+        tbnz    w12, #6, 34f                    // everything acknowledged
+        sub     x11, x20, x10
+        ldr     x15, =LINGER_NS
+        cmp     x11, x15
+        b.lo    35f
+34:     cmp     x10, x14
+        b.hs    35f
+        mov     x14, x10
+        mov     x13, x19
+35:     add     x19, x19, #T_SIZE
+        add     x9, x9, #1
+        cmp     x9, #TCP_MAX_CONN
+        b.lo    33b
+        mov     x0, #0
+        cbz     x13, 9f
+36:     NSTAT   NS_TCP_EVICTED
+        mov     x19, x13
+        mov     x0, x19
+        bl      tcp_reset                       // (says nothing for a handshake)
+        str     wzr, [x19, #T_STATE]
+8:      mov     x0, x19
+9:      LEAVE
+        .size tcp_take_record, . - tcp_take_record
+        .ltorg
+
+// ----------------------------------------------------------------------------
+// tcp_syn_mss(x0 = TCP header, x1 = its length) -> w0 = the MSS option of a
+// SYN (536 if absent), no more than our own network carries, at least 64.
+// Clobbers x9-x14.
+// ----------------------------------------------------------------------------
+tcp_syn_mss:
+        mov     w13, #536
+        add     x9, x0, #20
+        add     x10, x0, x1
+5:      cmp     x9, x10
+        b.hs    7f
+        ldrb    w11, [x9]
+        cbz     w11, 7f                         // end of options
+        cmp     w11, #1
+        b.ne    6f
+        add     x9, x9, #1
+        b       5b
+6:      add     x12, x9, #2
+        cmp     x12, x10
+        b.hi    7f
+        ldrb    w12, [x9, #1]
+        cmp     w12, #2
+        b.lo    7f
+        cmp     w11, #2
+        b.ne    61f
+        cmp     w12, #4
+        b.ne    61f
+        add     x14, x9, #4                     // the option lies inside the header
+        cmp     x14, x10
+        b.hi    7f
+        ldrh    w13, [x9, #2]
+        rev16   w13, w13
+61:     add     x9, x9, x12
+        b       5b
+7:      LDG     x9, g_nic_mtu                   // and no more than our own network carries
+        sub     w9, w9, #IP_TCP_HDR
+        cmp     w13, w9
+        csel    w13, w13, w9, lo
+        cmp     w13, #64
+        mov     w9, #64
+        csel    w0, w13, w9, hs
+        ret
+
+// ----------------------------------------------------------------------------
+// tcp_cookie(w0 = peer address, w1 = both ports as on the wire, w2 = the
+// SYN's sequence number, x3 = time slot) -> w0 = 24 bits of SipHash-2-4 of
+// those and our address under the cookie key (siphash.s).
+// Clobbers x1-x2, x9-x17.
+// ----------------------------------------------------------------------------
+tcp_cookie:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        LDG     w9, g_net_ip
+        stp     w9, w0, [sp, #16]
+        stp     w1, w2, [sp, #24]
+        str     x3, [sp, #32]
+        ADRL    x0, g_net_key + 16              // the cookie key
+        add     x1, sp, #16
+        mov     x2, #24
+        bl      siphash24
+        and     w0, w0, #0xFFFFFF
+        ldp     x29, x30, [sp], #48
+        ret
 
 // ----------------------------------------------------------------------------
 // tcp_timers(): retransmission, lingering closes, idle connections
@@ -924,6 +1104,10 @@ tcp_send_all:
         ret
         .size tcp_send_all, . - tcp_send_all
         .ltorg
+
+        .section .rodata
+        .balign 2
+mss_table:      .hword 536, 1220, 1360, 1440, 1460, 8960   // the MSS a cookie can say
 
         .bss
         .balign 16

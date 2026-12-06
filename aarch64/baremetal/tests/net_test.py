@@ -11,6 +11,10 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            number a little ahead of the first (RFC 6528's clock); twice on
            a CPU without RNDR (the fallback secret), where two boots must
            not give the same numbers for the same peer and port
+  flood    40 handshakes nobody finishes (more than the records), then a
+           client: answered through a SYN cookie; made-up cookies and a
+           cookie brought back on another port are refused; the peer's MSS
+           comes back with the cookie; 3000 SYNs, then a client gets in
 
     net_test.py --efi build/a64/bm/echo/BOOTAA64.EFI --selftest-efi build/a64/bm/selftest/BOOTAA64.EFI [case ...]
     net_test.py --arch x86 --efi ... --selftest-efi ... [case ...]
@@ -141,7 +145,136 @@ def case_isn(args, t):
             t.check(d > 2 ** 24, "%s: two boots give unrelated numbers for the same peer and port (%d apart)" % (label, d))
 
 
-CASES = [("siphash", case_siphash), ("isn", case_isn)]
+def cookie_get(t, c, path="/healthz", tries=6):
+    """Finish a handshake whose SYN-ACK may carry a cookie, send a request
+    (again each second, as a client's retransmission would, while the image
+    waits for a record to free) -> the answer's bytes, or None."""
+    c.ack()
+    for _ in range(tries):
+        c.net.send(c.port, c.snd, c.rcv, ACK | tcp_test.PSH, tcp_test.request(path))
+        c.pump(1.0)
+        if c.data:
+            c.snd = (c.snd + len(tcp_test.request(path))) & 0xFFFFFFFF
+            c.pump(2.0)
+            return c.data
+    return None
+
+
+def case_flood(args, t):
+    net, m = boot(args)
+    t.net = net
+    try:
+        m.wait_for(b"http: listening")
+        if not t.check(net.arp() is not None, "flood: ARP answered"):
+            return
+        before = tcp_test.counters(net, t.port())
+        # every record in a handshake nobody finishes, and more
+        half = [Conn(net, p) for p in range(40000, 40040)]
+        for c in half:
+            c.syn()
+        time.sleep(0.2)
+        net.drain()
+        c = Conn(net, t.port())
+        c.syn()
+        sa = c.synack(1.0)
+        body = cookie_get(t, c) if sa else None
+        t.check(body is not None and body.endswith(b"ok\n"),
+                "40 half-open handshakes, then a client: SYN-ACK, request answered (%s)" % (body and body[-20:]))
+        for h in half:                          # free their records: the counters'
+            net.send(h.port, h.iss + 1, 0, RST)   # own request needs no cookie
+        time.sleep(0.2)
+        net.drain()
+        n = tcp_test.counters(net, t.port())
+        t.check(n and n["tcp_syn_cookies_sent"] > before["tcp_syn_cookies_sent"]
+                and n["tcp_syn_cookies_accepted"] > before["tcp_syn_cookies_accepted"],
+                "cookies sent %d, accepted %d" % (n and n["tcp_syn_cookies_sent"], n and n["tcp_syn_cookies_accepted"]))
+        # an ACK with a made-up cookie: RST, no connection
+        for h in half:
+            h.syn()
+        time.sleep(0.2)
+        for _ in range(3):
+            for c in half:
+                c.syn()                         # keep the table full
+            p = t.port()
+            net.send(p, 12345, 0x5EED5EED, ACK)
+            s = net.recv(p, 1.0)
+            t.check(s is not None and s.flags & RST, "a made-up cookie is refused with RST (%r)" % s)
+        # a real cookie, brought back on another port
+        a = Conn(net, t.port())
+        a.syn()
+        sa = a.synack(1.0)
+        p = t.port()
+        if sa:
+            net.send(p, a.iss + 1, sa.seq + 1, ACK)
+            s = net.recv(p, 1.0)
+            t.check(s is not None and s.flags & RST, "a cookie brought back from another port is refused (%r)" % s)
+        for h in half:
+            net.send(h.port, h.iss + 1, 0, RST)
+        time.sleep(0.2)
+        net.drain()
+        n2 = tcp_test.counters(net, t.port())
+        t.check(n2 and n2["tcp_syn_cookies_accepted"] == n["tcp_syn_cookies_accepted"],
+                "no connection came of them (accepted still %d)" % (n2 and n2["tcp_syn_cookies_accepted"]))
+        # the peer's MSS travels in the cookie
+        for c in half:
+            c.syn()
+        q = Conn(net, t.port())
+        net.send(q.port, q.iss, 0, SYN, mss=1000)
+        sa = q.synack(1.0)
+        sizes = []
+        if sa:
+            q.ack()
+            req = tcp_test.request("/v1/internal/boot")
+            for _ in range(6):
+                net.send(q.port, q.snd, q.rcv, ACK | tcp_test.PSH, req)
+                s = net.recv(q.port, 1.0)
+                if s and s.data:
+                    sizes.append(len(s.data))
+                    q.rcv = (s.seq + len(s.data)) & 0xFFFFFFFF
+                    q.snd = (q.snd + len(req)) & 0xFFFFFFFF
+                    q.ack()
+                    while True:
+                        s = net.recv(q.port, 1.0)
+                        if s is None or s.flags & (RST | tcp_test.FIN):
+                            break
+                        if s.data:
+                            sizes.append(len(s.data))
+                            q.rcv = (s.seq + len(s.data)) & 0xFFFFFFFF
+                            q.ack()
+                    break
+        t.check(sizes and max(sizes) <= 536 and sum(sizes) > 536,
+                "MSS 1000 through a cookie: segments of at most 536 bytes (%s)" % (sizes[:6],))
+        # a flood: 3000 SYNs from as many ports, nobody answers
+        syn0 = tcp_test.counters(net, t.port())["tcp_syn"]
+        t0 = time.time()
+        for i, p in enumerate(range(41000, 44000)):
+            net.send(p, p * 7919, 0, SYN)
+            if i % 50 == 49:
+                time.sleep(0.02)                # at a pace the card's queue takes
+        sent = time.time() - t0
+        c = Conn(net, t.port())
+        t1 = time.time()
+        for tries in range(1, 9):               # a client's SYN, again each second
+            c.syn()
+            sa = c.synack(1.0)
+            if sa:
+                break
+        body = cookie_get(t, c, tries=10) if sa else None
+        t.check(body is not None and body.endswith(b"ok\n"),
+                "3000 SYNs in %.1f s, then a client gets in (%d SYN%s, %.1f s)"
+                % (sent, tries, "s" if tries > 1 else "", time.time() - t1))
+        net.drain()
+        t.healthy("flood", limit=1.0)
+        n = tcp_test.counters(net, t.port())
+        t.check(n and n["tcp_syn"] - syn0 >= 2500, "the image saw %d of the 3000 SYNs" % (n and n["tcp_syn"] - syn0))
+        print("     counters: %s" % {k: n[k] for k in n if k.startswith("tcp_")} if n else "")
+        if b"*** " in m.serial():
+            t.check(False, "the machine reported a fault")
+    finally:
+        m.close()
+
+
+CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood)]
 
 
 def main():

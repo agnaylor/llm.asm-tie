@@ -2020,7 +2020,7 @@ clean:
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
-#   make test-baremetal-net-a64                         SipHash vectors, keyed ISNs
+#   make test-baremetal-net-a64                         SipHash vectors, keyed ISNs, SYN cookies under a flood
 #   make test-baremetal-big-a64                         644 MB model
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
@@ -2475,7 +2475,7 @@ test-baremetal-wx-a64: $(BM_BUILD)/selftest/BOOTAA64.EFI
 
 # Keyed numbers and what the stack accepts from the wire (tests/net_test.py):
 # SipHash-2-4 against the reference vectors, ISNs with RNDR and with the
-# fallback secret
+# fallback secret, SYN cookies under a flood
 test-baremetal-net-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/selftest/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/net_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--selftest-efi $(BM_BUILD)/selftest/BOOTAA64.EFI
@@ -2585,7 +2585,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
-#   make test-baremetal-net-x86              SipHash vectors, keyed ISNs
+#   make test-baremetal-net-x86              SipHash vectors, keyed ISNs, SYN cookies under a flood
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo

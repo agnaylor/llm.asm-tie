@@ -29,7 +29,7 @@ with an error line; it is not treated as an attacker's input beyond that.
 | authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
-| requests at once | one; 8 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
+| requests at once | one; 32 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
 ## What is defended
 
@@ -64,6 +64,10 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   fit fails the lookup), status line, header and chunk sizes checked
   against what arrived; only segments from the service's address to the
   client's port reach the client.
+- SYN floods: when no connection record can be had, a SYN is answered with
+  a SYN cookie (SipHash-2-4 under the boot secret, a 69 s time slot, the
+  peer's MSS) and no record; a record is taken only when the ACK brings a
+  valid cookie back. 32 records (was 8).
 - Slow clients: 30 s for a request to arrive, 10 s of a full send buffer
   per connection, 10 s for a closed connection to drain
   ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)).
@@ -122,10 +126,11 @@ line and exit status 2 (`scripts/test_model_check.py`,
   code and the engine, and the page tables are writable memory, so a bug
   that can write anywhere can undo the memory protection. No stack canaries
   (see [BAREMETAL.md](BAREMETAL.md#memory-protection)).
-- **Connection exhaustion in the image.** Eight connection records and no
-  SYN cookies: a flood of SYNs, or eight connections opened again every
-  30 s, keeps other clients out for as long as it lasts. Up to two
-  connections may wait on `/v1/internal/power/event` indefinitely.
+- **Connection exhaustion in the image.** 32 connection records. A flood of
+  SYNs holds none of them (SYN cookies), but 32 clients that complete the
+  handshake and open again every 30 s keep other clients out for as long
+  as they do. Up to two connections may wait on
+  `/v1/internal/power/event` indefinitely.
 - **One request at a time in the image, a few per engine in the container.**
   The image runs one request at a time, and an engine of the container at
   most `SLOTS` (one where it has no slots). A long generation delays everything behind
@@ -214,7 +219,8 @@ reading and by fuzzing.
 | the MSS option of a SYN was read up to two bytes past a truncated header | `platform/tcp.s` | fixed |
 | TCP resets and ICMP echo replies were sent for frames addressed to the broadcast address | `platform/net.s` | fixed |
 | a client that stopped reading held the Go server's engine for as long as it kept the connection | `server/api.go` | fixed (`WRITE_TIMEOUT`) |
-| connection table exhaustion, no SYN cookies | `platform/tcp.s` | open: deployment (above) |
+| connection table exhaustion by a SYN flood, no SYN cookies | `platform/tcp.s` | fixed (SYN cookies, 32 records) |
+| connection table exhaustion by completed connections | `platform/tcp.s` | open: deployment (above) |
 | no TLS, one address space | image | open: by design |
 | memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
 | initial sequence numbers from a counter and the clock | `platform/tcp.s` | fixed (SipHash-2-4, RFC 6528) |

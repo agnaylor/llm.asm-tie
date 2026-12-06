@@ -447,9 +447,8 @@ def case_client_resets(t):
         if body != b"ok\n" or dt > 0.5:
             return t.check(False, "request right after reset %d: %.3f s" % (i, dt))
     t.check(True, "40 times: answer reset by the client, next request answered at once")
-    # leaves without a word after the request: the image gives up by itself
-    # leaves without a word after the request, as many as there are records:
-    # a second later a new connection takes the place of one of them
+    # leaves without a word after the request, eight of them (once as many as
+    # there were records): a second later a new connection is answered
     for _ in range(8):
         c = Conn(t.net, t.port())
         c.open()

@@ -16,7 +16,7 @@
 // metadata.s) every /v1/ request needs "Authorization: Bearer".
 // Requests are handled one at a time on the boot core: a request that arrives
 // while another is being answered waits in its connection's buffer (up to
-// TCP_MAX_CONN connections; further SYNs are left to the client's retry).
+// TCP_MAX_CONN connections; further SYNs are answered with SYN cookies, tcp.s).
 // ============================================================================
 
         .arch   armv8.2-a
