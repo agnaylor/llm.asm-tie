@@ -1,0 +1,244 @@
+# A/B benchmark on one runner: builds a base tree and a candidate tree, adds an
+# A/A control (a second copy of the base binary) and runs every cell in
+# interleaved rounds of A B C C B A, so all three binaries see the same
+# machine and the same noise. Only numbers from one job are compared.
+#
+# Manual only (workflow_dispatch). Cells are model:metric:mode:threads, e.g.
+#   q35:d4k:exact:4  mq4:d0:fast:auto  q17:p512:def:2
+# metric: p512 p2k p4k (prompt tok/s) or d0 d2k d4k (decode tok/s after a
+# prompt of that size, 64 tokens); mode: exact fast fast-prompt fast-native or
+# def (no flag); threads: a number or auto (no -t).
+# want_cpu: a regex on lscpu's model name; jobs that land on another CPU stop
+# right away, so dispatching several copies gets the CPU you want.
+name: A/B bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner image
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        default: ubuntu-24.04
+      base:
+        description: Base ref (A and the A/A copy C)
+        default: main
+      cand:
+        description: Candidate ref (B)
+        required: true
+      cells:
+        description: Space-separated model:metric:mode:threads cells
+        required: true
+      rounds:
+        description: Rounds of A B C C B A per cell
+        default: "6"
+      copies:
+        description: Parallel jobs (each on its own runner)
+        default: "1"
+      want_cpu:
+        description: Regex on the CPU model name (empty = any)
+        default: ""
+      tag:
+        description: Free-form label for the artifact
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      copies: ${{ steps.p.outputs.copies }}
+      models: ${{ steps.p.outputs.models }}
+    steps:
+      - id: p
+        env:
+          CELLS: ${{ inputs.cells }}
+          COPIES: ${{ inputs.copies }}
+        run: |
+          n=$(( COPIES > 0 && COPIES <= 12 ? COPIES : 1 ))
+          echo "copies=[$(seq -s, 1 $n)]" >> "$GITHUB_OUTPUT"
+          echo "models=$(for c in $CELLS; do echo ${c%%:*}; done | sort -u | tr '\n' ' ' | sed 's/ $//')" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: prep
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: ${{ fromJSON(needs.prep.outputs.copies) }}
+    env:
+      CELLS: ${{ inputs.cells }}
+      ROUNDS: ${{ inputs.rounds }}
+      MODELS: ${{ needs.prep.outputs.models }}
+      WANT: ${{ inputs.want_cpu }}
+    steps:
+      - name: CPU
+        id: cpu
+        run: |
+          mkdir -p out
+          lscpu > out/lscpu.txt; lscpu -e > out/lscpu-e.txt || true
+          cat out/lscpu.txt
+          { echo "nproc=$(nproc)"; free -m; df -h .; uname -a; } > out/host.txt; cat out/host.txt
+          model=$(sed -n 's/^Model name: *//p' out/lscpu.txt | head -1)
+          [ -n "$model" ] || model=$(sed -n 's/^CPU part: *//p' /proc/cpuinfo | head -1)
+          echo "$model" > out/cpu.txt
+          short=$(echo "$model" | tr -cs 'A-Za-z0-9' '-' | sed 's/^-//; s/-$//' | cut -c1-40)
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          skip=0
+          if [ -n "$WANT" ] && ! echo "$model" | grep -Eq -- "$WANT"; then skip=1; echo "::notice::landed on '$model', not /$WANT/: skipping"; fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "### $model (copy ${{ matrix.copy }}, skip=$skip)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v4
+        if: steps.cpu.outputs.skip == '0'
+        with: { ref: "${{ inputs.base }}", path: base, persist-credentials: false }
+      - uses: actions/checkout@v4
+        if: steps.cpu.outputs.skip == '0'
+        with: { ref: "${{ inputs.cand }}", path: cand, persist-credentials: false }
+
+      - name: Build
+        if: steps.cpu.outputs.skip == '0'
+        run: |
+          if [ "$(uname -m)" = x86_64 ]; then
+            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends nasm > /dev/null
+          fi
+          mkdir -p bin
+          for t in base cand; do
+            git -C $t log -1 --format="$t %H %s" | tee -a out/trees.txt
+            if [ "$(uname -m)" = x86_64 ]; then
+              make -C $t -j$(nproc) inference inference-qwen35 > out/build-$t.log 2>&1 || { tail -40 out/build-$t.log; exit 1; }
+              cp $t/build/asm-llm bin/$t; cp $t/build/asm-llm-qwen35 bin/$t-q35
+            else
+              make -C $t -j$(nproc) inference-a64 > out/build-$t.log 2>&1 || { tail -40 out/build-$t.log; exit 1; }
+              cp $t/build/a64/asm-llm bin/$t; cp $t/build/a64/asm-llm bin/$t-q35
+            fi
+          done
+          # A/A control: a second file with base's bytes
+          cp bin/base bin/aa; cp bin/base-q35 bin/aa-q35
+          sha256sum bin/* | tee out/bins.sha256
+
+      - name: Models cache
+        if: steps.cpu.outputs.skip == '0'
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: gguf-v1-${{ runner.arch }}-${{ needs.prep.outputs.models }}
+          restore-keys: gguf-v1-
+
+      - name: Models
+        if: steps.cpu.outputs.skip == '0'
+        run: |
+          mkdir -p models
+          url() { case $1 in
+            q06)  echo Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf;;
+            q06k) echo unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf;;
+            q17)  echo unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf;;
+            q17q8) echo Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q8_0.gguf;;
+            q35)  echo unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf;;
+            q35k) echo unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf;;
+            mq4)  echo bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf;;
+            q8k)  echo Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf;;
+            q8)   echo Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf;;
+            l32)  echo bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf;;
+            gr2)  echo bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf;;
+            qw25) echo Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q8_0.gguf;;
+            smol) echo bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/1f03464768bfcc0319fc50da8ff5fb20b6417ba2/SmolLM2-1.7B-Instruct-Q8_0.gguf;;
+            phi)  echo bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf;;
+            *) echo "unknown model $1" >&2; exit 1;;
+          esac; }
+          # keep only this run's models (the cache may restore others)
+          for f in models/*.gguf; do [ -e "$f" ] || continue; b=$(basename $f .gguf); echo " $MODELS " | grep -q " $b " || rm -f $f; done
+          for m in $MODELS; do
+            [ -s models/$m.gguf ] || curl -fsSL --retry 5 -o models/$m.gguf "https://huggingface.co/$(url $m)"
+          done
+          ls -la models; df -h .
+
+      - name: Bench
+        if: steps.cpu.outputs.skip == '0'
+        run: |
+          SENT='The quick brown fox jumps over the lazy dog while the engineers measure how long each step of the work takes on the machine. '
+          rep() { for i in $(seq 1 $1); do printf '%s' "$SENT"; done; }
+          P512=$(rep 20); P2K=$(rep 80); P4K=$(rep 160)
+          SKY='Explain why the sky is blue, briefly.'
+          binof() { case $2 in q35*) echo bin/$1-q35;; *) echo bin/$1;; esac; }
+          margs() { local a=""; [ "$1" = def ] || a="--$1"; [ "$2" = auto ] || a="$a -t $2"; echo "$a"; }
+          one() { # bin model metric mode threads -> tok/s
+            local b=$(binof $1 $2) p n k=prefill
+            case $3 in p512) p=$P512 n=1;; p2k) p=$P2K n=1;; p4k) p=$P4K n=1;;
+                       d0) p=$SENT n=64 k=decode;; d2k) p=$P2K n=64 k=decode;; d4k) p=$P4K n=64 k=decode;; esac
+            timeout 1200 $b -m models/$2.gguf -p "$p" --raw -n $n -c 8192 $(margs $4 $5) > /dev/null 2> out/err.txt < /dev/null
+            sed -n "s/.*$k.*(\([0-9.]*\) tok\/s.*/\1/p" out/err.txt | head -1
+          }
+          md() { md5sum < $1 | cut -c1-12; }
+          echo "bin,model,mode,threads,sky_logits,sky_text,p512_logits,p512_text" > out/hashes.csv
+          for c in $CELLS; do IFS=: read m k mo th <<< "$c"; echo "$m:$mo:$th"; done | sort -u | while IFS=: read m mo th; do
+            for b in base cand aa; do
+              x=$(binof $b $m)
+              $x -m models/$m.gguf -p "$SKY" --raw -n 32 -c 4096 $(margs $mo $th) --dump-logits out/lg > out/txt 2> out/err.txt < /dev/null || echo "hash run failed: $b $m $mo $th: $(tail -1 out/err.txt)"
+              h1=$(md out/lg); h2=$(md out/txt)
+              $x -m models/$m.gguf -p "$P512" --raw -n 16 -c 4096 $(margs $mo $th) --dump-logits out/lg > out/txt 2> out/err.txt < /dev/null || true
+              echo "$b,$m,$mo,$th,$h1,$h2,$(md out/lg),$(md out/txt)" >> out/hashes.csv
+            done
+          done
+          rm -f out/lg out/txt
+          cat out/hashes.csv
+          echo "cpu,cell,model,metric,mode,threads,round,slot,bin,tok_s" > out/res.csv
+          cpu=$(tr ',' ' ' < out/cpu.txt)
+          for c in $CELLS; do IFS=: read m k mo th <<< "$c"
+            one base $m $k $mo $th > /dev/null   # warm-up (page cache, clocks)
+            for r in $(seq 1 $ROUNDS); do s=0
+              for b in base cand aa aa cand base; do s=$((s+1))
+                echo "$cpu,$c,$m,$k,$mo,$th,$r,$s,$b,$(one $b $m $k $mo $th)" >> out/res.csv
+              done
+            done
+            echo "done $c $(date +%H:%M:%S)"
+          done
+
+      - name: Summary
+        if: steps.cpu.outputs.skip == '0'
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import csv, statistics as st, collections
+          rows = list(csv.DictReader(open('out/res.csv')))
+          H = list(csv.DictReader(open('out/hashes.csv')))
+          hs = collections.defaultdict(dict)
+          for h in H:
+              hs[(h['model'], h['mode'], h['threads'])][h['bin']] = (h['sky_logits'], h['sky_text'], h['p512_logits'], h['p512_text'])
+          cells = []
+          for r in rows:
+              if r['cell'] not in cells: cells.append(r['cell'])
+          out = csv.writer(open('out/summary.csv', 'w'))
+          hdr = ['cell','rounds','med_A','med_B','med_C','B/A','C/A','pairB_med','pairB_min','pairB_max','B_wins','pairC_med','pairC_min','pairC_max','hash_B=A','hash_C=A']
+          out.writerow(hdr)
+          print('| ' + ' | '.join(hdr) + ' |'); print('|' + '---|' * len(hdr))
+          for c in cells:
+              R = [r for r in rows if r['cell'] == c]
+              v = lambda b: [float(r['tok_s']) for r in R if r['bin'] == b and r['tok_s']]
+              A, B, C = v('base'), v('cand'), v('aa')
+              if not A or not B or not C:
+                  print(f'| {c} | missing data |'); continue
+              rnd = collections.defaultdict(lambda: collections.defaultdict(list))
+              for r in R:
+                  if r['tok_s']: rnd[r['round']][r['bin']].append(float(r['tok_s']))
+              pb = [st.mean(x['cand']) / st.mean(x['base']) for x in rnd.values() if x['cand'] and x['base']]
+              pc = [st.mean(x['aa']) / st.mean(x['base']) for x in rnd.values() if x['aa'] and x['base']]
+              m, mo, th = c.split(':')[0], c.split(':')[2], c.split(':')[3]
+              h = hs.get((m, mo, th), {})
+              row = [c, len(rnd), f'{st.median(A):.3f}', f'{st.median(B):.3f}', f'{st.median(C):.3f}',
+                     f'{st.median(B)/st.median(A):.4f}', f'{st.median(C)/st.median(A):.4f}',
+                     f'{st.median(pb):.4f}', f'{min(pb):.4f}', f'{max(pb):.4f}', f'{sum(x >= 1 for x in pb)}/{len(pb)}',
+                     f'{st.median(pc):.4f}', f'{min(pc):.4f}', f'{max(pc):.4f}',
+                     h.get('cand') == h.get('base') if h else '?', h.get('aa') == h.get('base') if h else '?']
+              out.writerow(row); print('| ' + ' | '.join(map(str, row)) + ' |')
+          EOF
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: abbench-${{ inputs.tag }}-${{ matrix.copy }}-${{ steps.cpu.outputs.short }}
+          path: out/
+          retention-days: 30
