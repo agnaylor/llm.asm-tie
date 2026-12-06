@@ -4,13 +4,13 @@
 ; test-baremetal-wx-x86); the release images do not contain it. The x86
 ; counterpart of aarch64/baremetal/platform/selftest.s, same cases:
 ;   none, write_text, write_rodata, exec_data, exec_heap, exec_stack,
-;   stack_overflow, stack_overflow_cpu
+;   stack_overflow, stack_overflow_cpu, siphash
 ; Each prints "selftest: NAME at ADDRESS" first; the fault's report follows.
 ; ============================================================================
 
 %include "bm.inc"
 
-extern kputs, kputx, plat_exit, plat_alloc, plat_cpu_start, k_streq
+extern kputs, kputu, kputx, plat_exit, plat_alloc, plat_cpu_start, k_streq, siphash24
 
 section .text
 global selftest_run
@@ -158,6 +158,30 @@ st_recurse:
     add     rsp, 1024
     ret
 
+; SipHash-2-4 of the reference vectors: "siphash LEN HASH" for 0..63 bytes
+st_siphash:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    xor     ebx, ebx
+.l: lea     rdi, [rel st_sipkey]
+    lea     rsi, [rel st_sipmsg]
+    mov     rdx, rbx
+    call    siphash24
+    mov     r12, rax
+    KPUTS   "siphash "
+    mov     rdi, rbx
+    call    kputu
+    KPUTS   " "
+    mov     rdi, r12
+    call    kputx
+    KPUTS   `\n`
+    inc     ebx
+    cmp     ebx, 64
+    jb      .l
+    xor     edi, edi
+    call    plat_exit
+
 st_survived:
     KPUTS   `selftest: no fault\n`
     mov     edi, 3
@@ -174,6 +198,20 @@ n_exec_heap:    db "exec_heap", 0
 n_exec_stack:   db "exec_stack", 0
 n_overflow:     db "stack_overflow", 0
 n_overflow_cpu: db "stack_overflow_cpu", 0
+n_siphash:      db "siphash", 0
+align 8
+st_sipkey:
+%assign i 0
+%rep 16
+    db      i
+%assign i i + 1
+%endrep
+st_sipmsg:
+%assign i 0
+%rep 64
+    db      i
+%assign i i + 1
+%endrep
 
 section .data
 align 8
@@ -186,6 +224,7 @@ st_table:
     dq      n_exec_stack, st_exec_stack
     dq      n_overflow, st_overflow
     dq      n_overflow_cpu, st_overflow_cpu
+    dq      n_siphash, st_siphash
     dq      0, 0
 
 section .bss

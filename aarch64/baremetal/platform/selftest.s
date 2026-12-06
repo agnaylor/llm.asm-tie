@@ -14,6 +14,9 @@
 //   stack_overflow       unbounded recursion on the main stack  -> guard page
 //   stack_overflow_cpu   the same on a second core
 // Each prints "selftest: NAME at ADDRESS" first; the fault's report follows.
+//   siphash              SipHash-2-4 of the reference vectors (key 00..0f,
+//                        messages 00, 00 01, ... of 0 to 63 bytes): one line
+//                        "siphash LEN HASH" each, then power-off
 // ============================================================================
 
         .arch   armv8.2-a
@@ -166,6 +169,27 @@ st_recurse:
         ldp     x29, x30, [sp], #16
         ret
 
+st_siphash:
+        ENTER
+        mov     x19, #0
+1:      ADRL    x0, st_sipkey
+        ADRL    x1, st_sipmsg
+        mov     x2, x19
+        bl      siphash24
+        mov     x20, x0
+        KPUTS   "siphash "
+        mov     x0, x19
+        bl      kputu
+        KPUTS   " "
+        mov     x0, x20
+        bl      kputx
+        KPUTS   "\n"
+        add     x19, x19, #1
+        cmp     x19, #64
+        b.lo    1b
+        mov     x0, #0
+        bl      plat_exit
+
 st_survived:
         KPUTS   "selftest: no fault\n"
         mov     x0, #3
@@ -182,13 +206,20 @@ n_exec_heap:    .asciz "exec_heap"
 n_exec_stack:   .asciz "exec_stack"
 n_overflow:     .asciz "stack_overflow"
 n_overflow_cpu: .asciz "stack_overflow_cpu"
+n_siphash:      .asciz "siphash"
+        .balign 8
+st_sipkey:      .byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+st_sipmsg:
+        .irp i, 0, 1, 2, 3, 4, 5, 6, 7
+        .byte \i*8+0, \i*8+1, \i*8+2, \i*8+3, \i*8+4, \i*8+5, \i*8+6, \i*8+7
+        .endr
 
         .section .data
         .balign 8
 st_names:       .quad n_none, n_write_text, n_write_rodata, n_exec_data, n_exec_heap
-                .quad n_exec_stack, n_overflow, n_overflow_cpu, 0
+                .quad n_exec_stack, n_overflow, n_overflow_cpu, n_siphash, 0
 st_funcs:       .quad st_none, st_write_text, st_write_rodata, st_exec_data, st_exec_heap
-                .quad st_exec_stack, st_overflow, st_overflow_cpu
+                .quad st_exec_stack, st_overflow, st_overflow_cpu, st_siphash
 
         .bss
         .balign 64

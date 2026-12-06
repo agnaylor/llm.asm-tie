@@ -67,6 +67,14 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 - Slow clients: 30 s for a request to arrive, 10 s of a full send buffer
   per connection, 10 s for a closed connection to drain
   ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)).
+- Numbers on the wire: TCP initial sequence numbers are a 4 us clock plus
+  SipHash-2-4 of both addresses and ports under a boot secret (RFC 6528), so
+  one connection tells nothing about another peer's; the DHCP transaction id
+  and the metadata client's port and sequence number are drawn from the same
+  secret. The secret comes from the CPU (`RNDR` on ARM where present,
+  `RDSEED` / `RDRAND` on x86), otherwise from timer jitter and boot data,
+  and the bearer token is hashed into it once known
+  ([BAREMETAL.md](BAREMETAL.md#adding-a-network-card-or-cloud)).
 - Memory: no page is both writable and executable. Code is read/execute,
   constants read-only, data, heap, stacks, model buffers and DMA rings
   read/write and never executable, device memory never executable (ARM:
@@ -125,12 +133,13 @@ line and exit status 2 (`scripts/test_model_check.py`,
   while it sends an answer to a slow reader, for up to 10 s per
   connection). There is no per-client rate limit or fairness in either
   server.
-- **Initial sequence numbers, DHCP and the metadata service.** The
-  image's TCP sequence numbers come from a counter and the clock, not from
-  a keyed hash; a DHCP answer is accepted by its transaction id alone; the
-  ARP answer for the next hop and the metadata service's answer are taken
-  as they come. All of these matter only to an attacker on the same
-  layer-2 segment, which a cloud VPC does not give to other tenants.
+- **DHCP and the metadata service.** A DHCP answer is accepted by its
+  transaction id alone; the ARP answer for the next hop and the metadata
+  service's answer are taken as they come. These matter only to an attacker
+  on the same layer-2 segment, which a cloud VPC does not give to other
+  tenants. On a CPU without a random number instruction (Graviton2) the
+  network secret is only as unpredictable as the timer's jitter, unless a
+  bearer token is set.
 - **User data is not a secret store.** Anyone allowed to read the
   instance's attributes (AWS `ec2:DescribeInstanceAttribute`, Azure read
   access to the VM, Google `compute.instances.get`) can read `TIE_TOKEN`,
@@ -208,5 +217,6 @@ reading and by fuzzing.
 | connection table exhaustion, no SYN cookies | `platform/tcp.s` | open: deployment (above) |
 | no TLS, one address space | image | open: by design |
 | memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
-| DHCP answers and initial sequence numbers | `platform/net.s`, `tcp.s` | open: layer-2 attacker only |
+| initial sequence numbers from a counter and the clock | `platform/tcp.s` | fixed (SipHash-2-4, RFC 6528) |
+| DHCP answers | `platform/net.s` | open: layer-2 attacker only |
 | a model file damaged inside its tokenizer tables loaded, then crashed the engine or hung it at the first prompt | `shared/transformer.asm`, `aarch64/loader.s` | fixed |

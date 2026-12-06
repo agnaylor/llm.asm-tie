@@ -26,6 +26,7 @@
 %define DHCP_FIRST_NS   250000000
 %define SEC_NS          1000000000
 
+extern net_secret_init, net_rand
 extern nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace, g_nic_sent, g_nic_rcvd
 extern g_net_stat, g_cfg, kputs, kputu, kputc, k_atou, k_memcpy, k_memset
 extern plat_clock_ns, boot_mark, tcp_init, tcp_input, tcp_timers
@@ -65,8 +66,8 @@ net_start:
     jmp     .mac
 .mac_done:
     KPUTS   `\n`
-    rdtsc
-    xor     eax, [rel g_nic_mac + 2]
+    call    net_secret_init             ; keys for ISNs, cookies, ids (siphash.asm)
+    call    net_rand
     mov     [rel g_dhcp_xid], eax
     mov     edi, BOOT_NIC
     call    boot_mark

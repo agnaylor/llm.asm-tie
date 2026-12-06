@@ -91,7 +91,7 @@ class Machine:
     """One QEMU boot of a disk image built from (efi, cfg text, model)."""
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
-                 pci_serial=False, qmp=False, netdev=None, reboot=False):
+                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu="max"):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         cfgf = os.path.join(self.dir, "llm.cfg")
         with open(cfgf, "w") as f:
@@ -114,7 +114,7 @@ class Machine:
                     "-drive", "if=pflash,format=raw,file=" + vars_fd]
         else:
             boot = ["-M", machine, "-bios", firmware()]
-        q = shlex.split(args.qemu) + boot + ["-cpu", "max", "-smp", str(smp), "-m", args.mem,
+        q = shlex.split(args.qemu) + boot + ["-cpu", cpu, "-smp", str(smp), "-m", args.mem,
                                   "-display", "none", "-monitor", "none",
                                   "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
                                   "-device", "nvme,drive=d0,serial=bm0,bootindex=0",

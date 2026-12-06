@@ -2020,13 +2020,14 @@ clean:
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
+#   make test-baremetal-net-a64                         SipHash vectors, keyed ISNs
 #   make test-baremetal-big-a64                         644 MB model
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api metadata
+               hv_call vmbus netvsc hv_ic net tcp http api metadata siphash
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL)))
@@ -2051,7 +2052,7 @@ BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
         test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
         test-baremetal-power-a64 test-power-scan-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
         test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64 \
-        test-baremetal-wx-a64
+        test-baremetal-wx-a64 test-baremetal-net-a64
 baremetal-a64: $(BM_EFI)
 
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
@@ -2472,6 +2473,13 @@ test-baremetal-wx-a64: $(BM_BUILD)/selftest/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/wx_test.py --efi $(BM_BUILD)/selftest/BOOTAA64.EFI \
 		--machine "virt;virt,virtualization=on"
 
+# Keyed numbers and what the stack accepts from the wire (tests/net_test.py):
+# SipHash-2-4 against the reference vectors, ISNs with RNDR and with the
+# fallback secret
+test-baremetal-net-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/selftest/BOOTAA64.EFI
+	$(PYTHON) $(BM_DIR)/tests/net_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--selftest-efi $(BM_BUILD)/selftest/BOOTAA64.EFI
+
 # The bearer token from the instance metadata service (tests/md_test.py): a
 # stand-in for each cloud's service on the host, reached through QEMU's user
 # network; user data with and without TIE_TOKEN, token= of LLM.CFG as fallback,
@@ -2554,7 +2562,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64
+                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
@@ -2577,10 +2585,11 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
+#   make test-baremetal-net-x86              SipHash vectors, keyed ISNs
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net net tcp http api metadata power
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net net tcp http api metadata power siphash
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
@@ -2599,7 +2608,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
-        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86
+        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86 test-baremetal-net-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
@@ -2705,6 +2714,10 @@ test-baremetal-power-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOT
 test-baremetal-wx-x86: $(BMX_BUILD)/selftest/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/wx_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" \
 		--efi $(BMX_BUILD)/selftest/BOOTX64.EFI
+
+# Keyed numbers and what the stack accepts from the wire, as on ARM
+test-baremetal-net-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/selftest/BOOTX64.EFI
+	$(PYTHON) $(BM_DIR)/tests/net_test.py $(BMX_TEST_ARGS) --selftest-efi $(BMX_BUILD)/selftest/BOOTX64.EFI
 
 # The bearer token from a stand-in AWS, Azure and Google metadata service on the host
 test-baremetal-md-x86: $(BMX_BUILD)/echo/BOOTX64.EFI

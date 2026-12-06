@@ -34,6 +34,7 @@
 %define CONTENT_SIZE    524288
 %define UTF_SIZE        3 * CONTENT_SIZE + 64
 
+extern net_key_mix
 extern plat_alloc, plat_clock_ns, plat_unix_time, plat_fatal, k_memcpy, k_streq, k_strlen, k_atou
 extern kputs, kputu, net_poll, net_put_ip, cfg_num, boot_mark, boot_print, boot_json
 extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat
@@ -74,6 +75,14 @@ http_serve:
     jz      .no_mem
     test    r14, r14
     jz      .no_mem
+    mov     rdi, [rel g_cfg + CFG_TOKEN] ; the token, which an attacker does not
+    test    rdi, rdi                    ; have, into the ISN and cookie keys
+    jz      .mixed
+    call    k_strlen
+    mov     rsi, rax
+    mov     rdi, [rel g_cfg + CFG_TOKEN]
+    call    net_key_mix
+.mixed:
     KPUTS   "http: listening on "
     mov     edi, [rel g_net_ip]
     call    net_put_ip

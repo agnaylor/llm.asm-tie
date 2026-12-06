@@ -63,7 +63,13 @@ http_serve:
         cbz     x0, 8f
         cbz     x21, 8f
         cbz     x22, 8f
-        KPUTS   "http: listening on "
+        ldr     x0, [x19, #CFG_TOKEN]           // the token, which an attacker does not
+        cbz     x0, 0f                          // have, into the ISN and cookie keys
+        bl      k_strlen
+        mov     x1, x0
+        ldr     x0, [x19, #CFG_TOKEN]
+        bl      net_key_mix
+0:      KPUTS   "http: listening on "
         LDG     w0, g_net_ip
         bl      net_put_ip
         KPUTS   ":"

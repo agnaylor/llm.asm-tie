@@ -463,6 +463,17 @@ handshake or is answered and closing; with an ACK of the old connection if
 that is still in use, to which a client that has forgotten it replies with a
 reset.
 
+Numbers a peer must not guess come from SipHash-2-4 under a secret drawn at
+boot (`platform/siphash.s`): TCP's initial sequence numbers (RFC 6528: a
+clock ticking every 4 us plus the hash of both addresses and ports), the
+DHCP transaction id, and the metadata client's port and sequence number.
+The secret comes from `RNDR` where the CPU has it (Graviton3 and 4), else
+from a hash of the timer's jitter around memory accesses, the boot and
+wall-clock times and the card's address (Graviton2, which has no `RNDR`);
+the console says which (`net: keys from RNDR`). Once the bearer token is
+known, it is hashed into the TCP keys as well. SipHash is a keyed hash, not
+encryption; the image has no other cryptography.
+
 The stack's counters in `nic`, after the six above: `tcp_syn` (SYNs for the
 port, repeats included; more than `tcp_accepted` means clients had to
 repeat them), `tcp_syn_again` (the SYN of a handshake in progress, again:
@@ -1268,6 +1279,7 @@ measures speed.
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
 | Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
 | Memory protection (`make test-baremetal-wx-a64`), EL1 and EL2: stores into code and constants, branches into bss, heap and stack, recursion past the main stack and past a second core's stack | permission faults at the named addresses for the stores and branches, a translation fault in the guard page for the recursion; no fault in a control case that reads code and constants and writes data, heap and stack |
+| Keyed numbers (`make test-baremetal-net-a64`): SipHash-2-4 on the 64 reference vectors (test image); initial sequence numbers of 64 connections from one peer with `RNDR` and on a Neoverse N1 model without it, the same peer and port again, two boots without `RNDR` | the reference values; all 64 different, no constant step, each bit set in 20 to 44 of 64; a little ahead with the 4 us clock; unrelated across boots |
 | Sources assemble with clang | yes |
 
 The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
@@ -1354,6 +1366,10 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   two instances on one host) would be dropped; not looked into.
 - More than 64 cores are not used (`MAX_CPUS`, and the engine's 64-thread
   pool).
+- The secret of the network stack without `RNDR` (Graviton2) has run under
+  QEMU's Neoverse N1 model only, where the timer's jitter is QEMU's; on the
+  hardware it is as unpredictable as that hardware's timings, unless a
+  bearer token is set, which is hashed in.
 - Memory protection ([below](#memory-protection)) has run under QEMU only:
   EL1, and EL2 with the firmware's VHE (`HCR_EL2.E2H`) on. EL2 without VHE,
   which a `.metal` instance's firmware may use, has not run. Memory the

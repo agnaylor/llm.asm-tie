@@ -468,7 +468,8 @@ md_get:
         ENTER
         STG     xzr, g_md_len
         STG     wzr, g_md_acked
-        mrs     x9, cntvct_el0
+        bl      net_rand                        // sequence number and port: unpredictable
+        mov     x9, x0
         STG     w9, g_md_iss
         LDG     w10, g_md_lport                 // a new port each time, 49152 and up
         rev16   w10, w10

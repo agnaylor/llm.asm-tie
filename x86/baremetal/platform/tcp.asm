@@ -35,6 +35,7 @@
 %define CLOSE_MAX_NS    10000000000     ; a closed connection has this long to take what is queued
 %define SILENT_NS       5000000000      ; closed by us, peer silent this long: given up
 
+extern siphash24, g_net_key
 extern plat_alloc, plat_clock_ns, k_memcpy, inet_sum, ip_send, net_poll
 extern g_net_tx, g_net_ip, g_nic_mtu, g_net_stat, g_power_at, power_late
 
@@ -63,10 +64,6 @@ tcp_init:
     inc     r12d
     cmp     r12d, TCP_MAX_CONN
     jb      .l
-    rdtsc
-    shl     rdx, 32
-    or      rax, rdx
-    mov     [rel g_tcp_rand], rax
     xor     eax, eax
     jmp     .r
 .fail:
@@ -291,6 +288,35 @@ tcp_kill:
 .free:
     mov     dword [rbx + T_STATE], TS_FREE
 .r: ret
+
+; ----------------------------------------------------------------------------
+; tcp_isn(rdi = tcb, peer and ports filled in) -> eax = initial sequence
+; number as RFC 6528 has it: a clock that ticks every 4 us plus SipHash-2-4
+; of the local address, the peer's address and both ports under the ISN key
+; (siphash.asm). As tcp.s on ARM.
+; ----------------------------------------------------------------------------
+tcp_isn:
+    push    rbx
+    sub     rsp, 16
+    mov     eax, [rel g_net_ip]
+    mov     [rsp], eax
+    mov     eax, [rdi + T_PEER_IP]
+    mov     [rsp + 4], eax
+    mov     eax, [rdi + T_PEER_PORT]        ; and the local port
+    mov     [rsp + 8], eax
+    lea     rdi, [rel g_net_key]            ; the ISN key
+    mov     rsi, rsp
+    mov     edx, 12
+    call    siphash24
+    mov     rbx, rax
+    call    plat_clock_ns
+    xor     edx, edx
+    mov     ecx, 4000
+    div     rcx                             ; 4 us ticks
+    add     eax, ebx
+    add     rsp, 16
+    pop     rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; tcp_input(rdi = frame, rsi = IP header, rdx = TCP header, rcx = TCP length)
@@ -519,15 +545,8 @@ tcp_input:
     mov     r9d, 64
 .mss:
     mov     [rbx + T_MSS], r9d
-    ; initial sequence number: counter mixed with the clock
-    rdtsc
-    shl     rdx, 32
-    or      rax, rdx
-    add     rax, [rel g_tcp_rand]
-    mov     rcx, 0x9E3779B97F4A7C15
-    imul    rax, rcx
-    mov     [rel g_tcp_rand], rax
-    shr     rax, 32
+    mov     rdi, rbx
+    call    tcp_isn
     mov     [rbx + T_SND_UNA], eax
     call    plat_clock_ns
     mov     [rbx + T_SEEN_AT], rax
@@ -989,6 +1008,5 @@ tcp_send_all:
 section .bss
 alignb 16
 g_tcp_port:     resq 1                  ; listen port, network byte order
-g_tcp_rand:     resq 1
 g_tcp_scratch:  resb T_SIZE
 g_tcbs:         resb TCP_MAX_CONN * T_SIZE

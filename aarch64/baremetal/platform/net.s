@@ -54,11 +54,9 @@ net_start:
         bl      kputc
         b       2b
 3:      KPUTS   "\n"
-        mrs     x9, cntvct_el0
-        ADRL    x10, g_nic_mac
-        ldr     w10, [x10, #2]
-        eor     w9, w9, w10
-        STG     w9, g_dhcp_xid
+        bl      net_secret_init                 // keys for ISNs, cookies, ids (siphash.s)
+        bl      net_rand
+        STG     w0, g_dhcp_xid
         mov     w0, #BOOT_NIC
         bl      boot_mark
         bl      tcp_init

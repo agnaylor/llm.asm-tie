@@ -61,6 +61,7 @@
 %define R_NONE          1               ;           the instance has none
 %define R_FAIL          2               ;           no usable answer
 
+extern net_rand
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
 extern plat_alloc, plat_clock_ns, net_poll, parse_ip, ip_send, inet_sum, nic_tx
 extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu
@@ -533,7 +534,7 @@ md_get:
     push    r13
     mov     qword [rel g_md_len], 0
     mov     qword [rel g_md_acked], 0
-    rdtsc
+    call    net_rand                    ; sequence number and port: unpredictable
     mov     [rel g_md_iss], eax
     mov     ecx, [rel g_md_lport]       ; a new port each time, 49152 and up
     xchg    cl, ch

@@ -201,6 +201,10 @@ firmware treats the image as relocatable.
   Another core's TLB is not shot down (no interrupts); a core drops stale
   entries when it starts its next job. `make test-baremetal-wx-x86` runs
   the ARM cases: page faults with the expected error codes.
+- The network stack's secret (`siphash.asm`, as `siphash.s` on ARM) comes
+  from `RDSEED`, else `RDRAND`, else from TSC jitter and boot data; `make
+  test-baremetal-net-x86` checks SipHash and the ISNs as on ARM, the
+  fallback on QEMU's SandyBridge model (neither instruction).
 
 ### Serial console (`console.asm`)
 

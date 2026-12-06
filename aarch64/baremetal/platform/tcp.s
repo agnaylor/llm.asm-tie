@@ -56,13 +56,43 @@ tcp_init:
         add     x20, x20, #1
         cmp     x20, #TCP_MAX_CONN
         b.lo    1b
-        mrs     x9, cntvct_el0
-        STG     x9, g_tcp_rand
         mov     x0, #0
         b       9f
 8:      mov     x0, #1
 9:      LEAVE
         .size tcp_init, . - tcp_init
+
+// ----------------------------------------------------------------------------
+// tcp_isn(x0 = tcb, peer and ports filled in) -> w0 = initial sequence number
+// as RFC 6528 has it: a clock that ticks every 4 us plus SipHash-2-4 of the
+// local address, the peer's address and both ports under the ISN key
+// (siphash.s). A peer cannot tell from its own connections what another
+// peer's numbers are; the same peer and ports get numbers that move on with
+// the clock, so segments of an old connection do not fit a new one.
+// Clobbers x1-x2, x9-x17.
+// ----------------------------------------------------------------------------
+        .type tcp_isn, %function
+tcp_isn:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        LDG     w9, g_net_ip
+        ldr     w10, [x0, #T_PEER_IP]
+        ldr     w11, [x0, #T_PEER_PORT]         // and the local port
+        stp     w9, w10, [sp, #16]
+        str     w11, [sp, #24]
+        ADRL    x0, g_net_key                   // the ISN key
+        add     x1, sp, #16
+        mov     x2, #12
+        bl      siphash24
+        str     x0, [sp, #16]
+        bl      plat_clock_ns
+        mov     x9, #4000
+        udiv    x0, x0, x9                      // 4 us ticks
+        ldr     x9, [sp, #16]
+        add     w0, w0, w9
+        ldp     x29, x30, [sp], #32
+        ret
+        .size tcp_isn, . - tcp_isn
 
 // ----------------------------------------------------------------------------
 // tcp_xmit(x0 = tcb, w1 = flags, x2 = data, x3 = length, w4 = sequence number)
@@ -451,15 +481,9 @@ tcp_input:
         mov     w9, #64
         csel    w13, w13, w9, hs
         str     w13, [x19, #T_MSS]
-        // initial sequence number: counter mixed with the clock
-        LDG     x9, g_tcp_rand
-        mrs     x10, cntvct_el0
-        ldr     x11, =0x9E3779B97F4A7C15
-        add     x9, x9, x10
-        mul     x9, x9, x11
-        STG     x9, g_tcp_rand
-        lsr     x9, x9, #32
-        str     w9, [x19, #T_SND_UNA]
+        mov     x0, x19
+        bl      tcp_isn
+        str     w0, [x19, #T_SND_UNA]
         bl      plat_clock_ns
         str     x0, [x19, #T_SEEN_AT]
 .Lti_synack:
@@ -904,6 +928,5 @@ tcp_send_all:
         .bss
         .balign 16
 g_tcp_port:     .quad 0                         // listen port, network byte order
-g_tcp_rand:     .quad 0
 g_tcp_scratch:  .skip T_SIZE
 g_tcbs:         .skip TCP_MAX_CONN * T_SIZE
