@@ -236,7 +236,7 @@
     </div>
     <div class="card">
       <h3>Bare-metal image</h3>
-      <p>Boots straight from the VM's firmware. The engine, network drivers, TCP/IP and HTTP are all assembly, with nothing else on the machine. ARM64 runs on AWS, Azure and Google Cloud today. The x86-64 image boots on AWS (c7i, c7a); build it from source for now.</p>
+      <p>Boots straight from the VM's firmware. The engine, network drivers, TCP/IP and HTTP are all assembly, with nothing else on the machine. ARM64 runs on AWS, Azure and Google Cloud today. The x86-64 image boots on AWS (c7i, c7a), with prebuilt images and public AMIs in every release.</p>
       <a class="text-link" href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How the image works <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
     </div>
   </div>
@@ -267,7 +267,7 @@
       <ul class="checks done">
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Container for x86-64 and ARM64</h4><p>TLS and bearer tokens built in.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for ARM64</h4><p>Boots on AWS, Azure and Google Cloud.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for x86-64</h4><p>Boots on AWS c7i and c7a; from source for now.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for x86-64</h4><p>Boots on AWS c7i and c7a; images and AMIs in every release.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>OpenAI-compatible chat and the decision endpoint</h4></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite and Kev</h4><p>From standard GGUF files, on both engines.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Many requests in one batch</h4><p>16 at once, ahead of llama.cpp at every batch size.</p></div></li>
@@ -279,7 +279,6 @@
       <h3>Next</h3>
       <ul class="checks">
         <li><span class="box"></span><div><h4>More models</h4><p>Gemma and small mixture-of-experts models.</p></div></li>
-        <li><span class="box"></span><div><h4>x86-64 bare-metal image in the releases</h4></div></li>
         <li><span class="box"></span><div><h4>TLS in the image, hardening, an outside audit</h4><p>Where things stand today: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></div></li>
       </ul>
     </div>
