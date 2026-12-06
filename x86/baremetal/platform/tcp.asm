@@ -1105,7 +1105,8 @@ tcp_close:
     mov     rbx, rdi
     call    plat_clock_ns
     mov     [rbx + T_CLOSED_AT], rax
-    mov     rdi, rbx
+    mov     [rbx + T_SEEN_AT], rax      ; the peer's silence counts from here: a
+    mov     rdi, rbx                    ; request that waited its turn was quiet
     pop     rbx
     jmp     tcp_flush
 

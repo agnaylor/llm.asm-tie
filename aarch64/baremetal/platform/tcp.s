@@ -1019,7 +1019,8 @@ tcp_close:
         mov     x19, x0
         bl      plat_clock_ns
         str     x0, [x19, #T_CLOSED_AT]
-        mov     x0, x19
+        str     x0, [x19, #T_SEEN_AT]           // the peer's silence counts from here: a
+        mov     x0, x19                         // request that waited its turn was quiet
         ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         b       tcp_flush
