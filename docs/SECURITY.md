@@ -126,9 +126,12 @@ line and exit status 2 (`scripts/test_model_check.py`,
 
 ## What is not defended
 
-- **No TLS in the image.** The token and every prompt and completion cross
-  the network in clear text. Anyone who can read that traffic has the
-  token.
+- **No TLS in the image, by design.** TLS is terminated at the load
+  balancer or a proxy in front of the instance, never in the image: the
+  image carries no cryptography beyond the keyed hash above, and keeps
+  none to maintain. Between that load balancer and the instance the token
+  and every prompt and completion cross the network in clear text; anyone
+  who can read that traffic has the token.
 - **Little isolation in the image.** One address space and one privilege
   level: no address-space randomisation, no separation between the network
   code and the engine, and the page tables are writable memory, so a bug

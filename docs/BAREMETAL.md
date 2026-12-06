@@ -1334,10 +1334,11 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   complete the handshake and open again every 30 s still fill the table;
   keep the port reachable only from the load balancer
   ([SECURITY.md](SECURITY.md)).
-- No TLS. The image's HTTP server is not the Go server of `server/`, and
-  the bearer token crosses the network in clear text. Keep the instance in
-  a private network and put the cloud's load balancer in front for anything
-  external. The Linux and container builds can terminate TLS themselves
+- No TLS, by design: it ends at the load balancer or a proxy in front.
+  The image's HTTP server is not the Go server of `server/`, and the bearer
+  token crosses the network between them in clear text. Keep the instance
+  in a private network and put the cloud's load balancer in front for
+  anything external. The Linux and container builds can terminate TLS themselves
   (`-tls-cert`, `-tls-key`, [server/README.md](../server/README.md#tls)).
 - No `/v1/decide`, and `logprobs: true` is refused (`logit_bias` is
   ignored like any unknown field). The engine inside the image is the Linux
