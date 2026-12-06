@@ -183,7 +183,7 @@ numbers:
     value: Granite 2B 1.13 to 1.34x; SmolLM2 1.08 to 1.36x
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU), 8 and 16 threads
   - what: Graviton3 and Graviton2, vs llama.cpp
-    value: "Graviton3: Granite 2B reading a prompt 1.55 to 2.16x, writing 1.07 to 1.55x; SmolLM2 reading 1.46 to 2.08x, writing 1.03 to 1.39x. Graviton2: both read at 1.01 to 1.03x and write at 1.03 to 1.82x"
+    value: "Graviton3: Granite 2B reading a prompt 1.55 to 2.16x, writing 1.07 to 1.55x; SmolLM2 reading 1.46 to 2.08x, writing 1.03 to 1.39x. Graviton2: both read at 0.99 to 1.03x and write at 1.03 to 1.82x"
     where: c7g.4xlarge and c6g.4xlarge (16 vCPU), 8 and 16 threads, both modes, prompts of 512 and 2,048 tokens
   - what: Writing speed at 16 threads, empty context
     value: SmolLM2-1.7B 126 tok/s, Granite 2B 85 tok/s, Granite 8B 27.6 tok/s

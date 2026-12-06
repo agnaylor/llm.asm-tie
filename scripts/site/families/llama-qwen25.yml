@@ -215,7 +215,7 @@ numbers:
     value: "writing 1.01 to 1.07x; reading a prompt 0.92 to 1.18x"
     where: c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)
   - what: Llama-3.2-1B vs llama.cpp, 8 and 16 threads
-    value: "Graviton3 and 4: reading a prompt 1.55 to 2.20x, writing 1.05 to 1.49x. Graviton2: reading 1.01 to 1.03x, writing 1.10 to 1.58x. AMD: reading 1.61 to 1.81x, writing 1.00 to 1.12x. Intel: reading 1.06 to 1.12x at 16 threads and 1.07x or more at 8, writing 0.99 to 1.15x"
+    value: "Graviton3 and 4: reading a prompt 1.55 to 2.20x, writing 1.05 to 1.49x. Graviton2: reading 0.99 to 1.02x, writing 1.10 to 1.58x. AMD: reading 1.61 to 1.81x, writing 1.00 to 1.12x. Intel: reading 1.06 to 1.12x at 16 threads and 1.07x or more at 8, writing 0.99 to 1.15x"
     where: c6g, c7g, c8g, c7a and c7i (.4xlarge, 16 vCPU each), 8 and 16 threads, prompts of 512 and 2,048 tokens
 how: [terms, q8, threads, chunks, context, decide, tiers]
 licence:

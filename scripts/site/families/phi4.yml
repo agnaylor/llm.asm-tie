@@ -129,7 +129,7 @@ numbers:
     value: 1.01 to 1.18x; 59.7 tok/s at 16 threads, empty context
     where: c8g.4xlarge (AWS Graviton4, 16 vCPU)
   - what: Graviton3 and Graviton2, vs llama.cpp
-    value: "Graviton3: reading a prompt 1.55 to 2.13x, writing 1.03 to 1.34x. Graviton2: reading 1.04 to 1.05x, writing 0.98 to 1.40x"
+    value: "Graviton3: reading a prompt 1.55 to 2.13x, writing 1.03 to 1.34x. Graviton2: reading 1.01 to 1.05x, writing 0.98 to 1.40x"
     where: c7g.4xlarge and c6g.4xlarge (16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Output, vs an independent reference implementation
     value: same next token, KL divergence under 1e-4

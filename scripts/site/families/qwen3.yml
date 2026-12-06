@@ -332,7 +332,7 @@ numbers:
     value: "0.6B: 2.53 to 3.44x. 1.7B: 1.69 to 2.36x"
     where: c7g.4xlarge and c8g.4xlarge (AWS Graviton3 and 4, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Reading a prompt on Graviton2, vs llama.cpp
-    value: "0.6B: 1.04 to 1.09x. 1.7B: 1.04 to 1.07x"
+    value: "0.6B: 1.03 to 1.09x. 1.7B: 1.03 to 1.07x"
     where: c6g.4xlarge (AWS Graviton2, 16 vCPU), 8 and 16 threads, prompts of 512 and 2,048 tokens
   - what: Intel, vs llama.cpp, 8 and 16 threads, both modes
     value: "1.7B: writing 0.99 to 1.08x, reading a 512 or 2,048-token prompt 1.09 to 1.18x at 16 threads and 1.07x or more at 8. 0.6B: writing 0.99 to 1.11x, reading 0.96 to 1.05x at 16 threads and 1.07x or more at 8. With the AVX-512 attention, a prompt of 2,160 to 2,560 tokens at 16 threads in the images' default mode: 0.6B 1.38x"
