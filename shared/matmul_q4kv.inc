@@ -51,7 +51,14 @@
 %define Q4E_NT          (Q4E_W + 56)            ; its tokens
 %define Q4E_SB          (Q4E_W + 64)            ; super-block offset in the row's codes (K/2 units)
 %define Q4E_SP          (Q4E_W + 72)
-%define Q4E_FRAME       (Q4E_W + 80 + 64)       ; about 22 KB
+%define Q4E_TMODE       (Q4E_W + 80)            ; 1: the block's headers are in Q4E_TAB
+%define Q4E_TAB         (Q4E_W + 192)           ; (64-aligned) per super-block 512 B fl(sc_j * d), 512 B fl(m_j * dmin)
+%ifdef BARE_METAL
+%define Q4E_TB          0                       ; (32 KB AP stacks: decode per pass)
+%else
+%define Q4E_TB          65536                   ; K <= 16384
+%endif
+%define Q4E_FRAME       (Q4E_TAB + Q4E_TB)      ; about 22 KB + the table
 
 ; Q4E_LOAD: the 32 code bytes at r13 + rax of the block's 16 rows, transposed:
 ; dword lane r of [rsp + Q4E_T + 64 q] = dword q of row r. Clobbers zmm0..15,
@@ -114,7 +121,7 @@
 %endif
 %assign qe_q qe_q + 1
 %endrep
-    vmovaps     zmm24, [rsp + Q4E_DSC + r11]
+    vmovaps     zmm24, [rbp + r11]
     push        rdi
     push        rbx
     push        r10
@@ -144,6 +151,64 @@
     pop         r10
     pop         rbx
     pop         rdi
+%endmacro
+
+; Q4E_HDR: super-block r15's header of the block at r13 decoded into [rbp]
+; (8 x 64 B fl(sc_j * d), then 8 x 64 B fl(m_j * dmin)). Clobbers zmm0..9,
+; zmm30, zmm31, k2, r14, rax.
+%macro Q4E_HDR 0
+    ; the 16 rows' header: d|dmin, sc/m low bits, high bits
+    mov     r14, [rsp + Q4E_K]
+    shr     r14, 1
+    add     r14, r13
+    mov     rax, r15
+    shl     rax, 4
+    add     r14, rax                    ; header of super-block sb, row 0
+    vpxord      zmm0, zmm0, zmm0
+    vpxord      zmm1, zmm1, zmm1
+    vpxord      zmm2, zmm2, zmm2
+    vpxord      zmm3, zmm3, zmm3
+    kmovw       k2, k1
+    vpgatherdd  zmm0{k2}, [r14 + zmm29]
+    kmovw       k2, k1
+    vpgatherdd  zmm1{k2}, [r14 + zmm29 + 4]
+    kmovw       k2, k1
+    vpgatherdd  zmm2{k2}, [r14 + zmm29 + 8]
+    kmovw       k2, k1
+    vpgatherdd  zmm3{k2}, [r14 + zmm29 + 12]
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm30, ymm4                     ; d
+    vpsrld      zmm0, zmm0, 16
+    vpmovdw     ymm4, zmm0
+    vcvtph2ps   zmm31, ymm4                     ; dmin
+    vpbroadcastd zmm8, [rel q4kf_dw15]
+    vpbroadcastd zmm9, [rel q4k_dw3]
+%assign qe_j 0
+%rep 8
+%if qe_j < 4
+    vpsrld      zmm4, zmm1, 8 * qe_j
+%else
+    vpsrld      zmm4, zmm2, 8 * (qe_j - 4)
+%endif
+    vpsrld      zmm5, zmm4, 4
+    vpandd      zmm4, zmm4, zmm8                ; sc_lo
+    vpandd      zmm5, zmm5, zmm8                ; m_lo
+    vpsrld      zmm6, zmm3, 2 * qe_j
+    vpsrld      zmm7, zmm3, 16 + 2 * qe_j
+    vpandd      zmm6, zmm6, zmm9
+    vpandd      zmm7, zmm7, zmm9
+    vpslld      zmm6, zmm6, 4
+    vpslld      zmm7, zmm7, 4
+    vpord       zmm4, zmm4, zmm6                ; sc_j
+    vpord       zmm5, zmm5, zmm7                ; m_j
+    vcvtdq2ps   zmm4, zmm4
+    vcvtdq2ps   zmm5, zmm5
+    vmulps      zmm4, zmm4, zmm30               ; fl(sc_j * d)
+    vmulps      zmm5, zmm5, zmm31               ; fl(m_j * dmin)
+    vmovaps     [rbp + 64 * qe_j], zmm4
+    vmovaps     [rbp + 512 + 64 * qe_j], zmm5
+%assign qe_j qe_j + 1
+%endrep
 %endmacro
 
 q4ke_batch_range:
@@ -202,6 +267,23 @@ q4ke_batch_range:
     imul    rax, r8
     add     rax, [rsp + Q4E_W]
     mov     r13, rax                    ; the block's first row
+    ; the block's headers once for all its passes (K <= Q4E_TB / 4)
+    mov     qword [rsp + Q4E_TMODE], 0
+    mov     rax, [rsp + Q4E_K]
+    cmp     rax, Q4E_TB / 4
+    ja      .tab_done
+    mov     qword [rsp + Q4E_TMODE], 1
+    xor     r15d, r15d
+    lea     rbp, [rsp + Q4E_TAB]
+.tab:
+    Q4E_HDR
+    add     rbp, 1024
+    inc     r15
+    mov     rax, r15
+    shl     rax, 8
+    cmp     rax, [rsp + Q4E_K]
+    jb      .tab
+.tab_done:
     mov     rax, [rel q4k_tstart]
     mov     [rsp + Q4E_T0], rax
 
@@ -225,58 +307,17 @@ q4ke_batch_range:
     xor     r15d, r15d                  ; super-block index
 
 .sb:
-    ; the 16 rows' header: d|dmin, sc/m low bits, high bits
-    mov     r14, [rsp + Q4E_K]
-    shr     r14, 1
-    add     r14, r13
-    mov     rax, r15
-    shl     rax, 4
-    add     r14, rax                    ; header of super-block sb, row 0
-    vpxord      zmm0, zmm0, zmm0
-    vpxord      zmm1, zmm1, zmm1
-    vpxord      zmm2, zmm2, zmm2
-    vpxord      zmm3, zmm3, zmm3
-    kmovw       k2, k1
-    vpgatherdd  zmm0{k2}, [r14 + zmm29]
-    kmovw       k2, k1
-    vpgatherdd  zmm1{k2}, [r14 + zmm29 + 4]
-    kmovw       k2, k1
-    vpgatherdd  zmm2{k2}, [r14 + zmm29 + 8]
-    kmovw       k2, k1
-    vpgatherdd  zmm3{k2}, [r14 + zmm29 + 12]
-    vpmovdw     ymm4, zmm0
-    vcvtph2ps   zmm30, ymm4                     ; d
-    vpsrld      zmm0, zmm0, 16
-    vpmovdw     ymm4, zmm0
-    vcvtph2ps   zmm31, ymm4                     ; dmin
-    vpbroadcastd zmm8, [rel q4kf_dw15]
-    vpbroadcastd zmm9, [rel q4k_dw3]
-%assign qe_j 0
-%rep 8
-%if qe_j < 4
-    vpsrld      zmm4, zmm1, 8 * qe_j
-%else
-    vpsrld      zmm4, zmm2, 8 * (qe_j - 4)
-%endif
-    vpsrld      zmm5, zmm4, 4
-    vpandd      zmm4, zmm4, zmm8                ; sc_lo
-    vpandd      zmm5, zmm5, zmm8                ; m_lo
-    vpsrld      zmm6, zmm3, 2 * qe_j
-    vpsrld      zmm7, zmm3, 16 + 2 * qe_j
-    vpandd      zmm6, zmm6, zmm9
-    vpandd      zmm7, zmm7, zmm9
-    vpslld      zmm6, zmm6, 4
-    vpslld      zmm7, zmm7, 4
-    vpord       zmm4, zmm4, zmm6                ; sc_j
-    vpord       zmm5, zmm5, zmm7                ; m_j
-    vcvtdq2ps   zmm4, zmm4
-    vcvtdq2ps   zmm5, zmm5
-    vmulps      zmm4, zmm4, zmm30               ; fl(sc_j * d)
-    vmulps      zmm5, zmm5, zmm31               ; fl(m_j * dmin)
-    vmovaps     [rsp + Q4E_DSC + 64 * qe_j], zmm4
-    vmovaps     [rsp + Q4E_DM + 64 * qe_j], zmm5
-%assign qe_j qe_j + 1
-%endrep
+    mov     rbp, [rsp + Q4E_TMODE]
+    test    rbp, rbp
+    jz      .hdr_pass
+    mov     rbp, r15
+    shl     rbp, 10
+    lea     rbp, [rsp + Q4E_TAB + rbp]           ; the block's table
+    jmp     .hdr_done
+.hdr_pass:
+    lea     rbp, [rsp + Q4E_DSC]
+    Q4E_HDR
+.hdr_done:
 
     ; G[j % 4][t] += fl(m_j * dmin) * xsum_j, j = 0..7 in order
     mov     rax, [rsp + Q4E_T0]
@@ -292,7 +333,7 @@ q4ke_batch_range:
 %assign qe_j 0
 %rep 8
 %assign qe_r 16 + qe_j
-    vmovaps     zmm%[qe_r], [rsp + Q4E_DM + 64 * qe_j]
+    vmovaps     zmm%[qe_r], [rbp + 512 + 64 * qe_j]
 %assign qe_j qe_j + 1
 %endrep
 .min_t:

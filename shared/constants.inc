@@ -267,7 +267,7 @@
 
 ; --- Limits ---
 %define MAX_THREADS         64
-%define WORKER_STACK_SIZE   131072
+%define WORKER_STACK_SIZE   262144      ; q4ke_batch_range: 22 KB frame + 64 KB header table
 %define MAX_PROMPT_TOKENS   8192
 %define MAX_GEN_TOKENS      8192
 ; BPE starts with one token per byte: a piece of text longer than the room for
