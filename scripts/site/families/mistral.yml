@@ -51,7 +51,7 @@ source:
         build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q8_0.gguf
     - id: mistral-7b-q4
       title: "Mistral-7B-Instruct-v0.3, 4-bit"
-      text: "bartowski's Q4_K_M file from the same revision. Needs the engine from main (release 0.5.4 refuses this file)."
+      text: "bartowski's Q4_K_M file from the same revision. Needs release 0.5.5 or later (release 0.5.4 refuses this file)."
       code: |-
         curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf \
           https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf

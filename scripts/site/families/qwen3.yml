@@ -93,7 +93,7 @@ source:
     - id: qwen3-8b
       title: "Qwen3-8B, 14B and 32B"
       status: tested
-      text: "Qwen's own Q8_0 files, at the revisions we ran. For 14B use `Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q8_0.gguf`, for 32B `Qwen/Qwen3-32B-GGUF/resolve/938a7432affaec9157f883a87164e2646ae17555/Qwen3-32B-Q8_0.gguf`. Qwen's `Qwen3-14B-Q4_K_M.gguf` and `Qwen3-32B-Q4_K_M.gguf` load too: on x86 from main, not release 0.5.6. We ran the engine on its own, as below, on Graviton4 and on Intel (8B and 14B, and the two Q4_K_M files). The server loads these files the way it loads the 4-bit file above, but hasn't been run with them."
+      text: "Qwen's own Q8_0 files, at the revisions we ran. For 14B use `Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q8_0.gguf`, for 32B `Qwen/Qwen3-32B-GGUF/resolve/938a7432affaec9157f883a87164e2646ae17555/Qwen3-32B-Q8_0.gguf`. Qwen's `Qwen3-14B-Q4_K_M.gguf` and `Qwen3-32B-Q4_K_M.gguf` load too: on x86 from release 0.5.7. We ran the engine on its own, as below, on Graviton4 and on Intel (8B and 14B, and the two Q4_K_M files). The server loads these files the way it loads the 4-bit file above, but hasn't been run with them."
       code: |-
         curl -L --create-dirs -o models/Qwen3-8B-Q8_0.gguf \
           https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf
