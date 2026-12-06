@@ -17,6 +17,7 @@ QEMU here is TCG (emulation): this checks behaviour, not speed.
 import argparse
 import os
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -50,7 +51,7 @@ class Boot:
         self.vars = os.path.join(self.dir, "vars.fd")
         shutil.copy(vars_src, self.vars)
         self.log = os.path.join(self.dir, "serial.log")
-        q = [args.qemu, "-M", "q35", "-cpu", cpu, "-smp", str(smp), "-m", mem,
+        q = shlex.split(args.qemu) + ["-M", "q35", "-cpu", cpu, "-smp", str(smp), "-m", mem,
              "-drive", "if=pflash,format=raw,readonly=on,file=" + args.fw,
              "-drive", "if=pflash,format=raw,file=" + self.vars,
              "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,

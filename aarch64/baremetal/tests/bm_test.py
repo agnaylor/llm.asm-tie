@@ -202,12 +202,50 @@ def linux_cli(args, model, prompt, n, threads, extra=""):
     return r.stdout
 
 
+FAST_FLAGS = ("avx512f", "avx512dq", "avx512bw", "avx512vl", ("avx512vnni", "avx512-vnni"))
+
+
+def guest_fast_x86(args):
+    """Whether the x86 guest CPU (-cpu max under this --qemu: the host's CPU with KVM, QEMU's
+    model under TCG) has what --fast and --fast-prompt need: AVX-512 F, DQ, BW, VL, VNNI.
+    Asked of QEMU itself (QMP query-cpu-model-expansion)."""
+    q = shlex.split(args.qemu) + ["-M", "none", "-nodefaults", "-display", "none", "-qmp", "stdio"]
+    cmds = [{"execute": "qmp_capabilities"},
+            {"execute": "query-cpu-model-expansion", "arguments": {"type": "full", "model": {"name": "max"}}},
+            {"execute": "quit"}]
+    r = subprocess.run(q, input="".join(json.dumps(c) + "\n" for c in cmds), stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, universal_newlines=True, timeout=120)
+    for line in r.stdout.splitlines():
+        j = json.loads(line)
+        if isinstance(j.get("return"), dict) and "model" in j["return"]:
+            props = j["return"]["model"]["props"]
+            # (a feature may be listed under either QEMU spelling)
+            return all(any(props.get(n) is True for n in ((f,) if isinstance(f, str) else f)) for f in FAST_FLAGS)
+    raise RuntimeError("QEMU did not expand -cpu max:\n" + r.stdout[-1000:])
+
+
+def linux_refusal(args, model, opts):
+    """The Linux binary's error line and exit code for opts on a CPU without AVX-512 VNNI:
+    run under qemu-x86_64 -cpu max (QEMU's TCG model, as the guest's)."""
+    cmd = ["qemu-x86_64", "-cpu", "max", args.linux, "-m", model, "-p", "hello", "-n", "1"] + opts.split()
+    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
+    return r.stderr.strip().split(b"\n")[-1], r.returncode
+
+
 CONSOLE_PROMPTS = [("hello world", 12), ("The quick brown fox", 40),
                    ("Erkl\u00e4re \u00fcber die Sonne \u2014 \u043f\u0440\u0438\u0432\u0435\u0442", 24)]
 
 
 def cmd_console(args):
     fails = 0
+    # x86: --fast / --fast-prompt on a guest CPU without AVX-512 VNNI (QEMU's TCG model) must be
+    # refused as the Linux binary refuses them on such a CPU; on one with it (KVM on such a
+    # host), give the Linux binary's bytes
+    fast_ok = True
+    if args.arch == "x86" and any(w in ("--fast", "--fast-prompt") for o in (args.engine_opts or []) for w in o.split()):
+        fast_ok = guest_fast_x86(args)
+        print("guest CPU (-cpu max, %s): %s" % (args.qemu, "AVX-512 VNNI, fast modes compared" if fast_ok else
+              "no AVX-512 VNNI, fast modes must be refused as the Linux binary refuses them"))
     for model in args.model:
         for smp in args.smp:
             for machine in args.machine:
@@ -222,6 +260,18 @@ def cmd_console(args):
                     finally:
                         m.close()
                     name = "%s smp=%d %s %r%s" % (os.path.basename(model), smp, machine, prompt, " [%s]" % opts if opts else "")
+                    if not fast_ok and any(w in ("--fast", "--fast-prompt") for w in opts.split()):
+                        # (the image's own exit status for a failed engine_init is 2)
+                        line, rc = linux_refusal(args, model, opts)
+                        t = s.replace(b"\r\n", b"\n")
+                        if (rc != 0 and line.startswith(b"error: ") and line + b"\nengine_init failed\n" in t
+                                and b"[exit 2]" in t and b"[generate]" not in t):
+                            print("ok   %s refused: %s" % (name, line.decode()))
+                        else:
+                            print("FAIL %s: not refused as the Linux binary (%r, exit %d)\n%s"
+                                  % (name, line, rc, s.decode("latin1")[-1500:]))
+                            fails += 1
+                        continue
                     a = s.find(b"[generate]\r\n")
                     b = s.rfind(b"\r\n[done status=0 ")
                     if a < 0 or b < 0 or (b"threads %d\r" % smp) not in s:
@@ -471,8 +521,11 @@ REQUESTS = [
 
 
 def start_go(args, model, threads, port):
+    # -exact: the image runs the engine's default mode (no engine= line), so the front end
+    # must not add --fast-prompt by itself on a host CPU that has AMX or AMD AVX-512 VNNI
     cmd = [args.go_server, "--listen", "127.0.0.1:%d" % port, "--engine", args.linux,
-           "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads)]
+           "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads),
+           "-exact"]
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + 120
     while time.time() < end:
@@ -869,7 +922,8 @@ def echo_server(args):
                   and mem["page_tables"] > 0 and mem["engine"] > 0 and mem["free"] > 0
                   and mem["in_use_besides_payload"] >= mem["engine"] + mem["page_tables"]
                   and j["cpus"] == args.smp[-1] and j["threads"] >= 1
-                  and j["power"] == {"source": "none", "stop_ms": 2000, "request": "none", "action": "none"}
+                  and j["power"] == {"source": "pm1", "address": 0x600, "power_button": True, "sleep_button": False,
+                                     "stop_ms": 2000, "request": "none", "action": "none"}
                   and nic["driver"] == "virtio-net" and nic["frames_received"] > 0 and nic["tcp_accepted"] > 20
                   and nic["ip_bad_checksum"] == 0 and nic["tcp_bad_checksum"] == 0)
         except Exception as e:

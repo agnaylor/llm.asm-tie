@@ -2621,11 +2621,11 @@ baremetal-run-x86: baremetal-image-x86
 # peer on a socket network.
 test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/echo/BOOTX64.EFI --fw $(BMX_FW) \
-		--mkimage $(BM_DIR)/mkimage.sh --qemu $(BMX_QEMU)
+		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)"
 
 # The ARM image's HTTP, TCP and hostile-peer rigs (aarch64/baremetal/tests) with
 # --arch x86: q35, OVMF in pflash, the echo engine
-BMX_TEST_ARGS = --arch x86 --fw $(BMX_FW) --qemu $(BMX_QEMU) --efi $(BMX_BUILD)/echo/BOOTX64.EFI
+BMX_TEST_ARGS = --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" --efi $(BMX_BUILD)/echo/BOOTX64.EFI
 test-baremetal-echo-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BM_TEST_PY) echo $(BMX_TEST_ARGS) --smp $(BM_TEST_SMP)
 
@@ -2646,8 +2646,9 @@ test-baremetal-console-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_D
 		--smp $(BM_TEST_SMP)
 
 # The three modes through engine= in LLM.CFG: each gives the Linux binary's bytes
-# with the same flag. The fast modes need AVX-512 VNNI in the guest:
-# BMX_QEMU="qemu-system-x86_64 -accel kvm" on such a host.
+# with the same flag. The fast modes need AVX-512 VNNI in the guest: under TCG (no
+# AVX-512 in QEMU's CPU model) the image must refuse them with the Linux binary's error;
+# BMX_QEMU="qemu-system-x86_64 -accel kvm" on such a host compares their bytes.
 test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BM_TEST_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP) --prompts 2 --engine-opts=--exact --engine-opts=--fast --engine-opts=--fast-prompt
