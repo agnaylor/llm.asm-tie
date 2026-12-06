@@ -698,8 +698,8 @@ tcp_input:
     shr     ecx, 8
     cmp     eax, ecx
     jne     .refuse                     ; not ours: RST, as for any stray segment
-    mov     edi, 1                      ; a peer that answers: before any handshake
-    call    tcp_take_record
+    xor     edi, edi                    ; not a handshake whose SYN-ACK is still on
+    call    tcp_take_record             ; its way: that peer's ACK would get RST
     test    rax, rax
     jnz     .ca_rec
     NSTAT   NS_TCP_FULL                 ; still full: the peer's next segment
@@ -808,10 +808,13 @@ tcp_input:
     jne     .syn_open
     cmp     eax, 1
     jne     .syn_other
-    NSTAT   NS_TCP_SYN_AGAIN            ; the same SYN: answer again
-    call    plat_clock_ns
-    mov     [rbx + T_SEEN_AT], rax
-    jmp     .synack
+    NSTAT   NS_TCP_SYN_AGAIN            ; the same SYN: answer again, but keep
+    mov     rdi, rbx                    ; the record's age and timer, so a peer
+    mov     esi, F_SYN | F_ACK          ; sending its SYN again and again cannot
+    xor     ecx, ecx                    ; keep a half-open record from giving way
+    mov     r8d, [rbx + T_SND_UNA]
+    call    tcp_xmit
+    jmp     .ret
 .syn_other:
     cmp     qword [rel g_power_at], 0   ; another one: the peer started over,
     jne     .ret                        ; and so do we

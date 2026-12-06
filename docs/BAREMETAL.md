@@ -462,10 +462,15 @@ with a SYN cookie and no record: the SYN-ACK's sequence number is 24 bits of
 SipHash-2-4 of the addresses, ports and the SYN's sequence number, a 69 s
 time slot and the peer's MSS (one of 536, 1220, 1360, 1440, 1460, 8960).
 The ACK that ends the handshake brings it back within two slots; only then
-is a record taken, before any handshake if need be, since the peer has
-answered. A flood of SYNs, spoofed or not, then holds no records. A SYN from an address and
+is a record taken, by the same rule as a SYN (a handshake whose SYN-ACK is
+still on its way is not taken: that client's ACK would find no record and
+get a reset). While none is free the ACK is dropped, and the client's next
+segment brings the cookie again. A flood of SYNs, spoofed or not, then holds
+no records. A SYN from an address and
 port that still have a record is answered: again with the same SYN-ACK if it
-is the same SYN; as a new connection in the same record if the old one was a
+is the same SYN, keeping the record's age and retransmission timer (a peer
+that sends its SYN again and again does not keep a half-open record from
+giving way); as a new connection in the same record if the old one was a
 handshake or is answered and closing; with an ACK of the old connection if
 that is still in use, to which a client that has forgotten it replies with a
 reset.

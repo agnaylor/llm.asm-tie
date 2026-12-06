@@ -490,8 +490,8 @@ tcp_input:
         ldr     x9, [x29, #96]
         cmp     w0, w9, lsr #8
         b.ne    .Lti_refuse                     // not ours: RST, as for any stray segment
-        mov     w0, #1                          // a peer that answers: before any handshake
-        bl      tcp_take_record
+        mov     w0, #0                          // not a handshake whose SYN-ACK is still on
+        bl      tcp_take_record                 // its way: that peer's ACK would get RST
         cbnz    x0, 53f
         NSTAT   NS_TCP_FULL                     // still full: the peer's next segment
         b       .Lti_ret                        // brings the cookie again
@@ -593,10 +593,13 @@ tcp_input:
         b.ne    12f
         cmp     w9, #1
         b.ne    11f
-        NSTAT   NS_TCP_SYN_AGAIN                // the same SYN: answer again
-        bl      plat_clock_ns
-        str     x0, [x19, #T_SEEN_AT]
-        b       .Lti_synack
+        NSTAT   NS_TCP_SYN_AGAIN                // the same SYN: answer again, but keep
+        mov     x0, x19                         // the record's age and timer, so a peer
+        mov     w1, #(F_SYN | F_ACK)            // sending its SYN again and again cannot
+        mov     x3, #0                          // keep a half-open record from giving way
+        ldr     w4, [x19, #T_SND_UNA]
+        bl      tcp_xmit
+        b       .Lti_ret
 11:     LDG     x9, g_power_at                  // another one: the peer started over,
         cbnz    x9, .Lti_ret                    // and so do we
         NSTAT   NS_TCP_REUSED
