@@ -526,6 +526,9 @@ ip_send:
 // ----------------------------------------------------------------------------
 // DHCP client (RFC 2131): DISCOVER -> OFFER -> REQUEST -> ACK, renewal at half
 // the lease by a broadcast REQUEST. dhcp_send(w0 = 1 DISCOVER, 3 REQUEST)
+// An answer counts only with our transaction id (a SipHash number, siphash.s)
+// and our card's address in chaddr, and with a server identifier; an ACK or
+// NAK only from the server whose OFFER was taken. Anything else is dropped.
 // ----------------------------------------------------------------------------
         .type dhcp_send, %function
 dhcp_send:
@@ -631,6 +634,14 @@ dhcp_input:
         LDG     w10, g_dhcp_xid
         cmp     w9, w10
         b.ne    .Ldh_ret
+        ldr     w9, [x19, #28]                  // chaddr: our card's address, or
+        ldrh    w10, [x19, #32]                 // the answer is someone else's
+        ADRL    x11, g_nic_mac
+        ldr     w12, [x11]
+        ldrh    w13, [x11, #4]
+        cmp     w9, w12
+        ccmp    w10, w13, #0, eq
+        b.ne    .Ldh_ret
         ldr     w9, [x19, #236]
         ldr     w10, =0x63538263
         cmp     w9, w10
@@ -683,6 +694,7 @@ dhcp_input:
         bl      net_put_ip
         KPUTS   "\n"
 31:     LDG     w26, g_dhcp_state
+        cbz     w25, .Ldh_ret                   // no server identifier: not a DHCP server's
         cmp     w21, #2                         // OFFER
         b.ne    4f
         cmp     w26, #DHCP_SELECT
@@ -695,7 +707,10 @@ dhcp_input:
         mov     w0, #3
         bl      dhcp_send
         b       .Ldh_timer
-4:      cmp     w21, #5                         // ACK
+4:      LDG     w9, g_dhcp_server               // ACK and NAK: only from the server
+        cmp     w25, w9                         // whose offer we took
+        b.ne    .Ldh_ret
+        cmp     w21, #5                         // ACK
         b.ne    5f
         cmp     w26, #DHCP_REQUEST
         b.eq    41f

@@ -481,6 +481,17 @@ the console says which (`net: keys from RNDR`). Once the bearer token is
 known, it is hashed into the TCP keys as well. SipHash is a keyed hash, not
 encryption; the image has no other cryptography.
 
+DHCP answers count only with our transaction id, our card's address in
+`chaddr` and a server identifier; an ACK or NAK only from the server whose
+OFFER was taken (renewals included). The image keeps no ARP cache: it
+answers requests for its own address and replies to the address a frame
+came from. The one thing it looks up is the metadata client's next hop,
+and that reply is taken only while the request is outstanding and nothing
+has answered it yet, from the address asked about, naming us as its
+target (not a gratuitous announcement) and a unicast address as the
+answer; once resolved, later replies, gratuitous or not, do not change it
+until the client asks again.
+
 The stack's counters in `nic`, after the six above: `tcp_syn` (SYNs for the
 port, repeats included; more than `tcp_accepted` means clients had to
 repeat them), `tcp_syn_again` (the SYN of a handshake in progress, again:
@@ -1287,6 +1298,7 @@ measures speed.
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
 | Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
 | Memory protection (`make test-baremetal-wx-a64`), EL1 and EL2: stores into code and constants, branches into bss, heap and stack, recursion past the main stack and past a second core's stack | permission faults at the named addresses for the stores and branches, a translation fault in the guard page for the recursion; no fault in a control case that reads code and constants and writes data, heap and stack |
+| DHCP and ARP from a hostile neighbour (`make test-baremetal-net-a64`): OFFERs with another xid, another `chaddr`, no server identifier; an ACK and a NAK from another server, an ACK for another `chaddr`; ARP replies for the gateway naming someone else as target, gratuitous (broadcast, target ourselves), from another address, naming a group address, and after the real one | none taken: no REQUEST, no restart, no address bound but the real ACK's; every segment to the metadata service goes to the gateway's real address |
 | SYN flood (`make test-baremetal-net-a64`): 40 handshakes nobody finishes, then a client; made-up cookies and a cookie brought back on another port; a SYN with MSS 1000 through a cookie; 3000 SYNs from as many ports in 1.3 s, then a client | the client is answered through a cookie; RST for the others and no connection; segments of at most 536 bytes; the client gets in on its second SYN, an ordinary request answered at once afterwards |
 | Keyed numbers (`make test-baremetal-net-a64`): SipHash-2-4 on the 64 reference vectors (test image); initial sequence numbers of 64 connections from one peer with `RNDR` and on a Neoverse N1 model without it, the same peer and port again, two boots without `RNDR` | the reference values; all 64 different, no constant step, each bit set in 20 to 44 of 64; a little ahead with the 4 us clock; unrelated across boots |
 | Sources assemble with clang | yes |

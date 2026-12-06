@@ -15,6 +15,13 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            client: answered through a SYN cookie; made-up cookies and a
            cookie brought back on another port are refused; the peer's MSS
            comes back with the cookie; 3000 SYNs, then a client gets in
+  dhcp     OFFERs with another xid, another chaddr or no server id get no
+           REQUEST; an ACK or NAK from another server, an ACK for another
+           chaddr, change nothing; the real OFFER and ACK bind the address
+  arp      the metadata client's ARP for the gateway: replies naming someone
+           else as target, gratuitous ones, replies from another address or
+           naming a group address are not taken; the real one is, and replies
+           after it (gratuitous or not) do not move the gateway
 
     net_test.py --efi build/a64/bm/echo/BOOTAA64.EFI --selftest-efi build/a64/bm/selftest/BOOTAA64.EFI [case ...]
     net_test.py --arch x86 --efi ... --selftest-efi ... [case ...]
@@ -274,7 +281,183 @@ def case_flood(args, t):
         m.close()
 
 
-CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood)]
+# ---- DHCP and ARP: this script is the network's server and gateway ----
+BCAST = b"\xff" * 6
+SERVER_MAC = bytes.fromhex("525400aa0001")
+ROGUE_MAC = bytes.fromhex("525400bb0002")
+
+
+def ip_udp(src, dst, sport, dport, payload):
+    udp = struct.pack("!HHHH", sport, dport, 8 + len(payload), 0) + payload
+    ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0) + src + dst
+    ip = ip[:10] + struct.pack("!H", tcp_test.csum(ip)) + ip[12:]
+    return ip + udp
+
+
+def bootp(op_type, xid, chaddr, yiaddr, server=None, extra=b""):
+    m = struct.pack("!BBBBIHH", 2, 1, 6, 0, xid, 0, 0) + b"\0" * 4 + yiaddr + b"\0" * 8
+    m += chaddr + b"\0" * 10 + b"\0" * 192 + bytes.fromhex("63825363")
+    m += bytes([53, 1, op_type])
+    if server:
+        m += bytes([54, 4]) + server
+    m += bytes([1, 4]) + socket_aton("255.255.255.0") + bytes([3, 4]) + socket_aton("10.0.2.2")
+    m += bytes([51, 4]) + struct.pack("!I", 3600) + extra + b"\xff"
+    return m
+
+
+def socket_aton(a):
+    import socket
+    return socket.inet_aton(a)
+
+
+def dhcp_frames(net, timeout, until=None):
+    """DHCP messages the image broadcasts within `timeout` (or up to the first
+    of type `until`) -> list of (type, xid, chaddr, options)."""
+    out, end = [], time.time() + timeout
+    while time.time() < end:
+        f = net.frame(end - time.time())
+        if not f or f[12:14] != b"\x08\x00" or f[23] != 17:
+            continue
+        ihl = (f[14] & 15) * 4
+        udp = f[14 + ihl:]
+        if struct.unpack("!H", udp[2:4])[0] != 67:
+            continue
+        b = udp[8:]
+        net.img_mac = f[6:12]
+        opts, i = {}, 240
+        while i + 1 < len(b) and b[i] != 255:
+            if b[i] == 0:
+                i += 1
+                continue
+            opts[b[i]] = b[i + 2:i + 2 + b[i + 1]]
+            i += 2 + b[i + 1]
+        out.append((opts.get(53, b"\0")[0], struct.unpack("!I", b[4:8])[0], b[28:34], opts))
+        if until is not None and out[-1][0] == until:
+            break
+    return out
+
+
+def send_dhcp(net, msg, src_mac=SERVER_MAC, server_ip="10.0.2.2"):
+    net.send_frame(BCAST + src_mac + b"\x08\x00" +
+                   ip_udp(socket_aton(server_ip), b"\xff" * 4, 67, 68, msg))
+
+
+def arp_for(net, ip, timeout=1.0):
+    """Does the image answer ARP for `ip`?"""
+    req = BCAST + tcp_test.MY_MAC + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1) + \
+        tcp_test.MY_MAC + tcp_test.MY_IP + b"\0" * 6 + socket_aton(ip)
+    net.send_frame(req)
+    end = time.time() + timeout
+    while time.time() < end:
+        f = net.frame(end - time.time())
+        if f and f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x02" and f[28:32] == socket_aton(ip):
+            return True
+    return False
+
+
+def case_dhcp(args, t):
+    cfg = "mode=server\nport=8080\nmodel=LLM.CFG\n"
+    net, m = boot(args, cfg=cfg)
+    t.net = net
+    S1, S2 = socket_aton("10.0.2.2"), socket_aton("10.0.2.3")
+    GOOD, BAD = socket_aton("10.0.2.15"), socket_aton("10.0.2.99")
+    try:
+        d = [x for x in dhcp_frames(net, 60, until=1) if x[0] == 1]
+        if not t.check(bool(d), "dhcp: a DISCOVER"):
+            return
+        _, xid, mac, _ = d[0]
+        t.check(mac == net.img_mac, "dhcp: chaddr is the card's address")
+        def requests(seconds):
+            return [x for x in dhcp_frames(net, seconds, until=3) if x[0] == 3]
+        # OFFERs that are not for us
+        send_dhcp(net, bootp(2, xid ^ 1, mac, BAD, S2), ROGUE_MAC, "10.0.2.3")
+        send_dhcp(net, bootp(2, xid, ROGUE_MAC, BAD, S2), ROGUE_MAC, "10.0.2.3")
+        send_dhcp(net, bootp(2, xid, mac, BAD, None), ROGUE_MAC, "10.0.2.3")
+        r = requests(1.5)
+        t.check(not r, "dhcp: OFFERs with another xid, another chaddr, no server id: no REQUEST (%d)" % len(r))
+        # the real OFFER
+        send_dhcp(net, bootp(2, xid, mac, GOOD, S1))
+        r = requests(1.5)
+        ok = bool(r) and r[0][3].get(54) == S1 and r[0][3].get(50) == GOOD
+        t.check(ok, "dhcp: the real OFFER gets a REQUEST naming its server and address")
+        # an ACK and a NAK from another server, an ACK for another chaddr
+        # (a NAK it took would bring a DISCOVER at once; its own timer would
+        # after 2 s, so the real ACK follows within one second)
+        send_dhcp(net, bootp(5, xid, mac, BAD, S2), ROGUE_MAC, "10.0.2.3")
+        send_dhcp(net, bootp(6, xid, mac, BAD, S2), ROGUE_MAC, "10.0.2.3")
+        send_dhcp(net, bootp(5, xid, ROGUE_MAC, BAD, S1))
+        got = dhcp_frames(net, 0.4)
+        t.check(not [x for x in got if x[0] == 1], "dhcp: a NAK from another server does not start over (no DISCOVER)")
+        t.check(not arp_for(net, "10.0.2.99", 0.3), "dhcp: an ACK from another server or for another chaddr binds nothing")
+        # the real ACK
+        send_dhcp(net, bootp(5, xid, mac, GOOD, S1))
+        m.wait_for(b"http: listening")
+        t.check(b"net: address 10.0.2.15" in m.serial(), "dhcp: bound to the address of the real ACK")
+        t.check(arp_for(net, "10.0.2.15"), "dhcp: ARP answered for it")
+        if b"*** " in m.serial():
+            t.check(False, "the machine reported a fault")
+    finally:
+        m.close()
+
+
+def arp_reply(net, sender_mac, sender_ip, eth_dst, target_mac, target_ip):
+    return eth_dst + sender_mac + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, 2) + \
+        sender_mac + socket_aton(sender_ip) + target_mac + target_ip
+
+
+def case_arp(args, t):
+    """The metadata client's next hop (the gateway, 10.0.2.2) by ARP."""
+    cfg = tcp_test.CFG + "metadata=aws\nmetadata_addr=169.254.169.254\n"
+    net, m = boot(args, cfg=cfg)
+    t.net = net
+    GW1, GW2 = tcp_test.MY_MAC, ROGUE_MAC
+    try:
+        img = None
+        end = time.time() + 60
+        while time.time() < end and img is None:   # the image's request for the gateway
+            f = net.frame(end - time.time())
+            if f and f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x01" and f[38:42] == socket_aton("10.0.2.2"):
+                img = f[6:12]
+        if not t.check(img is not None, "arp: the image asks for the gateway"):
+            return
+        net.img_mac = img
+        ip = tcp_test.IMG_IP
+        # replies it must not take: naming someone else as target, gratuitous (broadcast,
+        # target the gateway itself), from another address, naming a group address
+        net.send_frame(arp_reply(net, GW2, "10.0.2.2", img, ROGUE_MAC, ip))
+        net.send_frame(arp_reply(net, GW2, "10.0.2.2", BCAST, BCAST, socket_aton("10.0.2.2")))
+        net.send_frame(arp_reply(net, GW2, "10.0.2.9", img, img, ip))
+        net.send_frame(arp_reply(net, bytes.fromhex("010000000001"), "10.0.2.2", img, img, ip))
+        time.sleep(0.3)
+        # the real reply
+        net.send_frame(arp_reply(net, GW1, "10.0.2.2", img, img, ip))
+        dsts = []
+        spoofed = False
+        end = time.time() + 12
+        while time.time() < end:
+            f = net.frame(end - time.time())
+            if f is None:
+                continue
+            if f[12:14] == b"\x08\x00" and f[23] == 6 and f[30:34] == socket_aton("169.254.169.254"):
+                dsts.append(f[0:6])
+                if not spoofed:                 # resolved: now claim the gateway moved
+                    net.send_frame(arp_reply(net, GW2, "10.0.2.2", img, img, ip))
+                    net.send_frame(arp_reply(net, GW2, "10.0.2.2", BCAST, BCAST, socket_aton("10.0.2.2")))
+                    spoofed = True
+            if b"http: listening" in m.serial():
+                break
+        t.check(len(dsts) >= 2 and all(d == GW1 for d in dsts),
+                "arp: every segment to the metadata service goes to the gateway's real address (%d segments: %s)"
+                % (len(dsts), sorted({d.hex() for d in dsts})))
+        m.wait_for(b"http: listening")
+        if b"*** " in m.serial():
+            t.check(False, "the machine reported a fault")
+    finally:
+        m.close()
+
+
+CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood), ("dhcp", case_dhcp),
+         ("arp", case_arp)]
 
 
 def main():

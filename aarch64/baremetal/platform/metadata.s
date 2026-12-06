@@ -444,13 +444,38 @@ arp_ask:
         ret
         .ltorg
 
-// md_arp_input(x0 = ARP reply frame): the next hop's address, if asked for
+// md_arp_input(x0 = ARP reply frame): the next hop's address, if asked for.
+// Taken only while a request is outstanding and nothing has answered it yet,
+// from the address asked about, naming us as its target (our Ethernet and IP
+// addresses: not a gratuitous announcement) and an ordinary unicast address
+// as the answer. Once resolved, the entry stays until md_resolve asks again:
+// a later reply, gratuitous or not, does not change it.
 md_arp_input:
         LDG     w9, g_md_arp_ip
-        cbz     w9, 1f
+        cbz     w9, 1f                          // nothing asked
+        LDG     w10, g_md_mac_ok
+        cbnz    w10, 1f                         // already answered
         ldr     w10, [x0, #28]                  // sender protocol address
         cmp     w9, w10
         b.ne    1f
+        LDG     w9, g_net_ip                    // target protocol address: us
+        ldr     w10, [x0, #38]
+        cmp     w9, w10
+        b.ne    1f
+        ADRL    x11, g_nic_mac
+        ldr     w9, [x11]
+        ldrh    w10, [x11, #4]
+        ldr     w12, [x0, #32]                  // target hardware address: us
+        ldrh    w13, [x0, #36]
+        cmp     w9, w12
+        ccmp    w10, w13, #0, eq
+        b.ne    1f
+        ldrb    w9, [x0, #22]
+        tbnz    w9, #0, 1f                      // a group address is no next hop
+        ldr     w9, [x0, #22]
+        ldrh    w10, [x0, #26]
+        orr     w12, w9, w10
+        cbz     w12, 1f                         // nor is zero
         ldr     w9, [x0, #22]                   // sender hardware address
         ldrh    w10, [x0, #26]
         ADRL    x11, g_md_mac

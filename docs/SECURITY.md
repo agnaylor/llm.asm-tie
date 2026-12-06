@@ -79,6 +79,12 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   `RDSEED` / `RDRAND` on x86), otherwise from timer jitter and boot data,
   and the bearer token is hashed into it once known
   ([BAREMETAL.md](BAREMETAL.md#adding-a-network-card-or-cloud)).
+- DHCP and ARP: a DHCP answer needs our transaction id, our address in
+  `chaddr` and a server identifier, and an ACK or NAK must come from the
+  server whose OFFER was taken. The image keeps no ARP cache; the metadata
+  client's next hop is taken only from a reply to its outstanding request,
+  from the address asked about and naming us as target, and is not
+  replaced once resolved ([BAREMETAL.md](BAREMETAL.md#adding-a-network-card-or-cloud)).
 - Memory: no page is both writable and executable. Code is read/execute,
   constants read-only, data, heap, stacks, model buffers and DMA rings
   read/write and never executable, device memory never executable (ARM:
@@ -90,8 +96,10 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 - Tests: `make test-baremetal-sec-a64` (malformed frames and requests, the
   slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`,
   `make test-baremetal-md-a64` (the token from stand-in metadata
-  services) and `make test-baremetal-wx-a64` / `-x86` (faults made on
-  purpose: writes to code, execution of data, stack overflow).
+  services), `make test-baremetal-wx-a64` / `-x86` (faults made on
+  purpose: writes to code, execution of data, stack overflow) and
+  `make test-baremetal-net-a64` / `-x86` (SipHash vectors, ISNs, a SYN
+  flood, spoofed DHCP and ARP answers).
 
 Container (`server/`):
 
@@ -138,13 +146,13 @@ line and exit status 2 (`scripts/test_model_check.py`,
   while it sends an answer to a slow reader, for up to 10 s per
   connection). There is no per-client rate limit or fairness in either
   server.
-- **DHCP and the metadata service.** A DHCP answer is accepted by its
-  transaction id alone; the ARP answer for the next hop and the metadata
-  service's answer are taken as they come. These matter only to an attacker
-  on the same layer-2 segment, which a cloud VPC does not give to other
-  tenants. On a CPU without a random number instruction (Graviton2) the
-  network secret is only as unpredictable as the timer's jitter, unless a
-  bearer token is set.
+- **The layer-2 segment.** An attacker on the same segment, which a cloud
+  VPC does not give to other tenants, can still answer DHCP and ARP first
+  when it sees the image's requests, and can forge the metadata service's
+  answer to the image's connection; the checks above only stop answers
+  that do not fit the image's own requests. On a CPU without a random
+  number instruction (Graviton2) the network secret is only as
+  unpredictable as the timer's jitter, unless a bearer token is set.
 - **User data is not a secret store.** Anyone allowed to read the
   instance's attributes (AWS `ec2:DescribeInstanceAttribute`, Azure read
   access to the VM, Google `compute.instances.get`) can read `TIE_TOKEN`,
@@ -224,5 +232,6 @@ reading and by fuzzing.
 | no TLS, one address space | image | open: by design |
 | memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
 | initial sequence numbers from a counter and the clock | `platform/tcp.s` | fixed (SipHash-2-4, RFC 6528) |
-| DHCP answers | `platform/net.s` | open: layer-2 attacker only |
+| DHCP answers taken by transaction id alone; any ARP reply for the next hop | `platform/net.s`, `metadata.s` | fixed (`chaddr`, server identifier, outstanding request) |
+| a layer-2 neighbour answering first | image | open: layer-2 attacker only |
 | a model file damaged inside its tokenizer tables loaded, then crashed the engine or hung it at the first prompt | `shared/transformer.asm`, `aarch64/loader.s` | fixed |

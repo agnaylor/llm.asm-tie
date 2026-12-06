@@ -545,6 +545,9 @@ ip_send:
 ; ----------------------------------------------------------------------------
 ; DHCP client (RFC 2131): DISCOVER -> OFFER -> REQUEST -> ACK, renewal at half
 ; the lease by a broadcast REQUEST. dhcp_send(edi = 1 DISCOVER, 3 REQUEST)
+; An answer counts only with our transaction id, our card's address in
+; chaddr and a server identifier; an ACK or NAK only from the server whose
+; OFFER was taken (as net.s on ARM).
 ; ----------------------------------------------------------------------------
 dhcp_send:
     push    rbx
@@ -638,6 +641,12 @@ dhcp_input:
     mov     eax, [rbx + 4]
     cmp     eax, [rel g_dhcp_xid]
     jne     .ret
+    mov     eax, [rel g_nic_mac]        ; chaddr: our card's address, or the
+    cmp     [rbx + 28], eax             ; answer is someone else's
+    jne     .ret
+    mov     ax, [rel g_nic_mac + 4]
+    cmp     [rbx + 32], ax
+    jne     .ret
     cmp     dword [rbx + 236], 0x63538263
     jne     .ret
     xor     r13d, r13d                  ; message type
@@ -698,6 +707,8 @@ dhcp_input:
     call    net_put_ip
     KPUTS   `\n`
 .act:
+    cmp     dword [rsp], 0              ; no server identifier: not a DHCP server's
+    je      .ret
     mov     rax, [rel g_dhcp_state]
     cmp     r13d, 2                     ; OFFER
     jne     .ack
@@ -712,6 +723,9 @@ dhcp_input:
     call    dhcp_send
     jmp     .retimer
 .ack:
+    mov     ecx, [rsp]                  ; ACK and NAK: only from the server
+    cmp     ecx, [rel g_dhcp_server]    ; whose offer we took
+    jne     .ret
     cmp     r13d, 5                     ; ACK
     jne     .nak
     cmp     rax, DHCP_REQUEST

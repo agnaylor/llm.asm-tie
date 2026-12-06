@@ -510,12 +510,29 @@ arp_ask:
     ret
 
 ; md_arp_input(rdi = ARP reply frame): the next hop's address, if asked for
-md_arp_input:
+md_arp_input:                           ; (taken only as on ARM, metadata.s)
     mov     eax, [rel g_md_arp_ip]
     test    eax, eax
-    jz      .r
+    jz      .r                          ; nothing asked
+    cmp     qword [rel g_md_mac_ok], 0
+    jne     .r                          ; already answered
     cmp     [rdi + 28], eax             ; sender protocol address
     jne     .r
+    mov     eax, [rel g_net_ip]         ; target protocol address: us
+    cmp     [rdi + 38], eax
+    jne     .r
+    mov     eax, [rel g_nic_mac]
+    movzx   ecx, word [rel g_nic_mac + 4]
+    cmp     [rdi + 32], eax             ; target hardware address: us
+    jne     .r
+    cmp     [rdi + 36], cx
+    jne     .r
+    test    byte [rdi + 22], 1          ; a group address is no next hop
+    jnz     .r
+    mov     eax, [rdi + 22]
+    or      ax, [rdi + 26]
+    test    eax, eax                    ; nor is zero
+    jz      .r
     mov     eax, [rdi + 22]             ; sender hardware address
     mov     cx, [rdi + 26]
     mov     [rel g_md_mac], eax
