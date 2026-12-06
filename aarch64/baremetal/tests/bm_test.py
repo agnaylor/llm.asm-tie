@@ -1344,12 +1344,15 @@ def cmd_power(args):
 def power_cut(args):
     """A stop in the middle of an answer of the real engine. With a short stop_ms the answer is
     cut (fewer tokens than the uncut answer, finish_reason "length", complete as HTTP); with a
-    long one it runs to its end. Either way the machine powers off right after it."""
+    long one it runs to its end. Either way the machine powers off right after it. A short
+    stop_ms is at most an eighth of the uncut answer, so a fast machine (KVM) still cuts it."""
     fails = 0
     cfg = "mode=server\nmodel=model.bin\nthreads=2\nport=8080\nstop_ms=%d\n" + NET
     full = None
     for mach, stream, stop_ms in (("virt", False, 60000), ("virt", False, 300), ("virt-4.1", True, 300),
                                   ("virt,virtualization=on", True, 0)):
+        if full is not None:
+            stop_ms = min(stop_ms, int(full_secs * 1000 / 8))
         port = free_port()
         m = Machine(args, cfg % stop_ms, 2, args.model[0], mach, net_port=port, qmp=True)
         try:
@@ -1361,11 +1364,18 @@ def power_cut(args):
                     res["r"] = post(port, "/v1/chat/completions",
                                     {"messages": [U("Tell me a long story")], "max_tokens": 2000,
                                      "stream": stream, "stream_options": {"include_usage": True}})
+                    res["t"] = time.time()
                 except Exception as e:      # noqa: BLE001
                     res["e"] = e
             th = threading.Thread(target=ask)
+            asked = time.time()
             th.start()
-            time.sleep(15 if args.arch == "x86" else 1.5)   # x86 under TCG: the answer well under way
+            # the answer well under way (x86 under TCG: 15 s), and for the cut cases well
+            # short of its end however fast the machine (KVM): a quarter of the uncut answer
+            wait = 15 if args.arch == "x86" else 1.5
+            if full is not None:
+                wait = min(wait, full_secs / 4)
+            time.sleep(wait)
             m.powerdown()
             if full is None:                # while it finishes the answer: no new connections
                 time.sleep(0.5)
@@ -1388,6 +1398,7 @@ def power_cut(args):
                     (d[6], d[7]["completion_tokens"], True)
                 if full is None:            # the first case is the uncut answer
                     full = n
+                    full_secs = res["t"] - asked
                     ok = st == 200 and fin == "length" and n > 0
                 else:
                     slack = 8 if args.arch == "x86" else 3     # x86 under TCG: about 2 s per token

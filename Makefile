@@ -2112,7 +2112,7 @@ test-baremetal-server-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGE
 # whose chat template ids come from the engine.
 BM_MORE_MODELS ?= $(WORKER_MODELS)/synth-q1-q4k.asmbin $(WORKER_MODELS)/synth-q2-q40.asmbin \
                   $(GOLDEN_Q35)/models/synth-q1-v3.asmbin
-test-baremetal-models-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/server/server
+test-baremetal-models-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_MORE_MODELS),--model $(m)) --smp $(BM_TEST_SMP)
 	$(PYTHON) $(BM_TEST_PY) server --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
@@ -2418,7 +2418,7 @@ test-cli-a64: $(A64_TARGET)
 BM_LOAD_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-q4k.asmbin \
                   $(WORKER_MODELS)/synth-q0-q40e.asmbin $(GOLDEN_Q35)/models/synth-q1-v3.asmbin \
                   $(GGUF_DIR)/synth-g1.gguf $(GGUF_DIR)/synth-g4-mix.gguf
-test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json
+test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_LOAD_MODELS),--model $(m)) --smp 2
 
@@ -2458,7 +2458,7 @@ test-baremetal-md-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/md_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI
 
 # the stop request (power button over QMP, HTTP route) on the GED and PL061 machines
-test-baremetal-power-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI test-power-scan-a64
+test-baremetal-power-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(WORKER_DEP) test-power-scan-a64
 	$(PYTHON) $(BM_TEST_PY) power --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--model-efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS))
 

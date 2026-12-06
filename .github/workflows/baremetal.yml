@@ -1,0 +1,148 @@
+name: Bare metal
+
+# The bare-metal images (aarch64/baremetal, x86/baremetal) booted under QEMU on
+# GitHub's standard runners: the suites of test-baremetal-a64 and of the x86
+# section of the Makefile, one job per suite (the 644 MB model and the dual
+# image are left to make). x86 on ubuntu-24.04 with KVM where the runner has
+# /dev/kvm (TCG for the jobs marked tcg, and when it has not); arm64 on
+# ubuntu-24.04-arm, whose runners have no KVM: TCG. Too slow for every pull
+# request: on a push to main, nightly and by hand.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 11 * * *"   # 03:23 Pacific standard time
+  workflow_dispatch:
+
+concurrency:
+  group: baremetal-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  x86:
+    name: x86 ${{ matrix.suite }} (${{ matrix.accel }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 }
+          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 }
+          - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
+          - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
+          - { suite: console, accel: kvm, targets: test-baremetal-console-x86 }
+          - { suite: modes,   accel: kvm, targets: test-baremetal-modes-x86 }
+          - { suite: modes,   accel: tcg, targets: test-baremetal-modes-x86 }
+          - { suite: server,  accel: kvm, targets: test-baremetal-server-x86 }
+          - { suite: power,   accel: kvm, targets: test-baremetal-power-x86 }
+          - { suite: power,   accel: tcg, targets: test-baremetal-power-x86 }
+          - { suite: models,  accel: kvm, targets: test-baremetal-models-x86 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            nasm binutils make python3-numpy qemu-system-x86 qemu-user ovmf ipxe-qemu \
+            mtools dosfstools gdisk
+          qemu-system-x86_64 --version | head -1
+
+      - name: Accelerator
+        run: sh scripts/ci_qemu_accel.sh x86 "${{ matrix.accel }}" >> "$GITHUB_ENV"
+
+      - name: Run ${{ matrix.targets }}
+        run: |
+          set +e
+          mkdir -p build/ci-logs
+          for t in ${{ matrix.targets }}; do
+            echo "::group::$t"
+            start=$(date +%s)
+            make "$t" BMX_QEMU="$QEMU_X86" 2>&1 | tee "build/ci-logs/$t.log"
+            rc=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
+            [ "$rc" = 0 ] || exit "$rc"
+          done
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bm-x86-${{ matrix.suite }}-${{ matrix.accel }}
+          path: build/ci-logs/
+          if-no-files-found: ignore
+
+  a64:
+    name: arm64 ${{ matrix.suite }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 }
+          - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 }
+          - { suite: tcp,     targets: test-baremetal-tcp-a64 }
+          - { suite: sec,     targets: test-baremetal-sec-a64 }
+          - { suite: console, targets: test-baremetal-console-a64 }
+          - { suite: server,  targets: test-baremetal-server-a64 }
+          - { suite: models,  targets: test-baremetal-models-a64 }
+          - { suite: power,   targets: test-baremetal-power-a64 }
+          - { suite: load,    targets: test-baremetal-load-a64 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils make python3-numpy qemu-system-arm qemu-efi-aarch64 ipxe-qemu \
+            mtools dosfstools gdisk
+          qemu-system-aarch64 --version | head -1
+
+      - name: Accelerator
+        run: sh scripts/ci_qemu_accel.sh a64 tcg >> "$GITHUB_ENV"
+
+      # test-baremetal-models-a64 and -load-a64 boot a Qwen3.5 synthetic model; the generator
+      # is plain numpy (the recordings beside it are x86's, not needed here)
+      - name: Qwen3.5 synthetic models
+        if: matrix.suite == 'models' || matrix.suite == 'load'
+        run: python3 aarch64/tests/gen_synth_model.py --arch qwen35 --out build/golden-q35/models
+
+      - name: Run ${{ matrix.targets }}
+        run: |
+          set +e
+          mkdir -p build/ci-logs
+          for t in ${{ matrix.targets }}; do
+            echo "::group::$t"
+            start=$(date +%s)
+            make "$t" 2>&1 | tee "build/ci-logs/$t.log"
+            rc=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
+            [ "$rc" = 0 ] || exit "$rc"
+          done
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bm-a64-${{ matrix.suite }}
+          path: build/ci-logs/
+          if-no-files-found: ignore
