@@ -1559,6 +1559,20 @@ Prompt tok/s on one c7i.4xlarge, 16 threads, best of 3, against llama.cpp b12855
 
 Q8_0 files read prompts at the same speed in both modes. At 8 threads the engine is 1.07 to 1.58x llama.cpp on every row (Qwen3-1.7B Q4_K_M exact 615 to 809 tok/s at 512 tokens, against 653), and at 16 threads 1.03x and up except at 2,048 tokens for Qwen3-0.6B (0.96 to 0.97x), SmolLM2 with `--fast-prompt` (0.95x) and Qwen3-1.7B Q4_K_M exact (0.99x). One thread: Qwen3-1.7B Q4_K_M exact 89 to 117 tok/s, `--fast-prompt` 104 to 147; Qwen3-0.6B 254 to 311. On c7a.4xlarge (no AMX) speeds are unchanged within noise.
 
+### x86, exact Q4_K prompts: each block's scales decoded once
+
+The exact Q4_K prompt kernel without AMX (q4ke: Zen 4, and Intel for chunks under 16 tokens) runs a block of 16 rows against 8 tokens per pass, and decoded the rows' super-block scales again on every pass. It now decodes them once per block into a table on the worker's stack (64 KB for K up to 16,384, larger matrices keep the per-pass decode; worker stacks are 256 KB). Same arithmetic, same bytes: logits, text and token ids are main's for Qwen3-1.7B and Mistral-7B Q4_K_M and Qwen3-0.6B Q4_0 and Q4_K `.asmbin` files, a short and a 2,001-token prompt, `--exact`, `--fast` and `--fast-prompt`, at `-t 1, 8` and every CPU, on c7a, c7i and c6a (the fast modes need AVX-512, so not on c6a; exact output is one set of bytes across all three). The `BARE_METAL` build (02-baremetal-os, 32 KB AP stacks) keeps the per-pass decode.
+
+Exact prompt tok/s on c7a.4xlarge, all 16 CPUs, median of 5 interleaved rounds, before / after (a second copy of the old binary in the same rounds: within 1.3%):
+
+| model | 501 tokens | 2,001 tokens |
+|---|---:|---:|
+| Qwen3-1.7B Q4_K_M | 990 / 1,078 (+8.9%) | 836 / 898 (+7.4%) |
+| Mistral-7B Q4_K_M | 192 / 212 (+10.2%) | 179 / 195 (+8.7%) |
+| Qwen3-14B Q4_K_M | 102 / 111 (+9.0%) | 95 / 104 (+8.9%) |
+
+Decode (empty and after 2,000 tokens), `--fast-prompt`, and every cell on c7i and c6a (no AVX-512) are unchanged within the same rounds' noise; memory is the same to 1 MB.
+
 ### x86, where the threads run
 
 The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, median of 5, tok/s. "Packed" pins the threads to CPUs 0 to 7 (on the c7a one L3 domain, the first of its two CCDs); "spread" alternates the two domains. The engine now places its threads the "spread" way when it has fewer threads than CPUs ([USAGE.md](USAGE.md#thread-count-and-cpu-quotas)).
