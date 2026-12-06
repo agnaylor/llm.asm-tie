@@ -768,6 +768,12 @@ efi_time_to_unix:
     add     rax, rcx
     ret
 
+; An empty writable section at the head of the constants' output section
+; (link.ld): it makes that section writable as far as ld's -z text check is
+; concerned, since the constants carry R_X86_64_RELATIVE relocations that
+; efi_entry applies before mmu.asm maps them read-only.
+section .wconst write noexec
+
 section .rodata
 align 8
 guid_loaded_image:

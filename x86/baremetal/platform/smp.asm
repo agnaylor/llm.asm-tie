@@ -26,7 +26,8 @@
 
 %include "bm.inc"
 
-%define MB_CR3          0xFF0           ; mailbox in the start page
+%define MB_EFER         0xFE8           ; mailbox in the start page: EFER bits besides LME
+%define MB_CR3          0xFF0
 %define MB_ENTRY        0xFF8
 %define INIT_DELAY_US   10000
 %define SIPI_DELAY_US   200
@@ -34,6 +35,7 @@
 
 extern acpi_find, plat_alloc, clock_delay_us, plat_clock_ns, kputs, kputu, kputx
 extern g_cfg, g_pml4, g_gdt_ptr, g_idt_ptr, cpu_regs_init, k_memcpy
+extern plat_stack_alloc, pt_set, tss_load, g_nx
 
 section .text
 global cpu_discover, cpu_init, plat_ncpus, plat_cpu_start, plat_cpu_park, plat_cpu_self
@@ -315,14 +317,29 @@ cpu_wake_all:
     mov     [rdi + MB_CR3], eax
     lea     rax, [rel ap_entry64]
     mov     [rdi + MB_ENTRY], rax
+    xor     eax, eax
+    cmp     qword [rel g_nx], 0
+    je      .efer
+    mov     eax, 1 << 11                ; NXE: the page tables use bit 63
+.efer:
+    mov     [rdi + MB_EFER], eax
+    lea     rsi, [rdi + 4096]           ; read/execute while the cores start
+    mov     edx, 3                      ; PG_CODE
+    call    pt_set
     mov     ebx, 1
 .stacks:
     cmp     rbx, r13
     jae     .init
-    mov     edi, KSTACK_SIZE
-    call    plat_alloc
     mov     r14, rbx
     shl     r14, 7
+    mov     edi, ESTACK_SIZE
+    call    plat_stack_alloc
+    test    rax, rax
+    jz      .nostack
+    add     rax, ESTACK_SIZE
+    mov     [r12 + r14 + CPU_ESTACK], rax
+    mov     edi, KSTACK_SIZE
+    call    plat_stack_alloc
     test    rax, rax
     jz      .nostack
     add     rax, KSTACK_SIZE
@@ -391,6 +408,10 @@ cpu_wake_all:
     pause
     jmp     .wait
 .waited:
+    mov     rdi, [rel g_tramp_page]     ; the start page is done with
+    lea     rsi, [rdi + 4096]
+    xor     edx, edx                    ; PG_NONE
+    call    pt_set
     mov     ebx, 1
 .dead:
     cmp     rbx, r13
@@ -487,6 +508,9 @@ ap_entry64:
     shr     rdx, 32
     mov     ecx, MSR_GS_BASE
     wrmsr
+    mov     edi, [r11 + CPU_INDEX]      ; its TSS: exceptions on its own exception stack
+    mov     rsi, [r11 + CPU_ESTACK]
+    call    tss_load
     call    cpu_regs_init               ; FPU / SSE / AVX state, PAT (kernel.asm)
     lock inc qword [rel g_cpus_up]
     ; fall through
@@ -501,6 +525,8 @@ plat_cpu_park:
     pause
     cmp     [rbx + CPU_SEQ], r12
     je      .wait
+    mov     rax, cr3                    ; drop translations other cores have changed
+    mov     cr3, rax                    ; since (start page, freed stacks)
     xor     ebp, ebp
     mov     rdi, [rbx + CPU_ARG]
     call    [rbx + CPU_FN]
@@ -720,12 +746,13 @@ tramp_pm32:
     mov     ecx, MSR_EFER
     rdmsr
     or      eax, 1 << 8                 ; long mode
+    or      eax, [ebx + MB_EFER]        ; and NXE where the tables use it
     wrmsr
-    mov     eax, 0x80000031             ; PG, NE, ET, PE; caches on (CD = NW = 0)
-    mov     cr0, eax
     lea     eax, [ebx + (tramp_lm64 - tramp_start)]
-    mov     [ebx + tramp_far64 - tramp_start], eax
+    mov     [ebx + tramp_far64 - tramp_start], eax ; (the page is read-only once paging is on)
     mov     word [ebx + tramp_far64 + 4 - tramp_start], 0x08
+    mov     eax, 0x80010031             ; PG, WP, NE, ET, PE; caches on (CD = NW = 0)
+    mov     cr0, eax
     jmp     far [ebx + tramp_far64 - tramp_start]
 bits 64
 tramp_lm64:
@@ -736,12 +763,12 @@ tramp_lm64:
     mov     ebx, ebx                    ; upper halves are undefined after the switch
     jmp     [rbx + MB_ENTRY]
 align 8
-tramp_gdt:
-    dq      0
-    dq      0x00AF9A000000FFFF          ; 0x08 64-bit code
-    dq      0x00CF92000000FFFF          ; 0x10 data
-    dq      0x00CF9A000000FFFF          ; 0x18 32-bit code
-    dq      0x00CF92000000FFFF          ; 0x20 32-bit data
+tramp_gdt:                              ; accessed bits set: the CPU need not write
+    dq      0                           ; them once the page is read-only
+    dq      0x00AF9B000000FFFF          ; 0x08 64-bit code
+    dq      0x00CF93000000FFFF          ; 0x10 data
+    dq      0x00CF9B000000FFFF          ; 0x18 32-bit code
+    dq      0x00CF93000000FFFF          ; 0x20 32-bit data
 tramp_gdt_end:
 align 4
 tramp_gdtr:

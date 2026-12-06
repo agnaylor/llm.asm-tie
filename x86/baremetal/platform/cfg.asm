@@ -137,6 +137,9 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "metadata_addr", 0
     db      "clock", 0
     db      "x2apic", 0
+%ifdef BM_SELFTEST
+    db      "selftest", 0
+%endif
 s_def_model:    db "MODEL.BIN", 0
 s_def_mode:     db "server", 0
 s_def_port:     db "8080", 0

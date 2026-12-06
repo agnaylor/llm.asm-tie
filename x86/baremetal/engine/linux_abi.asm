@@ -12,8 +12,10 @@
 ;
 ;   read write close fstat openat   files registered with la_add_file, fd 0/1
 ;                                   through the guest_stdin/stdout/poll hooks
-;   mmap munmap madvise             plat_alloc / plat_free; a file's mmap is
-;                                   the file itself (it is in memory already)
+;   mmap munmap madvise             plat_alloc / plat_free (thread stacks:
+;                                   plat_stack_alloc, with a guard page); a
+;                                   file's mmap is the file itself (it is in
+;                                   memory already)
 ;   clone exit                      one core per thread (plat_cpu_start)
 ;   futex                           plat_event_seq / wait / wake
 ;   clock_gettime sched_getaffinity sched_setaffinity sched_yield ppoll
@@ -29,6 +31,10 @@
 %include "bm.inc"
 
 %define GUEST_STACK     1048576
+; the size of the engine's thread stacks (WORKER_STACK_SIZE of
+; shared/constants.inc): an anonymous mmap of exactly this size comes from
+; plat_stack_alloc, with a guard page below it
+%define LA_WORKER_STACK 262144
 %define LA_MAX_FILES    4
 %define LA_MAX_FDS      8
 %define XSAVE_SIZE      16384
@@ -63,7 +69,7 @@
 %define S_RSP           120             ; guest RSP
 %define S_SIZE          128
 
-extern plat_alloc, plat_free, plat_ncpus, plat_clock_ns, plat_cpu_start, plat_cpu_park
+extern plat_alloc, plat_stack_alloc, plat_free, plat_ncpus, plat_clock_ns, plat_cpu_start, plat_cpu_park
 extern plat_event_seq, plat_event_wait, plat_event_wake, plat_fatal
 extern k_memcpy, k_memset, kwrite
 extern guest_stdin, guest_stdout, guest_poll
@@ -131,7 +137,7 @@ la_start:
     jz      .fail
     mov     [rel g_la_xsave], rax
     mov     edi, GUEST_STACK
-    call    plat_alloc
+    call    plat_stack_alloc
     test    rax, rax
     jz      .fail
     lea     r13, [rax + GUEST_STACK]
@@ -466,7 +472,13 @@ la_syscall:
     cmp     dword [rbx + S_R8], -1
     jne     .mmap_file
     mov     rdi, [rbx + S_RSI]
+    cmp     rdi, LA_WORKER_STACK        ; a thread stack: with a guard page
+    jne     .mmap_heap
+    call    plat_stack_alloc
+    jmp     .mmap_got
+.mmap_heap:
     call    plat_alloc
+.mmap_got:
     test    rax, rax
     jnz     .ret
     mov     rax, -ENOMEM

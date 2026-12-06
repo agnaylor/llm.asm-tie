@@ -39,6 +39,12 @@ plat_main:
         KPUTS   "warning: no memory for page tables, using the firmware's\n"
 0:
         ADRL    x19, g_cfg
+.ifdef BM_SELFTEST
+        ldr     x0, [x19, #CFG_SELFTEST]
+        cbz     x0, 0f
+        bl      selftest_run
+0:
+.endif
         ADRL    x20, g_env                      // filled before engine_load (env_fill)
         LDG     x9, g_payload
         LDG     x10, g_payload_len

@@ -138,6 +138,9 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "gvnic"
         .asciz  "metadata"
         .asciz  "metadata_addr"
+.ifdef BM_SELFTEST
+        .asciz  "selftest"
+.endif
 s_def_model:    .asciz "MODEL.BIN"
 s_def_mode:     .asciz "server"
 s_def_port:     .asciz "8080"

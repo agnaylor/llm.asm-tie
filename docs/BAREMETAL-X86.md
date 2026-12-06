@@ -186,7 +186,21 @@ firmware treats the image as relocatable.
   2 MiB pages (and a PDPT past 512 GiB), then reloads CR3. OVMF places
   virtio-net's 64-bit BAR at 0xC0_0000_0000 (768 GiB) under q35, so the
   phase 2 boots go through it. Not done: a write-combining kind for ENA's
-  LLQ (phase 6). No W^X, no guard pages (as on ARM).
+  LLQ (phase 6).
+- Memory protection, as on ARM ([BAREMETAL.md](BAREMETAL.md#memory-protection)):
+  with `EFER.NXE` every 2 MiB page is no-execute, and the image is mapped in
+  4 KiB pages by its parts (code read/execute, constants read-only, data
+  read/write); `CR0.WP` makes read-only pages hold for ring 0. Stacks come
+  from the same kind of arena, with a page below each that is not present.
+  Every exception vector switches to the core's exception stack (IST 1 of
+  a TSS per core, `tables_init`), so a stack overflow is reported. Two
+  places are executable outside the code, briefly: the other cores' start
+  page while they start (read/execute; its GDT's accessed bits are set in
+  advance so the CPU need not write them), and the firmware's runtime code,
+  made executable by `plat_exit` just before it calls `ResetSystem`.
+  Another core's TLB is not shot down (no interrupts); a core drops stale
+  entries when it starts its next job. `make test-baremetal-wx-x86` runs
+  the ARM cases: page faults with the expected error codes.
 
 ### Serial console (`console.asm`)
 

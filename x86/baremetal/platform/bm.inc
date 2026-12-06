@@ -55,6 +55,7 @@ default rel
 %define CPU_FN          40              ; function to run, and its argument
 %define CPU_ARG         48
 %define CPU_SELF        56              ; the record's own address ([gs:CPU_SELF])
+%define CPU_ESTACK      64              ; top of the stack exceptions switch to (TSS IST1)
 %define CPU_SIZE        128
 %define CPU_OFF         0
 %define CPU_RUN         1
@@ -63,6 +64,13 @@ default rel
 %define MAX_CPUS        64
 %define KSTACK_SIZE     65536
 %define MAIN_STACK_SIZE 262144
+%define ESTACK_SIZE     8192
+; stack arena (mmu.asm): room per core for its kernel stack, its exception
+; stack and one engine thread stack, each with a guard page; plus the main
+; stack and the engine's own stack
+%define STACK_ARENA_PER_CPU 0x60000
+%define STACK_ARENA_FIXED 0x200000
+%define TSS_SEL         0x28            ; GDT selector of core 0's TSS; core n: + 16 n
 
 ; --- configuration (LLM.CFG), g_cfg: pointers to NUL-terminated values or 0;
 ; the same keys and order as aarch64/baremetal/platform/cfg.s ---
@@ -89,7 +97,12 @@ default rel
 %define CFG_MD_ADDR     160
 %define CFG_CLOCK       168             ; x86: tsc clock source override (clock.asm)
 %define CFG_X2APIC      176             ; x86: 1 = switch the local APIC to x2APIC mode
+%ifdef BM_SELFTEST
+%define CFG_SELFTEST    184             ; test image only: selftest.asm
+%define CFG_COUNT       24
+%else
 %define CFG_COUNT       23
+%endif
 %define CFG_BUF_SIZE    4096
 
 ; --- boot milestones (boot.asm): milliseconds since entry ---

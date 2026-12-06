@@ -55,3 +55,9 @@ sect_tab:
         .long   0, 0
         .short  0, 0
         .long   0xC0000040                      // initialized data, read, write
+
+// An empty writable section at the head of the constants' output section:
+// it makes that section writable as far as ld's -z text check is concerned,
+// since the constants carry R_AARCH64_RELATIVE relocations that efi_entry
+// applies before mmu.s maps them read-only.
+        .section .wconst, "aw"

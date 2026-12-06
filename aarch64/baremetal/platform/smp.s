@@ -151,8 +151,13 @@ plat_cpu_start:
 .Lcs_off:
         ldr     x9, [x25, #CPU_KSTACK]
         cbnz    x9, 4f
+        mov     x0, #ESTACK_SIZE
+        bl      plat_stack_alloc
+        cbz     x0, .Lcs_none
+        add     x0, x0, #ESTACK_SIZE
+        str     x0, [x25, #CPU_ESTACK]
         mov     x0, #KSTACK_SIZE
-        bl      plat_alloc
+        bl      plat_stack_alloc
         cbz     x0, .Lcs_none
         add     x0, x0, #KSTACK_SIZE
         str     x0, [x25, #CPU_KSTACK]

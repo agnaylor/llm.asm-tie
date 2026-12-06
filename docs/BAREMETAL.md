@@ -205,6 +205,42 @@ boot, the options are larger pieces, the Block I/O protocol, or reading after
 ExitBootServices with an NVMe driver of the image's own; none of these is
 built.
 
+### Memory protection
+
+`platform/mmu.s` maps no page both writable and executable, and sets
+`SCTLR.WXN` as well. RAM is read/write and never executable; device memory
+is never executable; the image is mapped in 4 KiB pages by its parts
+(`platform/link.ld`): code read/execute, constants and relocation tables
+read-only once `efi_entry` has relocated them, data and bss read/write.
+Model weights, KV cache and DMA rings stay in 2 MiB and 1 GiB blocks of
+write-back memory, as before; only the image's own pages and the stacks
+are in 4 KiB pages.
+
+Every stack comes from an arena mapped in 4 KiB pages
+(`plat_stack_alloc`): an unmapped page below each stack, and nothing mapped
+in the arena beyond the stacks handed out. The main stack, each core's
+kernel stack, the engine's stacks and its thread stacks (an anonymous
+`mmap` of the engine's `WORKER_STACK_SIZE`, `engine/linux_abi.s`) are
+there. The arena is the number of cores times 384 KiB plus 2 MiB, rounded
+up to 2 MiB; it counts in `in_use_besides_payload`, not in `page_tables`. A
+fatal exception moves to the core's exception stack before it saves
+anything, so a stack that ran into its guard page is reported (`far is an
+unmapped page of the stack arena: a stack overflowed its guard page`)
+rather than faulting again.
+
+There are no stack canaries: in hand-written assembly each function would
+need its own by hand. Buffers on the stack are few and their copies are
+bounded, and the guard pages catch a stack that grows too deep. The page tables are ordinary memory
+that the image can write: a bug that writes anywhere can still change
+them.
+
+`make test-baremetal-wx-a64` boots a test image (the platform assembled with
+`BM_SELFTEST`, `platform/selftest.s`; never shipped) once per case, at EL1
+and at EL2: a store into the code and into the constants, a branch into
+bss, into `plat_alloc` memory and into the stack, and unbounded recursion
+on the main stack and on a second core. Each must fault with the expected
+exception class and status at the address the case names.
+
 ### Stop and reboot requests
 
 A cloud stop or QEMU's `system_powerdown` reaches the guest as an ACPI
@@ -1231,6 +1267,7 @@ measures speed.
 | Hyper-V code against a model of the host (`make test-hyperv-a64`): hypercalls, SynIC registers and message slot, VMBus versions 5.3 / 5.1 / 4.0, offers, GPADLs of 8 to 512 pages, channel open, both rings wrapped twice in each direction (8200 frames out, 15000 and more in), NVSP 6.1 / 5 / 1, RNDIS, send-section and ring back pressure, 12 kinds of malformed input, VF announcement, shutdown and restart requests through `power.s` down to the PSCI call and the object `/v1/internal/power` returns | pass in 6 host variants; five planted bugs (ring trailer, GPADL message size, RNDIS data offset, receive-buffer bound, missing signal to a waiting host) each failed it |
 | Linux binaries, which load through the same loader, against the binaries built before it: exact build on the 87 fixture files, fast build on 24 models with every kernel forced | same stdout, stderr and exit code |
 | Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
+| Memory protection (`make test-baremetal-wx-a64`), EL1 and EL2: stores into code and constants, branches into bss, heap and stack, recursion past the main stack and past a second core's stack | permission faults at the named addresses for the stores and branches, a translation fault in the guard page for the recursion; no fault in a control case that reads code and constants and writes data, heap and stack |
 | Sources assemble with clang | yes |
 
 The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
@@ -1317,8 +1354,10 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   two instances on one host) would be dropped; not looked into.
 - More than 64 cores are not used (`MAX_CPUS`, and the engine's 64-thread
   pool).
-- Page tables are one identity map, read/write/execute for RAM: no W^X, no
-  guard pages. Memory the engine gives back is reused only in stack order.
+- Memory protection ([below](#memory-protection)) has run under QEMU only:
+  EL1, and EL2 with the firmware's VHE (`HCR_EL2.E2H`) on. EL2 without VHE,
+  which a `.metal` instance's firmware may use, has not run. Memory the
+  engine gives back is reused only in stack order.
 - Stop and reboot requests on EC2: c7g.xlarge and c7g.16xlarge only. The sleep button's pin
   has not been seen to fire there; it powers the machine off unless
   `sleep_button=reboot`. A stop request raised before the image starts

@@ -6,6 +6,14 @@
  * The code is position independent (RIP-relative); efi_entry applies the ELF
  * R_X86_64_RELATIVE entries itself.
  *
+ * Page-aligned parts, which mmu.asm maps each with its own permissions:
+ * [_text, _etext) code, read/execute; [_etext, _erodata) constants and the
+ * relocation tables, read-only once efi_entry has relocated the image;
+ * [_erodata, _end) data and bss, read/write, no execute. The ELF segments
+ * only tell ld which parts may carry relocations: the constants do, until
+ * efi_entry has applied them (.wconst is an empty writable section that
+ * makes ld's -z text check accept that; efi.asm).
+ *
  * The PE32+ header is written here rather than in an assembly file (as
  * aarch64/baremetal/platform/pe.s does): x86-64 ld refuses the 32-bit
  * absolute relocations its fields would need in a PIE, while data statements
@@ -15,6 +23,11 @@
  */
 OUTPUT_FORMAT("elf64-x86-64")
 ENTRY(efi_entry)
+PHDRS
+{
+        text PT_LOAD FLAGS(5);
+        data PT_LOAD FLAGS(6);
+}
 SECTIONS
 {
         . = 0;
@@ -65,20 +78,23 @@ SECTIONS
                 . = ALIGN(4);
                 _pe_reloc = .;
                 LONG(0) LONG(12) SHORT(0) SHORT(0)
-        }
+        } :text
         . = ALIGN(0x1000);
         _text = .;
-        .text : { *(.text .text.*) }
+        .text : { *(.text .text.*) } :text
         . = ALIGN(0x1000);
         _etext = .;
         _data = .;
-        .data : { *(.rodata .rodata.*) *(.data .data.*) *(.got .got.plt) }
+        .rodata : { *(.wconst) *(.rodata .rodata.*) } :data
         .dynamic : { *(.dynamic) }
         .dynsym : { *(.dynsym) }
         .dynstr : { *(.dynstr) }
         .hash : { *(.hash) }
         .gnu.hash : { *(.gnu.hash) }
         .rela.dyn : { _rela = .; *(.rela .rela.*) _erela = .; }
+        . = ALIGN(0x1000);
+        _erodata = .;
+        .data : { *(.data .data.*) *(.got .got.plt) }
         . = ALIGN(0x1000);
         _edata = .;
         .bss : { *(.bss .bss.*) *(COMMON) }

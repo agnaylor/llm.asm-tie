@@ -102,13 +102,25 @@ vectors:
 .endm
 
 // A synchronous fault of the platform itself. If plat_probe32 is reading a
-// device register that may not exist, resume at its failure exit.
+// device register that may not exist, resume at its failure exit. Any other
+// is fatal, and may be a stack that ran into its guard page: the report is
+// made on this core's exception stack (CPU_ESTACK), without touching SP
+// first. TPIDRRO_EL0 holds x16 meanwhile (nothing here runs at EL0).
 trap_sync_spx:
+        msr     tpidrro_el0, x16
+        adrp    x16, g_probe_fix
+        ldr     x16, [x16, :lo12:g_probe_fix]
+        cbz     x16, 3f
+        mrs     x16, tpidrro_el0
         stp     x16, x17, [sp, #-16]!
         adrp    x16, g_probe_fix
         ldr     x17, [x16, :lo12:g_probe_fix]
-        cbnz    x17, 1f
-        ldp     x16, x17, [sp], #16
+        b       1f
+3:      mrs     x16, tpidr_el1                  // this core's record
+        ldr     x16, [x16, #CPU_ESTACK]
+        cbz     x16, 4f
+        mov     sp, x16
+4:      mrs     x16, tpidrro_el0
         b       trap_bad
 1:      str     xzr, [x16, :lo12:g_probe_fix]
         add     sp, sp, #16
@@ -214,7 +226,11 @@ trap_fatal:                                     // x12 = ESR, x14 = FAR, sp = fr
         ldr     x0, [x19, #FR_SPSR]
         bl      kputx
         KPUTS   "\n"
-        mov     x0, #70
+        mov     x0, x21
+        bl      plat_in_stack_arena
+        cbz     x0, 1f
+        KPUTS   "    far is an unmapped page of the stack arena: a stack overflowed its guard page\n"
+1:      mov     x0, #70
         b       plat_exit
 
 // plat_fatal(x0 = message): print and stop the machine.
@@ -239,6 +255,8 @@ plat_set_trap_hook:
         .type kernel_main, %function
 kernel_main:
         msr     daifset, #0xF
+        ADRL    x9, g_cpus                      // the boot core's record (trap_sync_spx)
+        msr     tpidr_el1, x9
         mrs     x9, CurrentEL
         lsr     x9, x9, #2
         cmp     x9, #2
@@ -284,8 +302,19 @@ kernel_main:
         STG     x0, g_mmu_fw
         mov     w0, #MEM_PT
         bl      boot_mem_mark
+        ADRL    x9, g_arena
+        ldp     x10, x1, [x9]
+        sub     x1, x1, x10
+        mov     w0, #MEM_PT
+        bl      boot_mem_less
+        mov     x0, #ESTACK_SIZE
+        bl      plat_stack_alloc
+        cbz     x0, 3f
+        add     x0, x0, #ESTACK_SIZE
+        ADRL    x9, g_cpus
+        str     x0, [x9, #CPU_ESTACK]
         mov     x0, #MAIN_STACK_SIZE
-        bl      plat_alloc
+        bl      plat_stack_alloc
         cbz     x0, 3f
         add     x0, x0, #MAIN_STACK_SIZE
         msr     spsel, #1
@@ -404,8 +433,14 @@ plat_alloc:
 
 // plat_free(x0 = block, x1 = bytes): gives memory back only when the block is
 // the most recent allocation of its region (enough for start-up scratch).
+// A stack from the arena goes to plat_stack_free.
         .type plat_free, %function
 plat_free:
+        ADRL    x9, g_arena
+        ldp     x10, x11, [x9]
+        cmp     x0, x10
+        ccmp    x0, x11, #2, hs
+        b.lo    plat_stack_free
         add     x1, x1, #0xFFF
         and     x1, x1, #~0xFFF
         add     x2, x0, x1

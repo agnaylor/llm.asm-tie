@@ -16,6 +16,9 @@ extern net_start, http_serve, md_token, g_power_console, power_poll, power_expir
 extern kputs, kputu, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
+%ifdef BM_SELFTEST
+extern selftest_run
+%endif
 extern g_cfg, g_payload, g_payload_len, g_load, g_mmu_fw, g_x2apic, g_tsc_hz
 
 section .text
@@ -48,6 +51,13 @@ plat_main:
     KPUTS   `warning: no memory for page tables, using the firmware's\n`
 .pt_ok:
     lea     r12, [rel g_cfg]
+%ifdef BM_SELFTEST
+    mov     rdi, [r12 + CFG_SELFTEST]
+    test    rdi, rdi
+    jz      .no_st
+    call    selftest_run
+.no_st:
+%endif
     lea     r13, [rel g_env]            ; filled before engine_load (env_fill)
     mov     rax, [rel g_payload]
     mov     [r13 + ENV_PAYLOAD], rax

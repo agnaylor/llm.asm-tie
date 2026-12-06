@@ -22,11 +22,12 @@
 
 extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main, power_init
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
-extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top
+extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top, g_cpus, g_arena_end
+extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_arena
 
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
-global cpu_regs_init, g_gdt_ptr, g_idt_ptr, g_mem_used
+global cpu_regs_init, g_gdt_ptr, g_idt_ptr, g_mem_used, tss_load
 
 ; ----------------------------------------------------------------------------
 ; kernel_main: entered from efi_entry right after ExitBootServices, still on
@@ -41,6 +42,9 @@ kernel_main:
     call    mem_init
     call    mmu_init
     mov     [rel g_mmu_fw], rax
+    mov     rax, [rel g_arena_end]      ; the stack arena is not page tables
+    sub     rax, [rel g_arena]
+    sub     [rel g_mem_used], rax
     mov     edi, MEM_PT
     call    boot_mem_mark
     KPUTS   "mmu: identity map of "
@@ -51,8 +55,20 @@ kernel_main:
     mov     rdi, [rel g_mem_used]
     call    kputu
     KPUTS   ` bytes of page tables\n`
+    mov     rax, [rel g_arena_end]
+    sub     rax, [rel g_arena]
+    add     [rel g_mem_used], rax
+    mov     edi, ESTACK_SIZE            ; core 0's exception stack, from the arena
+    call    plat_stack_alloc
+    test    rax, rax
+    jz      .no_mem
+    lea     rsi, [rax + ESTACK_SIZE]
+    lea     rax, [rel g_cpus]
+    mov     [rax + CPU_ESTACK], rsi
+    xor     edi, edi
+    call    tss_load
     mov     edi, MAIN_STACK_SIZE
-    call    plat_alloc
+    call    plat_stack_alloc
     test    rax, rax
     jz      .no_mem
     lea     rsp, [rax + MAIN_STACK_SIZE]
@@ -71,13 +87,16 @@ kernel_main:
 
 ; ----------------------------------------------------------------------------
 ; tables_init(): this image's GDT (selectors 0x08 code, 0x10 data, the same
-; as the start sequence of smp.asm) and an IDT whose 32 exception vectors
-; print the fault and stop.
+; as the start sequence of smp.asm; from 0x28 one TSS per core) and an IDT
+; whose 32 exception vectors print the fault and stop. Every vector switches
+; to the core's exception stack (IST 1 of its TSS), so a stack that ran into
+; its guard page can still be reported. Core 0 starts on a stack in the
+; image's bss until kernel_main has one from the arena.
 ; ----------------------------------------------------------------------------
 tables_init:
     lea     rax, [rel g_gdt]
     mov     [rel g_gdt_ptr + 2], rax
-    mov     word [rel g_gdt_ptr], 8 * 5 - 1
+    mov     word [rel g_gdt_ptr], 8 * 5 + 16 * MAX_CPUS - 1
     lea     rdi, [rel g_idt]
     lea     rsi, [rel isr_table]
     xor     ecx, ecx
@@ -85,7 +104,7 @@ tables_init:
     mov     rax, [rsi + rcx * 8]
     mov     [rdi], ax                   ; offset 15..0
     mov     word [rdi + 2], 0x08
-    mov     word [rdi + 4], 0x8E00      ; present, DPL 0, interrupt gate, IST 0
+    mov     word [rdi + 4], 0x8E01      ; present, DPL 0, interrupt gate, IST 1
     shr     rax, 16
     mov     [rdi + 6], ax
     shr     rax, 16
@@ -103,11 +122,49 @@ tables_init:
     mov     ds, ax
     mov     es, ax
     mov     ss, ax
+    xor     edi, edi
+    lea     rsi, [rel g_estack0 + ESTACK_SIZE]
+    call    tss_load
     pop     rcx                         ; return address
     push    0x08
     push    rcx
     lidt    [rel g_idt_ptr]
     retfq                               ; reloads CS
+
+; tss_load(edi = core index, rsi = top of its exception stack): the core's
+; TSS (IST 1 = rsi), its descriptor in the GDT, LTR. Clobbers rax, rcx, rdx, r8.
+tss_load:
+    mov     eax, edi
+    shl     eax, 7                      ; 128 bytes per TSS
+    lea     r8, [rel g_tss]
+    add     r8, rax
+    mov     [r8 + 36], rsi              ; IST 1
+    mov     word [r8 + 102], 104        ; no I/O permission map
+    lea     rcx, [rel g_gdt + 40]
+    mov     eax, edi
+    shl     eax, 4
+    add     rcx, rax                    ; the descriptor
+    mov     rax, r8
+    and     eax, 0xFFFFFF
+    shl     rax, 16                     ; base 23..0
+    or      rax, 103                    ; limit
+    mov     rdx, 0x89                   ; present, 64-bit TSS (available)
+    shl     rdx, 40
+    or      rax, rdx
+    mov     rdx, r8
+    shr     rdx, 24
+    and     edx, 0xFF
+    shl     rdx, 56                     ; base 31..24
+    or      rax, rdx
+    mov     [rcx], rax
+    mov     rdx, r8
+    shr     rdx, 32
+    mov     [rcx + 8], rdx              ; base 63..32
+    mov     eax, edi
+    shl     eax, 4
+    add     eax, TSS_SEL
+    ltr     ax
+    ret
 
 ; ----------------------------------------------------------------------------
 ; cpu_regs_init(): FPU, SSE and AVX state (and AVX-512 where the CPU has it)
@@ -120,7 +177,7 @@ cpu_regs_init:
     push    r12
     mov     rax, cr0
     and     eax, ~(1 << 2)              ; EM off
-    or      eax, (1 << 1) | (1 << 5)    ; MP, NE
+    or      eax, (1 << 1) | (1 << 5) | (1 << 16) ; MP, NE, WP: read-only pages hold for the kernel too
     mov     cr0, rax
     mov     eax, 1
     cpuid
@@ -263,6 +320,12 @@ isr_common:
 .cp:
     call    kputu
     KPUTS   `\n`
+    mov     rdi, cr2
+    call    plat_in_stack_arena
+    test    eax, eax
+    jz      .x
+    KPUTS   `    cr2 is a page of the stack arena that is not present: a stack overflowed its guard page\n`
+.x:
     mov     edi, 70
     jmp     plat_exit
 
@@ -397,7 +460,13 @@ alloc_below:
 
 ; plat_free(rdi = block, rsi = bytes): gives memory back only when the block
 ; is the most recent allocation of its region (enough for start-up scratch).
+; A stack from the arena goes to plat_stack_free.
 plat_free:
+    cmp     rdi, [rel g_arena]
+    jb      .heap
+    cmp     rdi, [rel g_arena_end]
+    jb      plat_stack_free
+.heap:
     add     rsi, 0xFFF
     and     rsi, ~0xFFF
     lea     r8, [rdi + rsi]             ; block end
@@ -452,6 +521,7 @@ plat_exit:
     je      .halt
     cmp     byte [rax], 'r'
     jne     .off
+    call    mmu_fw_exec                 ; the firmware's code may run now
     xor     edi, edi                    ; EfiResetCold
     call    efi_reset
     mov     dx, 0xCF9
@@ -460,6 +530,7 @@ plat_exit:
     lidt    [rel null_idt]
     int3                                ; no IDT: triple fault, reset
 .off:
+    call    mmu_fw_exec
     mov     edi, 2                      ; EfiResetShutdown
     call    efi_reset
     call    acpi_s5
@@ -564,12 +635,17 @@ g_gdt:
     dq      0x00CF92000000FFFF          ; 0x10 data
     dq      0x00CF9A000000FFFF          ; 0x18 32-bit code
     dq      0x00CF92000000FFFF          ; 0x20 32-bit data
+    times MAX_CPUS * 2 dq 0             ; 0x28: one TSS per core (tss_load)
 
 section .bss
 alignb 16
 g_gdt_ptr:      resb 16
 g_idt_ptr:      resb 16
 g_idt:          resb 32 * 16
+alignb 128
+g_tss:          resb MAX_CPUS * 128     ; 104 bytes each
+alignb 16
+g_estack0:      resb ESTACK_SIZE        ; core 0's exception stack until kernel_main
 global g_mmu_fw
 g_mmu_fw:       resq 1                  ; 1: still on the firmware's page tables
 g_mem_lock:     resq 1

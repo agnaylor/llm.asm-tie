@@ -2019,6 +2019,7 @@ clean:
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
+#   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-big-a64                         644 MB model
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
@@ -2049,7 +2050,8 @@ BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
 .PHONY: baremetal-a64 baremetal-image-a64 baremetal-run-a64 test-baremetal-a64 \
         test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
         test-baremetal-power-a64 test-power-scan-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
-        test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64
+        test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64 \
+        test-baremetal-wx-a64
 baremetal-a64: $(BM_EFI)
 
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
@@ -2073,6 +2075,20 @@ $(BM_BUILD)/$(1)/BOOTAA64.EFI: $(BM_BUILD)/$(1)/image.elf
 	@ls -l $$@
 endef
 $(foreach t,asmllm-exact asmllm-fast asmllm-dual echo,$(eval $(call BM_IMAGE_RULES,$(t))))
+
+# The test image of the memory protection: the platform assembled with
+# BM_SELFTEST (selftest.s, LLM.CFG selftest=) and the echo engine. Never shipped.
+BM_ST_OBJS := $(foreach o,$(BM_PLAT_SRC) selftest,$(BM_BUILD)/platform-st/$(o).o)
+$(BM_BUILD)/platform-st/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) --defsym BM_SELFTEST=1 $< -o $@
+$(BM_BUILD)/selftest/image.elf: $(BM_ST_OBJS) $(BM_ENG_echo) $(BM_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(A64_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BM_DIR)/platform/link.ld $(BM_ST_OBJS) $(BM_ENG_echo) -o $@
+$(BM_BUILD)/selftest/BOOTAA64.EFI: $(BM_BUILD)/selftest/image.elf
+	$(A64_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
 
 # Disk image: GPT, one FAT32 EFI system partition with the image, LLM.CFG and
 # the model as MODEL.BIN (the default model= name).
@@ -2450,6 +2466,12 @@ test-baremetal-sec-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_DIR)/tests/sec_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 
+# Memory protection: writes to code and constants and execution of data, heap
+# and stack fault; a stack overflow stops at its guard page (EL1 and EL2)
+test-baremetal-wx-a64: $(BM_BUILD)/selftest/BOOTAA64.EFI
+	$(PYTHON) $(BM_DIR)/tests/wx_test.py --efi $(BM_BUILD)/selftest/BOOTAA64.EFI \
+		--machine "virt;virt,virtualization=on"
+
 # The bearer token from the instance metadata service (tests/md_test.py): a
 # stand-in for each cloud's service on the host, reached through QEMU's user
 # network; user data with and without TIE_TOKEN, token= of LLM.CFG as fallback,
@@ -2532,7 +2554,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64 test-baremetal-md-a64
+                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
@@ -2554,6 +2576,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-models-x86           Q4_K and Q4_0 models, console bytes
 #   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
+#   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
@@ -2576,7 +2599,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
-        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86
+        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
@@ -2600,6 +2623,20 @@ $(BMX_BUILD)/$(1)/BOOTX64.EFI: $(BMX_BUILD)/$(1)/image.elf
 	@ls -l $$@
 endef
 $(foreach t,echo asmllm,$(eval $(call BMX_IMAGE_RULES,$(t))))
+
+# The test image of the memory protection: the platform assembled with
+# BM_SELFTEST (selftest.asm, LLM.CFG selftest=) and the echo engine. Never shipped.
+BMX_ST_OBJS := $(foreach o,$(BMX_PLAT_SRC) selftest,$(BMX_BUILD)/platform-st/$(o).o)
+$(BMX_BUILD)/platform-st/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_SELFTEST $< -o $@
+$(BMX_BUILD)/selftest/image.elf: $(BMX_ST_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_ST_OBJS) $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/selftest/BOOTX64.EFI: $(BMX_BUILD)/selftest/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
 
 baremetal-image-x86: $(BMX_EFI)
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG) \
@@ -2662,6 +2699,12 @@ test-baremetal-server-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/se
 test-baremetal-power-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) power $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
 		--model $(firstword $(BM_TEST_MODELS))
+
+# Memory protection: writes to code and constants and execution of data, heap
+# and stack fault; a stack overflow stops at its guard page
+test-baremetal-wx-x86: $(BMX_BUILD)/selftest/BOOTX64.EFI
+	$(PYTHON) $(BM_DIR)/tests/wx_test.py --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" \
+		--efi $(BMX_BUILD)/selftest/BOOTX64.EFI
 
 # The bearer token from a stand-in AWS, Azure and Google metadata service on the host
 test-baremetal-md-x86: $(BMX_BUILD)/echo/BOOTX64.EFI

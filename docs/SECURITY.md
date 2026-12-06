@@ -27,7 +27,7 @@ with an error line; it is not treated as an attacker's input beyond that.
 |---|---|---|
 | transport | plain HTTP only | TLS 1.2+ (`-tls-cert`, `-tls-key`), optional client certificates |
 | authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
-| isolation | one address space, one privilege level, memory readable, writable and executable | Go front end and engine are separate processes; the kernel's protections apply |
+| isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
 | requests at once | one; 8 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
@@ -67,10 +67,19 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 - Slow clients: 30 s for a request to arrive, 10 s of a full send buffer
   per connection, 10 s for a closed connection to drain
   ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)).
+- Memory: no page is both writable and executable. Code is read/execute,
+  constants read-only, data, heap, stacks, model buffers and DMA rings
+  read/write and never executable, device memory never executable (ARM:
+  PXN / UXN / XN and AP bits, and `SCTLR.WXN`; x86: NX with `EFER.NXE`, and
+  `CR0.WP`). Every stack has an unmapped page below it, and a fault is
+  reported from a separate exception stack, so a stack overflow stops the
+  machine instead of writing over other memory
+  ([BAREMETAL.md](BAREMETAL.md#memory-protection)).
 - Tests: `make test-baremetal-sec-a64` (malformed frames and requests, the
-  slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`
-  and `make test-baremetal-md-a64` (the token from stand-in metadata
-  services).
+  slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`,
+  `make test-baremetal-md-a64` (the token from stand-in metadata
+  services) and `make test-baremetal-wx-a64` / `-x86` (faults made on
+  purpose: writes to code, execution of data, stack overflow).
 
 Container (`server/`):
 
@@ -100,9 +109,11 @@ line and exit status 2 (`scripts/test_model_check.py`,
 - **No TLS in the image.** The token and every prompt and completion cross
   the network in clear text. Anyone who can read that traffic has the
   token.
-- **No isolation in the image.** No W^X, no guard pages, no address-space
-  randomisation, no stack protection, no separation between the network
-  code and the engine.
+- **Little isolation in the image.** One address space and one privilege
+  level: no address-space randomisation, no separation between the network
+  code and the engine, and the page tables are writable memory, so a bug
+  that can write anywhere can undo the memory protection. No stack canaries
+  (see [BAREMETAL.md](BAREMETAL.md#memory-protection)).
 - **Connection exhaustion in the image.** Eight connection records and no
   SYN cookies: a flood of SYNs, or eight connections opened again every
   30 s, keeps other clients out for as long as it lasts. Up to two
@@ -196,5 +207,6 @@ reading and by fuzzing.
 | a client that stopped reading held the Go server's engine for as long as it kept the connection | `server/api.go` | fixed (`WRITE_TIMEOUT`) |
 | connection table exhaustion, no SYN cookies | `platform/tcp.s` | open: deployment (above) |
 | no TLS, one address space | image | open: by design |
+| memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
 | DHCP answers and initial sequence numbers | `platform/net.s`, `tcp.s` | open: layer-2 attacker only |
 | a model file damaged inside its tokenizer tables loaded, then crashed the engine or hung it at the first prompt | `shared/transformer.asm`, `aarch64/loader.s` | fixed |

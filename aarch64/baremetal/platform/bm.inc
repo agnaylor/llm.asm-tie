@@ -72,6 +72,7 @@
 .equ    CPU_INDEX,      32
 .equ    CPU_FN,         40              // function to run, and its argument
 .equ    CPU_ARG,        48
+.equ    CPU_ESTACK,     56              // top of the stack a fatal exception moves to, or 0
 .equ    CPU_SIZE,       128
 .equ    CPU_OFF,        0
 .equ    CPU_RUN,        1
@@ -80,6 +81,12 @@
 .equ    MAX_CPUS,       64
 .equ    KSTACK_SIZE,    16384
 .equ    MAIN_STACK_SIZE, 0x80000
+.equ    ESTACK_SIZE,    8192
+// stack arena (mmu.s): room per core for its kernel stack, its exception
+// stack and one engine thread stack, each with a guard page; plus the main
+// stack and the engine's own stacks
+.equ    STACK_ARENA_PER_CPU, 0x60000
+.equ    STACK_ARENA_FIXED, 0x200000
 
 // --- configuration (LLM.CFG), g_cfg: pointers to NUL-terminated values or 0 ---
 .equ    CFG_MODE,       0
@@ -103,7 +110,12 @@
 .equ    CFG_GVNIC,      144             // gVNIC queue format, see gvnic.s
 .equ    CFG_METADATA,   152             // auto|off|aws|azure|gcp, see metadata.s
 .equ    CFG_MD_ADDR,    160             // metadata service address (tests)
+.ifdef BM_SELFTEST
+.equ    CFG_SELFTEST,   168             // test image only: selftest.s
+.equ    CFG_COUNT,      22
+.else
 .equ    CFG_COUNT,      21
+.endif
 .equ    CFG_BUF_SIZE,   4096
 
 // --- boot milestones (boot.s): milliseconds since entry ---

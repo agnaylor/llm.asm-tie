@@ -9,7 +9,8 @@
 //
 //   read write close fstat openat   files registered with la_add_file, fd 0/1
 //                                   through the guest_stdin/stdout/poll hooks
-//   mmap munmap madvise             plat_alloc / plat_free
+//   mmap munmap madvise             plat_alloc / plat_free (thread stacks:
+//                                   plat_stack_alloc, with a guard page)
 //   clone exit                      one core per thread (plat_cpu_start)
 //   futex                           plat_event_wait / plat_event_wake
 //   clock_gettime sched_getaffinity ppoll exit_group; anything else: -ENOSYS
@@ -25,6 +26,10 @@
 
         .equ    GUEST_STACK,    1048576
         .equ    TRAP_STACK,     65536
+        // the size of the engine's thread stacks (WORKER_STACK_SIZE of
+        // aarch64/constants.inc): an anonymous mmap of exactly this size comes
+        // from plat_stack_alloc, with a guard page below it
+        .equ    LA_WORKER_STACK, 0x50000
         .equ    LA_MAX_FILES,   4
         .equ    LA_MAX_FDS,     8
         .equ    FPSAVE,         32 * 16 + 16
@@ -99,11 +104,11 @@ la_start:
         bl      la_add_file
 
         mov     x0, #TRAP_STACK
-        bl      plat_alloc
+        bl      plat_stack_alloc
         cbz     x0, 9f
         add     x22, x0, #TRAP_STACK            // trap stack top
         mov     x0, #GUEST_STACK
-        bl      plat_alloc
+        bl      plat_stack_alloc
         cbz     x0, 9f
         add     x23, x0, #GUEST_STACK
         // words: argc + argv[argc] + NULL + NULL + 4 auxv pairs
@@ -381,7 +386,13 @@ la_trap:
         cmn     w4, #1
         b.ne    6f
         mov     x0, x1
-        bl      plat_alloc
+        cmp     x1, #LA_WORKER_STACK            // a thread stack: with a guard page
+        b.ne    5f
+        bl      plat_stack_alloc
+        cbnz    x0, .Lret
+        mov     x0, #-ENOMEM
+        b       .Lret
+5:      bl      plat_alloc
         cbnz    x0, .Lret
         mov     x0, #-ENOMEM
         b       .Lret

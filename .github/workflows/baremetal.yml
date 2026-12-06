@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 }
+          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 }
           - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
           - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
@@ -92,7 +92,7 @@ jobs:
       matrix:
         include:
           - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 }
-          - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 }
+          - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 }
           - { suite: tcp,     targets: test-baremetal-tcp-a64 }
           - { suite: sec,     targets: test-baremetal-sec-a64 }
           - { suite: console, targets: test-baremetal-console-a64 }

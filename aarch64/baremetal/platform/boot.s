@@ -51,6 +51,16 @@ boot_mem_mark:
         str     x10, [x9, x0, lsl #3]
         ret
 
+// boot_mem_less(w0 = MEM_* index, x1 = bytes): leave bytes out of a mark
+// (the stack arena, which mmu_init allocates with the page tables)
+        .global boot_mem_less
+boot_mem_less:
+        ADRL    x9, g_boot_mem
+        ldr     x10, [x9, x0, lsl #3]
+        sub     x10, x10, x1
+        str     x10, [x9, x0, lsl #3]
+        ret
+
 // boot_print(w0 = 0: boot summary; 1: first-request line)
         .type boot_print, %function
 boot_print:
