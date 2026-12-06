@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: Alibaba's small Qwen3 text models. Apache-2.0.
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
-  Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions.
+  Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
   Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with AMX and VNNI kernels, for 8-bit and 4-bit (Q4_K) files; exact mode gives the same output bytes as every other machine (Qwen3-1.7B Q4_K_M at 16 threads reads a 512-token prompt at 842 tok/s on c7i.4xlarge in exact mode, 1,029 with `--fast-prompt`).
 what:
@@ -45,21 +45,19 @@ variants:
     size: 423 MB (0.6B), 1.13 GB (1.7B)
     notes: Tested on Graviton2 to 5 and an Apple M5; prompt reading measured on c7i and c7a.
   - name: "[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)"
-    recipe: qwen3-embedding
-    status: next
+    status: shipped
     size: about 640 MB
-    notes: "Turns text into vectors for search, through `/v1/embeddings`. In the engine; no prebuilt image yet."
+    notes: "Turns text into vectors for search, through `/v1/embeddings`. Server image."
   - name: "[Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B)"
-    recipe: qwen3-reranker
-    status: next
+    status: shipped
     size: about 640 MB
-    notes: "Ranks documents by how well they answer a query, through `/v1/rerank`. In the engine; no prebuilt image yet."
+    notes: "Ranks documents by how well they answer a query, through `/v1/rerank`. Server image."
   - name: "[Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B), [14B](https://huggingface.co/Qwen/Qwen3-14B), [32B](https://huggingface.co/Qwen/Qwen3-32B)"
     recipe: qwen3-8b
     status: source
     size: 8.71, 15.70 and 34.82 GB (Q8_0); 9.00 and 19.76 GB (Q4_K_M, 14B and 32B)
     notes: "Qwen's GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B; 32B from the Q4_K_M file). In the engine; no prebuilt image."
-images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0]
+images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0, server-qwen3-embedding-0.6b-q8_0, server-qwen3-reranker-0.6b-q8_0]
 baremetal:
   rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
   labels:
@@ -124,6 +122,7 @@ container:
   vm_status: tested
   docker_gotchas:
     - "For 1.7B use `server-qwen3-1.7b-q8_0`. The `eval` images have the engine and no server: `docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0` gives you a chat in the terminal."
+    - "For embeddings or reranking, run `server-qwen3-embedding-0.6b-q8_0` or `server-qwen3-reranker-0.6b-q8_0` the same way: see [`/v1/embeddings`](#post-v1-embeddings) and [`/v1/rerank`](#post-v1-rerank)."
   aci:
     cpu: 4
     memory: 2
@@ -167,22 +166,32 @@ endpoints:
         {"id": "team", "choice": "billing", "probabilities": {"billing": 0.5112, "shipping": 0.0287, "technical": 0.4601}, ...}
        ], ...}
   - path: POST /v1/embeddings
-    status: untested
-    text: "OpenAI embeddings, with Qwen3-Embedding-0.6B loaded: 1,024 numbers per input, unit length; `dimensions` keeps the first N (32 to 1,024). Qwen recommends `Instruct: {task}\\nQuery: {text}` for queries and plain text for documents. In the engine; no prebuilt image yet."
+    status: tested
+    text: "OpenAI embeddings, from the `server-qwen3-embedding-0.6b-q8_0` image: 1,024 numbers per input, unit length; `dimensions` keeps the first N (32 to 1,024). Qwen recommends `Instruct: {task}\\nQuery: {text}` for queries and plain text for documents. Remove any other `tie` container first: `docker rm -f tie`."
     code: |-
+      TOKEN=$(openssl rand -hex 24)
+      docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
+      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
+      HOST=localhost
       curl -s http://$HOST:8080/v1/embeddings -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"input": ["Paris is the capital of France.", "Berlin is in Germany."], "dimensions": 1024}'
   - path: POST /v1/rerank
-    status: untested
-    text: "With Qwen3-Reranker-0.6B loaded: how relevant each document is to a query, best first (`relevance_score`, from 0 to 1). `top_n` keeps the best N; `instruction` replaces the default task. In the engine; no prebuilt image yet."
+    status: tested
+    text: "From the `server-qwen3-reranker-0.6b-q8_0` image: how relevant each document is to a query, best first (`relevance_score`, from 0 to 1). `top_n` keeps the best N; `instruction` replaces the default task. Remove any other `tie` container first: `docker rm -f tie`."
     code: |-
+      TOKEN=$(openssl rand -hex 24)
+      docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
+      until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
+      HOST=localhost
       curl -s http://$HOST:8080/v1/rerank -H "Authorization: Bearer $TOKEN" \
         -H 'Content-Type: application/json' \
         -d '{"query": "capital of France", "documents": ["Berlin is in Germany.", "Paris is the capital of France."], "top_n": 1}'
+    answer: |-
+      {"model":"qwen3-reranker-0.6b","object":"list","results":[{"index":1,"relevance_score":0.9989038344838982}],"usage":{"prompt_tokens":98,"total_tokens":98}}
   - path: GET /v1/models, /readyz, /metrics
     status: tested
-    text: "The model id (`qwen3-0.6b` or `qwen3-1.7b`), readiness (200 once loaded, no token needed) and Prometheus metrics."
+    text: "The model id (`qwen3-0.6b`, `qwen3-1.7b`, `qwen3-embedding-0.6b` or `qwen3-reranker-0.6b`), readiness (200 once loaded, no token needed) and Prometheus metrics."
     code: 'curl -s http://$HOST:8080/v1/models -H "Authorization: Bearer $TOKEN"'
 sizing:
   - model: Qwen3-0.6B
