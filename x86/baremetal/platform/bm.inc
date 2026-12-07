@@ -97,11 +97,13 @@ default rel
 %define CFG_MD_ADDR     160
 %define CFG_CLOCK       168             ; x86: tsc clock source override (clock.asm)
 %define CFG_X2APIC      176             ; x86: 1 = switch the local APIC to x2APIC mode
+%define CFG_SLOTS       184             ; requests the engine runs at once (api.asm)
+%define CFG_QUEUE       192             ; requests that may wait for a slot (api.asm)
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    184             ; test image only: selftest.asm
-%define CFG_COUNT       24
+%define CFG_SELFTEST    200             ; test image only: selftest.asm
+%define CFG_COUNT       26
 %else
-%define CFG_COUNT       23
+%define CFG_COUNT       25
 %endif
 %define CFG_BUF_SIZE    4096
 
@@ -141,6 +143,7 @@ default rel
 %define ENV_ALLOC       64
 %define ENV_FREE        72
 %define ENV_ERRMSG      80
+%define ENV_SLOTS       88              ; slots= (requests at once), 0 = engine default
 %define ENV_SIZE        96
 %define LOAD_DONE       0
 %define LOAD_WHOLE      1
@@ -148,7 +151,8 @@ default rel
 %define EI_CTX          8
 %define EI_MAX_TOKENS   16
 %define EI_THREADS      24
-%define EI_SIZE         32
+%define EI_SLOTS        32              ; requests engine_start can run at once (1..16)
+%define EI_SIZE         40
 %define GR_NMSG         0
 %define GR_MSGS         8
 %define GR_MAX_TOKENS   16
@@ -165,6 +169,8 @@ default rel
 %define GR_PREFILL_NS   96
 %define GR_DECODE_NS    104
 %define GR_ERRMSG       112
+%define GR_DONE         120             ; out, engine_start: u32 1 once the request has ended
+%define GR_STATUS       124             ; out, engine_start: u32 GEN_* (or -1: the engine is gone)
 %define GR_SIZE         128
 %define GRF_THINK       1
 %define MSG_ROLE        0
@@ -180,6 +186,8 @@ default rel
 %define GEN_OK          0
 %define GEN_BAD_REQUEST 1
 %define GEN_TOO_LONG    2
+%define START_AGAIN     3               ; engine_start: not now, call again after engine_step
+%define MAX_SLOTS       16
 
 ; --- local APIC (smp.asm) ---
 %define LAPIC_ID        0x20

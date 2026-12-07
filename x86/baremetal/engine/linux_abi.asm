@@ -22,9 +22,11 @@
 ;   exit_group; anything else: -ENOSYS
 ;
 ; la_start(argc, argv) prepares the guest; la_resume() runs it until it blocks
-; reading fd 0 (returns 0) or exits (returns 1). The adapter that owns fd 0/1
+; reading fd 0 (returns 0), exits (returns 1), or polls fd 0 and the adapter
+; wants the platform to run first (returns 2). The adapter that owns fd 0/1
 ; (asmllm.asm) provides guest_stdin(buf, n) -> bytes or -1 to block,
-; guest_stdout(buf, n) and guest_poll() -> 0/1. The guest's vector state is
+; guest_stdout(buf, n) and guest_poll() -> 0/1, or 2: yield, then ask again.
+; The guest's vector state is
 ; saved (XSAVE) around the hooks and while the platform runs.
 ; ============================================================================
 
@@ -179,7 +181,8 @@ la_start:
     ret
 
 ; ----------------------------------------------------------------------------
-; la_resume() -> rax = 0: the guest waits for input on fd 0; 1: it has exited.
+; la_resume() -> rax = 0: the guest waits for input on fd 0; 1: it has exited;
+; 2: it polls fd 0 and the adapter wants the platform to run first.
 ; Called on the platform stack; the guest continues where la_yield left it.
 ; ----------------------------------------------------------------------------
 la_resume:
@@ -448,7 +451,14 @@ la_syscall:
     cmp     dword [rax], 0
     jne     .zero
     call    fp_save
+.poll_again:
     call    guest_poll
+    cmp     rax, 2                      ; 2: let the platform run first
+    jne     .polled
+    mov     edi, 2
+    call    la_yield                    ; la_resume returns 2
+    jmp     .poll_again
+.polled:
     mov     [rbx + S_RAX], rax
     call    fp_restore
     cmp     qword [rbx + S_RAX], 0

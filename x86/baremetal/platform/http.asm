@@ -14,9 +14,13 @@
 ;
 ; With a token (token= in LLM.CFG; TIE_TOKEN from the cloud's user data comes
 ; with phase 5) every /v1/ request needs "Authorization: Bearer".
-; Requests are handled one at a time on the boot core: a request that arrives
-; while another is being answered waits in its connection's buffer (up to
-; TCP_MAX_CONN connections; further SYNs are answered with SYN cookies, tcp.s).
+; One loop on the boot core: the card, every connection whose request has
+; arrived (answered at once, or a chat request becomes a job, api.asm), the
+; jobs (answers out to TCP as the clients take them, never waiting for one),
+; and one step of the engine, whose slots run up to slots= chat requests
+; together. Requests beyond the slots wait in their connections (up to
+; queue=, then 503); up to TCP_MAX_CONN connections, further SYNs get SYN
+; cookies (tcp.asm).
 ; A port of aarch64/baremetal/platform/http.s. http_reply and http_error
 ; take the connection in rbx, as the ARM ones take it in x19.
 ; ============================================================================
@@ -38,11 +42,13 @@ extern net_key_mix
 extern plat_alloc, plat_clock_ns, plat_unix_time, plat_fatal, k_memcpy, k_streq, k_strlen, k_atou
 extern kputs, kputu, net_poll, net_put_ip, cfg_num, boot_mark, boot_print, boot_json
 extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat
+extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
+extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 
 section .text
-global http_serve, http_reply, http_error, http_poll, http_log, err_body
+global http_serve, http_reply, http_error, http_log, err_body
 global ob_reset, ob_s, ob_m, ob_c, ob_u, ob_json, utf8_push
 global g_ob, g_resp, g_content, g_content_len, g_utf, g_utf_len
 global g_http_method, g_http_path, s_ct_json, s_t_invalid
@@ -58,14 +64,10 @@ http_serve:
     xchg    al, ah
     movzx   eax, ax
     mov     [rel g_tcp_port], rax
-    mov     edi, RESP_SIZE
-    call    plat_alloc
+    mov     edi, RESP_SIZE              ; scratch of the answer writers; each
+    call    plat_alloc                  ; job has its own text and answer buffers
     mov     [rel g_resp], rax
     mov     r13, rax
-    mov     edi, CONTENT_SIZE
-    call    plat_alloc
-    mov     [rel g_content], rax
-    mov     r14, rax
     mov     edi, UTF_SIZE
     call    plat_alloc
     mov     [rel g_utf], rax
@@ -73,8 +75,7 @@ http_serve:
     jz      .no_mem
     test    r13, r13
     jz      .no_mem
-    test    r14, r14
-    jz      .no_mem
+    call    api_init
     mov     rdi, [rel g_cfg + CFG_TOKEN] ; the token, which an attacker does not
     test    rdi, rdi                    ; have, into the ISN and cookie keys
     jz      .mixed
@@ -103,6 +104,7 @@ http_serve:
     call    boot_mark
     xor     edi, edi
     call    boot_print
+    ; ---- the loop: the card, new requests, jobs, one engine step ----
 .loop:
     call    net_poll
     call    power_poll
@@ -116,18 +118,26 @@ http_serve:
     test    dword [rbx + T_FLAGS], TF_APP_DONE ; already answered
     jnz     .next
     mov     rdi, rbx
+    call    api_has_job                 ; its request is a job already
+    test    rax, rax
+    jnz     .next
+    mov     rdi, rbx
     call    http_conn
 .next:
     add     rbx, T_SIZE
     inc     r12d
     cmp     r12d, TCP_MAX_CONN
     jb      .conn
+    call    api_tick
+    call    api_sched
+    call    engine_step
     jmp     .loop
-    ; ---- stop requested: drop what has no answer yet, let the answered
-    ; connections finish closing (DRAIN_MS at most), power off ----
+    ; ---- stop requested: drop what has no answer yet, let running
+    ; requests go on for stop_ms, then cut them and send what they have,
+    ; let the answered connections finish closing (DRAIN_MS at most),
+    ; power off ----
 .stop:
-    call    plat_clock_ns
-    mov     r13, rax
+    call    api_stop
     lea     rbx, [rel g_tcbs]
     xor     r12d, r12d
 .s1:
@@ -136,6 +146,11 @@ http_serve:
     jz      .s3
     test    dword [rbx + T_FLAGS], TF_APP_DONE
     jnz     .s3
+    mov     rdi, rbx
+    call    api_has_job                 ; running or sending: goes on
+    test    rax, rax
+    jnz     .s3
+    mov     eax, [rbx + T_STATE]
     cmp     eax, TS_OPEN
     jne     .s2
     cmp     qword [rbx + H_STATE], 2
@@ -167,6 +182,28 @@ http_serve:
     inc     r12d
     cmp     r12d, TCP_MAX_CONN
     jb      .s1
+.run_out:                               ; running requests: on for stop_ms,
+    call    net_poll                    ; then cut ("length"); answers out
+    call    api_tick
+    cmp     qword [rel g_power_cut], 0
+    jne     .stepped
+    call    power_expired
+    test    rax, rax
+    jz      .stepped
+    mov     qword [rel g_power_cut], 1
+    call    api_cancel_all
+.stepped:
+    call    engine_step
+    call    api_active
+    test    rax, rax
+    jz      .ran_out
+    call    power_late                  ; a send that still waits 1 s later
+    test    rax, rax
+    jz      .run_out
+    call    api_abort_all
+.ran_out:
+    call    plat_clock_ns
+    mov     r13, rax
 .drain:
     call    net_poll
     lea     rbx, [rel g_tcbs]
@@ -561,17 +598,12 @@ http_conn:
     mov     rdi, rbx
     lea     rsi, [r12 + r14]            ; body
     mov     rdx, r15
-    call    api_chat
-    lea     rax, [rel g_boot_ticks]     ; after the first answered request: its timings
-    cmp     qword [rax + BOOT_FIRST_TOKEN * 8], 0
-    je      .close
-    cmp     qword [rax + BOOT_FIRST_DONE * 8], 0
-    jne     .close
-    mov     edi, BOOT_FIRST_DONE
-    call    boot_mark
-    mov     edi, 1
-    call    boot_print
-    jmp     .close
+    call    api_chat                    ; a job now, or answered (refused)
+    mov     rdi, rbx
+    call    api_has_job
+    test    rax, rax
+    jz      .close
+    jmp     .ret
 .e405post:
     lea     r8, [rel s_m_post]
     jmp     .e405
@@ -697,27 +729,6 @@ hdr_match:
 .v: mov     rax, rdi
     ret
 
-; http_poll(rdi = tcb) -> rax = 1 if the client has gone; keeps the network
-; moving while the engine works (called between tokens).
-http_poll:
-    push    rbx
-    mov     rbx, rdi
-    call    net_poll
-    test    dword [rbx + T_FLAGS], TF_DEAD | TF_FIN_RCVD
-    jnz     .gone
-    call    power_poll                  ; a stop request cuts the answer
-    test    rax, rax                    ; short once stop_ms have passed
-    jz      .r
-    call    power_expired
-    test    rax, rax
-    jz      .r
-    mov     [rel g_power_cut], rax
-    jmp     .r
-.gone:
-    mov     eax, 1
-.r: pop     rbx
-    ret
-
 ; ----------------------------------------------------------------------------
 ; http_reply(edi = status, rsi = content type, rdx = extra header lines or 0)
 ; Sends the status line, headers and the body built in g_resp. rbx = tcb.
@@ -762,6 +773,18 @@ http_reply:
     call    ob_u
     lea     rdi, [rel s_h_close]
     call    ob_s
+    cmp     qword [rel g_reply_job], 0  ; a job's answer: into its buffer
+    je      .send
+    mov     rdi, rbp
+    mov     rsi, [rel g_ob]
+    sub     rsi, rbp
+    call    job_out
+    mov     rdi, [rel g_resp]
+    mov     rsi, r15
+    sub     rsi, rdi
+    call    job_out
+    jmp     .sent
+.send:                                  ; the rest fit the empty send buffer
     mov     rdx, [rel g_ob]
     sub     rdx, rbp
     mov     rdi, rbx
@@ -772,6 +795,7 @@ http_reply:
     mov     rdx, r15
     sub     rdx, rsi
     call    tcp_send_all
+.sent:
     pop     rbp
     pop     r15
     pop     r14
@@ -828,7 +852,10 @@ http_error:
 .a: cmp     r12d, 405
     jne     .b
     lea     rdx, [rel s_h_allow]
-.b: mov     edi, r12d
+.b: cmp     r12d, 503
+    jne     .c
+    lea     rdx, [rel s_h_retry]
+.c: mov     edi, r12d
     lea     rsi, [rel s_ct_json]
     call    http_reply
     pop     r12
@@ -1185,6 +1212,7 @@ s_h_clen:       db `\r\nContent-Length: `, 0
 s_h_close:      db `\r\nConnection: close\r\n\r\n`, 0
 s_h_wwwauth:    db `\r\nWWW-Authenticate: Bearer`, 0
 s_h_allow:      db `\r\nAllow: GET, POST`, 0
+s_h_retry:      db `\r\nRetry-After: 1`, 0
 s_ct_text:      db "text/plain; charset=utf-8", 0
 s_ct_json:      db "application/json", 0
 s_t_invalid:    db "invalid_request_error", 0

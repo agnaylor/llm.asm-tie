@@ -270,6 +270,12 @@ env_fill:
     mov     [r12 + ENV_CTX], rax
     mov     rax, [rbx + CFG_ENGINE]
     mov     [r12 + ENV_OPTIONS], rax
+    mov     rdi, [rbx + CFG_SLOTS]
+    call    cfg_num
+    mov     ecx, MAX_SLOTS
+    cmp     rax, rcx
+    cmova   rax, rcx
+    mov     [r12 + ENV_SLOTS], rax
     mov     rax, r12
     add     rsp, 8
     pop     r12

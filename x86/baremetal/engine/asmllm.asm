@@ -9,10 +9,12 @@
 ; guest's mmap of it is that memory, and the engine converts it at load as
 ; it does on Linux (the ARM image has a loader that reads it into its kernel
 ; layouts instead; not done here).
-; This file is the other end of the worker protocol: engine_generate renders
-; the chat template into a GENERATE frame, resumes the guest and turns its
-; TOKEN / DONE / ERROR frames into the callbacks and results of the
-; interface. The template is the one of server/template.go: Qwen3 token ids,
+; This file is the other end of the worker protocol: engine_start renders
+; the chat template into a GENERATE frame for a slot (`--slots N`, slots= in
+; LLM.CFG), engine_step resumes the guest for one step (it yields at its poll
+; between steps), and the TOKEN / DONE / ERROR frames of each slot become the
+; callbacks and results of that slot's request. engine_generate is one
+; request to its end (the console). The template is the one of server/template.go: Qwen3 token ids,
 ; or for a v3 model (Qwen3.5) the ids its READY frame carries.
 ; ============================================================================
 
@@ -33,6 +35,7 @@
 %define WE_PROMPT_LEN   8
 %define RX_SIZE         W_MAX_PAYLOAD + 4096
 %define MAX_ARGS        32
+%define DEF_SLOTS       4               ; slots= absent (server/'s SLOTS default)
 
 ; template table (g_tmpl, u32 each); T_SYSTEM = 0: send "system" as text
 %define T_IM_START      0
@@ -62,6 +65,7 @@ extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
+global engine_slots, engine_start, engine_cancel, engine_step
 global guest_stdin, guest_stdout, guest_poll
 
 ; ARG reg: append to g_argv (rbx = g_argv, r12 = count)
@@ -111,6 +115,20 @@ build_argv:
 .worker:
     lea     rax, [rel s_worker]
     ARG     rax
+    mov     rdi, [r13 + ENV_SLOTS]      ; slots=, default DEF_SLOTS: --slots N
+    mov     eax, DEF_SLOTS
+    test    rdi, rdi
+    cmovz   rdi, rax
+    mov     [rel g_want_slots], rdi
+    cmp     rdi, 2
+    jb      .opts
+    lea     rsi, [rel g_num_s]
+    call    fmt_u
+    lea     rax, [rel s_slots]
+    ARG     rax
+    lea     rax, [rel g_num_s]
+    ARG     rax
+.opts:
     ; engine= words are appended as further arguments (split in place)
     mov     rsi, [r13 + ENV_OPTIONS]
     test    rsi, rsi
@@ -169,12 +187,14 @@ engine_init:
 .argv:
     mov     rdi, rbx
     call    build_argv
+    mov     qword [rel g_nslots], 1
     mov     rdi, [rel g_argc]
     lea     rsi, [rel g_argv]
     call    la_start
     test    rax, rax
     js      .fail
     call    la_resume                   ; loads the model, sends READY
+    mov     [rel g_gstate], rax
     test    rax, rax
     jnz     .exited
     cmp     qword [rel g_have_ready], 0
@@ -243,17 +263,19 @@ engine_info:
     mov     [rdi + EI_MAX_TOKENS], rax
     mov     eax, [rel g_ready + 32]
     mov     [rdi + EI_THREADS], rax
+    mov     rax, [rel g_nslots]
+    mov     [rdi + EI_SLOTS], rax
     ret
 
 ; ----------------------------------------------------------------------------
-; engine_generate(rdi = gen_req) -> rax = GEN_* status, negative if the engine
-; is gone. Prompt layout (Qwen3 template):
+; build_generate(rdi = gen_req, rsi = slot) -> rax = 0 and the GENERATE frame
+; in g_tx (g_tx_len), or GEN_TOO_LONG. Prompt layout (Qwen3 template):
 ;   <|im_start|>{role}\n{content}<|im_end|>\n   per message
 ;   <|im_start|>assistant\n  and, unless thinking is on, <think>\n\n</think>\n\n
 ; Earlier assistant messages keep only the text after their last </think>.
 ; rbx = request, rbp = g_tx, r12 = write pointer, r13 = payload end,
 ; r14 = open TOKENS segment or 0, r15 = segments; on the stack the messages
-; left and the next message
+; left, the next message and the slot
 ; ----------------------------------------------------------------------------
 %macro  TOK 1
     mov     eax, [rel g_tmpl + %1]
@@ -262,7 +284,8 @@ engine_info:
 %endmacro
 %define EG_LEFT         0
 %define EG_MSG          8
-engine_generate:
+%define EG_SLOT         16
+build_generate:
     push    rbx
     push    rbp
     push    r12
@@ -271,7 +294,7 @@ engine_generate:
     push    r15
     sub     rsp, 24
     mov     rbx, rdi
-    mov     qword [rbx + GR_ERRMSG], 0
+    mov     [rsp + EG_SLOT], rsi
     lea     rbp, [rel g_tx]
     lea     r12, [rbp + 8 + 32]
     lea     r13, [rbp + 8 + W_MAX_PAYLOAD]
@@ -382,7 +405,9 @@ engine_generate:
     sub     rax, rbp
     sub     eax, 8
     mov     [rbp], eax                  ; payload length
-    mov     dword [rbp + 4], 1 | (WT_GENERATE << 8) ; version 1, GENERATE
+    mov     dword [rbp + 4], 1 | (WT_GENERATE << 8) ; version 1, GENERATE, the slot
+    mov     eax, [rsp + EG_SLOT]
+    mov     [rbp + 6], ax
     mov     eax, WF_RESET | WF_SEED
     test    qword [rbx + GR_FLAGS], 1
     jz      .flags
@@ -402,27 +427,6 @@ engine_generate:
     mov     [rel g_tx_len], rax
     xor     eax, eax
     mov     [rel g_tx_pos], rax
-    mov     [rel g_done], rax
-    mov     [rel g_err], rax
-    mov     [rel g_cancel], rax
-    mov     [rel g_req], rbx
-    call    la_resume
-    mov     qword [rel g_req], 0
-    test    rax, rax
-    jz      .answered
-    mov     rax, -1                     ; the engine exited
-    jmp     .ret
-.answered:
-    cmp     qword [rel g_done], 0
-    je      .error
-    mov     eax, GEN_OK
-    jmp     .ret
-.error:
-    cmp     qword [rel g_err], WE_PROMPT_LEN
-    je      .too_long
-    lea     rax, [rel g_errmsg]
-    mov     [rbx + GR_ERRMSG], rax
-    mov     eax, GEN_BAD_REQUEST
     jmp     .ret
 .too_long:
     mov     eax, GEN_TOO_LONG
@@ -463,6 +467,159 @@ add_tok:
     ret
 
 ; ----------------------------------------------------------------------------
+; engine_start(rdi = gen_req, rsi = slot) -> rax = 0: the request runs in the
+; slot (free: no request since its GR_DONE); GEN_TOO_LONG: it does not fit a
+; frame; START_AGAIN: frames are still queued for the guest, call again after
+; engine_step; negative: the engine is gone. Output comes through GR_EMIT
+; while engine_step runs; at the end GR_STOP, the counts and times, GR_STATUS
+; and GR_DONE = 1 are stored.
+; ----------------------------------------------------------------------------
+engine_start:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     rax, -1
+    cmp     qword [rel g_dead], 0
+    jne     .r
+    mov     eax, START_AGAIN
+    cmp     qword [rel g_tx_len], 0
+    jne     .r                          ; GENERATE only into an empty queue
+    mov     dword [rbx + GR_DONE], 0
+    mov     dword [rbx + GR_STATUS], 0
+    mov     qword [rbx + GR_ERRMSG], 0
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    build_generate
+    test    rax, rax
+    jnz     .r
+    lea     rcx, [rel g_sl_req]
+    mov     [rcx + r12 * 8], rbx
+    lea     rcx, [rel g_sl_cancel]
+    mov     qword [rcx + r12 * 8], 0
+    xor     eax, eax
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; engine_cancel(rdi = slot): the slot's request is to stop (once; a CANCEL
+; frame for the guest). Clobbers rax, rcx, rdx.
+engine_cancel:
+    cmp     rdi, MAX_SLOTS
+    jae     .r
+    lea     rcx, [rel g_sl_req]
+    cmp     qword [rcx + rdi * 8], 0
+    je      .r
+    lea     rcx, [rel g_sl_cancel]
+    cmp     qword [rcx + rdi * 8], 0
+    jne     .r
+    mov     qword [rcx + rdi * 8], 1
+    mov     rdx, [rel g_tx_len]
+    lea     rcx, [rel g_tx]
+    mov     rax, rdi                    ; length 0, version 1, CANCEL, the slot
+    shl     rax, 48
+    or      rax, [rel cancel_frame]
+    mov     [rcx + rdx], rax
+    add     rdx, 8
+    mov     [rel g_tx_len], rdx
+.r: ret
+
+; engine_step() -> rax = 1: the engine has more to do; 0: it waits for a
+; request; negative: it is gone (every running request is ended with
+; GR_STATUS -1). Runs the guest until its next poll between two steps (one
+; prompt chunk of each slot reading its prompt and one token of every slot
+; generating), or until it waits for input.
+engine_step:
+    sub     rsp, 8
+    cmp     qword [rel g_dead], 0
+    jne     .gone
+    cmp     qword [rel g_gstate], 2
+    je      .run                        ; between two steps: go on
+    cmp     qword [rel g_tx_len], 0     ; waiting for input: only if there is some
+    je      .idle
+.run:
+    call    la_resume
+    cmp     rax, 1
+    je      .exited
+    mov     [rel g_gstate], rax
+    cmp     rax, 2
+    sete    al
+    movzx   eax, al
+    add     rsp, 8
+    ret
+.exited:
+    mov     qword [rel g_dead], 1
+    lea     rcx, [rel g_sl_req]
+    xor     edx, edx
+.e: mov     rax, [rcx + rdx * 8]
+    test    rax, rax
+    jz      .e2
+    mov     dword [rax + GR_STATUS], -1
+    mov     dword [rax + GR_DONE], 1
+    mov     qword [rcx + rdx * 8], 0
+.e2:
+    inc     edx
+    cmp     edx, MAX_SLOTS
+    jb      .e
+.gone:
+    mov     rax, -1
+    add     rsp, 8
+    ret
+.idle:
+    xor     eax, eax
+    add     rsp, 8
+    ret
+
+; engine_generate(rdi = gen_req) -> rax = GEN_* status, negative if the
+; engine is gone: one request in slot 0, to its end (the console). GR_POLL is
+; asked between steps; nonzero cancels the request.
+engine_generate:
+    push    rbx
+    mov     rbx, rdi
+.start:
+    mov     rdi, rbx
+    xor     esi, esi
+    call    engine_start
+    cmp     rax, START_AGAIN
+    jne     .started
+    call    engine_step
+    test    rax, rax
+    jns     .start
+    jmp     .ret
+.started:
+    test    rax, rax
+    jnz     .ret
+.step:
+    call    engine_step
+    cmp     dword [rbx + GR_DONE], 0
+    jne     .done
+    test    rax, rax
+    js      .ret
+    mov     rax, [rbx + GR_POLL]
+    test    rax, rax
+    jz      .step
+    mov     rdi, [rbx + GR_CTX]
+    call    rax
+    test    rax, rax
+    jz      .step
+    xor     edi, edi
+    call    engine_cancel
+    jmp     .step
+.done:
+    movsxd  rax, dword [rbx + GR_STATUS]
+.ret:
+    pop     rbx
+    ret
+
+; engine_slots() -> rax = requests engine_start can run at once (the engine's
+; READY frame: 1 without --slots, or for a model without batched decode)
+engine_slots:
+    mov     rax, [rel g_nslots]
+    ret
+
+; ----------------------------------------------------------------------------
 ; guest_stdin(rdi = buf, rsi = n) -> rax = bytes copied, or -1: nothing queued
 ; ----------------------------------------------------------------------------
 guest_stdin:
@@ -482,39 +639,27 @@ guest_stdin:
     add     rsi, rcx
     mov     rcx, rax
     rep     movsb
-    ret
-
-; guest_poll() -> rax = 1 once when the request should stop (a CANCEL frame
-; is queued)
-guest_poll:
-    sub     rsp, 8
-    mov     rcx, [rel g_req]
-    test    rcx, rcx
-    jz      .no
-    mov     rax, [rel g_cancel]
-    cmp     rax, 2
-    je      .no                         ; already sent
-    test    rax, rax
-    jnz     .cancel
-    mov     rax, [rcx + GR_POLL]
-    test    rax, rax
-    jz      .no
-    mov     rdi, [rcx + GR_CTX]
-    call    rax
-    test    rax, rax
-    jz      .no
-.cancel:
-    mov     qword [rel g_cancel], 2
-    mov     rax, (1 | (WT_CANCEL << 8)) << 32
-    mov     [rel g_tx], rax             ; length 0, version 1, CANCEL
-    mov     qword [rel g_tx_len], 8
+    cmp     rdx, [rel g_tx_len]         ; all taken: the queue starts over
+    jb      .r
     mov     qword [rel g_tx_pos], 0
-    mov     eax, 1
-    add     rsp, 8
+    mov     qword [rel g_tx_len], 0
+.r: ret
+
+; guest_poll() -> rax = 2 the first time (the guest polls between two steps:
+; the platform runs first, linux_abi asks again when it is resumed), then 1 if
+; frames are queued (GENERATE, CANCEL), else 0
+guest_poll:
+    cmp     qword [rel g_pyield], 0
+    jne     .again
+    mov     qword [rel g_pyield], 1
+    mov     eax, 2
     ret
-.no:
-    xor     eax, eax
-    add     rsp, 8
+.again:
+    mov     qword [rel g_pyield], 0
+    mov     rax, [rel g_tx_len]
+    cmp     rax, [rel g_tx_pos]
+    seta    al
+    movzx   eax, al
     ret
 
 ; ----------------------------------------------------------------------------
@@ -524,10 +669,12 @@ guest_poll:
 ; ----------------------------------------------------------------------------
 guest_stdout:
     push    rbx
+    push    rbp
     push    r12
     push    r13
     push    r14
     push    r15
+    sub     rsp, 8                      ; the frame's request
     lea     rbx, [rel g_rx]
     mov     r12, [rel g_rx_len]
     lea     rax, [r12 + rsi]
@@ -550,8 +697,16 @@ guest_stdout:
     cmp     rax, rcx
     jb      .tail
     movzx   eax, byte [r14 + 5]
+    movzx   ebp, word [r14 + 6]         ; the slot
     add     r14, 8                      ; payload
     add     r13, rcx
+    xor     ecx, ecx                    ; the slot's request, or 0
+    cmp     ebp, MAX_SLOTS
+    jae     .typ
+    lea     rdx, [rel g_sl_req]
+    mov     rcx, [rdx + rbp * 8]
+.typ:
+    mov     [rsp], rcx
     cmp     eax, WT_TOKEN
     je      .token
     cmp     eax, WT_DONE
@@ -568,9 +723,28 @@ guest_stdout:
     mov     rsi, r14
     call    k_memcpy
     mov     qword [rel g_have_ready], 1
+    cmp     qword [rel g_want_slots], 2 ; with --slots, the u32 after the 36,
+    jb      .frame                      ; 64 or 76 bytes: the slots
+    mov     ecx, 36
+    cmp     r15, 68
+    jb      .rs
+    mov     ecx, 64
+    cmp     r15, 80
+    jb      .rs
+    mov     ecx, 76
+.rs:
+    lea     rax, [rcx + 4]
+    cmp     r15, rax
+    jb      .frame
+    mov     eax, [r14 + rcx]
+    test    eax, eax
+    jz      .frame
+    cmp     eax, MAX_SLOTS
+    ja      .frame
+    mov     [rel g_nslots], rax
     jmp     .frame
 .token:
-    mov     rcx, [rel g_req]
+    mov     rcx, [rsp]
     test    rcx, rcx
     jz      .frame
     mov     rax, [rcx + GR_EMIT]
@@ -582,12 +756,11 @@ guest_stdout:
     call    rax
     test    rax, rax
     jz      .frame
-    cmp     qword [rel g_cancel], 0
-    jne     .frame
-    mov     qword [rel g_cancel], 1
+    mov     rdi, rbp                    ; the receiver wants no more
+    call    engine_cancel
     jmp     .frame
 .done:
-    mov     rcx, [rel g_req]
+    mov     rcx, [rsp]
     test    rcx, rcx
     jz      .frame
     mov     eax, [r14]                  ; 1 EOS, 2 max, 3 ctx full, 4 cancelled
@@ -608,19 +781,34 @@ guest_stdout:
     mov     [rcx + GR_PREFILL_NS], rax
     mov     rax, [r14 + 24]
     mov     [rcx + GR_DECODE_NS], rax
-    mov     qword [rel g_done], 1
-    jmp     .frame
-.error:
-    mov     eax, [r14]
-    mov     [rel g_err], rax
+    mov     eax, GEN_OK
+    jmp     .ended
+.error:                                 ; a refused request: its message, kept
+    cmp     qword [rsp], 0              ; per slot
+    je      .frame
     mov     edx, [r14 + 4]
     mov     eax, 127
     cmp     edx, eax
     cmovae  edx, eax
-    lea     rdi, [rel g_errmsg]
+    mov     rdi, rbp
+    shl     rdi, 7
+    lea     rax, [rel g_errmsg]
+    add     rdi, rax
     mov     byte [rdi + rdx], 0
+    mov     rcx, [rsp]
+    mov     [rcx + GR_ERRMSG], rdi
     lea     rsi, [r14 + 8]
     call    k_memcpy
+    mov     rcx, [rsp]
+    mov     eax, GEN_BAD_REQUEST
+    cmp     dword [r14], WE_PROMPT_LEN
+    jne     .ended
+    mov     eax, GEN_TOO_LONG
+.ended:                                 ; eax = status: the request is over,
+    mov     [rcx + GR_STATUS], eax      ; the slot free
+    mov     dword [rcx + GR_DONE], 1
+    lea     rdx, [rel g_sl_req]
+    mov     qword [rdx + rbp * 8], 0
     jmp     .frame
 .tail:
     ; keep the incomplete tail at the front
@@ -633,10 +821,12 @@ guest_stdout:
     lea     rsi, [rbx + r13]
     call    k_memcpy                    ; forward copy: overlap is safe
 .ret:
+    add     rsp, 8
     pop     r15
     pop     r14
     pop     r13
     pop     r12
+    pop     rbp
     pop     rbx
     ret
 
@@ -646,8 +836,11 @@ s_m:            db "-m", 0
 s_t:            db "-t", 0
 s_c:            db "-c", 0
 s_worker:       db "--worker", 0
+s_slots:        db "--slots", 0
 s_model_id:     db "qwen3", 0
 s_model_id_v3:  db "qwen3.5", 0
+align 8
+cancel_frame:   dq (1 | (WT_CANCEL << 8)) << 32 ; length 0, version 1, CANCEL
 align 4
 qwen3_tmpl:     dd TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK_THINK_END
                 dd TOK_USER, TOK_ASSISTANT, TOK_NL, TOK_NL2, TOK_SYSTEM, 0
@@ -662,13 +855,17 @@ g_ready:        resb 80
 g_ready_len:    resq 1
 g_tmpl:         resb 40
 g_have_ready:   resq 1
-g_req:          resq 1
-g_done:         resq 1
-g_err:          resq 1
-g_cancel:       resq 1
-g_tx_len:       resq 1
+g_num_s:        resb 24
+g_want_slots:   resq 1                  ; slots asked for (--slots when 2 or more)
+g_nslots:       resq 1                  ; slots the engine has (READY)
+g_gstate:       resq 1                  ; the guest: 0 waits for input, 2 between two steps
+g_pyield:       resq 1                  ; guest_poll has yielded once for this poll
+g_dead:         resq 1                  ; the guest has exited
+g_sl_req:       resq MAX_SLOTS          ; the request of each slot, or 0
+g_sl_cancel:    resq MAX_SLOTS          ; its CANCEL is queued
+g_tx_len:       resq 1                  ; frames for the guest: g_tx[pos, len)
 g_tx_pos:       resq 1
 g_rx_len:       resq 1
-g_errmsg:       resb 128
-g_tx:           resb 8 + W_MAX_PAYLOAD + 8
+g_errmsg:       resb 128 * MAX_SLOTS
+g_tx:           resb 8 + W_MAX_PAYLOAD + 8 * MAX_SLOTS + 64
 g_rx:           resb RX_SIZE

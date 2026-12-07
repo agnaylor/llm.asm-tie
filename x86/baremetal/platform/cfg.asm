@@ -137,6 +137,8 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "metadata_addr", 0
     db      "clock", 0
     db      "x2apic", 0
+    db      "slots", 0
+    db      "queue", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif
