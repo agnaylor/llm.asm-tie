@@ -213,7 +213,7 @@
           <div class="t"><b>Today</b><span>People triage by hand, or every ticket becomes a paid API call, a line item that grows with volume and that finance notices.</span></div>
           <div class="w"><b>With TIE</b><span>Send the ticket and the queues. TIE scores every allowed answer in one pass and returns a probability for each, on CPU you already pay for. No answer outside the list.</span></div>
         </div>
-        <p class="proof">The decision endpoint ships in every container image. <a href="#decide">How it works</a></p>
+        <p class="proof">Qwen3-4B on a c7g.2xlarge routed 95.2% of 500 synthetic tickets right, at about $0.24 per 1,000. <a href="#decide">How it works</a></p>
       </div>
     </article>
 
@@ -432,12 +432,13 @@
   <dl class="spec">
     <div><dt>Qwen3</dt><dd>0.6B to 32B, with 8-bit or 4-bit weights. 0.6B and 1.7B come as prebuilt container images.</dd></div>
     <div><dt>Qwen3.5</dt><dd>2B, with 8-bit or 4-bit weights. The newer generation, with a longer context. It runs in the bare-metal image.</dd></div>
+    <div><dt>Qwen3.6</dt><dd>35B-A3B, a mixture of experts that uses about 3B of its weights per token. 8-bit or 4-bit; in exact mode, the same output on ARM64 and x86-64.</dd></div>
     <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Llama 3.1 8B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.</dd></div>
     <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, 8-bit or 4-bit.</dd></div>
     <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B.</dd></div>
     <div><dt>Search</dt><dd>Qwen3-Embedding-0.6B for vectors and Qwen3-Reranker-0.6B for ranking.</dd></div>
     <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.</dd></div>
-    <div><dt>Next</dt><dd>Gemma and small mixture-of-experts models.</dd></div>
+    <div><dt>Next</dt><dd>Gemma.</dd></div>
   </dl>
 
   <h2 id="next">What's done and what's next</h2>
@@ -451,7 +452,9 @@
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Hardened bare-metal image</h4><p>No page both writable and executable, guard pages, unpredictable TCP sequence numbers, SYN cookies. TLS ends at a load balancer, by design.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>OpenAI-compatible chat and the decision endpoint</h4></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite and Kev</h4><p>From standard GGUF files, on both engines.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3.6-35B-A3B, a mixture of experts</h4><p>On both engines, the same bytes on each in exact mode. Faster than llama.cpp on Graviton3 at 8 and 16 threads.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Many requests in one batch</h4><p>16 at once, ahead of llama.cpp at every batch size.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Many requests at once in the bare-metal image</h4><p>16 at once write 1,041 tok/s on a c7g.4xlarge, 4.7 times one request alone and level with the container.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Concurrent requests share one engine</h4><p>Each answer is the same as running alone.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>ARM64 and x86-64 behave the same</h4><p>The same modes on both, and exact mode gives the same bytes on both. Speedups offered back to the original project.</p></div></li>
       </ul>
@@ -459,8 +462,7 @@
     <div>
       <h3>Next</h3>
       <ul class="checks">
-        <li><span class="box"></span><div><h4>Many requests at once in the bare-metal image</h4><p>Today it answers one at a time. The container already serves several at once.</p></div></li>
-        <li><span class="box"></span><div><h4>More models</h4><p>Gemma and small mixture-of-experts models.</p></div></li>
+        <li><span class="box"></span><div><h4>More models</h4><p>Gemma.</p></div></li>
         <li><span class="box"></span><div><h4>An outside security audit</h4><p>Where things stand today: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></div></li>
       </ul>
     </div>
