@@ -34,3 +34,6 @@
 @media (max-width:760px){.slide{grid-template-columns:1fr}.art{min-height:240px;border-right:0;border-bottom:1px solid var(--line)}.ba div{grid-template-columns:1fr;gap:2px}}
 
 .uc-bar{display:flex;justify-content:flex-end;margin-bottom:14px}
+
+/* style.css lays out every <section> as a padded two-column grid; this one is a plain block */
+.article > section.uc{display:block;padding:0;margin-top:var(--figure);min-height:0}
