@@ -243,6 +243,12 @@ env_fill:
         str     x0, [x20, #ENV_CTX]
         ldr     x9, [x19, #CFG_ENGINE]
         str     x9, [x20, #ENV_OPTIONS]
+        ldr     x0, [x19, #CFG_SLOTS]
+        bl      cfg_num
+        mov     x9, #MAX_SLOTS
+        cmp     x0, x9
+        csel    x0, x9, x0, hi
+        str     x0, [x20, #ENV_SLOTS]
         mov     x0, x20
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32

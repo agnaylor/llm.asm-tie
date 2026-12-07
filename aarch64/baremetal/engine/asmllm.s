@@ -7,9 +7,12 @@
 // loader directly (aarch64/loader.s), so the model file is read once, into
 // the layouts of the kernels the guest will run.
 // This file is the other end of the worker protocol (aarch64/DESIGN.md,
-// "Worker mode"): engine_generate renders the chat template into a GENERATE
-// frame, resumes the guest and turns its TOKEN / DONE / ERROR frames into the
-// callbacks and results of the interface. The template is the one of
+// "Worker mode"): engine_start renders the chat template into a GENERATE
+// frame for a slot (`--slots N`, slots= in LLM.CFG), engine_step resumes the
+// guest for one step (it yields at its poll between steps), and the TOKEN /
+// DONE / ERROR frames of each slot become the callbacks and results of that
+// slot's request. engine_generate is one request to its end (the console).
+// The template is the one of
 // server/template.go: Qwen3 token ids for .asmbin v1 / v2 models, and for a
 // v3 model (Qwen3.5) the ids its READY frame carries.
 // ============================================================================
@@ -32,6 +35,7 @@
         .equ    WE_PROMPT_LEN,  8
         .equ    RX_SIZE,        W_MAX_PAYLOAD + 4096
         .equ    MAX_ARGS,       32
+        .equ    DEF_SLOTS,      4               // slots= absent (server/'s SLOTS default)
 
         // template table (g_tmpl, u32 each); T_SYSTEM = 0: send "system" as text
         .equ    T_IM_START,     0
@@ -101,7 +105,20 @@ build_argv:
         ARG     x9
 2:      ADRL    x9, s_worker
         ARG     x9
-        // engine= words are appended as further arguments (split in place)
+        ldr     x0, [x19, #ENV_SLOTS]           // slots=, default DEF_SLOTS: --slots N
+        cmp     x0, #0
+        mov     x9, #DEF_SLOTS
+        csel    x0, x9, x0, eq
+        STG     x0, g_want_slots
+        cmp     x0, #2
+        b.lo    21f
+        ADRL    x1, g_num_s
+        bl      fmt_u
+        ADRL    x9, s_slots
+        ARG     x9
+        ADRL    x9, g_num_s
+        ARG     x9
+21:     // engine= words are appended as further arguments (split in place)
         ldr     x22, [x19, #ENV_OPTIONS]
         cbz     x22, 5f
 3:      ldrb    w9, [x22]
@@ -193,10 +210,22 @@ engine_load:
         tbnz    x0, #63, .Lel_whole             // a one-mode build: the engine refuses it
         mov     x25, #-1
         mov     x26, #-1
-        cbz     x22, 4f
+        cbz     x22, 35f
         mov     x0, x22
         bl      q8_kernel_lookup
         tbnz    x0, #63, .Lel_whole
+        mov     x25, x0
+        b       4f
+35:     // slots: il8mmla throughout where the CPU has i8mm, as main.s picks it
+        // for --slots (batched decode needs it; same tokens batched or alone)
+        LDG     x9, g_want_slots
+        cmp     x9, #2
+        b.lo    4f
+        bl      la_hwcap2
+        tbz     x0, #13, 4f                     // HWCAP2_I8MM
+        ADRL    x0, s_il8mmla
+        bl      q8_kernel_lookup
+        tbnz    x0, #63, 4f                     // a build without it
         mov     x25, x0
 4:      cbz     x23, 5f
         mov     x0, x23
@@ -269,11 +298,14 @@ engine_init:
         ADRL    x9, s_q4kernel
         ARG     x9
         ARG     x0
-5:      mov     x0, x21
+5:      mov     x9, #1
+        STG     x9, g_nslots
+        mov     x0, x21
         mov     x1, x20
         bl      la_start
         tbnz    x0, #63, 9f
         bl      la_resume                       // loads the model, sends READY
+        STG     x0, g_gstate
         cbnz    x0, 8f
         LDG     w9, g_have_ready
         cbz     w9, 8f
@@ -345,28 +377,39 @@ engine_info:
         str     x9, [x0, #EI_MAX_TOKENS]
         ldr     w9, [x10, #32]
         str     x9, [x0, #EI_THREADS]
+        LDG     x9, g_nslots
+        str     x9, [x0, #EI_SLOTS]
         ret
         .size engine_info, . - engine_info
 
+// engine_slots() -> x0 = requests engine_start can run at once (the engine's
+// READY frame: 1 without --slots, or for a model without batched decode)
+        .global engine_slots
+        .type engine_slots, %function
+engine_slots:
+        LDG     x0, g_nslots
+        ret
+        .size engine_slots, . - engine_slots
+
 // ----------------------------------------------------------------------------
-// engine_generate(x0 = gen_req) -> x0 = GEN_* status, negative if the engine
-// is gone. Prompt layout (Qwen3 template):
+// build_generate(x0 = gen_req, x1 = slot) -> x0 = 0 and the GENERATE frame
+// in g_tx (g_tx_len), or GEN_TOO_LONG. Prompt layout (Qwen3 template):
 //   <|im_start|>{role}\n{content}<|im_end|>\n   per message
 //   <|im_start|>assistant\n  and, unless thinking is on, <think>\n\n</think>\n\n
 // Earlier assistant messages keep only the text after their last </think>.
 // x20 = write pointer, x21 = payload end, x22 = open TOKENS segment or 0,
-// x23 = segments
+// x23 = segments; the slot at [sp, #96]
 // ----------------------------------------------------------------------------
 .macro  TOK which
         ADRL    x9, g_tmpl
         ldr     w0, [x9, #\which]
         bl      .Ladd_tok
 .endm
-        .type engine_generate, %function
-engine_generate:
-        ENTER
+        .type build_generate, %function
+build_generate:
+        ENTER   16
         mov     x19, x0
-        str     xzr, [x19, #GR_ERRMSG]
+        str     x1, [sp, #96]
         ADRL    x24, g_tx
         add     x20, x24, #8 + 32
         add     x21, x24, #8
@@ -467,7 +510,9 @@ engine_generate:
         sub     x9, x20, x24
         sub     x9, x9, #8
         str     w9, [x24]                       // payload length
-        mov     w9, #(1 | (WT_GENERATE << 8))   // version 1, GENERATE
+        mov     w9, #(1 | (WT_GENERATE << 8))   // version 1, GENERATE, the slot
+        ldr     x10, [sp, #96]
+        orr     w9, w9, w10, lsl #16
         str     w9, [x24, #4]
         mov     w9, #(WF_RESET | WF_SEED)
         ldr     x10, [x19, #GR_FLAGS]
@@ -485,30 +530,12 @@ engine_generate:
         sub     x9, x20, x24
         STG     x9, g_tx_len
         STG     xzr, g_tx_pos
-        STG     x19, g_req
-        STG     xzr, g_done
-        STG     xzr, g_err
-        STG     xzr, g_cancel
-        bl      la_resume
-        STG     xzr, g_req
-        cbz     x0, 8f
-        mov     x0, #-1                         // the engine exited
-        b       .Lgen_ret
-8:      LDG     x9, g_done
-        cbz     x9, 9f
-        mov     x0, #GEN_OK
-        b       .Lgen_ret
-9:      LDG     x9, g_err
-        cmp     x9, #WE_PROMPT_LEN
-        b.eq    .Ltoo_long
-        ADRL    x9, g_errmsg
-        str     x9, [x19, #GR_ERRMSG]
-        mov     x0, #GEN_BAD_REQUEST
+        mov     x0, #0
         b       .Lgen_ret
 .Ltoo_long:
         mov     x0, #GEN_TOO_LONG
 .Lgen_ret:
-        LEAVE
+        LEAVE   16
 
 // append token w0 to the open TOKENS segment (start one if needed)
 .Ladd_tok:
@@ -528,10 +555,155 @@ engine_generate:
         add     w9, w9, #1
         str     w9, [x22, #4]
         ret
-2:      mov     x0, #GEN_TOO_LONG               // unwinds engine_generate
+2:      mov     x0, #GEN_TOO_LONG               // unwinds build_generate
         b       .Lgen_ret
-        .size engine_generate, . - engine_generate
+        .size build_generate, . - build_generate
         .ltorg
+
+// ----------------------------------------------------------------------------
+// engine_start(x0 = gen_req, x1 = slot) -> x0 = 0: the request runs in the slot
+// (free: no request since its GR_DONE); GEN_TOO_LONG: it does not fit a frame;
+// START_AGAIN: frames are still queued for the guest, call again after
+// engine_step; negative: the engine is gone. Output comes through GR_EMIT
+// while engine_step runs; at the end GR_STOP, the counts and times, GR_STATUS
+// and GR_DONE = 1 are stored.
+// ----------------------------------------------------------------------------
+        .global engine_start
+        .type engine_start, %function
+engine_start:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, x1
+        LDG     x9, g_dead
+        mov     x0, #-1
+        cbnz    x9, 9f
+        LDG     x9, g_tx_len
+        mov     x0, #START_AGAIN
+        cbnz    x9, 9f                          // GENERATE only into an empty queue
+        str     wzr, [x19, #GR_DONE]
+        str     wzr, [x19, #GR_STATUS]
+        str     xzr, [x19, #GR_ERRMSG]
+        mov     x0, x19
+        mov     x1, x20
+        bl      build_generate
+        cbnz    x0, 9f
+        ADRL    x9, g_sl_req
+        str     x19, [x9, x20, lsl #3]
+        ADRL    x9, g_sl_cancel
+        str     xzr, [x9, x20, lsl #3]
+        mov     x0, #0
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size engine_start, . - engine_start
+
+// engine_cancel(x0 = slot): the slot's request is to stop (once; a CANCEL
+// frame for the guest). Leaf; clobbers x9-x13.
+        .global engine_cancel
+        .type engine_cancel, %function
+engine_cancel:
+        cmp     x0, #MAX_SLOTS
+        b.hs    9f
+        ADRL    x9, g_sl_req
+        ldr     x10, [x9, x0, lsl #3]
+        cbz     x10, 9f
+        ADRL    x9, g_sl_cancel
+        ldr     x10, [x9, x0, lsl #3]
+        cbnz    x10, 9f
+        mov     x10, #1
+        str     x10, [x9, x0, lsl #3]
+        LDG     x11, g_tx_len
+        ADRL    x12, g_tx
+        movz    x13, #(1 | (WT_CANCEL << 8)), lsl #32   // length 0, version 1, CANCEL
+        orr     x13, x13, x0, lsl #48           // the slot
+        str     x13, [x12, x11]
+        add     x11, x11, #8
+        STG     x11, g_tx_len
+9:      ret
+        .size engine_cancel, . - engine_cancel
+
+// engine_step() -> x0 = 1: the engine has more to do; 0: it waits for a
+// request; negative: it is gone (every running request is ended with
+// GR_STATUS -1). Runs the guest until its next poll between two steps (one
+// prompt chunk of each slot reading its prompt and one token of every slot
+// generating), or until it waits for input.
+        .global engine_step
+        .type engine_step, %function
+engine_step:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LDG     x9, g_dead
+        cbnz    x9, 8f
+        LDG     x9, g_gstate
+        cmp     x9, #2
+        b.eq    1f                              // between two steps: go on
+        LDG     x10, g_tx_len                   // waiting for input: only if there is some
+        cbz     x10, 7f
+1:      bl      la_resume
+        cmp     x0, #1
+        b.eq    6f
+        STG     x0, g_gstate
+        cmp     x0, #2
+        cset    x0, eq
+        b       9f
+6:      mov     x9, #1                          // the guest has exited
+        STG     x9, g_dead
+        ADRL    x9, g_sl_req
+        mov     x10, #0
+        mov     w11, #1
+        mov     w12, #-1
+61:     ldr     x13, [x9, x10, lsl #3]
+        cbz     x13, 62f
+        str     w12, [x13, #GR_STATUS]
+        str     w11, [x13, #GR_DONE]
+        str     xzr, [x9, x10, lsl #3]
+62:     add     x10, x10, #1
+        cmp     x10, #MAX_SLOTS
+        b.lo    61b
+8:      mov     x0, #-1
+        b       9f
+7:      mov     x0, #0
+9:      ldp     x29, x30, [sp], #16
+        ret
+        .size engine_step, . - engine_step
+
+// engine_generate(x0 = gen_req) -> x0 = GEN_* status, negative if the engine
+// is gone: one request in slot 0, to its end (the console). GR_POLL is asked
+// between steps; nonzero cancels the request.
+        .type engine_generate, %function
+engine_generate:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+1:      mov     x0, x19
+        mov     x1, #0
+        bl      engine_start
+        cmp     x0, #START_AGAIN
+        b.ne    2f
+        bl      engine_step
+        tbz     x0, #63, 1b
+        b       9f
+2:      cbnz    x0, 9f
+3:      bl      engine_step
+        ldr     w9, [x19, #GR_DONE]
+        cbnz    w9, 8f
+        tbnz    x0, #63, 9f
+        ldr     x9, [x19, #GR_POLL]
+        cbz     x9, 3b
+        ldr     x0, [x19, #GR_CTX]
+        blr     x9
+        cbz     x0, 3b
+        mov     x0, #0
+        bl      engine_cancel
+        b       3b
+8:      ldrsw   x0, [x19, #GR_STATUS]
+9:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size engine_generate, . - engine_generate
 
 // ----------------------------------------------------------------------------
 // guest_stdin(x0 = buf, x1 = n) -> bytes copied, or -1: nothing queued
@@ -555,40 +727,34 @@ guest_stdin:
         add     x1, x1, x9
         mov     x2, x19
         bl      k_memcpy
-        mov     x0, x19
+        LDG     x9, g_tx_pos                    // all taken: the queue starts over
+        LDG     x10, g_tx_len
+        cmp     x9, x10
+        b.lo    11f
+        STG     xzr, g_tx_pos
+        STG     xzr, g_tx_len
+11:     mov     x0, x19
 2:      ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
         .size guest_stdin, . - guest_stdin
 
-// guest_poll() -> 1 once when the request should stop (a CANCEL frame is queued)
+// guest_poll() -> 2 the first time (the guest polls between two steps: the
+// platform runs first, linux_abi asks again when it is resumed), then 1 if
+// frames are queued (GENERATE, CANCEL), else 0. Leaf.
         .type guest_poll, %function
 guest_poll:
-        stp     x29, x30, [sp, #-16]!
-        mov     x29, sp
-        LDG     x9, g_req
-        cbz     x9, 8f
-        LDG     x10, g_cancel
-        cmp     x10, #2
-        b.eq    8f                              // already sent
-        cbnz    x10, 1f
-        ldr     x10, [x9, #GR_POLL]
-        cbz     x10, 8f
-        ldr     x0, [x9, #GR_CTX]
-        blr     x10
-        cbz     x0, 8f
-1:      mov     x9, #2
-        STG     x9, g_cancel
-        ADRL    x9, g_tx
-        movz    x10, #(1 | (WT_CANCEL << 8)), lsl #32
-        str     x10, [x9]                       // length 0, version 1, CANCEL
-        mov     x10, #8
-        STG     x10, g_tx_len
-        STG     xzr, g_tx_pos
-        mov     x0, #1
-        b       9f
-8:      mov     x0, #0
-9:      ldp     x29, x30, [sp], #16
+        LDG     x9, g_pyield
+        cbnz    x9, 1f
+        mov     x9, #1
+        STG     x9, g_pyield
+        mov     x0, #2
+        ret
+1:      STG     xzr, g_pyield
+        LDG     x9, g_tx_pos
+        LDG     x10, g_tx_len
+        cmp     x10, x9
+        cset    x0, hi
         ret
         .size guest_poll, . - guest_poll
 
@@ -619,9 +785,15 @@ guest_stdout:
         cmp     x9, x10
         b.lo    8f
         ldrb    w9, [x23, #5]
+        ldrh    w27, [x23, #6]                  // the slot
         add     x25, x23, #8                    // payload
         add     x22, x22, x10
-        cmp     w9, #WT_TOKEN
+        mov     x26, #0                         // the slot's request, or 0
+        cmp     x27, #MAX_SLOTS
+        b.hs    10f
+        ADRL    x10, g_sl_req
+        ldr     x26, [x10, x27, lsl #3]
+10:     cmp     w9, #WT_TOKEN
         b.eq    .Ltoken
         cmp     w9, #WT_DONE
         b.eq    .Ldone
@@ -638,9 +810,26 @@ guest_stdout:
         bl      k_memcpy
         mov     w9, #1
         STG     w9, g_have_ready
+        LDG     x9, g_want_slots                // with --slots, the u32 after the
+        cmp     x9, #2                          // 36, 64 or 76 bytes: the slots
+        b.lo    1b
+        mov     x10, #36
+        cmp     x24, #68
+        b.lo    11f
+        mov     x10, #64
+        cmp     x24, #80
+        b.lo    11f
+        mov     x10, #76
+11:     add     x11, x10, #4
+        cmp     x24, x11
+        b.lo    1b
+        ldr     w9, [x25, x10]
+        cbz     w9, 1b
+        cmp     w9, #MAX_SLOTS
+        b.hi    1b
+        STG     x9, g_nslots
         b       1b
 .Ltoken:
-        LDG     x26, g_req
         cbz     x26, 1b
         ldr     x9, [x26, #GR_EMIT]
         cbz     x9, 1b
@@ -649,13 +838,10 @@ guest_stdout:
         ldr     w2, [x25, #4]
         blr     x9
         cbz     x0, 1b
-        LDG     x9, g_cancel
-        cbnz    x9, 1b
-        mov     x9, #1
-        STG     x9, g_cancel
+        mov     x0, x27                         // the receiver wants no more
+        bl      engine_cancel
         b       1b
 .Ldone:
-        LDG     x26, g_req
         cbz     x26, 1b
         ldr     w9, [x25, #0]                   // 1 EOS, 2 max, 3 ctx full, 4 cancelled
         mov     x10, #GS_STOP
@@ -674,22 +860,34 @@ guest_stdout:
         str     x9, [x26, #GR_PREFILL_NS]
         ldr     x9, [x25, #24]
         str     x9, [x26, #GR_DECODE_NS]
-        mov     x9, #1
-        STG     x9, g_done
-        b       1b
-.Lerror:
-        ldr     w9, [x25, #0]
-        STG     x9, g_err
+        mov     w9, #GEN_OK
+        b       .Lended
+.Lerror:                                        // a refused request: its message, kept
+        cbz     x26, 1b                         // per slot
         ldr     w2, [x25, #4]
         cmp     w2, #127
         mov     w9, #127
         csel    w2, w2, w9, lo
         ADRL    x0, g_errmsg
+        add     x0, x0, x27, lsl #7
         add     x1, x25, #8
-        mov     x26, x2
+        mov     x28, x2
         bl      k_memcpy
         ADRL    x9, g_errmsg
-        strb    wzr, [x9, x26]
+        add     x9, x9, x27, lsl #7
+        strb    wzr, [x9, x28]
+        str     x9, [x26, #GR_ERRMSG]
+        ldr     w10, [x25, #0]
+        mov     w9, #GEN_BAD_REQUEST
+        cmp     w10, #WE_PROMPT_LEN
+        b.ne    .Lended
+        mov     w9, #GEN_TOO_LONG
+.Lended:                                        // w9 = status: the request is over,
+        str     w9, [x26, #GR_STATUS]           // the slot free
+        mov     w9, #1
+        str     w9, [x26, #GR_DONE]
+        ADRL    x10, g_sl_req
+        str     xzr, [x10, x27, lsl #3]
         b       1b
 8:      // keep the incomplete tail at the front
         sub     x2, x20, x22
@@ -712,6 +910,8 @@ s_q4kernel:     .asciz "--q4-kernel"
 s_exact:        .asciz "--exact"
 s_fast:         .asciz "--fast"
 s_fastp:        .asciz "--fast-prompt"
+s_slots:        .asciz "--slots"
+s_il8mmla:      .asciz "il8mmla"
 s_load_err:     .asciz "error: failed to load .asmbin model\n"
 s_model_id:     .asciz "qwen3"
 s_model_id_v3:  .asciz "qwen3.5"
@@ -730,13 +930,17 @@ g_ready:        .skip 80
 g_ready_len:    .quad 0
 g_tmpl:         .skip 40
 g_have_ready:   .quad 0
-g_req:          .quad 0
-g_done:         .quad 0
-g_err:          .quad 0
-g_cancel:       .quad 0
-g_tx_len:       .quad 0
+g_num_s:        .skip 24
+g_want_slots:   .quad 0                         // slots asked for (--slots when 2 or more)
+g_nslots:       .quad 0                         // slots the engine has (READY)
+g_gstate:       .quad 0                         // the guest: 0 waits for input, 2 between two steps
+g_pyield:       .quad 0                         // guest_poll has yielded once for this poll
+g_dead:         .quad 0                         // the guest has exited
+g_sl_req:       .skip 8 * MAX_SLOTS             // the request of each slot, or 0
+g_sl_cancel:    .skip 8 * MAX_SLOTS             // its CANCEL is queued
+g_tx_len:       .quad 0                         // frames for the guest: g_tx[pos, len)
 g_tx_pos:       .quad 0
 g_rx_len:       .quad 0
-g_errmsg:       .skip 128
-g_tx:           .skip 8 + W_MAX_PAYLOAD + 8
+g_errmsg:       .skip 128 * MAX_SLOTS
+g_tx:           .skip 8 + W_MAX_PAYLOAD + 8 * MAX_SLOTS + 64
 g_rx:           .skip RX_SIZE

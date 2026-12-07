@@ -14,9 +14,12 @@
 //
 // With a token (TIE_TOKEN in the cloud's user data or token= in LLM.CFG,
 // metadata.s) every /v1/ request needs "Authorization: Bearer".
-// Requests are handled one at a time on the boot core: a request that arrives
-// while another is being answered waits in its connection's buffer (up to
-// TCP_MAX_CONN connections; further SYNs are answered with SYN cookies, tcp.s).
+// One loop on the boot core: the card, every connection whose request has
+// arrived (answered at once, or a chat request becomes a job, api.s), the jobs
+// (answers out to TCP as the clients take them, never waiting for one), and one
+// step of the engine, whose slots run up to slots= chat requests together.
+// Requests beyond the slots wait in their connections (up to queue=, then
+// 503); up to TCP_MAX_CONN connections, further SYNs get SYN cookies (tcp.s).
 // ============================================================================
 
         .arch   armv8.2-a
@@ -34,7 +37,7 @@
         .equ    UTF_SIZE,       3 * CONTENT_SIZE + 64
 
         .text
-        .global http_serve, http_reply, http_error, http_poll
+        .global http_serve, http_reply, http_error
         .global ob_reset, ob_s, ob_m, ob_c, ob_u, ob_json, utf8_push
         .global g_ob, g_resp, g_content, g_content_len, g_utf, g_utf_len
         .global g_http_method, g_http_path
@@ -49,20 +52,16 @@ http_serve:
         rev16   w9, w20
         and     w9, w9, #0xFFFF
         STG     w9, g_tcp_port
-        mov     x0, #RESP_SIZE
-        bl      plat_alloc
+        mov     x0, #RESP_SIZE                  // scratch of the answer writers; each
+        bl      plat_alloc                      // job has its own text and answer buffers
         STG     x0, g_resp
         mov     x21, x0
-        mov     x0, #CONTENT_SIZE
-        bl      plat_alloc
-        STG     x0, g_content
-        mov     x22, x0
         ldr     x0, =UTF_SIZE
         bl      plat_alloc
         STG     x0, g_utf
         cbz     x0, 8f
         cbz     x21, 8f
-        cbz     x22, 8f
+        bl      api_init
         ldr     x0, [x19, #CFG_TOKEN]           // the token, which an attacker does not
         cbz     x0, 0f                          // have, into the ISN and cookie keys
         bl      k_strlen
@@ -87,6 +86,7 @@ http_serve:
         bl      boot_mark
         mov     w0, #0
         bl      boot_print
+        // ---- the loop: the card, new requests, jobs, one engine step ----
 2:      bl      net_poll
         bl      power_poll
         cbnz    x0, .Lhs_stop
@@ -98,23 +98,34 @@ http_serve:
         ldr     w9, [x23, #T_FLAGS]
         tbnz    w9, #5, 4f                      // already answered
         mov     x0, x23
+        bl      api_has_job                     // its request is a job already
+        cbnz    x0, 4f
+        mov     x0, x23
         bl      http_conn
 4:      add     x23, x23, #T_SIZE
         add     x24, x24, #1
         cmp     x24, #TCP_MAX_CONN
         b.lo    3b
+        bl      api_tick
+        bl      api_sched
+        bl      engine_step
         b       2b
-        // ---- stop requested: drop what has no answer yet, let the answered
-        // connections finish closing (DRAIN_MS at most), power off ----
+        // ---- stop requested: drop what has no answer yet, let running
+        // requests go on for stop_ms, then cut them and send what they have,
+        // let the answered connections finish closing (DRAIN_MS at most),
+        // power off ----
 .Lhs_stop:
-        bl      plat_clock_ns
-        mov     x25, x0
+        bl      api_stop
         ADRL    x23, g_tcbs
         mov     x24, #0
 5:      ldr     w9, [x23, #T_STATE]
         cbz     w9, 6f
         ldr     w10, [x23, #T_FLAGS]
         tbnz    w10, #5, 6f
+        mov     x0, x23
+        bl      api_has_job                     // running or sending: goes on
+        cbnz    x0, 6f
+        ldr     w9, [x23, #T_STATE]
         cmp     w9, #TS_OPEN
         b.ne    51f
         ldr     x9, [x23, #H_STATE]
@@ -146,6 +157,23 @@ http_serve:
         add     x24, x24, #1
         cmp     x24, #TCP_MAX_CONN
         b.lo    5b
+60:     bl      net_poll                        // running requests: on for stop_ms,
+        bl      api_tick                        // then cut ("length"); answers out
+        LDG     x9, g_power_cut
+        cbnz    x9, 61f
+        bl      power_expired
+        cbz     x0, 61f
+        mov     x9, #1
+        STG     x9, g_power_cut
+        bl      api_cancel_all
+61:     bl      engine_step
+        bl      api_active
+        cbz     x0, 62f
+        bl      power_late                      // a send that still waits 1 s later
+        cbz     x0, 60b
+        bl      api_abort_all
+62:     bl      plat_clock_ns
+        mov     x25, x0
 7:      bl      net_poll
         ADRL    x23, g_tcbs
         mov     x24, #0
@@ -513,17 +541,11 @@ http_conn:
         mov     x0, x19
         mov     x1, x27
         mov     x2, x23
-        bl      api_chat
-        ADRL    x9, g_boot_ms                   // after the first answered request: its timings
-        ldr     x10, [x9, #BOOT_FIRST_TOKEN * 8]
-        ldr     x11, [x9, #BOOT_FIRST_DONE * 8]
-        cbz     x10, .Lhc_close
-        cbnz    x11, .Lhc_close
-        mov     w0, #BOOT_FIRST_DONE
-        bl      boot_mark
-        mov     w0, #1
-        bl      boot_print
-        b       .Lhc_close
+        bl      api_chat                        // a job now, or answered (refused)
+        mov     x0, x19
+        bl      api_has_job
+        cbz     x0, .Lhc_close
+        b       .Lhc_ret
 .Lhc_405get:
         bl      ob_reset
         mov     w0, #405
@@ -633,31 +655,6 @@ hdr_match:
         b       2b
 4:      ret
 
-// http_poll(x0 = tcb) -> 1 if the client has gone; keeps the network moving
-// while the engine works (called between tokens).
-        .type http_poll, %function
-http_poll:
-        stp     x29, x30, [sp, #-32]!
-        mov     x29, sp
-        str     x19, [sp, #16]
-        mov     x19, x0
-        bl      net_poll
-        ldr     w9, [x19, #T_FLAGS]
-        mov     w10, #(TF_DEAD | TF_FIN_RCVD)
-        tst     w9, w10
-        cset    x0, ne
-        cbnz    x0, 1f
-        bl      power_poll                      // a stop request cuts the answer
-        cbz     x0, 1f                          // short once stop_ms have passed
-        bl      power_expired
-        cbz     x0, 1f
-        STG     x0, g_power_cut
-1:
-        ldr     x19, [sp, #16]
-        ldp     x29, x30, [sp], #32
-        ret
-        .size http_poll, . - http_poll
-
 // ----------------------------------------------------------------------------
 // http_reply(w0 = status, x1 = content type, x2 = extra header lines or 0)
 // Sends the status line, headers and the body built in g_resp. x19 = tcb.
@@ -700,7 +697,17 @@ http_reply:
         bl      ob_u
         ADRL    x0, s_h_close
         bl      ob_s
-        LDG     x2, g_ob
+        LDG     x9, g_reply_job                 // a job's answer: into its buffer
+        cbz     x9, 2f
+        mov     x0, x24
+        LDG     x1, g_ob
+        sub     x1, x1, x24
+        bl      job_out
+        LDG     x0, g_resp
+        sub     x1, x23, x0
+        bl      job_out
+        b       3f
+2:      LDG     x2, g_ob                        // the rest fit the empty send buffer
         sub     x2, x2, x24
         mov     x0, x19
         mov     x1, x24
@@ -709,7 +716,7 @@ http_reply:
         LDG     x1, g_resp
         sub     x2, x23, x1
         bl      tcp_send_all
-        ldp     x20, x21, [sp, #16]
+3:      ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldr     x24, [sp, #48]
         ldp     x29, x30, [sp], #64
@@ -772,7 +779,10 @@ http_error:
 1:      cmp     w20, #405
         b.ne    2f
         ADRL    x2, s_h_allow
-2:      mov     w0, w20
+2:      cmp     w20, #503
+        b.ne    3f
+        ADRL    x2, s_h_retry
+3:      mov     w0, w20
         ADRL    x1, s_ct_json
         bl      http_reply
         LEAVE
@@ -1119,6 +1129,7 @@ s_h_clen:       .asciz "\r\nContent-Length: "
 s_h_close:      .asciz "\r\nConnection: close\r\n\r\n"
 s_h_wwwauth:    .asciz "\r\nWWW-Authenticate: Bearer"
 s_h_allow:      .asciz "\r\nAllow: GET, POST"
+s_h_retry:      .asciz "\r\nRetry-After: 1"
         .global s_ct_json, s_t_invalid
 s_ct_text:      .asciz "text/plain; charset=utf-8"
 s_ct_json:      .asciz "application/json"

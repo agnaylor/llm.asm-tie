@@ -16,9 +16,10 @@
 //   clock_gettime sched_getaffinity ppoll exit_group; anything else: -ENOSYS
 //
 // la_start(argc, argv) prepares the guest; la_resume() runs it until it blocks
-// reading fd 0 (returns 0) or exits (returns 1). The adapter that owns fd 0/1
+// reading fd 0 (returns 0), exits (returns 1), or polls fd 0 and the adapter
+// wants the platform to run first (returns 2). The adapter that owns fd 0/1
 // provides guest_stdin(buf, n) -> bytes or -1 to block, guest_stdout(buf, n)
-// and guest_poll() -> 0/1.
+// and guest_poll() -> 0/1, or 2: yield, then ask again.
 // ============================================================================
 
         .arch   armv8.2-a
@@ -364,8 +365,12 @@ la_trap:
         ldr     w9, [x20]
         cbnz    w9, .Lzero
         bl      fp_save
-        bl      guest_poll
-        mov     x21, x0
+1:      bl      guest_poll
+        cmp     x0, #2                          // 2: let the platform run first
+        b.ne    2f
+        bl      la_yield                        // la_resume returns 2
+        b       1b
+2:      mov     x21, x0
         bl      fp_restore
         cbz     x21, .Lzero
         mov     w9, #1                          // POLLIN

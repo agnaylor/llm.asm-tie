@@ -33,6 +33,10 @@
 //                         cloud of the network card, none for virtio-net
 //   metadata_addr=A.B.C.D[:PORT]
 //                         metadata service address instead of 169.254.169.254:80
+//   slots=N               requests the engine runs at once, 1..16 (default 4;
+//                         engines without batched decode run one)
+//   queue=N               requests that may wait for a slot (default 16);
+//                         one more is answered 503
 // ============================================================================
 
         .include "bm.inc"
@@ -138,6 +142,8 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "gvnic"
         .asciz  "metadata"
         .asciz  "metadata_addr"
+        .asciz  "slots"
+        .asciz  "queue"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif
