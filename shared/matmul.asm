@@ -947,13 +947,14 @@ q8_range_rows:
     ; halves of a core (g_q8v1_paired: there the AVX2 rows below are faster,
     ; c7i 16 threads; a pool thread alone on its core still takes q8v_range
     ; through matmul_q8_0_range_any_lone); elsewhere the AVX2 rows (as fast as
-    ; VNNI on c7a). The same bytes either way.
+    ; VNNI on c7a). On Granite Rapids the rows below K = Q8V_R4K run on AVX2
+    ; too (q8v_k). The same bytes either way.
     cmp     dword [rel g_q8vnni1], 0
     je      .a5rows
     cmp     dword [rel g_q8v1_paired], 0
     jne     .a5rows
     test    ecx, 127
-    jz      q8v_range
+    jz      q8v_k
 .a5rows:
 %endif
     push    rbx
@@ -2660,7 +2661,7 @@ matmul_q8_0_range_any_lone:
     cmp     dword [rel g_q8vnni1], 0
     je      matmul_q8_0_range
     test    ecx, 127
-    jz      q8v_range
+    jz      q8v_k
 %endif
     jmp     matmul_q8_0_range
 %else
@@ -3380,6 +3381,63 @@ q8b_avx2:
     Q8B_ROWS 1
     jmp     q8_batch_rows.bexit
 %endif
+%if Q8V
+; ----------------------------------------------------------------------------
+; q8v_k: q8v_range, except that on Granite Rapids (Intel family 6, model
+; 0xAD or 0xAE) rows below K = Q8V_R4K take the AVX2 rows (q8_range_rows):
+; q8v_range reads those two a pass, slower there than the AVX2 rows (Xeon
+; 6975P-C, Qwen3-0.6B Q8_0 decode, mostly K = 1024); from K = Q8V_R4K its
+; four-row passes are the faster ones. The same bytes either way.
+; g_q8v2_avx2: 0 not known yet, 1 no, 2 yes (cpuid on the first call).
+; ----------------------------------------------------------------------------
+q8v_k:
+    cmp     ecx, Q8V_R4K
+    jae     q8v_range
+    mov     eax, [rel g_q8v2_avx2]
+    test    eax, eax
+    jnz     .known
+    push    rbx
+    push    rcx
+    push    rdx
+    xor     eax, eax
+    cpuid
+    xor     r10d, r10d
+    cmp     ebx, 'Genu'
+    jne     .set
+    cmp     edx, 'ineI'
+    jne     .set
+    cmp     ecx, 'ntel'
+    jne     .set
+    mov     eax, 1
+    cpuid
+    mov     ecx, eax
+    shr     ecx, 8
+    and     ecx, 0xF
+    cmp     ecx, 6                      ; family 6
+    jne     .set
+    mov     ecx, eax
+    shr     ecx, 4
+    and     ecx, 0xF
+    shr     eax, 12
+    and     eax, 0xF0
+    or      ecx, eax                    ; extended model << 4 | model
+    cmp     ecx, 0xAD
+    je      .gnr
+    cmp     ecx, 0xAE
+    jne     .set
+.gnr:
+    mov     r10d, 1
+.set:
+    lea     eax, [r10 + 1]
+    mov     [rel g_q8v2_avx2], eax
+    pop     rdx
+    pop     rcx
+    pop     rbx
+.known:
+    cmp     eax, 2
+    je      q8_range_rows.a5rows
+    jmp     q8v_range
+%endif
 
 section .rodata
 align 32
@@ -3550,6 +3608,7 @@ q8b_n:          resq 1                  ; 0 = 1-token matmul, else batch size
 q8b_out_stride: resq 1                  ; bytes between tokens' output vectors
 %if Q8V
 g_q8vnni:       resd 1                  ; 1: q8v_batch_range (matmul_isa_init)
+g_q8v2_avx2:    resd 1                  ; q8v_k: 0 not known, 1 no, 2 Granite Rapids
 g_q8vnni1:      resd 1                  ; 1: q8v_range, the 1-token kernel
 g_q8fast:       resd 1                  ; 1: --fast, 2: --fast-prompt (matmul_fast.inc)
 g_q8f_on:       resd 1                  ; 1: the Q8_0 matmuls on the A5 VNNI/AMX kernels (matmul_fast.inc)
