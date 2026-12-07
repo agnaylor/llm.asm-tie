@@ -136,15 +136,26 @@ class Q35Ref(ref_asmbin.Model):
     def __init__(self, path, file_values=False):
         self.g = g = ga.GGUF(path)
         kv = g.kv
-        K = lambda k: kv["qwen35." + k]
-        self.dim, self.hid, self.L = K("embedding_length"), K("feed_forward_length"), K("block_count")
+        arch = kv["general.architecture"]
+        self.moe = arch in (b"qwen35moe", "qwen35moe")
+        pfx = "qwen35moe." if self.moe else "qwen35."
+        K = lambda k: kv[pfx + k]
+        self.dim, self.L = K("embedding_length"), K("block_count")
+        self.hid = K("expert_shared_feed_forward_length") if self.moe else K("feed_forward_length")
         self.H, self.KV, self.hd = K("attention.head_count"), K("attention.head_count_kv"), K("attention.key_length")
         self.eps, self.theta = np.float32(K("attention.layer_norm_rms_epsilon")), K("rope.freq_base")
-        self.interval, self.LH, self.LD, self.CK = (K("full_attention_interval"), K("ssm.group_count"),
+        # DeltaNet: LK key heads (ssm.group_count), LH value heads (ssm.time_step_rank). A GGUF file has the
+        # value heads in llama.cpp's tiled order: value head j reads key head j % LK.
+        self.interval, self.LK, self.LD, self.CK = (K("full_attention_interval"), K("ssm.group_count"),
                                                     K("ssm.state_size"), K("ssm.conv_kernel"))
+        self.LH = K("ssm.time_step_rank")
         self.rot = K("rope.dimension_count")
         self.qd, self.kvd, self.vd = self.H * self.hd, self.KV * self.hd, self.LH * self.LD
-        self.C = 3 * self.vd
+        self.kd = self.LK * self.LD
+        self.C = 2 * self.kd + self.vd
+        if self.moe:
+            self.E, self.topk, self.F = K("expert_count"), K("expert_used_count"), K("expert_feed_forward_length")
+        self.route_log = []                     # per layer: [N, topk] expert ids in rank order (MoE)
         self.emb_rows = self.vocab = len(kv["tokenizer.ggml.tokens"])
         self.limit = ga.specials(g)[-1]
         self.inv_freq = np.exp(-np.log(np.float64(np.float32(self.theta))) * np.arange(0, self.rot, 2) / self.rot)
@@ -234,9 +245,11 @@ class Q35Ref(ref_asmbin.Model):
                     win = np.concatenate([cs, mixed[None]], 0)
                     y = self.silu((win * conv).sum(0))
                     cs = win[1:]
-                    q, k, v = (y[i * vd:(i + 1) * vd].reshape(LH, LD) for i in range(3))
-                    q = (l2(q) / np.sqrt(LD)).astype(f32)
-                    k = l2(k).astype(f32)
+                    kd, LK = self.kd, self.LK
+                    q, k = y[:kd].reshape(LK, LD), y[kd:2 * kd].reshape(LK, LD)
+                    v = y[2 * kd:].reshape(LH, LD)
+                    q = (l2(q) / np.sqrt(LD)).astype(f32)[np.arange(LH) % LK]
+                    k = l2(k).astype(f32)[np.arange(LH) % LK]
                     beta = self.sigmoid(bb)
                     sp = aa + dtb.astype(np.float64)
                     sp = np.where(sp > 20, sp, np.log1p(np.exp(np.minimum(sp, 20))))
@@ -250,6 +263,9 @@ class Q35Ref(ref_asmbin.Model):
                     on[pos] = (self.rms(o, nw) * self.silu(z)).reshape(-1)
                 x = x + self.mm(self.mat(b + "ssm_out.weight", dim, vd), on)
             n = self.rms(x, self.vec(b + "post_attention_norm.weight", dim))
+            if self.moe:
+                x = x + self.moe_ffn(b, n)
+                continue
             tg, tu = ttype(b + "ffn_gate.weight"), ttype(b + "ffn_up.weight")
             to8 = (tg == Q4K) != (tu == Q4K)
             gu = self.mm(np.concatenate([self.mat(b + "ffn_gate.weight", hid, dim, to8),
@@ -257,15 +273,74 @@ class Q35Ref(ref_asmbin.Model):
             x = x + self.mm(self.mat(b + "ffn_down.weight", dim, hid), self.silu(gu[:, :hid]) * gu[:, hid:])
         h = self.rms(x, self.vec("output_norm.weight", dim))
         out = np.empty((N, self.vocab), dtype=f32)
+        head = "output.weight" if "output.weight" in self.g.tensors else "token_embd.weight"
         for r in range(0, self.vocab, 16384):
             e = min(self.vocab, r + 16384)
-            out[:, r:e] = self.mm(self.mat("token_embd.weight", self.vocab, dim, True, [(r, e)]), h)
+            out[:, r:e] = self.mm(self.mat(head, self.vocab, dim, True, [(r, e)]), h)
         return out
+
+    def exp_rows(self, name, e, M, K):
+        """float32 [M, K]: expert e of a stacked expert tensor [K, M, E], as the engine computes with it
+        (Q8_0 and Q4_K as they are; the other types through the loader's conversion to Q8_0)."""
+        dims, t, off = self.g.tensors[name]
+        if dims[:2] != [K, M] or len(dims) != 3 or e >= dims[2]:
+            raise SystemExit("%s: dims %r, want [%d, %d, E]" % (name, dims, K, M))
+        rs = ga.SRC_ROW[t](K)
+        o = self.g.data + off + e * M * rs
+        blk = np.asarray(self.g.m[o:o + M * rs]).reshape(M, rs)
+        if t in ga.ROWS:
+            rows, wt = ga.ROWS[t](blk.reshape(M, -1, ga.BLOCK[t][0])), (2 if t == ga.T_Q4_K else 0)
+        else:
+            rows, wt = ga.f32_q8_rows(ga.float_rows(blk, t)), 0
+        return ga.dequant(rows, wt, K)
+
+    def route(self, logits):
+        """[N, E] float32 router logits -> ids [N, k] in rank order (larger logit first, then lower id; -0 as
+        +0) and weights [N, k]: exp(l - l_max) in float64 rounded to float32, divided by their sum taken in
+        rank order in float32."""
+        f32, N, k = np.float32, logits.shape[0], self.topk
+        l = np.where(np.isnan(logits), -np.inf, logits).astype(f32) + f32(0)
+        ids = np.stack([np.lexsort((np.arange(self.E), -l[i]))[:k] for i in range(N)])
+        ls = np.take_along_axis(l, ids, 1)
+        ex = np.exp((ls - ls[:, :1]).astype(f32).astype(np.float64)).astype(f32)
+        s = np.zeros(N, f32)
+        for j in range(k):
+            s = (s + ex[:, j]).astype(f32)
+        return ids, (ex / s[:, None]).astype(f32)
+
+    def moe_ffn(self, b, n):
+        """The qwen35moe FFN on [N, dim] normed inputs: router, top-k, the experts' SwiGLU, the shared
+        expert times sigmoid(gate . n); the products summed per output in ascending expert id, each
+        an fma (float64 product and sum, then float32), the shared one last."""
+        f32, f64, N, dim, F, Fs = np.float32, np.float64, n.shape[0], self.dim, self.F, self.hid
+        Wr = np.frombuffer(self.g.raw(b + "ffn_gate_inp.weight", 4 * dim * self.E).tobytes(), "<f4").reshape(self.E, dim)
+        logits = (n.astype(f64) @ Wr.astype(f64).T).astype(f32)
+        ids, w = self.route(logits)
+        self.route_log.append(ids)
+        y = np.zeros((N, self.topk, dim), f32)
+        for e in np.unique(ids):
+            pos, slot = np.nonzero(ids == e)
+            gu = self.mm(np.concatenate([self.exp_rows(b + "ffn_gate_exps.weight", e, F, dim),
+                                         self.exp_rows(b + "ffn_up_exps.weight", e, F, dim)]), n[pos])
+            y[pos, slot] = self.mm(self.exp_rows(b + "ffn_down_exps.weight", e, dim, F),
+                                   self.silu(gu[:, :F]) * gu[:, F:])
+        gu = self.mm(np.concatenate([self.mat(b + "ffn_gate_shexp.weight", Fs, dim),
+                                     self.mat(b + "ffn_up_shexp.weight", Fs, dim)]), n)
+        ys = self.mm(self.mat(b + "ffn_down_shexp.weight", dim, Fs), self.silu(gu[:, :Fs]) * gu[:, Fs:])
+        gd = (n.astype(f64) @ self.vec(b + "ffn_gate_inp_shexp.weight", dim).astype(f64)).astype(f32)
+        g = (1.0 / (1.0 + np.exp(-gd.astype(f64)))).astype(f32)
+        acc = np.zeros((N, dim), f32)
+        order = np.argsort(ids, axis=1, kind="stable")
+        for j in range(self.topk):
+            s = order[:, j]
+            we = w[np.arange(N), s][:, None].astype(f64)
+            acc = (we * y[np.arange(N), s].astype(f64) + acc.astype(f64)).astype(f32)
+        return (g[:, None].astype(f64) * ys.astype(f64) + acc.astype(f64)).astype(f32)
 
 
 def reference(path, file_values=False):
     arch = ga.GGUF(path).kv["general.architecture"]
-    return (Q35Ref if arch in (b"qwen35", "qwen35") else GgufRef)(path, file_values)
+    return (Q35Ref if arch in (b"qwen35", "qwen35", b"qwen35moe", "qwen35moe") else GgufRef)(path, file_values)
 
 
 def compare(ref, got):
