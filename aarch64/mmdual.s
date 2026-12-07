@@ -89,6 +89,8 @@ mm_sel:         .skip   8                       // object of the current phase: 
         PHASE   dot_f32h_avx2
         PHASE   saxpy_f32h_avx2
         PHASE   q8_emb_row
+        PHASE   q8_quant_to
+        PHASE   q8_xfn
 
         FASTANY q8b_pf_supported
         FASTANY q8b_pf_q4

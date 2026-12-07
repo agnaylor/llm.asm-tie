@@ -1612,6 +1612,64 @@ q8b_pxi8:  .skip Q8B_MAX * (Q8_MAX_K / 32) * 4
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
         .include "q6k.inc"                      // fast mode's Q6_K rows
 
+// ----------------------------------------------------------------------------
+// One vector of a prompt chunk anywhere in memory (moe.inc's pool jobs over
+// experts x row blocks). A vector of K values takes VS(K) = K + 3K/8 bytes:
+// codes [K], scales [K/8], block sums [K/8], int8 sums [K/8] (q8_xs, q8_xsum,
+// q8_xi8 per block of 32).
+//
+// q8_quant_to(x0 x, x1 nb, x2 codes, x3 scales, x4 sums, x5 int8 sums):
+// blocks [0, nb) of x quantized as quantize_x_q8_0 does (each block on its
+// own: blocks b of any vector get its bytes). Thread-safe. Clobbers x0,
+// x4, x5, x9-x17, v0-v7, v16-v30.
+//
+// q8_xfn(w0 weight type) -> x0: the one-vector entry prompt chunks run on a
+// matrix outside the copy table (q8b_plain's kernel: x0 W, x2 out, x3 K, x4
+// r0, x5 r1; x7 codes, x8 scales, x16 block sums, x17 int8 sums), or 0 where
+// this build or mode reads that type's chunks otherwise (q4kb, no q8b_plain).
+// Each row it writes is that kernel's row result: the bytes of
+// matmul_q8_0_range on one vector. Clobbers x9.
+// ----------------------------------------------------------------------------
+        .global q8_quant_to
+        .global q8_xfn
+        .type q8_quant_to, %function
+q8_quant_to:
+        mov     x10, x1
+        mov     x11, x2
+        mov     x12, x3
+        QXQ
+        ret
+        .size q8_quant_to, . - q8_quant_to
+
+        .type q8_xfn, %function
+q8_xfn:
+        .if     Q8B_PLAIN && A64_EXACT
+        cbz     w0, 1f
+        cmp     w0, #2
+        b.hi    9f
+        b.eq    2f
+        adr     x0, matmul_q4_0_range_x
+        ret
+1:      adr     x0, q8e_range_x
+        ret
+2:      adr     x0, matmul_q4k_range_x
+        ret
+        .elseif Q8B_PLAIN
+        cmp     w0, #2
+        b.hi    9f
+        b.ne    1f
+        adrp    x9, q4kb_on                     // Q4_K inputs per 256 (q4kb)
+        ldr     x9, [x9, :lo12:q4kb_on]
+        cbnz    x9, 9f
+1:      adrp    x9, q8_miss_xfn
+        add     x9, x9, :lo12:q8_miss_xfn
+        ldr     x0, [x9, w0, uxtw #3]
+        ret
+        .endif
+9:      mov     x0, #0
+        ret
+        .size q8_xfn, . - q8_xfn
+
         .if     !Q8_REPACK && !Q8_RTSEL
 // Stubs (every build except the repack and run-time selection builds): callers
 // in shared objects (model_init, q8_bench, main) always call these.
