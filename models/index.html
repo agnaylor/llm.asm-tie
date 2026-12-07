@@ -35,7 +35,7 @@
 </header>
 <main id="main" class="wrap article v models-index">
   <h1>Models</h1>
-  <p class="lede">The model families TIE runs. Each page says what the model is, where to get it, how to stand it up on Docker and on AWS, Azure and Google Cloud (Qwen3.5 on Docker only, until its model file ships), how to call it, and what we measured.</p>
+  <p class="lede">The model families TIE runs. Each page says what the model is, where to get it, how to stand it up on Docker and on AWS, Azure and Google Cloud (Qwen3.5 on Docker only, until its model file ships; Qwen3.6 on your own server, until it ships in an image), how to call it, and what we measured.</p>
   <div class="family-list wide">
     <a class="family" href="/models/kev/">
       <h2>Kev</h2>
@@ -51,6 +51,11 @@
       <h2>Qwen3.5</h2>
       <p>The newer Qwen generation, mostly built from layers whose cost doesn&#39;t grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it yourself.</p>
       <p class="family-meta">2B runs on both engines. No released images yet.</p>
+    </a>
+    <a class="family" href="/models/qwen36/">
+      <h2>Qwen3.6</h2>
+      <p>A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.</p>
+      <p class="family-meta">35B-A3B runs on both engines. No released images yet.</p>
     </a>
     <a class="family" href="/models/llama-qwen25/">
       <h2>Llama 3.x and Qwen2.5</h2>

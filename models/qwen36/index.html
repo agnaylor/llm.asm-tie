@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen3.6 on TIE · Trusted Inference Engine</title>
+<meta name="description" content="A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.">
+<meta property="og:title" content="Qwen3.6 on TIE">
+<meta property="og:description" content="A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TIE">
+<meta property="og:url" content="https://trustedinference.ai/models/qwen36/">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=3">
+<meta name="theme-color" content="#13131c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=16">
+<link rel="stylesheet" href="/article.css?v=2">
+<link rel="stylesheet" href="/models.css?v=11">
+</head>
+<body class="model-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header wrap">
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b></span></a>
+  <nav aria-label="Main">
+    <a href="/models/">Models</a>
+    <a href="/how-llms-work/">How LLMs work</a>
+    <a href="#get">Get it</a>
+    <a href="#run">Stand it up</a>
+    <a href="#call">Call it</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
+<main id="main" class="wrap article v has-toc">
+  <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Qwen3.6</p>
+  <h1>Qwen3.6-35B-A3B</h1>
+  <p class="lede">Qwen3.6-35B-A3B is a mixture of experts: 35 billion weights in all, of which each token uses about 3 billion. It needs the memory for all 35 billion, but each token reads only the experts it picks. TIE runs it from Unsloth&#39;s standard GGUF files on ARM64 and x86-64, and in exact mode the output is the same bytes on both and at every thread count.</p>
+
+  <details class="toc" open>
+    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
+    <nav aria-label="On this page"><ul>
+      <li class="l2"><a href="#compare">Speed against llama.cpp</a></li>
+      <li class="l2"><a href="#what">What it is</a></li>
+      <li class="l2"><a href="#variants">Variants</a></li>
+      <li class="l2"><a href="#get">Get it</a></li>
+      <li class="l3"><a href="#source">Build it yourself</a></li>
+      <li class="l2"><a href="#run">Stand it up</a></li>
+      <li class="l3"><a href="#server">Your own server</a></li>
+      <li class="l2"><a href="#call">Call it</a></li>
+      <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
+      <li class="l2"><a href="#sizing">Sizing and speed</a></li>
+      <li class="l3"><a href="#sizing-needs">What it needs</a></li>
+      <li class="l3"><a href="#sizing-tier">Fast enough?</a></li>
+      <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
+      <li class="l2"><a href="#licence">Licence and notices</a></li>
+      <li class="l2"><a href="#limits">Limits</a></li>
+      <li class="l2"><a href="#docs">More</a></li>
+    </ul></nav>
+  </details>
+  <p class="note new-here" style="margin-top:-12px">New to this? <a href="/how-llms-work/">How LLMs work</a>, in plain words.</p>
+
+  <dl class="spec glance">
+    <div><dt>What it is</dt><dd>Qwen3.6-35B-A3B, Alibaba&#39;s mixture-of-experts model. Apache-2.0.</dd></div>
+    <div><dt>Good for</dt><dd>A bigger model than the others here, on a CPU with the memory for it: 25 GiB with 4-bit weights, 35 GiB with 8-bit.</dd></div>
+    <div><dt>Shipped</dt><dd>Not yet. Build it yourself.</dd></div>
+    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>.</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 (the same engine as every other model), x86-64 (a separate build: <code>make inference MODEL_ARCH=qwen35</code>).</dd></div>
+  </dl>
+
+  <h2 id="compare">Speed against llama.cpp</h2>
+  <div class="table-scroll"><table class="bench versus">
+    <thead><tr><th colspan="2"> </th><th>TIE (exact)</th><th>llama.cpp</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Q8_0</td><td class="q">reading the prompt</td><td class="n" data-label="TIE (exact)">17.4 / 111.1 / 183.2</td><td class="n" data-label="llama.cpp">13.9 / 85.7 / 162.7</td></tr>
+      <tr><td class="k">Q8_0</td><td class="q">writing</td><td class="n" data-label="TIE (exact)">6.88 / 38.7 / 46.8</td><td class="n" data-label="llama.cpp">6.93 / 35.3 / 42.0</td></tr>
+      <tr><td class="k">UD-Q4_K_M</td><td class="q">reading the prompt</td><td class="n" data-label="TIE (exact)">14.6 / 91.3 / 146.4</td><td class="n" data-label="llama.cpp">10.8 / 71.4 / 134.8</td></tr>
+      <tr><td class="k">UD-Q4_K_M</td><td class="q">writing</td><td class="n" data-label="TIE (exact)">7.14 / 40.4 / 50.5</td><td class="n" data-label="llama.cpp">5.42 / 30.6 / 41.9</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Tokens per second at 1 / 8 / 16 threads, median of 3, on a Graviton3 r7g.4xlarge (16 vCPU): a 500-token prompt, then 128 written tokens. llama.cpp b12855 on the same files and instance. At one thread, Q8_0 writing is level with llama.cpp. The writing numbers were measured before the last prompt speedup, which didn&#39;t change the writing code.</p>
+
+  <h2 id="what">What it is</h2>
+  <p>The layers are Qwen3.5&#39;s: three in four (Gated DeltaNet) keep a fixed-size memory instead of a growing KV cache. Each layer&#39;s feed-forward part is 256 small experts plus one shared one; a router picks 8 experts per token, so most of the weights sit idle for any one token. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines">Details</a></p>
+  <p>In exact mode the router&#39;s scores, the choice between two equal scores and the order the experts&#39; outputs are added in are fixed, so the output is the same bytes on ARM64 and x86-64 and at every thread count. It is not llama.cpp&#39;s output bit for bit: llama.cpp breaks ties and adds the experts in another order.</p>
+  <p>A prompt is read in chunks, by expert: each expert&#39;s weights are read once for all the tokens in the chunk that picked it. In exact mode that gives the same bytes as one token at a time.</p>
+
+  <h2 id="variants">Variants</h2>
+  <div class="table-scroll wide"><table class="bench variants">
+    <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.6-35B-A3B">Qwen3.6-35B-A3B</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen36-q8">how</a></td><td class="n" data-label="Weights">36.9 GB</td><td class="q">Unsloth&#39;s 8-bit file. Run on Graviton3 and an Apple M5 Max; the same output at every thread count we tried.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.6-35B-A3B">Qwen3.6-35B-A3B</a>, UD-Q4_K_M</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen36-q4">how</a></td><td class="n" data-label="Weights">22.1 GB</td><td class="q">Unsloth&#39;s 4-bit file. Gave the 8-bit file&#39;s answer to our check prompt.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2 id="get">Get it</h2>
+  <h3 id="source">Build it yourself</h3>
+  <p>Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch a model file. The machine needs the memory under <a href="#sizing">Sizing and speed</a>.</p>
+  <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
+make inference-a64 server</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen36-q4">Qwen3.6-35B-A3B, UD-Q4_K_M <span class="badge warn">needs verification</span></h4>
+  <p>Unsloth&#39;s 4-bit file, the one we measured. The last line asks it a question from the command line.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+build/a64/asm-llm -m models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen36-q8">Qwen3.6-35B-A3B, Q8_0 <span class="badge warn">needs verification</span></h4>
+  <p>Unsloth&#39;s 8-bit file, the one we measured.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3.6-35B-A3B-Q8_0.gguf \
+  https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-Q8_0.gguf
+build/a64/asm-llm -m models/Qwen3.6-35B-A3B-Q8_0.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+
+  <h2 id="run">Stand it up</h2>
+  <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <section class="recipe">
+    <h3 id="server">Your own server <span class="badge warn">needs verification</span></h3>
+    <p>No container or bare-metal image carries Qwen3.6 yet. On the machine you built on, start the server on the model file; <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+  -model models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -model-name qwen3.6-35b-a3b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>One request at a time per engine: a mixture of experts doesn&#39;t decode several requests together yet.</li>
+      <li>The model loads before the server answers; with 25 to 35 GiB to read, give it time.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer.</li>
+    </ul>
+  </section>
+
+  <h2 id="call">Call it</h2>
+  <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
+  <section class="endpoint">
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge warn">needs verification</span></h3>
+    <p>OpenAI chat completions, as for every model.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;model&quot;:&quot;qwen3.6-35b-a3b&quot;,&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+
+  <h2 id="sizing">Sizing and speed</h2>
+  <h3 id="sizing-needs" class="table-head">What it needs</h3>
+  <div class="table-scroll wide"><table class="bench sizing">
+    <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Qwen3.6-35B-A3B, Q8_0</td><td class="n">34.5 GiB</td><td class="n">16</td><td class="q">Peak memory on Graviton3. The file is 36.9 GB.</td></tr>
+      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="n">24.5 GiB</td><td class="n">16</td><td class="q">Peak memory on Graviton3. The file is 22.1 GB; its 5- and 6-bit expert rows become 8-bit at load.</td></tr>
+    </tbody>
+  </table></div>
+  <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
+  <div class="table-scroll wide"><table class="bench tiers">
+    <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Qwen3.6-35B-A3B, Q8_0</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads</td><td class="n">38.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3.6-35B-A3B, Q8_0</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">46.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads</td><td class="n">40.4 tok/s</td><td><span class="badge ok">good</span></td></tr>
+      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">50.5 tok/s</td><td><span class="badge ok">good</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note"><strong>Recommended for Qwen3.6-35B-A3B, Q8_0:</strong> r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads, 38.7 tok/s.</p>
+  <p class="note"><strong>Recommended for Qwen3.6-35B-A3B, UD-Q4_K_M:</strong> r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads, 40.4 tok/s.</p>
+  <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
+  <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
+
+  <h2 id="how">How it works and what's non-obvious</h2>
+  <dl class="spec how">
+    <div><dt>Terms on this page</dt><dd><ul class="plain"><li>GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. <code>.asmbin</code>: TIE&#39;s own format.</li><li>Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate.</li><li>Token: a piece of a word. tok/s: tokens per second.</li><li>Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time.</li><li>Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it.</li><li>llama.cpp: the widely used open-source engine we compare against, on the same file and machine.</li><li>Threads: CPU cores the engine uses.</li><li>Exact mode: the same output bytes on every machine and thread count. Fast mode differs from it only while reading prompts from 4-bit K files (Q4_K), in the last digits.</li></ul></dd></div>
+    <div><dt>8-bit or 4-bit weights</dt><dd>Against llama.cpp on the same file, 8-bit and 16-bit weights pick the same next token 97 to 98% of the time, and 4- to 6-bit weights 94 to 97%, scoring text within ±0.5% of llama.cpp (perplexity). Against the original model, Qwen3-1.7B picks the same top token 96.7% of the time at 8 bits and 85.8% at 4 bits. 4-bit reads half the bytes per token, so it writes faster where memory speed is the limit. The released images use 8 bits. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#quality">Quality details</a></dd></div>
+    <div><dt>Threads help prompts more than answers</dt><dd>Reading a prompt is arithmetic, and it keeps getting faster with more threads, past 32 on the 64-vCPU Gravitons. Writing the answer reads every weight once per token, so memory speed limits it. On a c9g.4xlarge (AWS Graviton5, 16 vCPU) it stops improving at about 8 threads. A c9g.16xlarge (64 vCPU) has two memory banks (NUMA nodes); TIE splits the weights across both and scales to 16. More threads than CPUs slows it down: TIE runs one thread per CPU and respects a container&#39;s CPU limit. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#thread-count-and-instance-size">Thread benchmarks</a></dd></div>
+    <div><dt>Fast enough to use</dt><dd>Matching llama.cpp doesn&#39;t help if the answer crawls. Adults read about 238 to 260 words a minute (<a href="https://doi.org/10.1016/j.jml.2019.104047">Brysbaert, 2019</a>), about 4 to 7 tokens a second, so a chat you read as it streams needs about 10 tok/s; hosted chat services aim for 30 or more. We mark each measured machine good (20 tok/s or more, what apps and agents should target), usable (10 to 20) or batch only (under 10). Decisions (Kev, <code>/v1/decide</code>) sit inside someone else&#39;s request, so they&#39;re judged on time per request: about 1 second or less. Embeddings and reranking run in batches and have no floor; their pages show throughput.</dd></div>
+    <div><dt>Same input, same output</dt><dd>Exact mode gives byte-identical output on ARM64 and x86-64 and at any thread count. The router&#39;s scores are added up in a fixed order, an equal score goes to the lower-numbered expert, and the chosen experts&#39; outputs are added in expert order, not in the order they were picked. Fast mode differs only while reading prompts from 4-bit K files (Q4_K).</dd></div>
+    <div><dt>Memory, not speed, sets the machine</dt><dd>All 35 billion weights must be in memory, but each token reads only the 8 experts it picked and the shared one, about 3 billion weights. That is why it writes about 40 to 50 tok/s on 16 vCPU.</dd></div>
+  </dl>
+
+  <h2 id="licence">Licence and notices</h2>
+  <p>Qwen3.6-35B-A3B is Apache-2.0 (Qwen team, Alibaba Cloud).</p>
+  <p>TIE itself is MIT.</p>
+
+  <h2 id="limits">Limits</h2>
+  <ul class="plain">
+    <li>No released container or bare-metal image yet.</li>
+    <li>GGUF files only; there is no <code>.asmbin</code> form.</li>
+    <li>One request at a time per engine.</li>
+    <li>Thinking is off unless you ask for it (<code>--think</code> on the command line); the Qwen3.6 template has it on by default.</li>
+    <li>The server and its endpoints have not been run with this model yet; the command line has.</li>
+  </ul>
+
+  <h2 id="docs">More</h2>
+  <ul class="plain">
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines">Qwen3.6-35B-A3B in MODELS.md</a></li>
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md#mixture-of-experts-gguf-qwen35moe-qwen36-35b-a3b">How the mixture of experts runs (DESIGN.md)</a></li>
+  </ul>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span>
+    <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
+  </div>
+</footer>
+<script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=2" defer></script>
+<script src="/nav.js?v=1" defer></script>
+</body>
+</html>
