@@ -2628,6 +2628,126 @@ table was not retuned for this model.
 
 See [docs/VERIFICATION.md](../docs/VERIFICATION.md#not-tested).
 
+## Mixture of experts (GGUF `qwen35moe`: Qwen3.6-35B-A3B)
+
+Qwen3.6-35B-A3B is the Qwen3.5 hybrid (40 layers, 10 x (3 Gated DeltaNet +
+1 full attention), dim 2048) with a mixture-of-experts FFN: 256 experts of
+width 512, 8 per token, and a shared expert of width 512 whose output is
+scaled by `sigmoid(w . x)`. The engine reads llama.cpp's GGUF files of it
+directly (`general.architecture qwen35moe`); there is no `.asmbin` form.
+
+Files: `aarch64/moe.inc` (included by `transformer.s`), `aarch64/gguf.s`
+(keys, tensors, plan), `scripts/gguf_ref.py` (numpy reference),
+`aarch64/tests/gen_moe_gguf.py`, `aarch64/tests/moe_test.py`.
+
+### What the GGUF file differs in
+
+- Keys under `qwen35moe.`: the Qwen3.5 ones without `feed_forward_length`,
+  plus `expert_count`, `expert_used_count`, `expert_feed_forward_length`,
+  `expert_shared_feed_forward_length`. Refused outside 1..256 experts, 1..16
+  per token, an expert width that is a multiple of 256 up to 2048 (one line).
+- DeltaNet key heads `ssm.group_count` (16), value heads
+  `ssm.time_step_rank` (32). llama.cpp's converter stores the value heads
+  tiled (`[k0 .. k15 | k0 .. k15]`): value head `j` reads key head `j % 16`,
+  where a Hugging Face / `.asmbin` file has `j / 2`. `CTX_LIN_TILED` (set by
+  `gg_plan` for any GGUF file with fewer key than value heads) selects the
+  index in `deltanet_heads_range`; the rest of the DeltaNet code is the
+  grouped-head code. A Qwen3.5 GGUF file with grouped heads now loads too.
+- An untied `output.weight` (kept in `CTX_LM_PTR`, as for Qwen3 GGUF files).
+- Per layer: `ffn_gate_inp` (router, F32 [dim, E]), `ffn_gate_exps` /
+  `ffn_up_exps` [dim, F, E], `ffn_down_exps` [F, dim, E] (3D, expert-major),
+  `ffn_{gate,up,down}_shexp`, `ffn_gate_inp_shexp` (F32 [dim]).
+- The Qwen3.6 chat template (8,057 bytes, FNV-1a `0x77679534b83745d6`) is a
+  known template; the CLI renders the built-in Qwen template (thinking off
+  unless `--think`).
+
+### Layout
+
+- The shared expert is the layer's dense FFN: slots 4 / 5, `hidden_dim` =
+  its width, the dense code's weight types.
+- The router and the shared expert's gate stay F32 (items, `LT_MOE_ROUTER`,
+  `LT_MOE_SHG`).
+- The experts are two matrices per layer, never repacked: `LT_MOE_GU` holds
+  every expert's gate rows (E x F, expert-major), then every expert's up
+  rows; `LT_MOE_DOWN` the down rows (E x dim, K = F). Q4_K stays Q4_K where
+  gate and up both are; every other type becomes Q8_0 rows at load (Q5_K,
+  Q6_K through the existing conversions). A plain-row matrix is what every
+  build's kernels take at any row offset (`q8_miss_fn`), so an expert is a
+  pointer and a row count.
+- Prompts are read one token at a time (`tfb_setup` refuses a mixture of
+  experts), so a chunked prompt and `--dump-all-logits` give the same bytes.
+
+### Arithmetic (exact mode: the same bytes at every thread count)
+
+Per token and layer, on the post-attention-normed `x`:
+
+1. `logits[e] = router[e] . x`: one `dot_f32_avx2` per expert (the order of
+   the W_a / W_b dots), a pool job split by expert only.
+2. Top-k in rank order: larger logit first, then lower expert id; -0 counts
+   as +0, NaN as -inf. One pass with an insertion list; an equal logit never
+   displaces an entry already in it.
+3. `e_j = (float)exp_f64((double)(l_j - l_0))`, `S` their float sum in rank
+   order, `w_j = e_j / S` (llama.cpp: softmax over all experts, then the
+   selected weights renormalised; the same values but for rounding).
+4. `x` quantized once; one pool job (`gqa_attn_range` packed argument 2,
+   `moe_range`) computes the k experts' gate and up rows in blocks of 4 rows,
+   each row one `matmul_q8_0_range` dot; then `h = silu(gate) * up` per expert.
+5. `y_e = down_e . h_e`: one `tp_matmul_q8_0` per expert (h_e quantized on
+   its own, as one token's activations are).
+6. Shared expert: the dense FFN into its own buffer; `gs = (float)(1 / (1 +
+   exp_f64(-(shg . x))))`.
+7. `out[r] = fma(gs, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0)))`,
+   the experts in ascending id (not rank), the shared one last, every term
+   an `fmla` on its own output lane. The caller adds the residual.
+
+Dispatches per layer: router, gate | up, k downs, the shared expert's two;
+fusing the downs into one job (activations per expert) is the next step for
+speed.
+
+### Verified, and how
+
+- Synthetic (`gen_moe_gguf.py`: dim 256, 4 layers LLLF, 2 key / 4 value
+  DeltaNet heads, 16 experts top-4, width 256; router rows copied so that
+  five experts of layer 0 tie to the bit and only four can be taken; a
+  Q4_K_M-shaped file with Q4_K gate / up and Q5_K / Q6_K down; a file with
+  equal head counts and top-1; five refusals) against `gguf_ref.py`
+  (`make test-moe-a64`): the engine picks the reference's experts, in rank
+  order, in every layer of every prompt whose logits agree to 1e-5, and the
+  same expert sets on all 14 x 4 (token, layer) pairs of a longer prompt;
+  half or more of the one-token prompts agree to about 1e-7 of the logit
+  spread (ties included), the rest and the longer prompts to 1e-2 after an
+  int8 rounding falls the other way (the Qwen3.5 behaviour above); exact and
+  fast give the same bytes at 1, 3, 8 and 17 threads.
+- Real weights on an Apple M5 Max (Linux VM, 16 vCPUs):
+  - Unsloth's Qwen3.6-35B-A3B-Q8_0.gguf: correct short answers; exact and
+    fast give the same logits at 4, 7 and 16 threads; peak RSS 34.4 GiB.
+    Against `gguf_ref.py` on 8 tokens: the same top-1 at all 8, KL 1.8e-3,
+    largest difference 5e-3 (first token) to 2.5e-2 (last) of the spread;
+    the same expert set in 279 of 320 (token, layer) pairs, all of the first
+    and third token's 40 layers; each other pair has one expert swapped, 74
+    of the 78 swapped entries at rank 8, more of them the further the
+    hidden state has drifted.
+    Against llama.cpp (CPU build of f10ff3b, its `ffn_moe_topk` /
+    `ffn_moe_logits` taps, the same 93 tokens of English text): the same
+    expert set in 3,370 of 3,720 (token, layer) pairs (90.6%; token 0 all
+    40 layers, tokens 1-3 99.2%, later tokens about 90%). Each difference is
+    an expert llama.cpp ranks 9th to 13th, its router logit within 2.2e-2 of
+    the spread below llama.cpp's 8th (median 2.2e-3); llama.cpp's own 8th-9th
+    margin is under 2e-2 of the spread in 75% of all pairs, so the eighth
+    slot is close to a tie most of the time. Logits: the same top-1 at 88 of
+    93 positions, KL(llama.cpp || TIE) 1.3e-3; perplexity of the text 7.31
+    (llama.cpp 7.38).
+  - Unsloth's UD-Q4_K_M file: the Q8_0 file's answer to the same prompt,
+    the same logits at 3 and 8 threads, peak RSS 24.4 GiB.
+- Every other model's output is unchanged: the exact, fast and dual
+  binaries of the commit before and after (dual also with `--fast` and
+  `--fast-prompt`) print the same bytes (text, errors, `--dump-all-logits`
+  files) on all 177 files `gen_synth_model.py` (both architectures) and
+  `gen_gguf.py` write, refusals included, and on real Qwen3-0.6B (Q8_0,
+  Q4_K_M, `.asmbin`), Qwen3.5-2B (Q8_0, Q4_K_M, `.asmbin`), Llama-3.2-1B,
+  Qwen2.5-0.5B and SmolLM2-360M files: 1,874 comparisons. No Mistral or
+  Phi-4-mini file was compared.
+
 ## Not tested, or open
 
 See [docs/VERIFICATION.md](../docs/VERIFICATION.md#not-tested), the single list for the repository.
