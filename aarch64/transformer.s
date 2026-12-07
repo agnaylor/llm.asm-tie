@@ -1215,10 +1215,33 @@ model_free:
         .equ    TF_KVB,    144          // layer_kv_base_bytes
         .equ    TF_FRAME,  160
 
-// Weight type of the next matmul: this layer's (x27) type of that matrix.
+// Weight type of the next matmul: this layer's (x27) type of that matrix
+// (wt_* at the end of this file: --fast-native's copies). Clobbers x9-x11.
 .macro  SET_WT which
         ldrb    w0, [x27, #\which]
-        bl      matmul_set_wq4
+        bl      wt_\which
+.endm
+// w0 = the LM head's weight type: 3 (fast mode, Q6_K rows, no Q8_0 copy)
+// where gguf.s kept them, with g_q6w at the head; else w0 as it is.
+// Clobbers x9, x10.
+.macro  LM_Q6
+        ADDR    x9, g_gg_embq6
+        ldr     x10, [x9]
+        ADDR    x9, g_gg_lmq6
+        ldr     x9, [x9]
+        orr     x10, x10, x9
+        cbz     x10, 802f
+        mov     w0, #3
+        ldr     x9, [x19, #CTX_LM_PTR]
+        cbnz    x9, 803f
+        ldr     x9, [x19, #CTX_EMB_PTR]
+803:
+        ADDR    x10, g_q6w
+        str     x9, [x10]
+        mov     x9, #1
+        ADDR    x10, g_q6nq8
+        str     x9, [x10]
+802:
 .endm
 
         .type transformer_forward, %function
@@ -1290,7 +1313,7 @@ transformer_forward:
         mov     x2, x9
         mov     w3, w13
         mov     x4, x11
-        bl      q8_emb_row                      // the row, also of an interleaved embedding
+        bl      emb_row                         // the row, also of an interleaved embedding
         ldr     x1, [x19, #CTX_BUF_X]
         ldr     x2, [x19, #CTX_DIM]
         ldr     w13, [x19, #CTX_Q4_EMBED]
@@ -1581,7 +1604,7 @@ transformer_forward:
         b.eq    .Ltf_done
 
         ldr     w0, [x19, #CTX_Q4_EMBED]        // LM head uses the embedding weight type
-        bl      matmul_set_wq4
+        bl      lm_set_wq4
         ldr     x0, [x19, #CTX_LM_PTR]          // an untied head (GGUF output.weight, Q8_0)
         cbnz    x0, 1f
         ldr     x0, [x19, #CTX_EMB_PTR]
@@ -1751,13 +1774,13 @@ tfb_setup:
         add     x21, x21, #LT_STRIDE
         subs    x22, x22, #1
         b.ne    1b
-        ldr     w9, [x19, #CTX_Q4_LAYERS]       // Q4 matrices: prompt chunks
-        ldr     w10, [x19, #CTX_Q4_EMBED]       // with the Q4 kernels
-        orr     w9, w9, w10
-        cbz     w9, 14f
-        ldr     w0, [x19, #CTX_Q4_TYPE]         // q4kb: Q4_K projections
-        bl      q8b_pf_q4
-        cbz     x0, 8f
+        bl      pf_q4_sel                       // Q4 matrices: prompt chunks with the Q4
+        cbz     x0, 8f                          // kernels (q8b_pf_q4), at the end of this file
+        nop                                     // (main's code size here)
+        nop
+        nop
+        nop
+        nop
 14:
         // slot 0: the model's arena; slots 1 .. B-1: one arena each
         ldp     x23, x24, [x19, #CTX_ARENA_BASE]
@@ -2265,7 +2288,7 @@ tfb_embed:
         mov     x2, x9
         mov     w3, w13
         mov     x4, x11
-        bl      q8_emb_row
+        bl      emb_row   
         ldr     x1, [x19, #CTX_BUF_X]
         ldr     x2, [x19, #CTX_DIM]
         ldr     w13, [x19, #CTX_Q4_EMBED]
@@ -2859,7 +2882,7 @@ transformer_forward_batch:
         mov     x0, #PH_RES_FIN
         PROF_B
         TRC_B   (TRC_K_PH+PH_RES_FIN)
-        bl      tfb_run
+        bl      tfb_run_lm
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_RES_FIN)
         ldr     x0, [x19, #CTX_LM_PTR]          // untied LM head, else the tied one
@@ -5525,6 +5548,131 @@ ga_merge:
         ret
         .size ga_merge, . - ga_merge
 
+        .text
+// --fast-native (gguf.s): the weight type of the next matmul and its rows.
+// Here, after the hot code, so that it keeps main's addresses.
+.macro  WT_STUB which
+        .if     \which == LT_WT_PROJ
+        ldr     x9, [x27, #LT_QKM]              // --fast-native, q | k Q4_K and v Q6_K:
+        cbz     x9, 804f                        // 4, generating reads the copy (gguf.s):
+        mov     w0, #4                          // rows below q_dim + kv_dim as Q4_K
+        ADDR    x10, g_q4mw                     // at g_q4mw, the rest as Q6_K (row r
+        str     x9, [x10]                       // at g_q6w + r * row bytes)
+        ldr     x9, [x19, #CTX_Q_DIM]
+        ldr     x10, [x19, #CTX_KV_DIM]
+        add     x9, x9, x10
+        ADDR    x10, g_q6split
+        str     x9, [x10]
+        ldr     x10, [x19, #CTX_DIM]
+        lsr     x10, x10, #8
+        mov     x11, #210
+        mul     x10, x10, x11
+        mul     x10, x10, x9
+        ldr     x9, [x27, #(LT_QKM + 8)]
+        sub     x9, x9, x10
+        ADDR    x10, g_q6w
+        str     x9, [x10]
+        ADDR    x10, g_q6nq8
+        str     xzr, [x10]
+        b       801f
+804:
+        .endif
+        ldr     x9, [x27, #(LT_Q6 + 8 * (\which - LT_WT_PROJ))]
+        cbz     x9, 801f
+        mov     w0, #3                          // fast mode: generating reads the Q6_K copy
+        ADDR    x10, g_q6w                      // (prompt chunks the Q8_0 matrix: matmul.s)
+        str     x9, [x10]
+        ADDR    x10, g_q6nq8
+        str     xzr, [x10]
+801:
+        b       matmul_set_wq4
+.endm
+        .type wt_LT_WT_PROJ, %function
+wt_LT_WT_PROJ:
+        WT_STUB LT_WT_PROJ
+        .type wt_LT_WT_OUT, %function
+wt_LT_WT_OUT:
+        WT_STUB LT_WT_OUT
+        .type wt_LT_WT_GU, %function
+wt_LT_WT_GU:
+        WT_STUB LT_WT_GU
+        .type wt_LT_WT_DOWN, %function
+wt_LT_WT_DOWN:
+        WT_STUB LT_WT_DOWN
+
+// pf_q4_sel (tfb_setup, x19 = ctx) -> x0: 1 without Q4 matrices, else
+// q8b_pf_q4(CTX_Q4_TYPE). --fast-native's Q6_K rows count too (their kernel
+// reads each vector's plain codes, as the Q4 kernels do). Clobbers x9, x10.
+        .type pf_q4_sel, %function
+pf_q4_sel:
+        ldr     w9, [x19, #CTX_Q4_LAYERS]
+        ldr     w10, [x19, #CTX_Q4_EMBED]
+        orr     w9, w9, w10
+        ADDR    x10, g_gg_q6any
+        ldr     x10, [x10]
+        orr     x9, x9, x10
+        mov     x0, #1
+        cbz     x9, 1f
+        ldr     w0, [x19, #CTX_Q4_TYPE]         // q4kb: Q4_K projections
+        b       q8b_pf_q4
+1:      ret
+
+// lm_set_wq4(w0 the embedding's type): the LM head's (LM_Q6), then
+// matmul_set_wq4.
+        .type lm_set_wq4, %function
+lm_set_wq4:
+        LM_Q6
+        b       matmul_set_wq4
+
+// tfb_run_lm(x0 phase): the LM head's weight type (Q8_0 here, or Q6_K rows),
+// not the last layer's, then tfb_run (transformer_forward_batch's last phase).
+        .type tfb_run_lm, %function
+tfb_run_lm:
+        stp     x0, x30, [sp, #-16]!
+        ldr     w0, [x19, #CTX_Q4_EMBED]
+        LM_Q6
+        bl      matmul_set_wq4
+        ldp     x0, x30, [sp], #16
+        b       tfb_run
+
+// emb_row: q8_emb_row's arguments (x0 W, x1 row, x2 K, w3 type, x4 stride).
+// With Q6_K rows (g_gg_embq6) the row as exact mode has it, the loader's
+// Q8_0 widening (gguf.s gg_c_q6k) in emb_q6 (one at a time: the caller's
+// buf_x is one too); else q8_emb_row. -> x0 the Q8_0 row.
+        .type emb_row, %function
+emb_row:
+        ADDR    x9, g_gg_embq6
+        ldr     x9, [x9]
+        cbz     x9, q8_emb_row
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        lsr     x9, x2, #8
+        mov     x10, #210
+        mul     x9, x9, x10
+        madd    x0, x1, x9, x0                  // the Q6_K row
+        mov     x3, x2
+        ADDR    x1, emb_q6
+        mov     x2, #1
+        bl      gg_c_q6k
+        ADDR    x0, emb_q6
+        ldp     x29, x30, [sp], #16
+        ret
+
+// x0 mm_prompt_q6(x0 on): mm_prompt; with --fast-native also g_q6pf = on
+// (matmul.s Q6ROUTE: while a prompt is read, Q6_K matrices read their Q8_0
+// rows, as the x86 engine's q8_prompt), returning its previous value.
+        .global mm_prompt_q6
+        .type mm_prompt_q6, %function
+mm_prompt_q6:
+        ADDR    x9, g_gg_q6
+        ldr     x9, [x9]
+        cbz     x9, mm_prompt
+        ADDR    x9, g_q6pf
+        ldr     x10, [x9]
+        str     x0, [x9]
+        mov     x0, x10
+        ret
+
         .bss
         .balign 64
 g_ctx:
@@ -5539,3 +5687,13 @@ g_model_err:                                    // message of the last model_ini
         .balign 64
 g_dn_job:                                       // deltanet_layer -> deltanet_heads_range
         .skip   64
+        .balign 64
+emb_q6:                                         // emb_row: a Q6_K row widened to Q8_0
+        .skip   8192 + 512
+        .balign 8
+        .global g_q6w, g_q6nq8, g_q4mw, g_q6split, g_q6pf
+g_q6pf: .skip   8                               // 1: a prompt is being read (mm_prompt_q6)
+g_q6w:  .skip   8                               // weight type 3: the Q6_K rows (q6k.inc)
+g_q6nq8: .skip  8                               // ... 1: no Q8_0 matrix besides them (the LM head)
+g_q4mw: .skip   8                               // weight type 4: the Q4_K rows (q6k.inc q6m_range)
+g_q6split: .skip 8                              // ... its first Q6_K row (at g_q6w + row * row bytes)

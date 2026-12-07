@@ -8,7 +8,7 @@ compares, byte for byte:
      fail the same way (no model, files the loaders refuse, a prompt past
      MAX_PROMPT_TOKENS);
   3. the generated text and the prompt logits in each mode (--exact, the
-     default; --fast; --fast-prompt), for the synthetic .asmbin files and the
+     default; --fast; --fast-prompt; --fast-native), for the synthetic .asmbin files and the
      generated GGUF files (Qwen3.5 with Q4_K matrices included), so the three
      flags mean the same on both
      (needs AVX-512 VNNI for the x86 fast modes);
@@ -91,7 +91,7 @@ def main():
     prompt = "hello world this is a test of the prompt and some more words to read"
     for name in sorted(n for n in os.listdir(md) if n.startswith("synth-s") and n.endswith(".asmbin")):
         m = os.path.join(md, name)
-        for mode in ([], ["--exact"], ["--fast"], ["--fast-prompt"],
+        for mode in ([], ["--exact"], ["--fast"], ["--fast-prompt"], ["--fast-native"],
                      ["--exact", "--kv", "f16"], ["--fast", "--kv", "f32"]):
             outs = []
             for b in (X, A):
@@ -134,7 +134,7 @@ def main():
                     gguf_to_asmbin.convert(gf, w, widen=True)
                     models.append((w, name + " --widen .asmbin"))
                 for m, what in models:
-                    for mode in ("--exact", "--fast", "--fast-prompt"):
+                    for mode in ("--exact", "--fast", "--fast-prompt", "--fast-native"):
                         outs = []
                         for b in (xb, A):
                             lf = os.path.join(d, "l")

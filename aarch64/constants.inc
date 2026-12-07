@@ -243,7 +243,8 @@
 .equ MF_GG_F32,             8           //   F32 -> Q8_0 rows (the exporter's rule)
 .equ MF_GG_F16,             9           //   F16 -> float32 -> Q8_0 rows
 .equ MF_GG_BF16,            10          //   BF16 -> float32 -> Q8_0 rows
-.equ LD_MAX_MATS,           5 * MODEL_MAX_LAYERS + 2  // q|k, v, o, gate|up, down per layer; embedding, untied LM head
+.equ MF_GG_Q6_KEEP,         11          //   Q6_K rows as the file has them (fast mode's copies, engine type 3)
+.equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
 .equ MAX_THREADS,           64
@@ -439,3 +440,5 @@
 .equ LT_PC_WT,              16          //   weight type
 .equ LT_PC_SIZE,            24
 .equ LT_PC_MAX,             3
+.equ LT_Q6,                 208         // fast mode: Q6_K copies of W_proj, W_out, gate | up, down_proj (0: none)
+.equ LT_QKM,                240         // --fast-native, q | k Q4_K and v Q6_K: q | k as Q4_K, then v as Q6_K (0: none)

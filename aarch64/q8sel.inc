@@ -1,3 +1,19 @@
+// Q6ROUTE: x9 = 1 when a matmul of weight type 3 or 4 (--fast-native: W the
+// Q8_0 matrix, g_q6w its Q6_K copy) reads W as Q8_0 rows: while a prompt is
+// read (g_q6pf, main.s mm_prompt_q6: the x86 engine's q8_prompt) and W has
+// Q8_0 rows (not the LM head: g_q6nq8). Else 0. Clobbers x9, x17 only.
+.macro  Q6ROUTE
+        mov     x9, #0
+        adrp    x17, g_q6pf
+        ldr     x17, [x17, :lo12:g_q6pf]
+        cbz     x17, 809f
+        adrp    x17, g_q6nq8
+        ldr     x17, [x17, :lo12:g_q6nq8]
+        cbnz    x17, 809f
+        mov     x9, #1
+809:
+.endm
+
 // ============================================================================
 // q8sel.inc -- run-time kernel selection (included by matmul.s in the
 // Q8_RTSEL=1 build, the default fast build; see DESIGN.md "Run-time kernel
@@ -174,16 +190,24 @@ q8_node_path:
 q8_hit_fn:      .quad   q8k_r2pf512             // W found in q8_tab: x0 = the copy
                 .quad   matmul_q4_0_range
                 .quad   matmul_q4k_range
+                .quad   q6v_range               // (3: Q6_K, never in the table)
+                .quad   q6m_range               // (4: Q4_K | Q6_K, never in the table)
 q8_miss_fn:     .quad   q8k_r2pf512             // any other W
                 .quad   matmul_q4_0_range
                 .quad   matmul_q4k_range
-q8_rp_fn:       .quad   0, 0, 0                 // repack for q8_register (0: none)
+                .quad   q6v_range
+                .quad   q6m_range
+q8_rp_fn:       .quad   0, 0, 0, 0, 0           // repack for q8_register (0: none)
 q8_hit_xfn:     .quad   q8k_r2pf512_x           // prompt chunks, by weight type
                 .quad   matmul_q4_0_range_x     // (q8_kxdesc, q4_kxdesc)
                 .quad   matmul_q4k_range_x
+                .quad   q6v_range_x
+                .quad   q6m_range_x
 q8_miss_xfn:    .quad   q8k_r2pf512_x
                 .quad   matmul_q4_0_range_x
                 .quad   matmul_q4k_range_x
+                .quad   q6v_range_x
+                .quad   q6m_range_x
 q8_hit_bfn:     .quad   0                       // prompt chunks, Q8_0 copies (q8_kbdesc)
 q8_sel_id:      .quad   Q8K_DEFAULT
         .global q8_prefer_mmla
@@ -211,6 +235,17 @@ matmul_q8_0_range:
         b.le    9f
         adrp    x16, q8_wtype
         ldr     w9, [x16, :lo12:q8_wtype]       // weight type
+        cmp     w9, #3                          // Q6_K rows (q6k.inc): their kernel,
+        b.lo    80f                             // or, for a prompt chunk, this matmul
+        Q6ROUTE                                 // as Q8_0 on W
+        cbnz    x9, 81f
+        ldr     w9, [x16, :lo12:q8_wtype]
+        cmp     w9, #3
+        b.eq    q6_dispatch
+        b       q6m_dispatch                    // 4: q | k Q4_K + v Q6_K
+81:
+        mov     w9, #0
+80:
         adrp    x16, q8_tab_n
         ldr     x7, [x16, :lo12:q8_tab_n]       // hi
         cbz     x7, 91f

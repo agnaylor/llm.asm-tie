@@ -43,6 +43,7 @@
 
         .text
         .global gg_parse, gg_plan, gg_tokenizer, gg_q8_rows, gg_item
+        .global g_gg_q6, g_gg_embq6, g_gg_lmq6, g_gg_q6any, gg_c_q6k
 
 .macro  ADDR reg, sym
         adrp    \reg, \sym
@@ -61,7 +62,8 @@
         .equ    PL_GRP,         168             // ME_GRP, ME_GMASK of the matrix
         .equ    PL_GMASK,       176
         .equ    PL_RT,          192             // PLAN_RUN: the engine's weight type of each run
-        .equ    PL_SIZE,        224
+        .equ    PL_SAVE,        224             // PLAN_Q6: PL_FMT kept
+        .equ    PL_SIZE,        240
         // gg_item kinds (ld_add_citem)
         .equ    GI_CONV,        1               // F32 [channel][tap] -> [tap][channel]; parameter: taps
         .equ    GI_FROWS,       2               // rows of any matrix type -> F32; parameter: MF_* | K << 8
@@ -1763,6 +1765,9 @@ gg_tname:
         mov     x3, #2
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_GU]
+        lsl     x0, x26, #1
+        mov     x1, x25
+        PLAN_Q6 2, 2
         PLAN_SEG 0, 10, x25, x26                // ffn_down [dim, hidden]
         mov     x0, x25
         mov     x1, x26
@@ -1770,6 +1775,79 @@ gg_tname:
         mov     x3, #1
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_DOWN]
+        mov     x0, x25
+        mov     x1, x26
+        PLAN_Q6 3, 1
+.endm
+
+// fast mode (g_gg_q6, mm_mode_set): after the matrix just added from runs
+// 0 .. \n - 1 at sp, a second one of the same rows when every run is Q6_K:
+// the file's rows (MF_GG_Q6_KEEP, engine type 3) into LT_Q6 slot \gi of the
+// layer (x24). Generating reads it; prompt chunks read the Q8_0 matrix (the
+// x86 loader's gg_e_q6reg). x0 = rows, x1 = K. Clobbers x0-x3, x9-x11.
+.macro  PLAN_Q6 gi, n
+        ADDR    x9, g_gg_q6
+        ldr     x9, [x9]
+        cbz     x9, 902f
+        ldr     x9, [x19, #CTX_VERSION]         // (not Qwen3.5: the x86 Qwen3.5 build widens)
+        cmp     x9, #ASMBIN_VERSION_V3
+        b.eq    902f
+        .irp    sg, 0, 1, 2, 3
+        .if     \sg < \n
+        ldr     x10, [sp, #PL_RUNS + \sg * 32 + 16]
+        cmp     x10, #MF_GG_Q6_K
+        b.ne    902f
+        .endif
+        .endr
+        mov     x10, #MF_GG_Q6_KEEP
+        .irp    sg, 0, 1, 2, 3
+        .if     \sg < \n
+        str     x10, [sp, #PL_RUNS + \sg * 32 + 16]
+        .endif
+        .endr
+        ldr     x11, [sp, #PL_FMT]
+        str     x11, [sp, #PL_SAVE]
+        mov     x10, #3
+        str     x10, [sp, #PL_FMT]
+        add     x2, x24, #(LT_Q6 + 8 * \gi)
+        mov     x3, #\n
+        bl      gg_add_mat
+        mov     x10, #1
+        ADDR    x9, g_gg_q6any
+        str     x10, [x9]
+        mov     x10, #MF_GG_Q6_K
+        .irp    sg, 0, 1, 2, 3
+        .if     \sg < \n
+        str     x10, [sp, #PL_RUNS + \sg * 32 + 16]
+        .endif
+        .endr
+        ldr     x11, [sp, #PL_SAVE]
+        str     x11, [sp, #PL_FMT]
+902:
+.endm
+
+// fast mode (g_gg_q6), not Qwen3.5: a one-run matrix at sp that is Q6_K
+// stays as the file's rows (MF_GG_Q6_KEEP, engine type 3: the LM head, a
+// tied embedding). x0 = 1 if so, else 0. Clobbers x9, x10.
+.macro  Q6_HEAD
+        mov     x0, #0
+        ADDR    x9, g_gg_q6
+        ldr     x9, [x9]
+        cbz     x9, 903f
+        ldr     x9, [x19, #CTX_VERSION]
+        cmp     x9, #ASMBIN_VERSION_V3
+        b.eq    903f
+        ldr     x10, [sp, #PL_RUNS + 16]
+        cmp     x10, #MF_GG_Q6_K
+        b.ne    903f
+        mov     x10, #MF_GG_Q6_KEEP
+        str     x10, [sp, #PL_RUNS + 16]
+        mov     x10, #3
+        str     x10, [sp, #PL_FMT]
+        mov     x0, #1
+        ADDR    x9, g_gg_q6any
+        str     x0, [x9]
+903:
 .endm
 
         .type gg_plan, %function
@@ -1840,6 +1918,9 @@ gg_plan:
         strb    w0, [x24, #LT_WT_PROJ]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
+        add     x0, x27, x28, lsl #1
+        mov     x1, x25
+        PLAN_Q6 0, 3
         b       3f
 2:
         // v of another type than q and k (one of them Q4_K): the three become
@@ -1868,6 +1949,43 @@ gg_plan:
         strb    w0, [x24, #LT_WT_PROJ]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
+        // --fast-native (g_gg_q6), q and k Q4_K, v Q6_K: a copy for generating,
+        // q | k as Q4_K (LT_QKM), then v as the file's Q6_K rows (LT_QKM + 8);
+        // the x86 loader's gg_e_qkvmix
+        ADDR    x9, g_gg_q6
+        ldr     x9, [x9]
+        cbz     x9, 3f
+        ldr     x9, [sp, #PL_RUNS + 16]
+        cmp     x9, #MF_GG_Q4K_Q8
+        b.ne    3f
+        ldr     x9, [sp, #PL_RUNS + 80]
+        cmp     x9, #MF_GG_Q6_K
+        b.ne    3f
+        mov     x10, #MF_GG_Q4_K
+        str     x10, [sp, #PL_RUNS + 16]
+        str     x10, [sp, #PL_RUNS + 48]
+        mov     x10, #4                         // (Q4_K, the file layout)
+        str     x10, [sp, #PL_FMT]
+        add     x0, x27, x28
+        mov     x1, x25
+        add     x2, x24, #LT_QKM
+        mov     x3, #2
+        bl      gg_add_mat
+        ldp     x9, x10, [sp, #PL_RUNS + 64]
+        stp     x9, x10, [sp, #PL_RUNS]
+        ldr     x10, [sp, #PL_RUNS + 88]
+        mov     x9, #MF_GG_Q6_KEEP
+        stp     x9, x10, [sp, #PL_RUNS + 16]
+        mov     x10, #3
+        str     x10, [sp, #PL_FMT]
+        mov     x0, x28
+        mov     x1, x25
+        add     x2, x24, #(LT_QKM + 8)
+        mov     x3, #1
+        bl      gg_add_mat
+        mov     x10, #1
+        ADDR    x9, g_gg_q6any
+        str     x10, [x9]
 3:
         PLAN_SEG 0, 7, x25, x27                 // attn_output [dim, q_dim]
         mov     x0, x25
@@ -1876,6 +1994,9 @@ gg_plan:
         mov     x3, #1
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_OUT]
+        mov     x0, x25
+        mov     x1, x27
+        PLAN_Q6 1, 1
         PLAN_FFN
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
@@ -1891,6 +2012,17 @@ gg_plan:
         ldr     x9, [sp, #PL_FMT]               // the embedding has no Q4_K kernel
         cmp     x9, #2
         b.eq    .Lgp_embq4
+        ADDR    x11, gg_tens                    // fast mode, tied, Q6_K: the file's rows
+        mov     x9, #TN_OUT
+        mov     x10, #TN_SIZE
+        madd    x11, x9, x10, x11
+        ldr     x11, [x11, #TN_SEEN]
+        cbnz    x11, 31f
+        Q6_HEAD
+        cbz     x0, 31f
+        ADDR    x9, g_gg_embq6
+        str     x0, [x9]
+31:
         mov     x0, x21
         mov     x1, x25
         add     x2, x19, #CTX_EMB_PTR
@@ -2032,6 +2164,9 @@ gg_plan:
         b.ne    4f
         FAIL    gg_e_outq4
 4:
+        Q6_HEAD                                 // fast mode, Q6_K: the file's rows
+        ADDR    x9, g_gg_lmq6
+        str     x0, [x9]
         mov     x0, x21
         mov     x1, x25
         add     x2, x19, #CTX_LM_PTR
@@ -2354,9 +2489,10 @@ gg_add_proj:
 // file row bytes} and their weight type are the caller's PL_* locals at its
 // sp. Appends the matrix to ld_mats.
 gg_add_mat:
-        stp     x29, x30, [sp, #-32]!
+        stp     x29, x30, [sp, #-48]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
         ADDR    x9, g_ld
         ldr     x10, [x9, #LD_NMAT]
         cmp     x10, #LD_MAX_MATS
@@ -2366,7 +2502,7 @@ gg_add_mat:
         mov     x11, #ME_SIZE
         ADDR    x19, ld_mats
         madd    x19, x10, x11, x19
-        add     x9, x29, #32                    // the caller's locals
+        add     x9, x29, #48                    // the caller's locals
         mov     x12, #0
         mov     x15, #0                         // the longest file row
 1:
@@ -2393,8 +2529,22 @@ gg_add_mat:
         ldr     x12, [x9, #PL_FMT]              // the engine's weight type
         mov     x13, #1
         stp     x13, x3, [x19, #ME_FMT]
+        mov     x21, #0
+        cmp     x12, #4                         // 4: Q4_K in the file layout, never
+        b.ne    11f                             // repacked (--fast-native's q | k copy)
+        mov     x12, #2
+        mov     x21, #1
+11:
         mov     x20, #0                         // engine type and row bytes: Q8_0, K + K/16
         add     x9, x1, x1, lsr #4
+        cmp     x12, #3                         // Q6_K kept (fast mode): K / 256 * 210
+        b.ne    10f
+        mov     x20, #3
+        lsr     x9, x1, #8
+        mov     x13, #210
+        mul     x9, x9, x13
+        b       1f
+10:
         cmp     x12, #2
         b.ne    1f
         mov     x20, #2                         // Q4_K, K/2 + K/16
@@ -2410,8 +2560,12 @@ gg_add_mat:
         stp     x0, x1, [x19, #ME_M]
         stp     x20, x2, [x19, #ME_TYPE]
         str     xzr, [x19, #ME_XROWS]
+        mov     x0, #0
+        cbnz    x21, 3f
+        ldr     x0, [x19, #ME_M]
         mov     x2, x20
         bl      q8_layout
+3:
         cbnz    x0, 2f
         ldr     x1, [x19, #ME_BYTES]
         mov     x2, #0
@@ -2419,8 +2573,9 @@ gg_add_mat:
         stp     x1, x0, [x19, #ME_DBYTES]
         str     x2, [x19, #ME_THP]
         mov     x0, x20
+        ldr     x21, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #32
+        ldp     x29, x30, [sp], #48
         ret
 8:
         FAIL    gg_e_meta
@@ -3011,6 +3166,33 @@ gg_q8_rows:
 3:
         ret
         .size gg_q8_rows, . - gg_q8_rows
+
+// gg_q6_keep(x0 src, x1 dst, x2 rows, x3 K): Q6_K rows as they are (fast
+// mode's copies). Leaf; clobbers x0-x2, x9, v0, v1.
+        .type gg_q6_keep, %function
+gg_q6_keep:
+        lsr     x9, x3, #8
+        mov     x10, #210
+        mul     x9, x9, x10
+        mul     x9, x9, x2                      // bytes, a multiple of 2
+        cbz     x9, 3f
+        cmp     x9, #32
+        b.lo    2f
+1:
+        ldp     q0, q1, [x0], #32
+        stp     q0, q1, [x1], #32
+        sub     x9, x9, #32
+        cmp     x9, #32
+        b.hs    1b
+        cbz     x9, 3f
+2:
+        ldrh    w10, [x0], #2
+        strh    w10, [x1], #2
+        subs    x9, x9, #2
+        b.ne    2b
+3:
+        ret
+        .size gg_q6_keep, . - gg_q6_keep
 
 // ----------------------------------------------------------------------------
 // gg_q4k_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF Q4_K rows -> the engine's
@@ -4430,7 +4612,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
         .global gg_conv
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
-        .quad   gg_c_f32, gg_c_f16, gg_c_bf16
+        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -4447,6 +4629,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     0, 0, 128, 32, 0                // F32
         FMT     gg_d_f16, 0, 64, 32, 0          // F16
         FMT     gg_d_bf16, 0, 64, 32, 0         // BF16
+        FMT     0, 0, 210, 256, 208             // Q6_K kept (fast mode)
 gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, gg_k8, gg_k9
                 .quad   gg_k10, gg_k11, gg_k12, gg_k13, gg_k14, gg_k15, gg_k16, gg_k17, gg_k18, gg_k19
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
@@ -4511,6 +4694,11 @@ gg_specials:
         .word   0
 
         .bss
+        .balign 8
+g_gg_q6:        .skip   8                       // 1: fast mode keeps Q6_K rows (mm_mode_set)
+g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
+g_gg_lmq6:      .skip   8                       // ... the untied LM head is Q6_K rows
+g_gg_q6any:     .skip   8                       // ... some matrix has them (tfb_setup)
         .balign 16
 g_gg:
         .skip   GG_SIZE

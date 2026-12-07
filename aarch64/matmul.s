@@ -1610,6 +1610,7 @@ q8b_pxi8:  .skip Q8B_MAX * (Q8_MAX_K / 32) * 4
         .endif  // Q8B_PLAIN
 
         .include "q4.inc"                       // Q4_0 / Q4_K plain kernels, dequant
+        .include "q6k.inc"                      // fast mode's Q6_K rows
 
         .if     !Q8_REPACK && !Q8_RTSEL
 // Stubs (every build except the repack and run-time selection builds): callers
@@ -1979,13 +1980,18 @@ q8_xsum:
 q8_xi8:
         .skip   (Q8_MAX_K / 32) * 4
         .balign 64
-q8_wtype:                                       // 0 Q8_0, 1 Q4_0, 2 Q4_K (matmul_set_wq4)
+q8_wtype:                                       // 0 Q8_0, 1 Q4_0, 2 Q4_K, 3 Q6_K, 4 Q4_K | Q6_K (matmul_set_wq4)
         .skip   4
         .balign 8
         .global q4kb_off
         .ifndef A64_DUAL
 q4kb_off:                                       // --no-q4k-batch (q4kb.inc)
         .skip   8
+        .comm   g_q6w, 8, 8                     // --fast-native's matmul state (q6k.inc):
+        .comm   g_q6nq8, 8, 8                   // defined in transformer.s, common symbols
+        .comm   g_q6pf, 8, 8                    // for links without it
+        .comm   g_q4mw, 8, 8
+        .comm   g_q6split, 8, 8
         .endif
 
         .text

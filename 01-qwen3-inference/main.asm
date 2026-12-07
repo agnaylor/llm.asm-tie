@@ -179,6 +179,7 @@ extern g_kv_f16
 extern g_kv_f16_ok
 extern msg_err_kv16
 extern matmul_isa_init
+extern g_gg_q4any
 extern g_q4kf_off
 %if WS_ON
 extern transformer_forward_batch
@@ -200,6 +201,7 @@ section .text
 global _start
 %if ARCH_GG
 global g_chat_pos
+global g_q6mode
 extern tok_tpl_close
 extern g_tok_tpl
 extern g_tpl_seq
@@ -522,14 +524,27 @@ _start:
     test    eax, eax
     jz      .chk_fastp
     mov     dword [rel opt_fast], 1
+    mov     dword [rel g_q6mode], 0
     jmp     .arg_next
 .chk_fastp:
     mov     rdi, r14
     lea     rsi, [rel flg_fastp]
     call    str_eq
     test    eax, eax
+    jz      .chk_fastn
+    mov     dword [rel opt_fast], 2
+    mov     dword [rel g_q6mode], 0
+    jmp     .arg_next
+.chk_fastn:
+    ; --fast-native: --fast-prompt, and generating reads Q6_K matrices (and
+    ; the q|k|v groups whose v is Q6_K) as the file's rows (gguf.asm)
+    mov     rdi, r14
+    lea     rsi, [rel flg_fastn]
+    call    str_eq
+    test    eax, eax
     jz      .chk_exact
     mov     dword [rel opt_fast], 2
+    mov     dword [rel g_q6mode], 1
     jmp     .arg_next
 .chk_exact:
     mov     rdi, r14
@@ -538,6 +553,7 @@ _start:
     test    eax, eax
     jz      .chk_noq4kb
     mov     dword [rel opt_fast], 0
+    mov     dword [rel g_q6mode], 0
     jmp     .arg_next
 .chk_noq4kb:
     ; --kv f16 | f32: the KV cache in 16-bit or 32-bit floats; without it,
@@ -3497,8 +3513,14 @@ ws_init:
     jb      .out
     cmp     qword [rbx + CTX_BB_X], 0   ; batched buffers (transformer_forward_batch)
     je      .out
-    cmp     dword [rbx + CTX_Q4_LAYERS], 0  ; the batched matmul is Q8_0 only
+    mov     eax, [rbx + CTX_Q4_LAYERS]  ; the batched matmul is Q8_0 only (and the
+    test    eax, eax                    ; Q6_K copies of fast mode, whose Q8_0 slots
+    jz      .q8only                     ; make a Q4-free file per-layer: gguf.asm)
+    cmp     eax, Q4C_PL
     jne     .out
+    cmp     dword [rel g_gg_q4any], 0
+    jne     .out
+.q8only:
     cmp     dword [rbx + CTX_Q4_EMBED], 0
     jne     .out
     ; one mapping: n logits rows, then per slot 1.. a block table and a
@@ -4512,12 +4534,13 @@ kn_arm:         db "r1legacy", 0, "r1none", 0, "r2pf512", 0, "il16sdot", 0, "il8
 msg_err_kname:  db "error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)", 10, 0
 flg_fast:       db "--fast", 0
 flg_fastp:      db "--fast-prompt", 0
+flg_fastn:      db "--fast-native", 0
 flg_exact:      db "--exact", 0
 flg_kv:         db "--kv", 0
 kv_f16n:        db "f16", 0
 kv_f32n:        db "f32", 0
 flg_noq4kb:     db "--no-q4k-batch", 0
-msg_err_fast:   db "error: --fast and --fast-prompt need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
+msg_err_fast:   db "error: --fast, --fast-prompt and --fast-native need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0
 flg_help:       db "--help", 0
@@ -4591,6 +4614,7 @@ msg_usage:
     db "  --exact              Exact arithmetic: the same bytes on every machine (default)", 10
     db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
     db "  --fast-prompt        The same as --fast", 10
+    db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
     db "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)", 10
     db "  -h, --help           Show this help", 10, 0
 
@@ -4679,3 +4703,7 @@ sl_bias:          resb WS_MAX * WS_BIAS_SZ
 sl_marks:         resb WS_MAX * WS_MARKS_SZ ; a SCORE's or POINT's w_marks, per slot
 sl_lps:           resb WS_MAX * WS_MARKS_SZ ; its w_lps
 %endif
+
+section .bss
+alignb 4
+g_q6mode:         resd 1                  ; 1: --fast-native (transformer.asm model_init)

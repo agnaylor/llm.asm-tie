@@ -133,7 +133,7 @@ q8_rt_init:
 
 // int64 mm_mode_set(x0 mode: -1 default (exact), 0 --exact, 1 --fast,
 // 2 --fast-prompt) -> x0 the mode in effect (0, 1 or 2), or -1 for an unknown
-// mode. Before q8_rt_init and model_init.
+// mode. Before q8_rt_init and model_init. (--fast-native: main.s.)
         .type   mm_mode_set, %function
 mm_mode_set:
         cmn     x0, #1
@@ -162,3 +162,10 @@ mm_prompt:
         mov     x0, #0
         ret
         .size   mm_prompt, . - mm_prompt
+// --fast-native's matmul state (q6k.inc): defined in transformer.s (g_q6pf
+// is tfb_nolm there); common symbols for links without it
+        .comm   g_q6w, 8, 8
+        .comm   g_q6nq8, 8, 8
+        .comm   g_q6pf, 8, 8
+        .comm   g_q4mw, 8, 8
+        .comm   g_q6split, 8, 8

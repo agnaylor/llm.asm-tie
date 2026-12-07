@@ -37,8 +37,9 @@
 ; projection group (q|k|v, o, gate|up, down) that is Q4_K in some layers
 ; only (a Q4_K_M file's attn_v and ffn_down) gets the Q8_0 slot in every
 ; layer: Q4_K rows from its start in the layers where all the group's
-; tensors are Q4_K, Q8_0 in the others (their Q4_K tensors through float32
-; as Q5_K does), and a word at the end of each layer says which
+; tensors are Q4_K, the file's Q6_K rows where all are Q6_K, Q8_0 in the
+; others (their Q4_K tensors through float32 as Q5_K does), and a word at
+; the end of each layer says which
 ; (HDR_FLAG_Q4_PL; the ARM64 engine keeps every tensor's type per layer); in a Qwen3.5 file every matrix
 ; is Q8_0 (the x86 Qwen3.5 build has no Q4 kernels). Integer steps and single
 ; correctly rounded float operations only, no FMA, software fp16: the bytes
@@ -77,6 +78,18 @@ extern g_arch_logit
 %endif
 
 global gguf_load
+global g_gg_q6
+global g_gg_embq6
+global g_gg_lmq6
+global g_gg_q6grp
+global g_gg_q4any
+global g_gg_q6r
+global g_gg_qkvmix
+global g_gg_mixa
+global g_gg_mixr
+global g_gg_cstride
+global g_gg_cdelta
+global g_gg_coff
 %ifdef QWEN35
 extern q35_lt
 %endif
@@ -101,6 +114,7 @@ extern q35_lt
 %define GT_BF16         30
 %define ET_Q8           0               ; engine row types
 %define ET_Q4K          2
+%define ET_Q6K          3               ; Q6_K rows as in the file (HDR_FLAG_Q4_PL layers)
 
 ; tensor records (gg_tens): layer * TN_PER_LAYER + kind, then the embedding, the final norm
 %define TN_OFF          0               ; offset in the data section
@@ -265,11 +279,21 @@ gguf_load:
     call    gg_phi3
 %endif
     call    gg_prescan
+    call    gg_copy_layout
     call    gg_count_tok
 
     mov     byte [rel gg_dry], 1        ; pass 1: check every tensor, lay the image out
     call    gg_walk
     mov     rdi, [rel gg_wpos]
+    add     rdi, 63                     ; --fast-native's copies after the rest
+    and     rdi, -64                    ; (gg_copy_layout)
+    mov     [rel gg_cbase], rdi
+    mov     rax, rdi
+    sub     rax, [rel gg_hdr + GH_OFF_LAYERS]
+    mov     [rel g_gg_cdelta], rax
+    mov     eax, [rel gg_hdr + GH_LAYERS]
+    imul    rax, [rel g_gg_cstride]
+    add     rdi, rax
     mov     [rel gg_imgsz], rdi
     call    gg_alloc
     mov     [rel gg_img], rax
@@ -1916,6 +1940,16 @@ gg_prescan:
     call    gg_layer_q4
     and     eax, edx
     or      r11d, edx
+    or      [rel g_gg_q4any], edx       ; (Q4_K groups in some layer: no batched decode)
+    mov     edi, r9d
+    call    gg_layer_q6
+    or      r11d, edx                   ; Q6_K in some layer: per layer too
+    or      [rel g_gg_q6grp], edx       ; ... and a Q6_K copy after the group
+    mov     edi, r9d
+    call    gg_layer_mix
+    or      r11d, edx                   ; q|k Q4_K with v Q6_K: per layer, and
+    or      [rel g_gg_q4any], edx       ; Q4_K rows for generating (no batched
+    or      [rel g_gg_qkvmix], edx      ; decode), a q|k Q4_K + v Q6_K copy
     inc     r9d
     jmp     .layer
 .done:
@@ -1925,9 +1959,65 @@ gg_prescan:
     mov     [rel gg_q4pl], r11d
     ret
 
+; gg_layer_q6(edi = layer) -> edx = GQ_* groups whose tensors are all Q6_K in
+; that layer, in fast mode (g_gg_q6; none in exact mode). Keeps eax, r8, r9,
+; r11.
+gg_layer_q6:
+    xor     edx, edx
+    cmp     dword [rel g_gg_q6], 0      ; exact mode: Q6_K widens to Q8_0
+    je      .ret
+    cmp     qword [rel gg_arch], 6      ; (GA_PHI3: its fused tensors stay as they are)
+    je      .ret
+    push    rax
+    mov     eax, GT_Q6_K
+    call    gg_layer_t
+    pop     rax
+.ret:
+    ret
+
+; gg_layer_mix(edi = layer) -> edx = GQ_QKV where that layer's attn_q and
+; attn_k are Q4_K and attn_v is Q6_K, with g_gg_q6 (--fast-native); else 0.
+; Keeps eax, edi, r8, r9, r11.
+gg_layer_mix:
+    xor     edx, edx
+    cmp     dword [rel g_gg_q6], 0
+    je      .ret
+    cmp     qword [rel gg_arch], 6      ; (GA_PHI3: fused tensors)
+    je      .ret
+    push    rax
+    imul    eax, edi, TN_PER_LAYER * TN_SIZE
+    lea     r10, [rel gg_tens]
+    add     r10, rax
+    cmp     qword [r10 + K_Q * TN_SIZE + TN_SEEN], 0
+    je      .no
+    cmp     qword [r10 + K_Q * TN_SIZE + TN_TYPE], GT_Q4_K
+    jne     .no
+    cmp     qword [r10 + K_K * TN_SIZE + TN_SEEN], 0
+    je      .no
+    cmp     qword [r10 + K_K * TN_SIZE + TN_TYPE], GT_Q4_K
+    jne     .no
+    cmp     qword [r10 + K_V * TN_SIZE + TN_SEEN], 0
+    je      .no
+    cmp     qword [r10 + K_V * TN_SIZE + TN_TYPE], GT_Q6_K
+    jne     .no
+    mov     edx, GQ_QKV
+.no:
+    pop     rax
+.ret:
+    ret
+
 ; gg_layer_q4(edi = layer) -> edx = GQ_* groups whose tensors are all Q4_K in
 ; that layer. Keeps eax, r8, r9, r11.
 gg_layer_q4:
+    push    rax
+    mov     eax, GT_Q4_K
+    call    gg_layer_t
+    pop     rax
+    ret
+
+; gg_layer_t(edi = layer, eax = GGUF type) -> edx = GQ_* groups whose tensors
+; are all of that type in that layer. Keeps r8, r9, r11.
+gg_layer_t:
     mov     edx, GQ_ALL
     lea     r10, [rel gg_group_of]      ; group bit of kinds 4..10
     mov     ecx, K_Q
@@ -1941,7 +2031,7 @@ gg_layer_q4:
     movzx   esi, byte [r10 + rcx - K_Q]
     cmp     qword [rdi + TN_SEEN], 0
     je      .not_q4
-    cmp     qword [rdi + TN_TYPE], GT_Q4_K
+    cmp     [rdi + TN_TYPE], rax
     je      .next
 .not_q4:
     not     esi
@@ -2026,6 +2116,26 @@ gg_count_tok:
     lea     edi, [r12 + %1]
 %endmacro
 
+; gg_e_q6m(edi = record, esi = rows, edx = K, r8d as gg_e_mat): a Q6_K
+; matrix as the file has it (fast mode), in the place of its Q8_0 rows: the
+; offsets after it are those of exact mode, the rest of the place untouched.
+gg_e_q6m:
+    push    rsi
+    push    rdx
+    mov     ecx, ET_Q6K
+    call    gg_e_mat
+    pop     rdx
+    pop     rsi
+    mov     eax, edx                    ; rows * (K + K/16 - K/256 * 210)
+    shr     eax, 4
+    add     eax, edx
+    shr     edx, 8
+    imul    edx, edx, 210
+    sub     eax, edx
+    imul    rax, rsi
+    add     [rel gg_wpos], rax
+    ret
+
 gg_walk:
     push    rbx
     push    rbp
@@ -2052,7 +2162,19 @@ gg_walk:
     mov     edx, r14d
     mov     ecx, ET_Q8
     xor     r8d, r8d
+    lea     rax, [rel gg_tens]          ; fast mode, tied Q6_K: the file's rows
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
+    jne     .emb_q8
+    cmp     qword [rax + TN_EMB * TN_SIZE + TN_TYPE], GT_Q6_K
+    jne     .emb_q8
+    cmp     dword [rel g_gg_q6], 0
+    je      .emb_q8
+    mov     dword [rel g_gg_embq6], 1
+    call    gg_e_q6m
+    jmp     .emb_done
+.emb_q8:
     call    gg_e_mat
+.emb_done:
     PAD64
     WPOS_TO [rbx + GH_OFF_LAYERS]
     xor     ebp, ebp                    ; layer
@@ -2111,6 +2233,9 @@ gg_walk:
     call    gg_e_lmat
     PLFLUSH
     PAD64
+    mov     ecx, GQ_QKV
+    call    gg_e_q6reg
+    call    gg_e_qkvmix
     REC     K_O
     mov     esi, r14d
     mov     edx, [rsp]
@@ -2118,6 +2243,8 @@ gg_walk:
     call    gg_e_lmat
     PLFLUSH
     PAD64
+    mov     ecx, GQ_O
+    call    gg_e_q6reg
     REC     K_GATE
     mov     esi, r15d
     mov     edx, r14d
@@ -2134,6 +2261,8 @@ gg_walk:
     call    gg_same
     PLFLUSH
     PAD64
+    mov     ecx, GQ_GU
+    call    gg_e_q6reg
     REC     K_DOWN
     mov     esi, r14d
     mov     edx, r15d
@@ -2141,13 +2270,26 @@ gg_walk:
     call    gg_e_lmat
     PLFLUSH
     PAD64
+    mov     ecx, GQ_DOWN
+    call    gg_e_q6reg
     cmp     dword [rel gg_q4pl], 0      ; HDR_FLAG_Q4_PL: the layer's tail word,
     je      .no_tail                    ; its groups of gg_q4pl that are Q4_K
     cmp     byte [rel gg_dry], 0
     jne     .tail_adv
     mov     edi, ebp
+    call    gg_layer_mix
+    shl     edx, 8
+    push    rdx
+    mov     edi, ebp
+    call    gg_layer_q6
+    and     edx, [rel gg_q4pl]
+    shl     edx, 4
+    or      [rsp], edx
+    mov     edi, ebp
     call    gg_layer_q4
     and     edx, [rel gg_q4pl]
+    pop     rax
+    or      edx, eax                    ; Q4_K groups | Q6_K groups << 4 | mixed q|k|v << 8
     mov     rax, [rel gg_img]
     add     rax, [rel gg_wpos]
     mov     [rax], edx
@@ -2518,10 +2660,12 @@ gg_e_lmat:
     call    gg_layer_q4
     pop     rdi
     pop     rcx
-    and     ecx, edx                    ; Q4_K in this layer?
+    test    ecx, edx                    ; Q4_K in this layer?
     pop     rdx
     pop     rsi
-    jz      .q4                         ; (eax = 0: Q8_0)
+    jnz     .pl4
+    jmp     .q4                         ; (eax = 0: Q8_0; a Q6_K group's copy: gg_e_q6reg)
+.pl4:
     push    rsi
     push    rdx
     mov     ecx, 2
@@ -2532,6 +2676,260 @@ gg_e_lmat:
     shr     edx, 1                      ; the rest of the Q8_0 slot: rows * K / 2
     imul    rdx, rsi
     add     [rel gg_pldef], rdx
+    ret
+
+; gg_q6r(ecx = GQ_* group) -> rax = bytes of the group's Q6_K copy (rows *
+; K / 256 * 210 over its tensors, up to a multiple of 64); also kept in
+; g_gg_q6r (QKV, O, GU, DOWN). Clobbers rdx, r8-r10.
+gg_q6r:
+    lea     r10, [rel gg_hdr]
+    mov     eax, [r10 + GH_HEADS]
+    imul    eax, [r10 + GH_HEAD_DIM]    ; q_dim
+    mov     r8d, [r10 + GH_KV_HEADS]
+    imul    r8d, [r10 + GH_HEAD_DIM]    ; kv_dim
+    mov     r9d, [r10 + GH_DIM]
+    mov     edx, [r10 + GH_HIDDEN]
+    cmp     ecx, GQ_QKV
+    jne     .o
+    lea     eax, [rax + r8*2]           ; rows q | k | v, K = dim
+    imul    rax, r9
+    xor     r9d, r9d
+    jmp     .bytes
+.o:
+    cmp     ecx, GQ_O
+    jne     .gu
+    imul    rax, r9                     ; dim rows, K = q_dim
+    mov     r9d, 1
+    jmp     .bytes
+.gu:
+    cmp     ecx, GQ_GU
+    jne     .down
+    lea     rax, [rdx + rdx]
+    imul    rax, r9                     ; 2 hidden rows, K = dim
+    mov     r9d, 2
+    jmp     .bytes
+.down:
+    mov     rax, rdx
+    imul    rax, r9                     ; dim rows, K = hidden
+    mov     r9d, 3
+.bytes:
+    shr     rax, 8
+    imul    rax, rax, 210
+    add     rax, 63
+    and     rax, -64
+    lea     r10, [rel g_gg_q6r]
+    mov     [r10 + r9*8], rax
+    ret
+
+; gg_e_q6reg(ecx = GQ_* group), in gg_walk (ebp = layer, r12d = its first
+; record, rbx = gg_hdr, r14d = dim, r15d = hidden): a group of g_gg_q6grp
+; (fast mode, Q6_K in some layer) is followed by its Q6_K copy, gg_q6r bytes
+; in every layer: in a layer where the group is Q6_K its tensors' rows as the
+; file has them, one after the other (the rows of its matmul in order), the
+; place untouched elsewhere. Generating reads the copy, prompt chunks the
+; Q8_0 rows before it.
+gg_e_q6reg:
+    test    [rel g_gg_q6grp], ecx
+    jz      .ret
+    push    r13
+    push    rcx
+    sub     rsp, 8
+    mov     r13, [rel gg_wpos]          ; the layer's place, kept
+    xor     eax, eax                    ; the copy: gg_copy_layout's region
+    cmp     ecx, GQ_O
+    jne     .c1
+    mov     eax, 2
+.c1:
+    cmp     ecx, GQ_GU
+    jne     .c2
+    mov     eax, 3
+.c2:
+    cmp     ecx, GQ_DOWN
+    jne     .c3
+    mov     eax, 4
+.c3:
+    lea     rdx, [rel g_gg_coff]
+    mov     rax, [rdx + rax*8]
+    mov     rdx, rbp
+    imul    rdx, [rel g_gg_cstride]
+    add     rax, rdx
+    add     rax, [rel gg_cbase]
+    mov     [rel gg_wpos], rax
+    mov     edi, ebp
+    call    gg_layer_q6
+    mov     ecx, [rsp + 8]
+    test    edx, ecx
+    jz      .skip
+    cmp     ecx, GQ_QKV
+    jne     .o
+    mov     eax, [rbx + GH_HEADS]
+    imul    eax, [rbx + GH_HEAD_DIM]
+    lea     edi, [r12 + K_Q]
+    mov     esi, eax
+    mov     edx, r14d
+    call    .one
+    lea     edi, [r12 + K_K]
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    call    .one
+    lea     edi, [r12 + K_V]
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    call    .one
+    jmp     .skip
+.o:
+    cmp     ecx, GQ_O
+    jne     .gu
+    lea     edi, [r12 + K_O]
+    mov     esi, r14d
+    mov     edx, [rbx + GH_HEADS]
+    imul    edx, [rbx + GH_HEAD_DIM]
+    call    .one
+    jmp     .skip
+.gu:
+    cmp     ecx, GQ_GU
+    jne     .down
+    lea     edi, [r12 + K_GATE]
+    mov     esi, r15d
+    mov     edx, r14d
+    call    .one
+    lea     edi, [r12 + K_UP]
+    mov     esi, r15d
+    mov     edx, r14d
+    call    .one
+    jmp     .skip
+.down:
+    lea     edi, [r12 + K_DOWN]
+    mov     esi, r14d
+    mov     edx, r15d
+    call    .one
+.skip:
+    mov     [rel gg_wpos], r13
+    add     rsp, 8
+    pop     rcx
+    pop     r13
+.ret:
+    ret
+.one:
+    mov     ecx, ET_Q6K
+    mov     r8d, 1
+    jmp     gg_e_mat
+
+; gg_e_qkvmix, in gg_walk after the q|k|v group (ebp = layer, r12d = its
+; first record, rbx = gg_hdr, r14d = dim): with g_gg_qkvmix (--fast-native,
+; some layer whose attn_q and attn_k are Q4_K and attn_v Q6_K) every layer
+; has g_gg_mixr bytes in the copy region (gg_copy_layout): in such a layer
+; attn_q's then attn_k's rows as Q4_K (the engine's layout), and from
+; g_gg_mixa attn_v's rows as the file has them (Q6_K); untouched elsewhere.
+; Generating reads them (matmul_q6k.inc q6m_range), prompts the group's
+; Q8_0 rows.
+gg_e_qkvmix:
+    cmp     dword [rel g_gg_qkvmix], 0
+    je      .ret
+    push    r13
+    sub     rsp, 16
+    mov     eax, [rbx + GH_HEADS]
+    imul    eax, [rbx + GH_HEAD_DIM]    ; q_dim
+    mov     ecx, [rbx + GH_KV_HEADS]
+    imul    ecx, [rbx + GH_HEAD_DIM]    ; kv_dim
+    mov     [rsp], eax
+    mov     [rsp + 4], ecx
+    mov     r13, [rel gg_wpos]          ; the layer's place, kept
+    mov     rax, rbp                    ; the copy: gg_copy_layout's region
+    imul    rax, [rel g_gg_cstride]
+    add     rax, [rel g_gg_coff + 8]
+    add     rax, [rel gg_cbase]
+    mov     [rel gg_wpos], rax
+    push    rax
+    sub     rsp, 8
+    mov     edi, ebp
+    call    gg_layer_mix
+    test    edx, edx
+    jz      .skip
+    lea     edi, [r12 + K_Q]
+    mov     esi, [rsp + 16]
+    mov     edx, r14d
+    mov     ecx, ET_Q4K
+    mov     r8d, 1
+    call    gg_e_mat
+    lea     edi, [r12 + K_K]
+    mov     esi, [rsp + 20]
+    mov     edx, r14d
+    mov     ecx, ET_Q4K
+    mov     r8d, 1
+    call    gg_e_mat
+    mov     rax, [rsp + 8]
+    add     rax, [rel g_gg_mixa]
+    mov     [rel gg_wpos], rax
+    lea     edi, [r12 + K_V]
+    mov     esi, [rsp + 20]
+    mov     edx, r14d
+    mov     ecx, ET_Q6K
+    mov     r8d, 1
+    call    gg_e_mat
+.skip:
+    add     rsp, 16
+    mov     [rel gg_wpos], r13
+    add     rsp, 16
+    pop     r13
+.ret:
+    ret
+
+; gg_copy_layout (after gg_prescan): --fast-native's copies of a layer
+; (gg_e_q6reg, gg_e_qkvmix) go to a region after the image's other bytes,
+; g_gg_cstride bytes per layer, so the layers keep exact mode's layout (the
+; bytes a prompt reads at the same places). Offsets in a layer's part
+; (g_gg_coff): the q|k|v Q6_K copy, the q|k + v copy, o, gate|up, down.
+gg_copy_layout:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    lea     rbx, [rel gg_hdr]
+    xor     r12d, r12d                  ; offset
+%macro CL_GRP 2                         ; group, g_gg_coff slot
+    test    dword [rel g_gg_q6grp], %1
+    jz      %%no
+    mov     [rel g_gg_coff + 8*%2], r12
+    mov     ecx, %1
+    call    gg_q6r
+    add     r12, rax
+%%no:
+%endmacro
+    CL_GRP  GQ_QKV, 0
+    cmp     dword [rel g_gg_qkvmix], 0
+    je      .nomix
+    mov     [rel g_gg_coff + 8], r12
+    mov     eax, [rbx + GH_HEADS]
+    imul    eax, [rbx + GH_HEAD_DIM]    ; q_dim
+    mov     ecx, [rbx + GH_KV_HEADS]
+    imul    ecx, [rbx + GH_HEAD_DIM]    ; kv_dim
+    add     eax, ecx
+    mov     edx, [rbx + GH_DIM]
+    shr     edx, 8
+    imul    edx, edx, 144               ; a Q4_K row: K / 256 * 144 bytes
+    imul    rax, rdx
+    add     rax, 63
+    and     rax, -64
+    mov     [rel g_gg_mixa], rax
+    mov     edx, [rbx + GH_DIM]
+    shr     edx, 8
+    imul    edx, edx, 210               ; a Q6_K row: K / 256 * 210 bytes
+    imul    rdx, rcx
+    add     rdx, 63
+    and     rdx, -64
+    add     rax, rdx
+    mov     [rel g_gg_mixr], rax
+    add     r12, rax
+.nomix:
+    CL_GRP  GQ_O, 2
+    CL_GRP  GQ_GU, 3
+    CL_GRP  GQ_DOWN, 4
+    mov     [rel g_gg_cstride], r12
+    add     rsp, 8
+    pop     r12
+    pop     rbx
     ret
 
 ; gg_e_vec(edi = record, esi = floats): an F32 vector, as it is
@@ -2700,6 +3098,8 @@ gg_e_mat:
     call    gg_unmap
 .adv:
     mov     eax, r12d                   ; bytes of an engine row: K or K / 2, then K / 16
+    cmp     r13d, ET_Q6K
+    je      .q6
     test    r13d, r13d
     jz      .q8
     shr     eax, 1
@@ -2707,6 +3107,11 @@ gg_e_mat:
     mov     ecx, r12d
     shr     ecx, 4
     add     eax, ecx
+    jmp     .rows
+.q6:
+    shr     eax, 8                      ; Q6_K: K / 256 blocks of 210 bytes
+    imul    eax, eax, 210
+.rows:
     imul    rax, rbp
     add     [rel gg_wpos], rax
     pop     r14
@@ -2925,6 +3330,8 @@ gg_rows:
     call    gg_row
     add     r14, rbx
     mov     eax, r12d
+    cmp     r13d, ET_Q6K
+    je      .q6
     test    r13d, r13d
     jz      .q8
     shr     eax, 1
@@ -2932,6 +3339,11 @@ gg_rows:
     mov     ecx, r12d
     shr     ecx, 4
     add     eax, ecx
+    jmp     .adv
+.q6:
+    shr     eax, 8
+    imul    eax, eax, 210
+.adv:
     add     [rsp], rax
     dec     ebp
     jmp     .lp
@@ -2947,6 +3359,8 @@ gg_rows:
 
 ; gg_row(rsi = file row, rdi = engine row, edx = K, ecx = GGUF type, r8d = engine type)
 gg_row:
+    cmp     r8d, ET_Q6K
+    je      .q6
     test    r8d, r8d
     jnz     gg_q4k_row                  ; Q4_K kept (the group is Q4_K)
     cmp     ecx, GT_Q8_0
@@ -2970,6 +3384,12 @@ gg_row:
     pop     rdx
     pop     rdi
     jmp     gg_int_q8
+.q6:                                    ; Q6_K kept: the file's row
+    mov     ecx, edx
+    shr     ecx, 8
+    imul    ecx, ecx, 210
+    rep     movsb
+    ret
 
 ; gg_frow(rsi = file row, rdi = float32 out, edx = K, ecx = GGUF type): the file's values
 gg_frow:
@@ -4327,10 +4747,20 @@ gg_walk_lm:
     mov     edx, [rbx + GH_DIM]
     mov     ecx, ET_Q8
     mov     r8d, 1
+    lea     rax, [rel gg_tens]          ; fast mode, Q6_K: the file's rows
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_TYPE], GT_Q6_K
+    jne     .q8
+    cmp     dword [rel g_gg_q6], 0
+    je      .q8
+    mov     dword [rel g_gg_lmq6], 1
+    call    gg_e_q6m
+    jmp     .ret
+.q8:
     call    gg_e_mat
 .ret:
     pop     rbx
     ret
+
 
 ; ----------------------------------------------------------------------------
 ; gg_whole: llama-bpe's ignore_merges. The whole-token hash at gg_x_whole
@@ -5373,3 +5803,20 @@ gg_dry:         resq 1
 gg_drop:        resq 1                  ; the file's pages may be dropped (gguf_load)
 gg_tens:        resb TN_COUNT * TN_SIZE
 gg_zero_end:
+
+section .bss
+alignb 8
+g_gg_q6:        resd 1                  ; 1: --fast-native, Q6_K matrices keep their rows
+g_gg_embq6:     resd 1                  ; ... the tied embedding / LM head is Q6_K rows
+g_gg_lmq6:      resd 1                  ; ... the untied LM head is Q6_K rows
+g_gg_q4any:     resd 1                  ; GQ_* groups Q4_K in some layer (gg_prescan)
+g_gg_q6grp:     resd 1                  ; ... GQ_* groups with a Q6_K copy (gg_e_q6reg)
+g_gg_qkvmix:    resd 1                  ; GQ_QKV: some layer's q|k|v is Q4_K, Q4_K, Q6_K (gg_e_qkvmix)
+alignb 8
+g_gg_q6r:       resq 4                  ; ... its bytes by group (gg_q6r)
+g_gg_mixa:      resq 1                  ; gg_e_qkvmix: offset of its Q6_K rows
+g_gg_mixr:      resq 1                  ; ... and its bytes
+g_gg_cstride:   resq 1                  ; gg_copy_layout: copy bytes per layer
+g_gg_cdelta:    resq 1                  ; ... the region's offset from the first layer
+g_gg_coff:      resq 5                  ; ... offsets in a layer's part (QKV, mix, O, GU, DOWN)
+gg_cbase:       resq 1                  ; ... the region's offset in the image

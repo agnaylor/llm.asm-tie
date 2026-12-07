@@ -568,7 +568,7 @@ A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
 A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
-               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/constants.inc
+               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/q6k.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
 # objcopy makes matmul's file-local shared state visible to the test drivers only
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
@@ -1302,6 +1302,14 @@ test-fast-e2e-x86: $(TARGET) $(GOLDEN_FAST)/MANIFEST.json
 .PHONY: test-fast-prompt-x86
 test-fast-prompt-x86: $(TARGET) $(GOLDEN_E2E)/MANIFEST.json
 	$(PYTHON) scripts/x86_fast_prompt_test.py --bin $(TARGET) --models $(GOLDEN_E2E)/models
+
+# x86 --fast-native (--fast-prompt, and generating reads Q6_K rows as the
+# file has them) on the synthetic GGUF files: the bytes do not depend on
+# threads, AMX or --chat turns; a file without Q6_K matrices gives
+# --fast-prompt's (AVX-512 VNNI host). ARM against x86: test-arch-parity.
+.PHONY: test-fast-native-x86
+test-fast-native-x86: $(TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/x86_fast_native_test.py --bin $(TARGET) --dir $(GGUF_DIR)
 
 # Tunable kernel: name/knob,knob,... ; each config is checked by fast_kernels.py
 # (parts A and B) for byte-identity with V2 (A2) or V19 (A5). The tunables

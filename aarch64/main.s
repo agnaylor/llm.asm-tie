@@ -425,8 +425,13 @@ _start:
         STQ     x10, opt_mode
         b       .Larg_next
 .Lchk_fastp:
-        FLAG    flg_fastp, .Lchk_kv
+        FLAG    flg_fastp, .Lchk_fastn
         mov     x10, #2
+        STQ     x10, opt_mode
+        b       .Larg_next
+.Lchk_fastn:
+        FLAG    flg_fastn, .Lchk_kv            // --fast-native: --fast-prompt, and
+        mov     x10, #3                         // generating reads Q6_K rows (gguf.s)
         STQ     x10, opt_mode
         b       .Larg_next
 .Lchk_kv:
@@ -529,6 +534,10 @@ _start:
         LDQ     x0, opt_model
         cbz     x0, .Lusage
         LDQ     x0, opt_mode                    // before q8_rt_init and model_init
+        cmp     x0, #3                          // --fast-native: --fast-prompt, and Q6_K
+        cset    x10, eq                         // matrices keep their rows for generating
+        STQ     x10, g_gg_q6                    // (gguf.s)
+        sub     x0, x0, x10
         bl      mm_mode_set
         tbnz    x0, #63, .Lerr_mode
         // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16;
@@ -1033,7 +1042,7 @@ run_tokens:
         bl      sys_clock_ns
         STQ     x0, tm_prefill_start
         mov     x0, #1
-        bl      mm_prompt                       // --fast-prompt: fast kernels while reading
+        bl      mm_prompt_q6                       // --fast-prompt: fast kernels while reading
 
         // Optional: --dump-all-logits writes float32 logits of every prompt position
         mov     x0, #-1
@@ -1105,7 +1114,7 @@ run_tokens:
         b       4b
 5:
         mov     x0, #0
-        bl      mm_prompt                       // exact kernels for generating
+        bl      mm_prompt_q6                       // exact kernels for generating
         bl      sys_clock_ns
         STQ     x0, tm_prefill_end
         // --print-prompt-chunks (not in the usage text, for tests): the
@@ -1458,7 +1467,7 @@ run_tokens:
         // holds a partial prompt, so it is discarded (g_chat_pos = 0).
 .Lrt_prefill_cancel:
         mov     x0, #0
-        bl      mm_prompt
+        bl      mm_prompt_q6
         bl      sys_clock_ns
         STQ     x0, tm_prefill_end
         STQ     x0, tm_decode_start
@@ -3231,7 +3240,7 @@ ws_step:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
         mov     x0, #1
-        bl      mm_prompt                       // --fast-prompt: slots reading prompts
+        bl      mm_prompt_q6                       // --fast-prompt: slots reading prompts
         ADDR    x23, g_ctx
         mov     x19, #0
 .Lws_pf:
@@ -3304,11 +3313,11 @@ ws_step:
         mov     x0, x19
         bl      ws_swap_in
         mov     x0, #0                          // --fast-prompt: its chunks fast
-        bl      mm_prompt                       // (tfb_prefill_fp), its single
+        bl      mm_prompt_q6                       // (tfb_prefill_fp), its single
         mov     x0, x19                         // passes exact, as run_score and
         bl      wd_step                         // run_point without slots
         mov     x0, #1
-        bl      mm_prompt
+        bl      mm_prompt_q6
 .Lws_pf_swap:
         mov     x0, #0
         bl      tfb_swap
@@ -3318,7 +3327,7 @@ ws_step:
 
 .Lws_dec:
         mov     x0, #0
-        bl      mm_prompt                       // generating slots: exact kernels
+        bl      mm_prompt_q6                       // generating slots: exact kernels
         mov     x19, #0
         mov     x25, #0
         ADDR    x26, ws_order
@@ -4257,13 +4266,13 @@ tfb_prefill_fp:
         stp     x0, x1, [sp, #16]
         str     x2, [sp, #32]
         mov     x0, #1
-        bl      mm_prompt
+        bl      mm_prompt_q6
         str     x0, [sp, #40]
         ldp     x0, x1, [sp, #16]
         ldr     x2, [sp, #32]
         bl      tfb_prefill
         ldr     x0, [sp, #40]
-        bl      mm_prompt
+        bl      mm_prompt_q6
         ldp     x29, x30, [sp], #48
         ret
         .size tfb_prefill_fp, . - tfb_prefill_fp
@@ -4569,6 +4578,7 @@ flg_worker:     .asciz "--worker"
 flg_kernel:     .asciz "--kernel"
 flg_fast:       .asciz "--fast"
 flg_fastp:      .asciz "--fast-prompt"
+flg_fastn:      .asciz "--fast-native"
 flg_exact:      .asciz "--exact"
 flg_kv:         .asciz "--kv"
 kv_f16n:        .asciz "f16"
@@ -4656,7 +4666,7 @@ msg_err_q4build: .asciz "error: --q4-kernel needs the default fast build (run-ti
 msg_err_q4name: .asciz "error: unknown --q4-kernel name; one of:"
 msg_space:      .asciz " "
 msg_nl_z:       .asciz "\n"
-msg_err_mode:   .asciz "error: this build has one mode (A64_EXACT=0 or 1): --exact, --fast and --fast-prompt need the default build\n"
+msg_err_mode:   .asciz "error: this build has one mode (A64_EXACT=0 or 1): --exact, --fast, --fast-prompt and --fast-native need the default build\n"
 msg_err_kbuild: .asciz "error: --kernel needs the default fast build (run-time kernel selection)\n"
 msg_err_nbuild: .asciz "error: --numa-interleave needs the default fast build (run-time kernel selection)\n"
 msg_err_kname:  .asciz "error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)\n"
@@ -4682,6 +4692,7 @@ msg_usage:
         .ascii "  --exact              Exact arithmetic: the same bytes on every machine (default)\n"
         .ascii "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact\n"
         .ascii "  --fast-prompt        The same as --fast\n"
+        .ascii "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them\n"
         .ascii "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)\n"
         .asciz "  -h, --help           Show this help\n"
 

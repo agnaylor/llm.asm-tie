@@ -168,6 +168,33 @@ extern g_q4kf_on
 extern g_cpu_intel
 %endif
 %endif
+; Q6_ON: fast mode keeps Q6_K matrices as the file's rows (matmul_q6k.inc)
+%define Q6_ON 0
+%if Q8V_QUANT
+%ifndef QWEN35
+%undef Q6_ON
+%define Q6_ON 1
+extern q6_dequant_row
+extern g_q6w
+extern g_q6nq8
+extern g_gg_q6grp
+extern g_gg_q4any
+extern g_gg_q6r
+extern g_q8fast
+extern g_gg_q6
+extern g_gg_embq6
+extern g_gg_lmq6
+extern g_gg_qkvmix
+extern g_gg_mixa
+extern g_gg_mixr
+extern g_gg_cstride
+extern g_gg_cdelta
+extern g_gg_coff
+extern g_q4mw
+extern g_q6split
+extern g_q6mode
+%endif
+%endif
 extern q8b_xq
 extern q8b_xs
 extern q8b_xsum
@@ -181,6 +208,10 @@ extern tp_gqa_attn
 %ifndef BARE_METAL
 extern tp_run
 %endif
+%endif
+
+%ifndef Q6_ON
+%define Q6_ON 0
 %endif
 
 section .text
@@ -220,8 +251,49 @@ global gqa_attn_range
 %if Q4_ON
     xor     edi, edi                    ; 0 = Q8_0
     test    dword [rbx + CTX_Q4_CUR], %1
-    jz      %%set
+    jz      %%q6
     mov     edi, [rbx + CTX_Q4_TYPE]    ; 1 = Q4_0, 2 = Q4_K
+    jmp     %%set
+%%q6:
+%if Q6_ON
+%if (%1) == Q4C_QKV
+    ; --fast-native, q|k Q4_K and v Q6_K in this layer: 4 = generating reads
+    ; the group's copy (gguf.asm gg_e_qkvmix): rows below g_q6split as Q4_K
+    ; at g_q4mw, the rest as Q6_K (g_q6w: row r at g_q6w + r * row bytes)
+    test    dword [rbx + CTX_Q4_CUR], Q4C_QKV << 12
+    jz      %%nmix
+    mov     edi, 4
+    mov     rax, [rel q6m_ptr]
+    mov     [rel g_q4mw], rax
+    mov     rcx, [rbx + CTX_Q_DIM]
+    add     rcx, [rbx + CTX_KV_DIM]
+    mov     [rel g_q6split], rcx
+    add     rax, [rel g_gg_mixa]
+    mov     rdx, [rbx + CTX_DIM]
+    shr     rdx, 8
+    imul    rdx, rdx, 210
+    imul    rdx, rcx
+    sub     rax, rdx
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 0
+    jmp     %%set
+%%nmix:
+%endif
+    test    dword [rbx + CTX_Q4_CUR], (%1) << 8
+    jz      %%set
+    mov     edi, 3                      ; 3 = Q6_K: generating reads the group's copy
+%if (%1) == Q4C_QKV
+    mov     rax, [rel q6_ptrs]
+%elif (%1) == Q4C_O
+    mov     rax, [rel q6_ptrs + 8]
+%elif (%1) == Q4C_GU
+    mov     rax, [rel q6_ptrs + 16]
+%else
+    mov     rax, [rel q6_ptrs + 24]
+%endif
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 0
+%endif
 %%set:
     call    matmul_set_wq4
 %endif
@@ -306,6 +378,29 @@ global gqa_attn_range
 ; Clobbers rax, rcx, rdx, r12, r13. Shared by the 1-token and batched forward.
 %macro LAYER_PTRS 0
     ; Compute all 11 tensor pointers for layer l (matching export_weights.py layout)
+%if Q6_ON
+    ; --fast-native: the layer's copies, in the region after the image's
+    ; other bytes (gguf.asm gg_copy_layout), so the layers keep main's layout
+    mov     rcx, rax
+    imul    rcx, [rel g_gg_cstride]
+    add     rcx, [rel g_gg_cdelta]
+    add     rcx, [rbx + CTX_LAYERS_PTR]
+    mov     rdx, rcx
+    add     rcx, [rel g_gg_coff + 0]
+    mov     [rel q6_ptrs + 0], rcx
+    lea     rcx, [rdx]
+    add     rcx, [rel g_gg_coff + 8]
+    mov     [rel q6m_ptr], rcx
+    lea     rcx, [rdx]
+    add     rcx, [rel g_gg_coff + 16]
+    mov     [rel q6_ptrs + 8], rcx
+    lea     rcx, [rdx]
+    add     rcx, [rel g_gg_coff + 24]
+    mov     [rel q6_ptrs + 16], rcx
+    lea     rcx, [rdx]
+    add     rcx, [rel g_gg_coff + 32]
+    mov     [rel q6_ptrs + 24], rcx
+%endif
     imul    rax, [rbx + CTX_LAYER_STRIDE]
     add     rax, [rbx + CTX_LAYERS_PTR]
 
@@ -372,8 +467,12 @@ global gqa_attn_range
     mov     rcx, [rsp + 24]
     add     rcx, [rbx + CTX_LAYER_STRIDE]
     mov     edx, [rcx - Q4_PL_TAIL]
-    and     edx, Q4C_ALL
+    mov     ecx, edx
+    and     edx, Q4C_ALL                ; Q4_K groups
     or      eax, edx
+    and     ecx, (Q4C_ALL << 4) | (Q4C_QKV << 8)  ; Q6_K groups, at bits 8 .. 11;
+    shl     ecx, 4                      ; mixed q|k|v (gg_e_qkvmix) at bit 12
+    or      eax, ecx
 %%q4cur:
     mov     [rbx + CTX_Q4_CUR], eax
 %endif
@@ -440,6 +539,13 @@ model_init:
     jb      .not_gguf
     cmp     dword [r15], GGUF_MAGIC
     jne     .not_gguf
+%if Q6_ON
+    xor     eax, eax                    ; --fast-native: Q6_K matrices as the file's rows
+    cmp     dword [rel g_q8fast], 0
+    setne   al
+    and     eax, [rel g_q6mode]
+    mov     [rel g_gg_q6], eax
+%endif
     mov     rdi, r15
     mov     rsi, r14
     mov     edx, 1                      ; its pages may be dropped as tensors are converted
@@ -1374,6 +1480,16 @@ model_check:
     mov     r15d, ebp
     test    ebp, Q4C_PL                 ; any group may be Q4_K in a layer
     jz      .mc_q4g
+%if Q6_ON
+    cmp     dword [rel g_gg_q6grp], 0   ; a GGUF file in fast mode: the groups that
+    jne     .mc_q6pl                    ; are Q4_K somewhere (the others are per
+    cmp     dword [rel g_gg_qkvmix], 0  ; layer for their Q6_K copies only)
+    je      .mc_q4all
+.mc_q6pl:
+    or      r15d, [rel g_gg_q4any]
+    jmp     .mc_q4g
+.mc_q4all:
+%endif
     or      r15d, Q4C_ALL
 .mc_q4g:
     test    r15d, Q4C_QKV | Q4C_GU
@@ -2475,6 +2591,20 @@ transformer_forward:
     shr     r8, cl
     add     rdx, r8
 %endif
+%if Q6_ON
+    cmp     dword [rel g_gg_embq6], 0
+    je      .emb_nq6
+    mov     rdx, rax                    ; fast mode, Q6_K rows: dim / 256 * 210 bytes
+    shr     rdx, 8
+    imul    rdx, rdx, 210
+    imul    rdi, rdx
+    add     rdi, [rbx + CTX_EMB_PTR]
+    mov     rsi, [rbx + CTX_BUF_X]
+    mov     rdx, rax
+    call    q6_dequant_row              ; exact mode's values (its Q8_0 row)
+    jmp     .emb_done
+.emb_nq6:
+%endif
     imul    rdi, rdx
     add     rdi, [rbx + CTX_EMB_PTR]
     mov     rsi, [rbx + CTX_BUF_X]
@@ -3066,6 +3196,16 @@ transformer_forward:
 
 %if Q4_ON
     mov     edi, [rbx + CTX_Q4_EMBED]   ; LM head uses the embedding weight type
+%if Q6_ON
+    mov     eax, [rel g_gg_embq6]
+    or      eax, [rel g_gg_lmq6]
+    mov     ecx, 3                      ; fast mode: Q6_K rows, no Q8_0 copy
+    test    eax, eax
+    cmovnz  edi, ecx
+    mov     rax, [rbx + CTX_LMHEAD_PTR]
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 1
+%endif
     call    matmul_set_wq4
 %endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; the embedding, an untied lm_head or a GGUF file's output.weight
@@ -3433,6 +3573,22 @@ bb_j_emb:
     mov     r8, rax
     shr     r8, cl
     add     rdx, r8
+%endif
+%if Q6_ON
+    cmp     dword [rel g_gg_embq6], 0
+    je      .emb_nq6
+    mov     rdx, rax                    ; fast mode, Q6_K rows (transformer_forward)
+    shr     rdx, 8
+    imul    rdx, rdx, 210
+    imul    rdi, rdx
+    add     rdi, [rbx + CTX_EMB_PTR]
+    mov     rsi, r12
+    imul    rsi, [rbp + 152]
+    add     rsi, [rbx + CTX_BB_X]
+    mov     rdx, rax
+    call    q6_dequant_row
+    jmp     .emb_done
+.emb_nq6:
 %endif
     imul    rdi, rdx
     add     rdi, [rbx + CTX_EMB_PTR]
@@ -4178,6 +4334,16 @@ transformer_forward_batch:
 
 %if Q4_ON
     mov     edi, [rbx + CTX_Q4_EMBED]   ; the LM head: the embedding's type, as transformer_forward
+%if Q6_ON
+    mov     eax, [rel g_gg_embq6]
+    or      eax, [rel g_gg_lmq6]
+    mov     ecx, 3
+    test    eax, eax
+    cmovnz  edi, ecx
+    mov     rax, [rbx + CTX_LMHEAD_PTR]
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 1
+%endif
     call    matmul_set_wq4
 %endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; lm_head (== embed when tied)
@@ -4206,6 +4372,16 @@ transformer_forward_batch:
     BB_RUN_Q [rbx + CTX_DIM]
 %if Q4_ON
     xor     edi, edi                    ; the LM head: Q8_0 here (several sequences: Q8_0 models only)
+%if Q6_ON
+    mov     eax, [rel g_gg_embq6]       ; ... or Q6_K rows in fast mode
+    or      eax, [rel g_gg_lmq6]
+    mov     ecx, 3
+    test    eax, eax
+    cmovnz  edi, ecx
+    mov     rax, [rbx + CTX_LMHEAD_PTR]
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 1
+%endif
     call    matmul_set_wq4
 %endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR]
@@ -8563,4 +8739,10 @@ ga_left: resb (MODEL_MAX_K / 32) * 64
 %ifdef QWEN35
 alignb 64
 g_dn_job: resq 8                  ; deltanet_layer -> deltanet_heads_range job parameters
+%endif
+%if Q6_ON
+section .bss
+alignb 8
+q6_ptrs: resq 4                        ; the layer's Q6_K copies (LAYER_PTRS): QKV, O, GU, DOWN
+q6m_ptr: resq 1                        ; ... its q|k Q4_K + v Q6_K copy
 %endif

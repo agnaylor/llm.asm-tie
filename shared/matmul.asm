@@ -103,6 +103,13 @@ default rel
 section .text
 
 global matmul_set_fp16
+%if Q8V && !Q4KF35
+global g_q6w
+global g_q6nq8
+global g_q4mw
+global g_q6split
+global q6_dequant_row
+%endif
 global g_q4kf_off
 %if Q4KF35
 global q35_kf_prep
@@ -729,6 +736,7 @@ matmul_q8_0_range:
     cmp     dword [rel g_wq4], 0
     jne     matmul_q4_dispatch          ; Q4_0 / Q4_K weights (.asmbin v4)
 %endif
+q8_range_rows:
 %if Q8V
     ; 1 token: on Intel with AVX-512 VNNI (g_q8vnni1) q8v_range, two rows per
     ; pass sharing each activation load, unless the pool runs threads on both
@@ -1274,6 +1282,11 @@ align 16
 ; ----------------------------------------------------------------------------
 %define Q4B_TILE 16
 q4_batch_range:
+%if Q8V && !Q4KF35
+    cmp     dword [rel g_wq4], 3
+    je      q6_batch_range              ; Q6_K rows (fast mode)
+    ja      q6m_batch_range             ; 4: q|k Q4_K + v Q6_K (--fast-native)
+%endif
 %if Q8V
     cmp     dword [rel g_wq4], 2
     jne     .avx2
@@ -1343,6 +1356,17 @@ q4_batch_range:
 matmul_q4_dispatch:
     cmp     dword [rel g_wq4], 2
     je      matmul_q4k_range
+%if Q8V && !Q4KF35
+    jna     matmul_q4_0_range
+    cmp     dword [rel g_q4f_on], 0     ; 3, 4 (--fast-native) while a prompt is
+    je      .q6                         ; read (q8_prompt): the Q8_0 rows, as
+    cmp     dword [rel g_q6nq8], 0      ; --fast-prompt reads them
+    je      q8_range_rows
+.q6:
+    cmp     dword [rel g_wq4], 3
+    je      q6v_range                   ; 3 = Q6_K
+    jmp     q6m_range                   ; 4 = q|k Q4_K + v Q6_K
+%endif
     jmp     matmul_q4_0_range
 
 
@@ -1364,6 +1388,7 @@ matmul_q8_0_batch_range:
     cmp     dword [rel g_wq4], 0
     jne     q4_batch_range
 %endif
+q8_batch_rows:                          ; Q8_0 rows whatever g_wq4 (q6_batch_range)
 %if Q8V
     cmp     dword [rel g_q8f_on], 0
     jne     q8f_batch_range
@@ -2155,6 +2180,7 @@ q8v_quant:
 %if Q8V
 %include "matmul_fast.inc"
 %include "matmul_q4kv.inc"
+%include "matmul_q6k.inc"
 %include "matmul_q4ka.inc"
 %include "matmul_q8e.inc"
 %include "matmul_q4kf.inc"
@@ -2879,6 +2905,50 @@ q8_one16x8:   times 8 dw 1
 q8_min_i8x16: times 16 db -127
 %endif
 q4_mask0f:    db 0x0F
+%if Q8V && !Q4KF35
+q6_mask30:    db 0x30                   ; matmul_q6k.inc
+q6_c32:       db 32
+align 2
+q6c_w32:      dw 32
+align 4
+q6c_one:      dd 1.0
+q6c_254:      dd 254.0
+q6c_b15:      dd 0x38000000             ; 2^-15
+q6c_abs:      dd 0x7FFFFFFF
+q6c_sgn:      dd 0x80000000
+align 32
+q6c_127x8:    times 8 dd 127.0
+q6c_254x8:    times 8 dd 254.0
+q6c_ffff:     times 8 dd 0xFFFF
+align 64
+q6v_shl:      times 16 dw 4             ; qh to bits 4-5: weights l, l + 32
+              times 16 dw 2
+q6v_shr:      times 16 dw 0             ; ... weights l + 64, l + 96
+              times 16 dw 2
+q6v_iw:                                 ; 64-weight chunk c: word i -> sc[4c + i / 8]
+%assign c 0
+%rep 4
+%assign i 0
+%rep 32
+              dw 4*c + i/8
+%assign i i+1
+%endrep
+%assign c c+1
+%endrep
+q6v_it:       dd 0, 4, 8, 12, 1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0
+q6v_i4:       dd 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+q6c_im:       dd 0, 4, 8, 12, 2, 6, 10, 14, 0, 0, 0, 0, 0, 0, 0, 0
+q6c_iw:                                 ; block b: weight i -> sc[2b + i / 16]
+%assign b 0
+%rep 8
+%assign i 0
+%rep 32
+              dw 2*b + i/16
+%assign i i+1
+%endrep
+%assign b b+1
+%endrep
+%endif
 q4_eight:     db 8
 q8_one8:      db 1
 %if Q8V
@@ -2935,7 +3005,7 @@ f16_magic:     times 4 dd 0x77800000    ; 2^112
 section .bss
 alignb 64
 g_fp16_scales: resd 1
-g_wq4:        resd 1                    ; 0 = Q8_0, 1 = Q4_0, 2 = Q4_K (FAST_Q8 only)
+g_wq4:        resd 1                    ; 0 = Q8_0, 1 = Q4_0, 2 = Q4_K, 3 = Q6_K, 4 = Q4_K | Q6_K (FAST_Q8 only)
 %if FAST_Q8
 alignb 64
 q8_xq:        resb Q8_MAX_K
@@ -3026,3 +3096,12 @@ global g_q8v1_paired
 section .bss
 alignb 4
 g_q8v1_paired:  resd 1                  ; 1: threads share cores (tp_init): no q8v_range
+%if Q8V && !Q4KF35
+section .bss
+alignb 8
+g_q6w:        resq 1                    ; g_wq4 = 3: the Q6_K rows (matmul_q6k.inc)
+g_q6nq8:      resd 1                    ; ... 1: no Q8_0 rows besides them (the LM head)
+alignb 8
+g_q4mw:       resq 1                    ; g_wq4 = 4: the Q4_K rows (rows below g_q6split)
+g_q6split:    resq 1                    ; ... its first Q6_K row (at g_q6w + row * row bytes)
+%endif
