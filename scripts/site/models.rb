@@ -395,13 +395,38 @@ class Page
     (f['sizing'] || []).map { |z| z['model'] }.reject { |m| speed.any? { |s| s['model'] == m } }
   end
 
-  # Per model: the smallest measured machine in the "good" tier (first listed on a tie).
-  def speed_recommended
+  # "c7g.xlarge (…), 4 threads" -> ["c7g.xlarge (…)", "4"]; no thread count -> [where, nil].
+  def speed_where(s)
+    s['where'] =~ /\A(.*), (\d+) threads\z/ ? [$1, $2] : [s['where'], nil]
+  end
+
+  def speed_threads?
+    speed.any? { |s| speed_where(s)[1] }
+  end
+
+  # The Fast enough? table, one group per model in first-listed order:
+  # [model, rows, pick, best]. pick is the smallest measured machine in the
+  # "good" tier (first listed on a tie); with none, best is the fastest measured.
+  def speed_groups
     speed.map { |s| s['model'] }.uniq.map do |m|
-      rows = speed.each_with_index.select { |s, _| s['model'] == m && speed_rank(s) == 2 }
-      best = rows.min_by { |s, i| [s['vcpu'], i] }
-      [m, best && best[0]]
+      rows = speed.select { |s| s['model'] == m }
+      pick = rows.each_with_index.select { |s, _| speed_rank(s) == 2 }.min_by { |s, i| [s['vcpu'], i] }
+      best = pick ? nil : rows.max_by { |s| s['ms'] ? -s['ms'] : s['tok_s'] }
+      [m, rows, pick && pick[0], best]
     end
+  end
+
+  # "Stand it up": one tab per platform, in this order; a recipe goes under
+  # its `platform:` if it names one, else by id, else "Your own server".
+  PLATFORMS = [%w[docker Docker], %w[aws AWS], %w[azure Azure], ['gcp', 'Google Cloud'], ['server', 'Your own server']].freeze
+  PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
+                  'aws-import' => 'aws', 'aci' => 'azure', 'azure-vm' => 'azure', 'azure-bm' => 'azure',
+                  'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp' }.freeze
+  def platform_tabs
+    groups = recipes.group_by { |rc| rc['platform'] || PLATFORM_OF[rc['id']] || 'server' }
+    bad = groups.keys - PLATFORMS.map(&:first)
+    abort "#{f['slug']}: unknown platform #{bad.join(', ')}" unless bad.empty?
+    PLATFORMS.select { |id, _| groups[id] }.map { |id, label| [id, label, groups[id]] }
   end
 
   def speed_none_usable?
@@ -421,15 +446,17 @@ def render(tpl, page)
   ERB.new(File.read(File.join(__dir__, tpl)), nil, '-').result(page.instance_eval { binding })
 end
 
-# The "On this page" sidebar: every h2 and h3 that has an id, in page order,
-# placed after the lede (a sticky column on wide screens, a floating "Contents" button on narrow ones).
+# The "On this page" sidebar: every h2 and h3 that has an id, in page order, but
+# those marked notoc (the recipes under "Stand it up"), placed after the lede
+# (a sticky column on wide screens, a floating "Contents" button on narrow ones).
 def add_toc(html, slug)
-  items = html.scan(%r{<h([23]) id="([^"]+)"[^>]*>(.*?)</h\1>}m).map do |lvl, id, inner|
+  items = html.scan(%r{<h([23]) id="([^"]+)"([^>]*)>(.*?)</h\1>}m).map do |lvl, id, attrs, inner|
     t = inner.gsub(%r{<span class="badge[^"]*">.*?</span>}m, '').gsub(/<[^>]+>/, '')
-    [lvl, id, CGI.unescapeHTML(t).strip.squeeze(' ')]
+    [lvl, id, CGI.unescapeHTML(t).strip.squeeze(' '), attrs.include?('notoc')]
   end
   dup = items.map { |i| i[1] }.group_by(&:itself).select { |_, v| v.size > 1 }.keys
   abort "#{slug}: duplicate heading ids #{dup.join(', ')}" unless dup.empty?
+  items = items.reject { |i| i[3] }.map { |i| i[0, 3] }
   return html if items.size < 2
   lis = items.map { |l, id, t| %(      <li class="l#{l}"><a href="##{id}">#{CGI.escapeHTML(t)}</a></li>\n) }.join
   toc = %(  <details class="toc" open>\n    <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>\n    <nav aria-label="On this page"><ul>\n#{lis}    </ul></nav>\n  </details>\n)

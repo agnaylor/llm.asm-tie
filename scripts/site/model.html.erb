@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=16">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=11">
+<link rel="stylesheet" href="/models.css?v=12">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -117,9 +117,20 @@
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
-<% recipes.each do |rc| -%>
+<% tabs = platform_tabs -%>
+  <div class="platforms" data-platforms>
+<% if tabs.size > 1 -%>
+    <div class="platform-tabs" role="tablist" aria-label="Where to run it" hidden>
+<% tabs.each_with_index do |(id, label, _), i| -%>
+      <button type="button" role="tab" id="tab-<%= id %>" aria-controls="stand-<%= id %>" aria-selected="<%= i.zero? %>" tabindex="<%= i.zero? ? 0 : -1 %>" data-platform="<%= id %>"><%= h label %></button>
+<% end -%>
+    </div>
+<% end -%>
+<% tabs.each do |id, label, list| -%>
+    <div class="platform-panel" id="stand-<%= id %>" data-platform="<%= id %>">
+<% list.each do |rc| -%>
   <section class="recipe">
-    <h3 id="<%= h(rc['id'] || slug(rc['title'])) %>"><%= h rc['title'] %> <%= badge(rc['status']) %></h3>
+    <h3 id="<%= h(rc['id'] || slug(rc['title'])) %>" class="notoc"><%= h rc['title'] %> <%= badge(rc['status']) %></h3>
     <p><%= md rc['text'] %></p>
     <%= cmd(rc['code']) %>
 <% if rc['gotchas'] && !rc['gotchas'].empty? -%>
@@ -134,6 +145,9 @@
 <% end -%>
   </section>
 <% end -%>
+    </div>
+<% end -%>
+  </div>
 
   <h2 id="call">Call it</h2>
   <p><%= md(f['call_intro'] || 'Set `HOST` to the address and `TOKEN` to the bearer token from above.') %></p>
@@ -164,23 +178,30 @@
 <% unless speed.empty? -%>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers">
-    <thead><tr><th>Model</th><th>Where</th><th><%= speed.any? { |s| s['ms'] } ? 'Measured' : 'Writing speed' %></th><th>Tier</th></tr></thead>
-    <tbody>
-<% speed.each do |s| -%>
-      <tr><td class="k"><%= md s['model'] %></td><td class="q"><%= md s['where'] %></td><td class="n"><%= h speed_value(s) %></td><td><%= tier(s) %></td></tr>
+<% thr = speed_threads?; cols = thr ? 5 : 4 -%>
+    <thead><tr><th>Model</th><th>Where</th><% if thr %><th>Threads</th><% end %><th><%= speed.any? { |s| s['ms'] } ? 'Measured' : 'Writing speed' %></th><th>Tier</th></tr></thead>
+<% speed_groups.each do |m, rows, pick, best| -%>
+    <tbody class="group">
+<% rows.each_with_index do |s, i| where, threads = speed_where(s) -%>
+      <tr<%= s.equal?(pick) ? ' class="pick"' : '' %>><%= i.zero? ? %(<td class="k">#{md m}</td>) : %(<td class="k rep"><span class="sr-only">#{md m}</span></td>) %><td class="q"><% if s.equal?(pick) %><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> <% end %><%= md where %><% if s.equal?(best) %> <span class="mark best">best measured</span><% end %></td><% if thr %><td class="n t"><%= threads %></td><% end %><td class="n v"><%= h speed_value(s) %></td><td class="tr"><%= tier(s) %></td></tr>
 <% end -%>
-<% speed_unmeasured.each do |m| -%>
-      <tr><td class="k"><%= md m %></td><td class="q">-</td><td class="n">not measured</td><td></td></tr>
+<% if best -%>
+      <tr class="none"><td colspan="<%= cols %>">No good-tier machine measured yet for <%= md m %>.</td></tr>
 <% end -%>
     </tbody>
-  </table></div>
-<% speed_recommended.each do |m, s| -%>
-  <p class="note"><strong>Recommended for <%= md m %>:</strong> <%= s ? "#{md s['where']}, #{h speed_value(s)}." : 'no measured machine reaches the good tier yet.' %></p>
 <% end -%>
+<% unless speed_unmeasured.empty? -%>
+    <tbody class="group">
+<% speed_unmeasured.each do |m| -%>
+      <tr><td class="k"><%= md m %></td><td class="q">-</td><% if thr %><td class="n t"></td><% end %><td class="n v">not measured</td><td class="tr"></td></tr>
+<% end -%>
+    </tbody>
+<% end -%>
+  </table></div>
 <% if speed.any? { |s| s['ms'] } -%>
-  <p class="note"><span class="badge ok">good</span> about 1 second or less per request; <span class="badge off">batch only</span> slower. A decision sits inside someone else's request, so time per request is what counts. <a href="#how">Why</a></p>
+  <p class="note legend"><span class="badge ok">good</span> 1 s or less per request · <span class="badge off">batch only</span> slower · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. A decision sits inside someone else's request, so time per request is what counts. <a href="#how">Why</a></p>
 <% else -%>
-  <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
+  <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
 <% end -%>
 <% end -%>
 <% if f['numbers'] -%>
@@ -234,7 +255,7 @@
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=2" defer></script>
+<script src="/models.js?v=3" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>
