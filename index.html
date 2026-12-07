@@ -268,6 +268,7 @@
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Container for x86-64 and ARM64</h4><p>TLS and bearer tokens built in.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for ARM64</h4><p>Boots on AWS, Azure and Google Cloud.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bare-metal image for x86-64</h4><p>Boots on AWS c7i and c7a; images and AMIs in every release.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Hardened bare-metal image</h4><p>No page both writable and executable, guard pages, unpredictable TCP sequence numbers, SYN cookies. TLS ends at a load balancer, by design.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>OpenAI-compatible chat and the decision endpoint</h4></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Qwen3, Qwen3.5, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite and Kev</h4><p>From standard GGUF files, on both engines.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Many requests in one batch</h4><p>16 at once, ahead of llama.cpp at every batch size.</p></div></li>
@@ -280,7 +281,7 @@
       <ul class="checks">
         <li><span class="box"></span><div><h4>Many requests at once in the bare-metal image</h4><p>Today it answers one at a time. The container already serves several at once.</p></div></li>
         <li><span class="box"></span><div><h4>More models</h4><p>Gemma and small mixture-of-experts models.</p></div></li>
-        <li><span class="box"></span><div><h4>Hardening and an outside audit</h4><p>TLS is terminated at a load balancer, not in the image. Where things stand today: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></div></li>
+        <li><span class="box"></span><div><h4>An outside security audit</h4><p>Where things stand today: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/SECURITY.md">SECURITY.md</a>.</p></div></li>
       </ul>
     </div>
   </div>
