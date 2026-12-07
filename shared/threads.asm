@@ -3,7 +3,7 @@
 ;
 ; Architecture:
 ;   - Spawns (n_threads - 1) workers via raw SYS_clone (CLONE_VM|CLONE_FS|
-;     CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD) with private mmap stacks.
+;     CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM) with private mmap stacks.
 ;   - Lock-free cache-line-isolated completion array (tp_done_arr[tid * 64]):
 ;     each worker signals completion with a plain TSO release store to its own
 ;     64-byte cache line — eliminating cross-CCX atomic contention on EPYC!

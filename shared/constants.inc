@@ -33,8 +33,12 @@
 %define MADV_DONTNEED       4
 %define CLOCK_MONOTONIC     1
 
-; CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD
-%define CLONE_THREAD_FLAGS  0x00010F00
+; CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM.
+; CLONE_SYSVSEM changes nothing for this engine (it uses no System V
+; semaphores); qemu-user refuses a CLONE_VM clone without it (EINVAL), which
+; left every run under qemu-x86_64 on one thread whatever -t said. The ARM64
+; engine (aarch64/threads.s) passes it for the same reason.
+%define CLONE_THREAD_FLAGS  0x00050F00
 %define FUTEX_WAIT_PRIVATE  128
 %define FUTEX_WAKE_PRIVATE  129
 %define FUTEX_WAKE_ALL      0x7FFFFFFF
