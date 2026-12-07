@@ -3447,8 +3447,6 @@ transformer_prefill:
     ; chunk get its fast Q4_K chunk arithmetic here too (q35_kf_prep), one
     ; token at a time, so the bytes match
     xor     eax, eax
-    cmp     dword [rel q35_moe_e], 0    ; (a mixture of experts: ARM reads no chunks)
-    jne     .kf
     cmp     r13, 2
     jb      .kf
     ja      .kf1

@@ -1387,9 +1387,18 @@ matmul_q4_dispatch:
 ; other kernel of this file gives too. For moe.inc's jobs, where items of one
 ; job read different activations (each expert's h) or weight types (the
 ; shared expert): g_wq4 and q8_xq stay as they are. Thread-safe.
+; Type 3: Q4_K rows on q4kf against its token 0 (q4kf_quant, q4kf_nf = 1:
+; a prompt token the ARM engine reads in a chunk, fast mode); type 4:
+; nothing (the rows are already in out).
 ; ----------------------------------------------------------------------------
 global q35_rows_xp
 q35_rows_xp:
+%if Q4KF35
+    cmp     dword [rsi + 24], 3
+    je      q4kf_batch_range
+    cmp     dword [rsi + 24], 4
+    je      .none
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -1417,6 +1426,7 @@ q35_rows_xp:
     pop     r12
     pop     rbp
     pop     rbx
+.none:
     ret
 %endif
 

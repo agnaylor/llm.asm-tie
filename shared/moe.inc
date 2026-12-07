@@ -58,12 +58,32 @@
 %define MJ_RSGU         96              ; bytes of a gate / up row
 %define MJ_RSDN         104             ; bytes of an expert's down rows
 %define MJ_NEXP         112             ; items of the experts in the gate | up job
-%define MJ_SIZE         128
+%define MJ_KFW          120             ; moe_kfd_range: rows, output, K
+%define MJ_KFO          128
+%define MJ_KFK          136
+%define MJ_SIZE         192
 ; moe_xp records (32 bytes: codes, scales, sums, weight type)
 %define XP_XGU          0               ; x, the experts' gate | up type
 %define XP_XSH          32              ; x, the shared expert's gate | up type
 %define XP_HS           64              ; the shared expert's h
 %define XP_H            96              ; slot s's h at XP_H + 32 s
+%define XP_KF           (XP_H + 32 * MOE_MAX_K) ; type 3: q4kf on its token 0 (moe_kfd_range)
+
+; MOE_KF: a prompt token that the ARM engine reads in a chunk takes its fast
+; Q4_K chunk arithmetic here too (q4kf for one token, as q35_kf_prep does for
+; the dense matrices): with --fast on AVX-512 VNNI, the Q4_K rows of the
+; experts and of the shared expert run on inputs quantized per 256 values
+%if FAST_Q8 && AVX1 == 0
+%define MOE_KF 1
+extern g_q35_kftok
+extern g_q35f_on
+extern g_q35vnni
+extern g_q4kf_off
+extern q4kf_quant
+extern q4kf_nf
+%else
+%define MOE_KF 0
+%endif
 
 extern tp_run
 extern quantize_x_q8_0_to
@@ -172,6 +192,22 @@ moe_ffn:
     MOE_RS  rcx, rax, r14d              ; bytes of a down row (K = F)
     imul    rcx, [rbp + MJ_DIM]         ; an expert's down rows
     mov     [rbp + MJ_RSDN], rcx
+%if MOE_KF
+    lea     rcx, [rel moe_xp]
+    mov     dword [rcx + XP_KF + 24], 3
+    xor     eax, eax
+    cmp     dword [rel g_q35_kftok], 0
+    je      .kf_set
+    cmp     dword [rel g_q35f_on], 0
+    je      .kf_set
+    cmp     dword [rel g_q35vnni], 0
+    je      .kf_set
+    cmp     dword [rel g_q4kf_off], 0
+    jne     .kf_set
+    mov     eax, 1
+.kf_set:
+    mov     [rel moe_kf], eax
+%endif
 
     ; 1. router logits, a pool job over the experts
     mov     rax, [rbx + CTX_BUF_XB]
@@ -309,6 +345,35 @@ moe_ffn:
     mov     rcx, [rax + XP_XGU + 8]
     mov     r8, [rax + XP_XGU + 16]
     call    quantize_x_q8_0_to
+%if MOE_KF
+    ; q4kf: x as its token 0 for the Q4_K gate | up rows
+    cmp     dword [rel moe_kf], 0
+    je      .kf_x_done
+    mov     rdi, [rbp + MJ_DIM]
+    call    moe_kf_k
+    test    eax, eax
+    jz      .kf_x_done
+    lea     rcx, [rel moe_xp]
+    xor     edx, edx
+    cmp     dword [rcx + XP_XGU + 24], 2
+    jne     .kf_x_sh
+    mov     dword [rcx + XP_XGU + 24], 3
+    inc     edx
+.kf_x_sh:
+    cmp     dword [rcx + XP_XSH + 24], 2
+    jne     .kf_x_q
+    mov     dword [rcx + XP_XSH + 24], 3
+    inc     edx
+.kf_x_q:
+    test    edx, edx
+    jz      .kf_x_done
+    mov     qword [rel q4kf_nf], 1
+    mov     rdi, [rbx + CTX_BUF_XB]
+    mov     rsi, [rbp + MJ_DIM]
+    xor     edx, edx
+    call    q4kf_quant
+.kf_x_done:
+%endif
     mov     rax, [rbp + MJ_K]
     imul    rax, [rbp + MJ_F]
     shr     rax, 1                      ; k * 2F / MOE_RB items
@@ -357,6 +422,66 @@ moe_ffn:
     mov     r8, [rax + XP_HS + 16]
     call    quantize_x_q8_0_to
 
+%if MOE_KF
+    ; q4kf: Q4_K down rows, one pool job per expert (its h as token 0) into
+    ; moe_y[slot]; the down job then skips them (type 4)
+    cmp     dword [rel moe_kf], 0
+    je      .kf_d_done
+    lea     rcx, [rel moe_xp]
+    cmp     dword [rcx + XP_H + 24], 2
+    jne     .kf_d_sh
+    mov     rdi, [rbp + MJ_F]
+    call    moe_kf_k
+    test    eax, eax
+    jz      .kf_d_sh
+    xor     r13d, r13d                  ; slot
+.kf_d_lp:
+    mov     rdi, r13
+    imul    rdi, [rbp + MJ_F]
+    shl     rdi, 3
+    lea     rax, [rel moe_gu]
+    add     rdi, rax                    ; h of the slot
+    mov     rsi, [rbp + MJ_F]
+    lea     rax, [rel moe_sel]
+    mov     eax, [rax + r13*4]
+    imul    rax, [rbp + MJ_RSDN]
+    add     rax, [rbp + MJ_EDN]
+    mov     rdx, r13
+    imul    rdx, [rbp + MJ_DIM]
+    shl     rdx, 2
+    lea     rcx, [rel moe_y]
+    add     rdx, rcx
+    mov     rcx, rax
+    call    moe_kf_down
+    mov     rax, r13
+    shl     rax, 5
+    lea     rcx, [rel moe_xp]
+    mov     dword [rcx + rax + XP_H + 24], 4
+    inc     r13
+    cmp     r13, [rbp + MJ_K]
+    jb      .kf_d_lp
+.kf_d_sh:
+    lea     rcx, [rel moe_xp]
+    cmp     dword [rcx + XP_HS + 24], 2
+    jne     .kf_d_done
+    mov     rdi, [rbp + MJ_FS]
+    call    moe_kf_k
+    test    eax, eax
+    jz      .kf_d_done
+    mov     rdi, [rbx + CTX_BUF_GATE]
+    mov     rsi, [rbp + MJ_FS]
+    mov     rdx, [rbp + MJ_K]
+    imul    rdx, [rbp + MJ_DIM]
+    shl     rdx, 2
+    lea     rcx, [rel moe_y]
+    add     rdx, rcx                    ; moe_y[k]
+    mov     rcx, [rbp + MJ_SHDN]
+    call    moe_kf_down
+    lea     rcx, [rel moe_xp]
+    mov     dword [rcx + XP_HS + 24], 4
+.kf_d_done:
+%endif
+
     ; 5. one pool job over the output rows: the experts' and the shared
     ; expert's down rows, then the fma chain into buf_xb
     mov     rsi, [rbp + MJ_DIM]
@@ -373,6 +498,60 @@ moe_ffn:
     pop     rbp
     pop     rbx
     ret
+
+%if MOE_KF
+; moe_kf_k(rdi = K) -> eax = 1 when q4kf takes K (a multiple of 256, at most
+; PREFILL_MAX_K). Leaf.
+moe_kf_k:
+    xor     eax, eax
+    test    edi, 255
+    jnz     .no
+    cmp     rdi, PREFILL_MAX_K
+    ja      .no
+    inc     eax
+.no:
+    ret
+
+; moe_kf_down(rdi = h, rsi = K, rdx = out, rcx = W): out[0 .. dim) = W @ h
+; on q4kf (h quantized as its token 0), one pool job (moe_kfd_range)
+moe_kf_down:
+    push    rbx
+    lea     rbx, [rel moe_j]
+    mov     [rbx + MJ_KFO], rdx
+    mov     [rbx + MJ_KFW], rcx
+    mov     [rbx + MJ_KFK], rsi
+    mov     qword [rel q4kf_nf], 1
+    xor     edx, edx
+    call    q4kf_quant
+    lea     rdi, [rel moe_kfd_range]
+    mov     rsi, [rbx + MJ_DIM]
+    add     rsi, MOE_DB - 1
+    shr     rsi, 4                      ; / MOE_DB
+    call    tp_run
+    pop     rbx
+    ret
+
+; moe_kfd_range(rdi = i0, rsi = i1): row blocks [i0, i1) of MOE_DB rows of
+; moe_kf_down's matrix
+moe_kfd_range:
+    push    rbx
+    lea     rbx, [rel moe_j]
+    mov     r8, rdi
+    shl     r8, 4
+    mov     r9, rsi
+    shl     r9, 4
+    cmp     r9, [rbx + MJ_DIM]
+    jbe     .r1
+    mov     r9, [rbx + MJ_DIM]
+.r1:
+    mov     rdi, [rbx + MJ_KFW]
+    lea     rsi, [rel moe_xp + XP_KF]
+    mov     rdx, [rbx + MJ_KFO]
+    mov     rcx, [rbx + MJ_KFK]
+    call    q35_rows_xp
+    pop     rbx
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; moe_rt_range(rdi = i0, rsi = i1): router logits of experts [i0, i1)
@@ -610,7 +789,8 @@ q35_moe_dump_fd: resq 1                 ; --dump-experts file, 0: none
 q35_moe_wt:     resb 2 * MODEL_MAX_LAYERS ; per layer: types of slots 14, 15 (0 Q8_0, 2 Q4_K)
 alignb 64
 moe_j:          resb MJ_SIZE
-moe_xp:         resb XP_H + 32 * MOE_MAX_K
+moe_xp:         resb XP_KF + 32
+moe_kf:         resd 1                  ; 1: this token's Q4_K rows on q4kf (MOE_KF)
 moe_logit:      resd MOE_MAX_E
 moe_lv:         resd MOE_MAX_K          ; the top-k list: logits, slots' experts (rank order)
 moe_sel:        resd MOE_MAX_K
