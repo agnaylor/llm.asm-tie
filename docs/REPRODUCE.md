@@ -69,7 +69,7 @@ Workloads (a server holds one model, so point each at the endpoint with the righ
 
 | `--workload` | Request | Model |
 |---|---|---|
-| `decide` | ticket routing: `POST /v1/decide` with one ticket of about 300 tokens and one question whose options are its desk's 5 to 8 queues | a chat model (Qwen3, Qwen3.5); container server only |
+| `decide` | ticket routing: `POST /v1/decide` with one ticket of about 300 tokens after a one-sentence system message naming its desk, and one question whose options are its desk's 5 to 8 queues | a chat model (Qwen3, Qwen3.5); container server only |
 | `embed` | `POST /v1/embeddings`, one document chunk of about 512 tokens | Qwen3-Embedding-0.6B |
 | `chat` | the same tickets as a chat completion: a system prompt listing the queues, temperature 0, at most 8 tokens | any OpenAI-compatible endpoint, the bare-metal image included |
 

@@ -12,7 +12,8 @@
 #
 # Workloads (one model per server, so one workload per endpoint as a rule):
 #   decide  ticket routing: POST /v1/decide, one ticket of about 300 tokens
-#           and one question whose options are its desk's 5 to 8 queues.
+#           after a one-sentence system message naming its desk, and one
+#           question whose options are the desk's 5 to 8 queues.
 #           Needs a chat model (Qwen3, Qwen3.5); TIE's container server only
 #   embed   POST /v1/embeddings, one chunk of about 512 tokens a request.
 #           Needs an embedding model (Qwen3-Embedding-0.6B)

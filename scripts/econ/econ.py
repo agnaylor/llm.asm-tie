@@ -19,6 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORPUS = os.path.join(HERE, "corpus")
 WORKLOADS = ("decide", "embed", "chat")
 QUESTION = "Which queue should handle this ticket?"
+DECIDE_SYSTEM = ("You route support tickets for a {desk}. Tickets often contain background details, "
+                 "pleasantries and things the sender already tried; route each ticket by what the "
+                 "sender is actually asking for.")
 SYSTEM = ("You route help desk tickets. Reply with exactly one queue name from this list and "
           "nothing else: {queues}.")
 
@@ -111,7 +114,8 @@ class Client:
 def build_request(a, wl, item):
     """-> (path, body, label or None)"""
     if wl == "decide":
-        body = {"input": item["text"],
+        body = {"messages": [{"role": "system", "content": DECIDE_SYSTEM.format(desk=item["desk"])},
+                             {"role": "user", "content": item["text"]}],
                 "questions": [{"id": "queue", "prompt": QUESTION, "options": item["queues"]}]}
         if a.model:
             body["model"] = a.model
@@ -326,7 +330,8 @@ def main():
         "url": a.url, "label": a.label, "started": started, "client": platform.platform(),
         "settings": {"requests": a.requests, "warmup": a.warmup, "price_per_hour": a.price_per_hour,
                      "price_in": a.price_in, "price_out": a.price_out, "model": a.model,
-                     "max_tokens": a.max_tokens, "extra_body": a.extra_body},
+                     "max_tokens": a.max_tokens, "extra_body": a.extra_body,
+                     "decide_system": DECIDE_SYSTEM, "decide_question": QUESTION},
         "results": rows,
     }
     if a.json == "-":
