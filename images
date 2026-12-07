@@ -2,41 +2,41 @@ TIE container images (linux/amd64, linux/arm64), cosign-signed: https://github.c
 
 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
   server image, qwen3-0.6b, Q8_0, OpenAI-compatible API on :8080
-  also :server-qwen3-0.6b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7
+  also :server-qwen3-0.6b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7 v0.5.8
   docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 
 ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0
   server image, qwen3-1.7b, Q8_0, OpenAI-compatible API on :8080
-  also :server-qwen3-1.7b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7
+  also :server-qwen3-1.7b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7 v0.5.8
   docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0
 
 ghcr.io/jpr5/tie:server-kev-4b-q8_0
   server image, kev-4b, Q8_0, Kev decisions at /v1/systemone
-  also :server-kev-4b; versions v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7
+  also :server-kev-4b; versions v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7 v0.5.8
   docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-kev-4b-q8_0
 
 ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
   server image, qwen3-embedding-0.6b, Q8_0, embeddings at /v1/embeddings on :8080
-  also :server-qwen3-embedding-0.6b; versions v0.5.7
+  also :server-qwen3-embedding-0.6b; versions v0.5.7 v0.5.8
   docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-embedding-0.6b-q8_0
 
 ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
   server image, qwen3-reranker-0.6b, Q8_0, reranking at /v1/rerank on :8080
-  also :server-qwen3-reranker-0.6b; versions v0.5.7
+  also :server-qwen3-reranker-0.6b; versions v0.5.7 v0.5.8
   docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0
 
 ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0
   eval image, qwen3-0.6b, Q8_0, engine only (chat REPL, -p for one answer)
-  also :eval-qwen3-0.6b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7
+  also :eval-qwen3-0.6b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7 v0.5.8
 
 ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0
   eval image, qwen3-1.7b, Q8_0, engine only (chat REPL, -p for one answer)
-  also :eval-qwen3-1.7b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7
+  also :eval-qwen3-1.7b; versions v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4 v0.5.5 v0.5.6 v0.5.7 v0.5.8
 
-ghcr.io/jpr5/tie:import-v0.5.7
+ghcr.io/jpr5/tie:import-v0.5.8
   import image: makes an AMI of a bare-metal image in your own AWS account
-  versions v0.5.6 v0.5.7
-  docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE ghcr.io/jpr5/tie:import-v0.5.7 qwen3-0.6b-q8_0 --region us-west-2
+  versions v0.5.6 v0.5.7 v0.5.8
+  docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE ghcr.io/jpr5/tie:import-v0.5.8 qwen3-0.6b-q8_0 --region us-west-2
 
 Mirrors (same tags, same digests): public.ecr.aws/l8v8o8l0/tie
 
