@@ -1983,6 +1983,8 @@ DOCKER_FLAGS ?=
 PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
+# server-fetch: the image without its model, which downloads it on first start
+SERVER_TARGET ?= server
 comma        := ,
 IMAGE_BUILD_ARGS = --build-arg FAST_Q8=$(FAST_Q8) --build-arg A64_EXACT=$(A64_EXACT) \
                 --build-arg Q8_VARIANT=$(Q8_VARIANT) --build-arg HF_DOWNLOAD=$(HF_DOWNLOAD) \
@@ -1998,7 +2000,7 @@ image-eval:
 	$(DOCKER) build $(IMAGE_ARGS) --target eval -t $(IMAGE):$(TAG)-eval .
 
 image-server:
-	$(DOCKER) build $(IMAGE_ARGS) --target server -t $(IMAGE):$(TAG)-server .
+	$(DOCKER) build $(IMAGE_ARGS) --target $(SERVER_TARGET) -t $(IMAGE):$(TAG)-server .
 
 image-multi-check:
 	@test -n "$(OCI_OUT)" || case "$(IMAGE)" in */*:*) ;; *) \
@@ -2008,7 +2010,7 @@ image-eval-multi: image-multi-check
 	$(DOCKER) buildx build $(MULTI_ARGS) --target eval -t $(IMAGE) .
 
 image-server-multi: image-multi-check
-	$(DOCKER) buildx build $(MULTI_ARGS) --target server -t $(IMAGE) .
+	$(DOCKER) buildx build $(MULTI_ARGS) --target $(SERVER_TARGET) -t $(IMAGE) .
 
 # The release scripts (scripts/dist/) against stand-ins for cosign, docker,
 # make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up

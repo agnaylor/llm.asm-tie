@@ -2,9 +2,8 @@
 # Weights stage of the Dockerfile: produce one .asmbin at $OUT from
 #   - a pre-exported .asmbin in $WEIGHTS_IN (copied as is; a Kev head file
 #     NAME.asmbin.kev beside it goes to $EXTRA_OUT/model.asmbin.kev), or
-#   - one stock .gguf file in $WEIGHTS_IN (copied as is: the ARM64 engine
-#     reads it, the x86-64 engine does not, so such an image is linux/arm64
-#     only), or
+#   - one stock .gguf file in $WEIGHTS_IN (copied as is: both engines read
+#     it; a Qwen3.5 file needs MODEL_ARCH=qwen35 for the x86-64 engine), or
 #   - Hugging Face files of a Qwen3 model with tied embeddings (Qwen3-0.6B,
 #     -1.7B, -4B) in $WEIGHTS_IN: config.json, tokenizer.json and either
 #     model.safetensors or the shards model-0000N-of-0000M.safetensors (with or

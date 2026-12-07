@@ -108,7 +108,19 @@ below: [docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md). Further build
 arguments it uses: `MODEL_ARCH` (`qwen3`, or `qwen35` for the x86 engine of
 a Qwen3.5 model), `KEV_HEAD` (server image of a Kev model), and the build
 context `licenses`. A directory with one stock `.gguf` file is accepted as
-weights for a linux/arm64 image. None of these additions has been built.
+weights; both engines read it (`MODEL_ARCH=qwen35` for a Qwen3.5 file on
+x86-64).
+
+The `server-fetch` target is a server image without a model: build
+arguments `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE` and `MODEL_FILE` give
+the file the server downloads into `/models` on first start and checks
+([server/README.md](../server/README.md#model-file-downloaded-at-start)).
+`make image-server SERVER_TARGET=server-fetch` builds it. Run it with a
+volume, so the file is downloaded once:
+
+```bash
+docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+```
 
 ## Build
 

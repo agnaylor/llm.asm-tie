@@ -141,3 +141,35 @@ USER 65532:65532
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
 ENTRYPOINT ["/server"]
+
+# ---- (f) server-fetch: engine + HTTP front end, no model inside. The server
+# downloads the pinned file (MODEL_URL, MODEL_SHA256, MODEL_SIZE) into
+# /models on first start and checks it (server/fetch.go): for a model too
+# large to carry in an image. Mount a volume on /models to keep it:
+#   docker run --rm -p 8080:8080 -v tie-models:/models IMAGE
+FROM tools AS fetchdir
+RUN mkdir -p /models /fetch-licenses \
+ && cp /usr/share/common-licenses/MPL-2.0 /fetch-licenses/MPL-2.0.TXT \
+ && cp /usr/share/doc/ca-certificates/copyright /fetch-licenses/CA-CERTIFICATES.TXT
+
+FROM scratch AS server-fetch
+ARG MODEL_NAME=qwen3-0.6b
+ARG MODEL_FILE=model.gguf
+ARG MODEL_URL=""
+ARG MODEL_SHA256=""
+ARG MODEL_SIZE=""
+LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
+      org.opencontainers.image.licenses="MIT"
+COPY --from=engine /out/asm-llm /asm-llm
+COPY --from=frontend /out/server /server
+COPY --from=tools /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=fetchdir /fetch-licenses/ /licenses/
+COPY --from=licenses / /licenses/
+COPY --from=fetchdir --chown=65532:65532 /models /models
+ENV LISTEN=:8080 ENGINE_PATH=/asm-llm MODEL_PATH=/models/${MODEL_FILE} MODEL_NAME=${MODEL_NAME} \
+    MODEL_URL=${MODEL_URL} MODEL_SHA256=${MODEL_SHA256} MODEL_SIZE=${MODEL_SIZE}
+USER 65532:65532
+VOLUME /models
+EXPOSE 8080
+HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
+ENTRYPOINT ["/server"]
