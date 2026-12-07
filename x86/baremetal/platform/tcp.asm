@@ -697,13 +697,20 @@ tcp_input:
     mov     ecx, r12d
     shr     ecx, 8
     cmp     eax, ecx
-    jne     .refuse                     ; not ours: RST, as for any stray segment
+    jne     .ca_other
     xor     edi, edi                    ; not a handshake whose SYN-ACK is still on
     call    tcp_take_record             ; its way: that peer's ACK would get RST
     test    rax, rax
     jnz     .ca_rec
-    NSTAT   NS_TCP_FULL                 ; still full: the peer's next segment
-    jmp     .ret                        ; brings the cookie again
+    jmp     .ca_wait                    ; still full: the peer sends again
+.ca_other:                              ; not made with this sequence number: as tcp.s
+    cmp     qword [rsp + TI_DLEN], 0    ; on ARM, a bare ACK is a stray (RST); a segment
+    jne     .ca_wait                    ; with data or FIN may be a cookie peer's later
+    test    dword [rsp + TI_FLAGS], F_FIN   ; one, dropped until the client sends again
+    jz      .refuse                     ; from the first byte
+.ca_wait:
+    NSTAT   NS_TCP_COOKIE_WAIT
+    jmp     .ret
 .ca_rec:
     mov     rbx, rax
     NSTAT   NS_TCP_COOKIE_OK

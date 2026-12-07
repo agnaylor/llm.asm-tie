@@ -138,7 +138,7 @@ nic_drivers:
 g_nic_mtu:      dq 1500
 net_stat_names: dq s_ns0, s_ns1, s_ns2, s_ns3, s_ns4, s_ns5, s_ns6, s_ns7, s_ns8, s_ns9
                 dq s_ns10, s_ns11, s_ns12, s_ns13, s_ns14, s_ns15, s_ns16, s_ns17, s_ns18
-                dq s_ns19, s_ns20
+                dq s_ns19, s_ns20, s_ns21
 
 section .rodata
 s_ena:          db "ena", 0
@@ -170,6 +170,7 @@ s_ns17:         db "poll_gaps_over_1s", 0
 s_ns18:         db "rx_burst_max", 0
 s_ns19:         db "tcp_syn_cookies_sent", 0
 s_ns20:         db "tcp_syn_cookies_accepted", 0
+s_ns21:         db "tcp_syn_cookies_waiting", 0
 
 section .bss
 alignb 8

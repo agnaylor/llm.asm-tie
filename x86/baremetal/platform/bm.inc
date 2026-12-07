@@ -227,7 +227,8 @@ default rel
 %define NS_RX_BURST     18
 %define NS_TCP_COOKIE_SENT 19
 %define NS_TCP_COOKIE_OK 20
-%define NS_COUNT        21
+%define NS_TCP_COOKIE_WAIT 21
+%define NS_COUNT        22
 ; NSTAT n: count one
 %macro  NSTAT 1
     inc     qword [rel g_net_stat + 8 * %1]

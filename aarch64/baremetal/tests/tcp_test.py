@@ -84,8 +84,9 @@ class Net:
                 return time.time() - t0
         return None
 
-    def send(self, sport, seq, ack, flags, data=b"", win=65535, mss=1460, dport=PORT, bad_sum=False):
-        opts = struct.pack("!BBH", 2, 4, mss) if flags & SYN else b""
+    def send(self, sport, seq, ack, flags, data=b"", win=65535, mss=1460, dport=PORT, bad_sum=False, opts=None):
+        if opts is None:
+            opts = struct.pack("!BBH", 2, 4, mss) if flags & SYN else b""
         tcp = struct.pack("!HHIIBBHHH", sport, dport, seq & 0xFFFFFFFF, ack & 0xFFFFFFFF,
                           (5 + len(opts) // 4) << 4, flags, win, 0, 0) + opts + data
         pseudo = MY_IP + IMG_IP + struct.pack("!BBH", 0, 6, len(tcp))

@@ -15,6 +15,12 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            client: answered through a SYN cookie; made-up cookies and a
            cookie brought back on another port are refused; the peer's MSS
            comes back with the cookie; 3000 SYNs, then a client gets in
+  cookie_data  every record held, then a client as Python's http.client on
+           Linux: SYN with Linux options, ACK, header block and body in
+           three segments; none may draw a RST (the body's sequence number
+           is not the one the cookie was made with), a data segment that
+           acknowledges no cookie still does; once a record frees, the
+           request sent again is answered through the cookie
   dhcp     OFFERs with another xid, another chaddr or no server id get no
            REQUEST; an ACK or NAK from another server, an ACK for another
            chaddr, change nothing; the real OFFER and ACK bind the address
@@ -26,7 +32,7 @@ from the wire, on the wire of tcp_test.py (this script is the network).
     net_test.py --efi build/a64/bm/echo/BOOTAA64.EFI --selftest-efi build/a64/bm/selftest/BOOTAA64.EFI [case ...]
     net_test.py --arch x86 --efi ... --selftest-efi ... [case ...]
 """
-import argparse, os, re, struct, sys, time
+import argparse, json, os, re, struct, sys, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bm_test
@@ -456,8 +462,90 @@ def case_arp(args, t):
         m.close()
 
 
-CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood), ("dhcp", case_dhcp),
-         ("arp", case_arp)]
+def linux_syn_opts():
+    """What a Linux client's SYN carries: MSS, SACK permitted, timestamps, window scale."""
+    return struct.pack("!BBHBBBBIIBBBB", 2, 4, 1460, 4, 2, 8, 10,
+                       int(time.time() * 1000) & 0xFFFFFFFF, 0, 1, 3, 3, 7)
+
+
+def case_cookie_data(args, t):
+    net, m = boot(args)
+    t.net = net
+    held = []
+    try:
+        m.wait_for(b"http: listening")
+        if not t.check(net.arp() is not None, "cookie_data: ARP answered"):
+            return
+        before = tcp_test.counters(net, t.port())
+        # every record held by a connection that has sent no request yet
+        for p in range(45000, 45000 + 64):
+            c = Conn(net, p)
+            c.syn()
+            s = c.synack(1.0)
+            if s is None:
+                break
+            c.ack()
+            held.append(c)
+            time.sleep(0.01)
+            if len(held) >= 32:
+                break
+        net.drain()
+        # a client as Python's http.client is one on Linux: options in its SYN, then
+        # the ACK, the header block and the body as three segments sent at once
+        c = Conn(net, t.port())
+        net.send(c.port, c.iss, 0, SYN, opts=linux_syn_opts())
+        sa = c.synack(1.0)
+        if not t.check(sa is not None, "a SYN with Linux options while every record is held: SYN-ACK"):
+            return
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4}).encode()
+        head = (b"POST /v1/chat/completions HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
+                b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(body))
+        c.ack()
+        net.send(c.port, c.snd, c.rcv, ACK | tcp_test.PSH, head)
+        net.send(c.port, c.snd + len(head), c.rcv, ACK | tcp_test.PSH, body)
+        got = net.quiet(c.port, 1.0)
+        t.check(not any(s.flags & RST for s in got),
+                "no record free: the cookie's ACK, header and body segments get no RST (%s)" % got[:3])
+        # a data segment whose acknowledgement is no cookie of now is still refused
+        # (the real cookie with its time slot moved by 16)
+        p = t.port()
+        net.send(p, 777, (sa.seq ^ 0x80) + 1, ACK | tcp_test.PSH, head)
+        s = net.recv(p, 1.0)
+        t.check(s is not None and s.flags & RST, "a data segment acknowledging no cookie is refused with RST (%r)" % s)
+        # a record frees; the client sends again from its first unacknowledged byte
+        h = held.pop()
+        net.send(h.port, h.snd, 0, RST)
+        time.sleep(0.2)
+        data = b""
+        for _ in range(6):
+            net.send(c.port, c.snd, c.rcv, ACK | tcp_test.PSH, head + body)
+            c.pump(1.0)
+            if c.data:
+                c.snd = (c.snd + len(head) + len(body)) & 0xFFFFFFFF
+                c.pump(2.0)
+                data = c.data
+                break
+        t.check(data.startswith(b"HTTP/1.1 200") and c.fin and not c.reset,
+                "then the request sent again is answered through the cookie (%r)" % data[:40])
+        for h in held:
+            net.send(h.port, h.snd, 0, RST)
+        held = []
+        time.sleep(0.2)
+        net.drain()
+        n = tcp_test.counters(net, t.port())
+        t.check(n and n["tcp_syn_cookies_accepted"] > before["tcp_syn_cookies_accepted"],
+                "cookies sent %d, accepted %d" % (n and n["tcp_syn_cookies_sent"], n and n["tcp_syn_cookies_accepted"]))
+        t.healthy("cookie_data", limit=1.0)
+        if b"*** " in m.serial():
+            t.check(False, "the machine reported a fault")
+    finally:
+        for h in held:
+            net.send(h.port, h.snd, 0, RST)
+        m.close()
+
+
+CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood),
+         ("cookie_data", case_cookie_data), ("dhcp", case_dhcp), ("arp", case_arp)]
 
 
 def main():

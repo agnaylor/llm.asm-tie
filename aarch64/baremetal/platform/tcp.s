@@ -489,12 +489,21 @@ tcp_input:
         bl      tcp_cookie
         ldr     x9, [x29, #96]
         cmp     w0, w9, lsr #8
-        b.ne    .Lti_refuse                     // not ours: RST, as for any stray segment
+        b.ne    54f
         mov     w0, #0                          // not a handshake whose SYN-ACK is still on
         bl      tcp_take_record                 // its way: that peer's ACK would get RST
         cbnz    x0, 53f
-        NSTAT   NS_TCP_FULL                     // still full: the peer's next segment
-        b       .Lti_ret                        // brings the cookie again
+        b       55f                             // still full: the peer sends again
+54:     // Not made with this sequence number. A bare ACK is a stray: RST. A segment
+        // with data or FIN may be a cookie peer's later one: its ACK and first data
+        // came while no record was free, and a client sends the rest at once
+        // (Python sends a POST's header block and body as two segments). RST would
+        // end a connection that has done nothing wrong; dropped, it comes back
+        // from the first byte once the client sends again, and that one checks.
+        cbnz    x28, 55f
+        tbz     w25, #0, .Lti_refuse            // FIN
+55:     NSTAT   NS_TCP_COOKIE_WAIT
+        b       .Lti_ret
 53:     mov     x19, x0
         NSTAT   NS_TCP_COOKIE_OK
         NSTAT   NS_TCP_ACCEPT

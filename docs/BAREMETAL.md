@@ -465,8 +465,14 @@ The ACK that ends the handshake brings it back within two slots; only then
 is a record taken, by the same rule as a SYN (a handshake whose SYN-ACK is
 still on its way is not taken: that client's ACK would find no record and
 get a reset). While none is free the ACK is dropped, and the client's next
-segment brings the cookie again. A flood of SYNs, spoofed or not, then holds
-no records. A SYN from an address and
+segment brings the cookie again. A segment whose cookie does not check is
+reset if it is a bare ACK; one with data or FIN is dropped without a reset,
+since it may be a later segment of a client whose first ones came while no
+record was free (Python sends a POST's header block and body as two
+segments at once, and the cookie is made with the sequence number of the
+first): the client sends again from its first unacknowledged byte, and that
+segment checks. Both drops count in `tcp_syn_cookies_waiting`. A flood of
+SYNs, spoofed or not, then holds no records. A SYN from an address and
 port that still have a record is answered: again with the same SYN-ACK if it
 is the same SYN, keeping the record's age and retransmission timer (a peer
 that sends its SYN again and again does not keep a half-open record from
@@ -505,7 +511,9 @@ sent again by the timer), `tcp_resent` (retransmission timeouts on open
 connections), `tcp_given_up` (connections ended by a timer),
 `tcp_reset_by_peer`, `tcp_reset_out_of_sequence` (ignored),
 `tcp_port_reused`, `tcp_syn_on_open`, `tcp_evicted`, `tcp_syn_cookies_sent`,
-`tcp_syn_cookies_accepted` (connections opened by a cookie), and three about the
+`tcp_syn_cookies_accepted` (connections opened by a cookie),
+`tcp_syn_cookies_waiting` (segments of cookie clients dropped without a
+reset until a record frees or the first one comes again), and three about the
 polling itself: `poll_gap_max_ms`, the longest time between two looks at the
 card (anything that holds the boot core shows here: the engine between two
 polls, a console that does not take bytes), `poll_gaps_over_1s`, and

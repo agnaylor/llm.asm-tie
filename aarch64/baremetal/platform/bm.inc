@@ -237,7 +237,9 @@
 .equ    NS_RX_BURST,    18              // most frames found waiting at one look (32 = the limit)
 .equ    NS_TCP_COOKIE_SENT, 19          // SYNs answered with a SYN cookie (every record in use)
 .equ    NS_TCP_COOKIE_OK, 20            // connections opened by a cookie coming back
-.equ    NS_COUNT,       21
+.equ    NS_TCP_COOKIE_WAIT, 21          // cookie peers' segments dropped without RST (no record free,
+                                        // or not the first one); the client sends them again
+.equ    NS_COUNT,       22
 // NSTAT n: count one. Clobbers x16, x17.
 .macro  NSTAT n
         adrp    x16, g_net_stat + 8 * \n
