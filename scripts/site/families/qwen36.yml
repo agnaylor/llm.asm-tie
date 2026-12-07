@@ -87,6 +87,25 @@ container:
     - "Give it about 25 GiB of memory (24.5 GiB peak on Graviton3) and 16 vCPU for the speeds under [Sizing and speed](#sizing)."
     - "Without network access to Hugging Face, put the file into the volume first; it is checked the same way."
     - "The release workflow does not start this image with the real model (a hosted runner has neither the disk nor the memory), so this command has not been run as written."
+  disk_gb: 64
+  cloud_gotchas:
+    - "The boot disk is 64 GB, not the usual 30: the 22.1 GB model file goes into the `tie-models` Docker volume on it, next to the OS and the image. The volume outlives container restarts and reboots, so only the first start downloads."
+    - "The first start downloads 22.1 GB from Hugging Face, which takes minutes. `/readyz` answers 200 once the file is checked and the model is loaded."
+    - "64 GiB of memory: the model peaks at 24.5 GiB, which leaves a 32 GiB size too little room."
+    - "Not yet run on this cloud with this image."
+  ec2:
+    size: r7g.2xlarge
+    desc: AWS Graviton3, 8 vCPU, 64 GiB
+    speed: "The cheapest Graviton3 size with the memory, the family we measured on. Not measured on this size: an r7g.4xlarge (16 vCPU, 128 GiB) writes 40.4 tok/s at 8 threads and 50.5 at 16. Use that size for the 16-thread speed."
+  vm:
+    size: Standard_E8ps_v6
+    desc: Azure Cobalt 100 (Arm), 8 vCPU, 64 GiB
+    speed: "Not measured on Azure. Where the v6 sizes aren't offered, Standard_E8ps_v5 (Ampere Altra, 8 vCPU, 64 GiB) has the same memory."
+  gce:
+    size: c4a-highmem-8
+    t2a: t2a-standard-16
+    desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 8 vCPU, 64 GB
+    speed: "Not measured on Google Cloud. `c4a-standard-16` (16 vCPU, 64 GB) gives the engine twice the cores."
 recipes:
   - id: server
     title: Your own server
@@ -153,6 +172,7 @@ licence:
   - TIE itself is MIT.
 limits:
   - No bare-metal image; the container image carries the 4-bit file only, downloaded on first start.
+  - "No Azure Container Instances recipe: ACI runs x86-64 only, holds a container group to 4 vCPU and 16 GB unless Azure raises it on request, and has no local volume to keep the 22.1 GB file across restarts."
   - GGUF files only; there is no `.asmbin` form.
   - One request at a time per engine.
   - Thinking is off unless you ask for it (`--think` on the command line); the Qwen3.6 template has it on by default.

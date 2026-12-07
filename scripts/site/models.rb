@@ -167,7 +167,15 @@ class Page
       'EOF'
     ].compact
     ready = 'until curl -fs $HOST:8080/readyz >/dev/null; do sleep 5; done   # Docker, the image and the model come first'
-    pull = "Docker installs and pulls the image after the machine reports running#{c['mount'] && c['mount']['url'] ? ', then the model file downloads' : ''}; the last line waits for that, usually a few minutes."
+    pull = if c['volume']
+      "Docker installs and pulls the image after the machine reports running, then the container downloads its model file into the volume; the last line waits for that."
+    else
+      "Docker installs and pulls the image after the machine reports running#{c['mount'] && c['mount']['url'] ? ', then the model file downloads' : ''}; the last line waits for that, usually a few minutes."
+    end
+    # Boot disk in GB: the clouds' 30 GB unless the family needs room for a downloaded model.
+    disk = c['disk_gb'] || 30
+    # Notes for every VM recipe, such as how long a first-start download takes.
+    vm_notes = c['cloud_gotchas'] || []
     if c['vm']
       out << {
         'id' => 'azure-vm', 'title' => 'Azure ARM VM running the container', 'status' => c['vm_status'] || 'untested',
@@ -176,17 +184,19 @@ class Page
           'az group create --name tie-rg --location westus2',
           'az vm create --resource-group tie-rg --name tie \\',
           "  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size #{c['vm']['size']} \\",
-          '  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys',
+          '  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys' + (c['disk_gb'] ? ' \\' : ''),
+          (c['disk_gb'] ? "  --os-disk-size-gb #{disk}" : nil),
           'az vm open-port --resource-group tie-rg --name tie --port 8080',
-          'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)'
-        ]).join("\n"),
+          'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)',
+          (c['volume'] ? ready : nil)
+        ]).compact.join("\n"),
         'gotchas' => [
           "#{c['vm']['size']}: #{c['vm']['desc']}. #{c['vm']['speed']}",
           "A new subscription gets 4 vCPU per region and often can't use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.",
           "Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.",
           "`az vm open-port` opens 8080 to the whole internet. Narrow it to your address with an NSG rule (`az network nsg rule update --source-address-prefixes`).",
-          "Docker installs and pulls the image after the VM reports running; give it a few minutes."
-        ],
+          c['volume'] ? pull : "Docker installs and pulls the image after the VM reports running; give it a few minutes."
+        ] + vm_notes,
         'teardown' => 'az group delete --name tie-rg --yes --no-wait'
       }
     end
@@ -205,7 +215,7 @@ class Page
           "ID=$(aws ec2 run-instances --image-id $AMI --instance-type #{e['size']} \\",
           '  --security-group-ids $SG --user-data file://cloud-init.yaml \\',
           '  --metadata-options HttpTokens=required \\',
-          "  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=30,VolumeType=gp3}' \\",
+          "  --block-device-mappings 'DeviceName=/dev/sda1,Ebs={VolumeSize=#{disk},VolumeType=gp3}' \\",
           "  --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=tie}]' \\",
           "  --query 'Instances[0].InstanceId' --output text)",
           'aws ec2 wait instance-running --instance-ids $ID',
@@ -220,7 +230,7 @@ class Page
           "Only your current address can reach 8080. Add other clients with `authorize-security-group-ingress`; for anything public, put a load balancer that terminates TLS in front.",
           pull,
           "No key pair, so no SSH: to change anything, replace the instance. Add `--key-name` and open port 22 if you want a shell."
-        ],
+        ] + vm_notes,
         'teardown' => "aws ec2 terminate-instances --instance-ids $ID\n" \
                       "aws ec2 wait instance-terminated --instance-ids $ID\n" \
                       'aws ec2 delete-security-group --group-id $SG'
@@ -236,7 +246,7 @@ class Page
           '  --source-ranges $(curl -s https://checkip.amazonaws.com)/32',
           "gcloud compute instances create tie --zone us-central1-a --machine-type #{g['size']} \\",
           '  --image-family ubuntu-2404-lts-arm64 --image-project ubuntu-os-cloud \\',
-          '  --boot-disk-size 30GB --boot-disk-type hyperdisk-balanced \\',
+          "  --boot-disk-size #{disk}GB --boot-disk-type hyperdisk-balanced \\",
           '  --tags tie --metadata-from-file user-data=cloud-init.yaml',
           "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\",
           "  --format 'get(networkInterfaces[0].accessConfigs[0].natIP)')",
@@ -244,13 +254,13 @@ class Page
         ]).join("\n"),
         'gotchas' => [
           "#{g['size']}: #{g['desc']}. #{g['speed']}",
-          "C4A is offered in some zones only: `gcloud compute machine-types list --filter name=#{g['size']}` lists them. Where it isn't, T2A (Ampere Altra) is the older Arm choice: `#{g['size'].sub(/\Ac4a-highcpu/, 't2a-standard')}` with `--boot-disk-type pd-balanced`.",
+          "C4A is offered in some zones only: `gcloud compute machine-types list --filter name=#{g['size']}` lists them. Where it isn't, T2A (Ampere Altra) is the older Arm choice: `#{g['t2a'] || g['size'].sub(/\Ac4a-highcpu/, 't2a-standard')}` with `--boot-disk-type pd-balanced`.",
           "A new project has a small vCPU quota per region; `gcloud compute regions describe us-central1` shows it.",
           "Metadata, and the token in it, is readable by anyone with read access to the instance in the project. Use Secret Manager for anything that matters.",
           "The firewall rule lets only your current address reach 8080, on the project's `default` network. Add other ranges with `gcloud compute firewall-rules update tie-8080 --source-ranges`.",
           "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `--no-address`, give the network Cloud NAT so the VM can install Docker and fetch the model, add `35.235.240.0/20` to the firewall rule, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
           pull
-        ] + (g['notes'] || []),
+        ] + vm_notes + (g['notes'] || []),
         'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
                       'gcloud compute firewall-rules delete tie-8080 --quiet'
       }
