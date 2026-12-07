@@ -21,6 +21,9 @@ what:
   - >-
     0.6B is the speed pick: about 129 tok/s on a c7g.xlarge (AWS Graviton3, 4 vCPU). 1.7B is about three
     times the size, so it's slower; pick it when 0.6B's answers aren't good enough.
+  - >-
+    For a much bigger model on a CPU with the memory for it, see [Qwen3.6-35B-A3B](/models/qwen36/): a
+    mixture of experts that uses about 3B of its 35B weights per token, also as a server image.
 good_for:
   - "Yes/no and pick-one decisions through `/v1/decide`, with a probability per option."
   - Pulling fields out of short documents, routing tickets, tagging messages.

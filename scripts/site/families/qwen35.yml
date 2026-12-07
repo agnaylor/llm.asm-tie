@@ -2,8 +2,8 @@ slug: qwen35
 order: 3
 name: Qwen3.5
 title: Qwen3.5-2B
-summary: The newer Qwen generation, mostly built from layers whose cost doesn't grow with the context. Runs on both engines and in the bare-metal image; no released images yet, so build it yourself.
-card: 2B runs on both engines. No released images yet.
+summary: The newer Qwen generation, mostly built from layers whose cost doesn't grow with the context. Runs on both engines and in the bare-metal image; 2B ships as a container image.
+card: 2B ships as a server image for x86-64 and ARM64.
 lede: >-
   Qwen3.5 is the newer Qwen generation. Three layers in four (Gated DeltaNet) keep a fixed-size memory
   instead of looking back at every earlier token, so long inputs cost less. TIE runs Qwen3.5-2B on ARM64 and
@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: "Qwen3.5-2B, Alibaba's newer small model. Apache-2.0."
   Good for: The same jobs as Qwen3, with the newer model.
-  Shipped: Not yet. Build it yourself.
+  Shipped: "Qwen3.5-2B, 8-bit, as a server image: `server-qwen3.5-2b-q8_0` (linux/amd64 and linux/arm64). No bare-metal image yet."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
 what:
@@ -26,9 +26,9 @@ what:
 variants:
   - name: "[Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B)"
     recipe: qwen35-2b
-    status: source
+    status: shipped
     size: 2.02 GB (Q8_0)
-    notes: Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.
+    notes: Server image. Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.
   - name: "[Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B)"
     recipe: qwen35-4b
     status: source
@@ -58,17 +58,17 @@ source:
         hf download Qwen/Qwen3.5-4B --revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a --local-dir models/qwen3.5-4b
         python3 scripts/export_weights.py --model-dir models/qwen3.5-4b --out models/qwen3.5-4b-q8_0.asmbin
         build/server/server -engine build/a64/asm-llm -model models/qwen3.5-4b-q8_0.asmbin -model-name qwen3.5-4b
+images: [server-qwen3.5-2b-q8_0]
 container:
-  image: server-qwen3-0.6b-q8_0
-  image_size: the Qwen3 0.6B server image (its own model plus a few MB)
-  docker_text: >-
-    No Qwen3.5 image is released yet. The Qwen3 server image runs any model file you mount and point
-    `MODEL_PATH` at, on an ARM64 host. Its x86 engine doesn't include Qwen3.5.
-  mount:
-    file: qwen3.5-2b-q8_0.asmbin
+  image: server-qwen3.5-2b-q8_0
+  image_size: about 2 GB
+  docker_status: tested
+  byo:
+    file: qwen3.5-2b-q4_0.asmbin
     model_name: qwen3.5-2b
-  docker_gotchas:
-    - "ARM64 hosts only (Graviton, Apple silicon with Docker, Ampere, Axion)."
+    text: >-
+      Another Qwen3.5 file, such as a 4-bit `.asmbin` you exported: mount it into the server image and point
+      `MODEL_PATH` at it.
 endpoints:
   - path: POST /v1/chat/completions
     status: untested
@@ -137,7 +137,7 @@ licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
-  - No released container or bare-metal image yet.
+  - No released bare-metal image yet.
   - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
   - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
   - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.

@@ -27,3 +27,15 @@ images:
     kind: API server, embeddings at `/v1/embeddings`
   server-qwen3-reranker-0.6b-q8_0:
     kind: API server, reranking at `/v1/rerank`
+  server-qwen3.5-2b-q8_0:
+    kind: API server
+  server-qwen3.6-35b-a3b-ud-q4_k_m:
+    kind: API server; downloads the 22.1 GB model file into a volume on first start
+  server-qwen2.5-0.5b-instruct-q8_0:
+    kind: API server
+  server-mistral-7b-instruct-v0.3-q8_0:
+    kind: API server
+  server-phi-4-mini-instruct-q8_0:
+    kind: API server
+  server-granite-3.1-2b-instruct-q8_0:
+    kind: API server

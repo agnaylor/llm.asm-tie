@@ -3,7 +3,7 @@ order: 6
 name: SmolLM2 and Granite 3.x
 title: SmolLM2 and IBM Granite 3.x (GGUF)
 summary: Hugging Face's SmolLM2 and IBM's Granite 3.x chat models, loaded from the standard GGUF files on ARM64 and x86-64. Faster than llama.cpp on the same files on Graviton.
-card: SmolLM2-1.7B and Granite 3.1 2B / 8B from GGUF files. ARM64 and x86-64.
+card: Granite 3.1 2B ships as a server image. SmolLM2-1.7B and Granite 8B from GGUF files. ARM64 and x86-64.
 lede: >-
   SmolLM2 and Granite 3.x run on TIE's ARM64 and x86-64 engines straight from the published 8-bit GGUF files. On AWS
   Graviton3 and 4, Granite 2B reads prompts 1.6 to 2.2 times as fast as llama.cpp on the same file, and SmolLM2 1.5
@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: SmolLM2 (Hugging Face) and Granite 3.0 / 3.1 (IBM), small open chat models. Apache-2.0.
   Good for: A small, fast chat model (SmolLM2-1.7B, Granite 2B), or a stronger 8B (Granite 3.1 8B).
-  Shipped: No image. Download the GGUF file and point the server at it.
+  Shipped: "Granite 3.1 2B, 8-bit, as a server image: `server-granite-3.1-2b-instruct-q8_0` (linux/amd64 and linux/arm64). For SmolLM2-1.7B and Granite 8B, download the GGUF file and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 (measured on Graviton2 to 4) and x86-64 (measured on c7i and c7a), both run on the real weights.
 what:
@@ -27,9 +27,9 @@ variants:
     notes: "On Graviton4 and on x86 (c7i, c7a): output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: "[granite-3.1-2b-instruct](https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF), Q8_0"
     recipe: granite-3.1-2b
-    status: source
+    status: shipped
     size: 2.69 GB
-    notes: "The same checks, on Graviton4 and x86."
+    notes: "Server image. The same checks, on Graviton4 and x86."
   - name: "[granite-3.1-8b-instruct](https://huggingface.co/bartowski/granite-3.1-8b-instruct-GGUF), Q8_0"
     recipe: granite-3.1-8b
     status: source
@@ -69,22 +69,25 @@ source:
         curl -L --create-dirs -o models/granite-3.1-8b-instruct-Q8_0.gguf \
           https://huggingface.co/bartowski/granite-3.1-8b-instruct-GGUF/resolve/7a0f633d54069de889707a76353bc28b70361d9f/granite-3.1-8b-instruct-Q8_0.gguf
         build/server/server -engine build/a64/asm-llm -model models/granite-3.1-8b-instruct-Q8_0.gguf
+images: [server-granite-3.1-2b-instruct-q8_0]
 container:
-  image: server-qwen3-0.6b-q8_0
-  image_size: the Qwen3 0.6B server image (its own model plus a few MB); the GGUF file downloads separately
-  docker_text: >-
-    No image includes these models. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
-  mount:
-    file: granite-3.1-2b-instruct-Q8_0.gguf
-    url: https://huggingface.co/bartowski/granite-3.1-2b-instruct-GGUF/resolve/e47b8b46c04cede00f9e19d5a846551b14b2efce/granite-3.1-2b-instruct-Q8_0.gguf
-    model_name: granite-3.1-2b-instruct
+  image: server-granite-3.1-2b-instruct-q8_0
+  image_size: about 2.7 GB
+  docker_status: tested
   docker_gotchas:
-    - "Needs release 0.5.5 or later."
-    - "Memory: about 3 GB for SmolLM2-1.7B or Granite 2B, 10 GB for Granite 8B."
-    - "Azure Container Instances (x86-64) hasn't been tried with these files."
-  vm_status: tested
-  ec2_status: tested
-  gce_status: tested
+    - "Memory: about 3 GB."
+    - "Azure Container Instances (x86-64) hasn't been tried with this image."
+  byo:
+    image: server-qwen3-0.6b-q8_0
+    file: SmolLM2-1.7B-Instruct-Q8_0.gguf
+    url: https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/1f03464768bfcc0319fc50da8ff5fb20b6417ba2/SmolLM2-1.7B-Instruct-Q8_0.gguf
+    model_name: smollm2-1.7b-instruct
+    text: >-
+      SmolLM2-1.7B or Granite 8B: mount the file into the small Qwen3 server image and point `MODEL_PATH` at
+      it. Shown with SmolLM2-1.7B.
+    gotchas:
+      - "For Granite 8B, put its name and URL from [Build it yourself](#source) in place of SmolLM2's, and give it 10 GB of memory."
+      - "We ran a mounted Granite 2B file this way on Azure, AWS and Google Cloud VMs. This exact command has not been run."
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB

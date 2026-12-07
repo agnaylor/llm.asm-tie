@@ -3,7 +3,7 @@ order: 6
 name: Phi-4-mini
 title: Phi-4-mini-instruct (GGUF)
 summary: Microsoft's 3.8B chat model from the standard GGUF file, on both engines. On Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp on the same file; on x86 it writes at about llama.cpp's speed, and reads prompts faster on AMD and on Intel.
-card: 3.8B from the standard GGUF file. Both engines.
+card: 3.8B ships as a server image. Both engines.
 lede: >-
   Phi-4-mini-instruct runs on both TIE engines straight from the published 8-bit GGUF file, the standard
   model-file format on Hugging Face. On AWS Graviton3 and 4 it reads prompts 1.5 to 2.1 times as fast as llama.cpp
@@ -13,7 +13,7 @@ lede: >-
 glance:
   What it is: A 3.8-billion-parameter chat model from Microsoft, with a 200,064-token vocabulary. MIT.
   Good for: A small model with a large vocabulary, for when Qwen3 1.7B isn't enough and 7B is too much.
-  Shipped: No image. Download the GGUF file and point the server at it.
+  Shipped: "Phi-4-mini-instruct, 8-bit, as a server image: `server-phi-4-mini-instruct-q8_0` (linux/amd64 and linux/arm64)."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build). The ARM64 exact build and the x86 engine gave the same 64-token answer on the file below.
 what:
@@ -25,7 +25,7 @@ what:
 variants:
   - name: "[microsoft_Phi-4-mini-instruct-GGUF](https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF), Q8_0"
     recipe: phi4-mini
-    status: source
+    status: shipped
     size: 4.08 GB
     notes: "On Graviton4, and on x86 (c7i.4xlarge, Sapphire Rapids; c7a.4xlarge, EPYC Genoa): output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: Phi-3 and Phi-3.5 files
@@ -46,18 +46,12 @@ source:
         curl -L --create-dirs -o models/microsoft_Phi-4-mini-instruct-Q8_0.gguf \
           https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
         build/server/server -engine build/a64/asm-llm -model models/microsoft_Phi-4-mini-instruct-Q8_0.gguf
+images: [server-phi-4-mini-instruct-q8_0]
 container:
-  image: server-qwen3-0.6b-q8_0
-  image_size: the Qwen3 0.6B server image (its own model plus a few MB); the 4.1 GB file downloads separately
-  docker_text: >-
-    No image includes this model. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
-    Not run this way on either architecture.
-  mount:
-    file: microsoft_Phi-4-mini-instruct-Q8_0.gguf
-    url: https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
-    model_name: microsoft_Phi-4-mini-instruct-Q8_0
+  image: server-phi-4-mini-instruct-q8_0
+  image_size: about 4.1 GB
+  docker_status: tested
   docker_gotchas:
-    - "Needs a release that includes Phi-4-mini support (on x86-64, a later one than on ARM64). Earlier engines refuse the file."
     - "Give it at least 6 GB of memory: the model alone takes about 3.8 GB."
   vm:
     size: Standard_D4ps_v5

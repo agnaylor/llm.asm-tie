@@ -3,7 +3,7 @@ order: 5
 name: Mistral v0.3
 title: Mistral-7B-Instruct v0.3 (GGUF)
 summary: Mistral's 7B chat model from the standard GGUF file, on both engines. On Graviton4 it is faster than llama.cpp on the same file; on x86 the 8-bit file writes at about llama.cpp's speed, and reads prompts faster on AMD and at about the same speed on Intel.
-card: 7B from the standard GGUF file. Both engines.
+card: 7B ships as a server image. Both engines.
 lede: >-
   Mistral-7B-Instruct v0.3 runs on both TIE engines straight from the published 8-bit GGUF file, the
   standard model-file format on Hugging Face. On AWS Graviton4 it reads prompts 1.3 to 1.5 times as fast as
@@ -12,7 +12,7 @@ lede: >-
 glance:
   What it is: A 7-billion-parameter chat model from Mistral AI, built like Llama. Apache-2.0.
   Good for: When the small models aren't good enough and you want a well-known 7B on CPU.
-  Shipped: No image. Download a GGUF file (8-bit, or 4-bit for faster writing and prompt reading) and point the server at it.
+  Shipped: "The 8-bit file as a server image: `server-mistral-7b-instruct-v0.3-q8_0` (linux/amd64 and linux/arm64). For the 4-bit file, download it and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build).
 what:
@@ -23,9 +23,9 @@ what:
 variants:
   - name: "[Mistral-7B-Instruct-v0.3](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF), Q8_0"
     recipe: mistral-7b
-    status: source
+    status: shipped
     size: 7.70 GB
-    notes: "On Graviton4, and on x86 (c7i.4xlarge, Sapphire Rapids; c7a.4xlarge, EPYC Genoa): output matches an independent reference implementation, and the command line and the server give the same answer."
+    notes: "Server image. On Graviton4, and on x86 (c7i.4xlarge, Sapphire Rapids; c7a.4xlarge, EPYC Genoa): output matches an independent reference implementation, and the command line and the server give the same answer."
   - name: "[Mistral-7B-Instruct-v0.3](https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF), Q4_K_M (4-bit)"
     recipe: mistral-7b-q4
     status: source
@@ -56,24 +56,24 @@ source:
         curl -L --create-dirs -o models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf \
           https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf
         build/server/server -engine build/a64/asm-llm -model models/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf
+images: [server-mistral-7b-instruct-v0.3-q8_0]
 container:
-  image: server-qwen3-0.6b-q8_0
-  image_size: the Qwen3 0.6B server image (its own model plus a few MB); the 7.7 GB file downloads separately
-  docker_text: >-
-    No image includes this model. Use the Qwen3 server image, mount the file and point `MODEL_PATH` at it.
-    Run this way on ARM64 hosts; not yet on x86-64.
-  mount:
-    file: Mistral-7B-Instruct-v0.3-Q8_0.gguf
-    url: https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q8_0.gguf
-    model_name: mistral-7b-instruct-v0.3
+  image: server-mistral-7b-instruct-v0.3-q8_0
+  image_size: about 7.7 GB
   docker_status: tested
-  vm_status: tested
   docker_gotchas:
-    - "Needs release 0.5.4 or later. The 0.5.3 engine can't run Mistral."
     - "Give it at least 10 GB of memory: the model alone takes 7.5 GB (7.7 GB on x86-64)."
-    - "On x86-64 hosts, needs release 0.5.5 or later: the 0.5.4 x86 engine refuses this model."
-    - "Azure Container Instances (x86-64 only) hasn't been tried with this model. The Arm VM below has."
-    - "The 4-bit file needs release 0.5.5 or later: the 0.5.4 engine refuses it, because its embedding is 4-bit."
+    - "The image is about 7.7 GB; the first pull takes a while."
+  byo:
+    image: server-qwen3-0.6b-q8_0
+    file: Mistral-7B-Instruct-v0.3-Q4_K_M.gguf
+    url: https://huggingface.co/bartowski/Mistral-7B-Instruct-v0.3-GGUF/resolve/61fd4167fff3ab01ee1cfe0da183fa27a944db48/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf
+    model_name: mistral-7b-instruct-v0.3
+    text: >-
+      The 4-bit file, for faster writing and prompt reading: mount it into the small Qwen3 server image and
+      point `MODEL_PATH` at it.
+    gotchas:
+      - "We ran the 8-bit file mounted this way on ARM64 hosts. This exact command, with the 4-bit file, has not been run."
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB

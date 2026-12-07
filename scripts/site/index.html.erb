@@ -35,7 +35,7 @@
 </header>
 <main id="main" class="wrap article v models-index">
   <h1>Models</h1>
-  <p class="lede">The model families TIE runs. Each page says what the model is, where to get it, how to stand it up on Docker and on AWS, Azure and Google Cloud (Qwen3.5 on Docker only, until its model file ships; Qwen3.6 on your own server, until it ships in an image), how to call it, and what we measured.</p>
+  <p class="lede">The model families TIE runs. Each page says what the model is, where to get it, how to stand it up on Docker and on AWS, Azure and Google Cloud (Qwen3.5 and Qwen3.6 on Docker only, for now), how to call it, and what we measured.</p>
   <div class="family-list wide">
 <% families.each do |fam| -%>
     <a class="family" href="/models/<%= fam['slug'] %>/">

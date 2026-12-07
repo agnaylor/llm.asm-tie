@@ -84,16 +84,25 @@ class Page
     img.merge('tag' => tag, 'ref' => "#{r['registry']}:#{tag}")
   end
 
+  # A model file that is not baked into an image: the server image runs it from a mounted directory.
+  # Returns the docker flags and the line that fetches the file.
+  def mount_flags(m)
+    flags = "-v $PWD/models:/models:ro -e MODEL_PATH=/models/#{m['file']} "
+    flags += "-e MODEL_NAME=#{m['model_name']} " if m['model_name']
+    fetch = m['url'] ? "mkdir -p models && curl -L -o models/#{m['file']} #{m['url']}\n" : "# models/#{m['file']}: see Build it yourself above\n"
+    [flags, fetch]
+  end
+
   # The ways to stand a container image up; the same for every family that ships one.
   def container_recipes(c)
     img = image(c['image'])
     env = c['env'] ? c['env'].map { |k, v| "-e #{k}=#{v} " }.join : ''
+    # A named volume, for an image that downloads its model on first start.
+    env += "-v #{c['volume']} " if c['volume']
     fetch = ''
     if (m = c['mount'])
-      # A model file that is not baked into an image: the server image runs it from a mounted directory.
-      env += "-v $PWD/models:/models:ro -e MODEL_PATH=/models/#{m['file']} "
-      env += "-e MODEL_NAME=#{m['model_name']} " if m['model_name']
-      fetch = m['url'] ? "mkdir -p models && curl -L -o models/#{m['file']} #{m['url']}\n" : "# models/#{m['file']}: see Build it yourself above\n"
+      flags, fetch = mount_flags(m)
+      env += flags
     end
     out = []
     out << {
@@ -109,6 +118,20 @@ class Page
       ] + (c['docker_gotchas'] || []),
       'teardown' => 'docker rm -f tie'
     }
+    if (y = c['byo'])
+      # Another model file of the family, mounted into a server image.
+      bimg = image(y['image'] || c['image'])
+      flags, bfetch = mount_flags(y)
+      out << {
+        'id' => 'docker-file', 'title' => 'Docker, your own model file', 'status' => y['status'] || 'untested',
+        'text' => y['text'],
+        'code' => bfetch + "TOKEN=$(openssl rand -hex 24)\n" \
+                  "docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN #{flags}#{bimg['ref']}\n" \
+                  "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done",
+        'gotchas' => y['gotchas'] || [],
+        'teardown' => 'docker rm -f tie'
+      }
+    end
     if c['aci']
       out << {
         'id' => 'aci', 'title' => 'Azure Container Instances', 'status' => c['aci_status'] || 'untested',

@@ -3,7 +3,7 @@ order: 4
 name: Llama 3.x and Qwen2.5
 title: Llama 3.x, Qwen2.5 and R1 distills (GGUF)
 summary: Standard GGUF files of Llama 3.2, Qwen2.5, Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen, each with its own chat format, on both engines.
-card: Standard GGUF files on both engines. Bring your own file.
+card: Qwen2.5-0.5B ships as a server image. Bring your own GGUF file for the rest; both engines.
 lede: >-
   TIE loads the standard GGUF files of Llama 3.x and Qwen2 / Qwen2.5 as they are, on ARM64 and x86-64, and
   uses the chat format stored in each file. There is no image for these: download the file and point the
@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: Llama 3.x and Qwen2 / Qwen2.5 GGUF files, including Qwen2.5-Coder and DeepSeek-R1-Distill-Qwen.
   Good for: Using a model you already know, or a coder or reasoning model, with TIE's server.
-  Shipped: No images. GGUF files from Hugging Face, loaded as they are.
+  Shipped: "Qwen2.5-0.5B-Instruct, 8-bit, as a server image: `server-qwen2.5-0.5b-instruct-q8_0` (linux/amd64 and linux/arm64). Every other file: GGUF from Hugging Face, loaded as it is."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64; both give identical output on the 0.5B to 1.5B files below in exact mode (the 7B and 8B files give the same perplexity, not compared byte for byte). On Intel with AMX and on AMD from Zen 4 on, prompts are read with 8-bit AMX and VNNI kernels in exact mode, with the same output bytes.
 what:
@@ -26,9 +26,9 @@ variants:
     notes: "Output matches an independent reference, on Graviton4, AMD EPYC Genoa and Intel Sapphire Rapids, also through the server."
   - name: Qwen2.5-0.5B-Instruct, Q8_0
     recipe: qwen2.5-0.5b
-    status: source
+    status: shipped
     size: 676 MB
-    notes: "Matches the reference, on the same machines."
+    notes: "Server image. Matches the reference, on the same machines."
   - name: Qwen2.5-Coder-1.5B-Instruct
     recipe: qwen2.5-coder-1.5b
     status: source
@@ -107,22 +107,23 @@ source:
         curl -L --create-dirs -o models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf \
           https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/bf5b95e96dac0462e2a09145ec66cae9a3f12067/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf
         build/a64/asm-llm -m models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf -p "What is the capital of France?" -n 32
+images: [server-qwen2.5-0.5b-instruct-q8_0]
 container:
-  image: server-qwen3-0.6b-q8_0
-  image_size: the Qwen3 0.6B server image (its own model plus a few MB)
-  docker_text: >-
-    No image carries these files. The Qwen3 server image runs any file you mount and point `MODEL_PATH` at;
-    its x86-64 and ARM64 engines both read these GGUF files.
+  image: server-qwen2.5-0.5b-instruct-q8_0
+  image_size: about 680 MB
   docker_status: tested
-  vm_status: tested
-  mount:
-    file: qwen2.5-0.5b-instruct-q8_0.gguf
-    url: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q8_0.gguf
-    model_name: qwen2.5-0.5b-instruct-q8_0
-  docker_gotchas:
-    - "For Llama-3.2-1B-Instruct: `https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q8_0.gguf`. This upload differs slightly from the file we tested (1,321,083,008 bytes against 1,321,082,528)."
-    - "The Qwen2.5 URL above serves exactly the file we checked (675,710,816 bytes)."
-    - "We ran this on an ARM64 host (the current image under Docker on an Apple silicon Mac). x86-64 reads the same files but wasn't run this way."
+  byo:
+    image: server-qwen3-0.6b-q8_0
+    file: Llama-3.2-1B-Instruct-Q8_0.gguf
+    url: https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf
+    model_name: llama-3.2-1b-instruct
+    text: >-
+      Any other file on this page: mount it into a server image and point `MODEL_PATH` at it. The Qwen3 0.6B
+      image is the smallest to pull; its x86-64 and ARM64 engines both read these GGUF files. Shown with
+      Llama-3.2-1B-Instruct, from the URL in its recipe above.
+    gotchas:
+      - "For another file, put its name and URL from [Build it yourself](#source) in place of the Llama ones."
+      - "We ran a mounted Qwen2.5 file this way on an ARM64 host (Docker on an Apple silicon Mac). This exact command, and x86-64, have not been run."
   vm:
     size: Standard_D4ps_v5
     desc: Ampere Altra (Arm), 4 vCPU, 16 GiB
@@ -130,7 +131,7 @@ container:
   ec2:
     size: c8g.4xlarge
     desc: AWS Graviton4, 16 vCPU, 32 GiB
-    speed: "The smallest size we measured where the 7B and 8B models are good: at 16 threads Llama-3.2-1B writes 178.7 tok/s, Qwen2.5-7B 32.7 and Llama-3.1-8B 31.1. Qwen2.5-0.5B, the file above, needs far less."
+    speed: "The smallest size we measured where the 7B and 8B models are good: at 16 threads Llama-3.2-1B writes 178.7 tok/s, Qwen2.5-7B 32.7 and Llama-3.1-8B 31.1. Qwen2.5-0.5B, the model in the image, needs far less."
   gce:
     size: c4a-highcpu-16
     desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 16 vCPU, 32 GB

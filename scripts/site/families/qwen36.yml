@@ -2,8 +2,8 @@ slug: qwen36
 order: 3
 name: Qwen3.6
 title: Qwen3.6-35B-A3B
-summary: A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.
-card: 35B-A3B runs on both engines. No released images yet.
+summary: A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each. A server image downloads the 4-bit file on first start.
+card: 35B-A3B ships as a server image that downloads its 22 GB model on first start. Both engines.
 lede: >-
   Qwen3.6-35B-A3B is a mixture of experts: 35 billion weights in all, of which each token uses about 3 billion.
   It needs the memory for all 35 billion, but each token reads only the experts it picks. TIE runs it from Unsloth's standard GGUF files on ARM64 and x86-64, and in exact mode the output
@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: "Qwen3.6-35B-A3B, Alibaba's mixture-of-experts model. Apache-2.0."
   Good for: "A bigger model than the others here, on a CPU with the memory for it: 25 GiB with 4-bit weights, 35 GiB with 8-bit."
-  Shipped: Not yet. Build it yourself.
+  Shipped: "UD-Q4_K_M as a server image, `server-qwen3.6-35b-a3b-ud-q4_k_m` (linux/amd64 and linux/arm64). The image holds no model: it downloads the pinned 22.1 GB file into a volume on first start and checks its sha256. No bare-metal image."
   Endpoints: "`/v1/chat/completions`."
   Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
 compare:
@@ -48,9 +48,9 @@ variants:
     notes: Unsloth's 8-bit file. Run on Graviton3 and an Apple M5 Max; the same output at every thread count we tried.
   - name: "[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B), UD-Q4_K_M"
     recipe: qwen36-q4
-    status: source
+    status: shipped
     size: 22.1 GB
-    notes: Unsloth's 4-bit file. Gave the 8-bit file's answer to our check prompt.
+    notes: "Unsloth's 4-bit file. Gave the 8-bit file's answer to our check prompt. Server image; the file downloads on first start."
 source:
   text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch a model file. The machine needs the memory under [Sizing and speed](#sizing)."
   code: |-
@@ -73,13 +73,27 @@ source:
         curl -L --create-dirs -o models/Qwen3.6-35B-A3B-Q8_0.gguf \
           https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-Q8_0.gguf
         build/a64/asm-llm -m models/Qwen3.6-35B-A3B-Q8_0.gguf -p "What is 2+2?" -n 64
+images: [server-qwen3.6-35b-a3b-ud-q4_k_m]
+container:
+  image: server-qwen3.6-35b-a3b-ud-q4_k_m
+  image_size: the engine and server only; the 22.1 GB model file downloads on first start
+  volume: tie-models:/models
+  docker_text: >-
+    Any x86-64 (AVX2) or ARM64 host with Docker and about 25 GiB of memory. The image holds no model: on
+    first start it downloads the pinned 22.1 GB UD-Q4_K_M file into the `tie-models` volume, continues a cut
+    transfer, checks the size and sha256, and only then serves. `API_KEY` turns on the bearer token.
+  docker_gotchas:
+    - "The first start takes as long as the 22.1 GB download. Later starts, and later releases that pin the same file, reuse the volume."
+    - "Give it about 25 GiB of memory (24.5 GiB peak on Graviton3) and 16 vCPU for the speeds under [Sizing and speed](#sizing)."
+    - "Without network access to Hugging Face, put the file into the volume first; it is checked the same way."
+    - "The release workflow does not start this image with the real model (a hosted runner has neither the disk nor the memory), so this command has not been run as written."
 recipes:
   - id: server
     title: Your own server
     status: untested
     text: >-
-      No container or bare-metal image carries Qwen3.6 yet. On the machine you built on, start the server
-      on the model file; `API_KEY` turns on the bearer token.
+      On the machine you built on, start the server on the model file; `API_KEY` turns on the bearer token.
+      This also runs the 8-bit file, which no image carries.
     code: |-
       TOKEN=$(openssl rand -hex 24)
       API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
@@ -138,7 +152,7 @@ licence:
   - Qwen3.6-35B-A3B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
-  - No released container or bare-metal image yet.
+  - No bare-metal image; the container image carries the 4-bit file only, downloaded on first start.
   - GGUF files only; there is no `.asmbin` form.
   - One request at a time per engine.
   - Thinking is off unless you ask for it (`--think` on the command line); the Qwen3.6 template has it on by default.
