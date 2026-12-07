@@ -52,6 +52,7 @@
 %define Q4E_SB          (Q4E_W + 64)            ; super-block offset in the row's codes (K/2 units)
 %define Q4E_SP          (Q4E_W + 72)
 %define Q4E_TMODE       (Q4E_W + 80)            ; 1: the block's headers are in Q4E_TAB
+%define Q4E_TR          (Q4E_W + 88)            ; Qwen3.5 build: t0 | t1 << 32
 %define Q4E_TAB         (Q4E_W + 192)           ; (64-aligned) per super-block 512 B fl(sc_j * d), 512 B fl(m_j * dmin)
 %ifdef BARE_METAL
 %define Q4E_TB          0                       ; (32 KB AP stacks: decode per pass)
@@ -211,7 +212,17 @@
 %endrep
 %endmacro
 
+%if Q4KF35
 q4ke_batch_range:
+    mov     rsi, [rel q8b_n]
+    shl     rsi, 32
+    or      rsi, [rel q4k_tstart]       ; tokens [q4k_tstart, q8b_n)
+; q4ke_tr: q4ke_batch_range on tokens [t0, t1) of the batch slots, rsi = t0 |
+; t1 << 32 (moe.inc's pool jobs)
+q4ke_tr:
+%else
+q4ke_batch_range:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -222,6 +233,9 @@ q4ke_batch_range:
     sub     rsp, Q4E_FRAME
     and     rsp, -64
     mov     [rsp + Q4E_SP], rax
+%if Q4KF35
+    mov     [rsp + Q4E_TR], rsi
+%endif
     mov     [rsp + Q4E_W], rdi
     mov     [rsp + Q4E_OUT], rdx
     mov     [rsp + Q4E_K], rcx
@@ -284,12 +298,20 @@ q4ke_batch_range:
     cmp     rax, [rsp + Q4E_K]
     jb      .tab
 .tab_done:
+%if Q4KF35
+    mov     eax, [rsp + Q4E_TR]
+%else
     mov     rax, [rel q4k_tstart]
+%endif
     mov     [rsp + Q4E_T0], rax
 
 .pass:
     mov     rax, [rsp + Q4E_T0]
+%if Q4KF35
+    mov     ecx, [rsp + Q4E_TR + 4]
+%else
     mov     rcx, [rel q8b_n]
+%endif
     sub     rcx, rax
     jbe     .block_next
     cmp     rcx, Q4E_TG

@@ -99,6 +99,13 @@ default rel
 %if (Q8B_MAX_N % 16) != 0
 %error "the VNNI/AMX batched kernels take 16 token slots at a time: Q8B_MAX_N must be a multiple of 16"
 %endif
+; q8b_xq / q8b_xs / q8b_xsum / q8f_xcs slots: the Qwen3.5 build on AVX-512
+; VNNI also holds a mixture of experts' pairs there (MOE_SX, MOE_SH; moe.inc)
+%if Q4KF35 && Q8V
+%define Q8B_SLOTS     (MOE_SH + MOE_PMAX + 16)
+%else
+%define Q8B_SLOTS     Q8B_MAX_N
+%endif
 
 section .text
 
@@ -119,6 +126,13 @@ global q4kf_nf
 global q4kf_quant
 global g_q35f_on
 global g_q35vnni
+%if Q8V
+global q8f_vnni_tr                      ; moe.inc: tokens [t0, t1) of the batch slots
+global q4ke_tr
+global q8v_prep
+global q8f_xcs_prep
+global q8f_xcs
+%endif
 %endif
 %if FAST_Q8
 global quantize_x_q8_0
@@ -3277,13 +3291,13 @@ alignb 64
 q8_xsum:      resb (Q8_MAX_K / 32) * 4
 %if 1
 alignb 4096
-q8b_xq:       resb Q8B_MAX_N * Q8B_XQ_STRIDE
+q8b_xq:       resb Q8B_SLOTS * Q8B_XQ_STRIDE
 alignb 64
-q8b_xs:       resb Q8B_MAX_N * Q8B_XS_STRIDE
+q8b_xs:       resb Q8B_SLOTS * Q8B_XS_STRIDE
 alignb 64
-q8b_xsum:     resb Q8B_MAX_N * Q8B_XS_STRIDE    ; per token: the Q4_K kernels' block sums
+q8b_xsum:     resb Q8B_SLOTS * Q8B_XS_STRIDE    ; per token: the Q4_K kernels' block sums
 %if Q8V
-q8f_xcs:      resb Q8B_MAX_N * Q8B_XS_STRIDE    ; per token: the blocks' xc totals (q8f_vnni_range)
+q8f_xcs:      resb Q8B_SLOTS * Q8B_XS_STRIDE    ; per token: the blocks' xc totals (q8f_vnni_range)
 %endif
 %endif
 %if Q8V

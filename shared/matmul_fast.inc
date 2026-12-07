@@ -387,10 +387,17 @@ q8f_range4:
 %define Q8R_T0      4528
 %define Q8R_GN      4536                ; groups left
 %define Q8R_SP      4544
+%if Q4KF35
+%define Q8R_TR      4552                ; t0 | t1 << 32
+%define Q8R_NT      4560                ; tokens of the pass: 16, 8 or 4
+%define Q8R_FRAME   (4568 + 64)
+%else
 %define Q8R_FRAME   (4544 + 8 + 64)
+%endif
 
-; Q8R_BLK q: block q of the group (codes at r13 + 32 q) against 16 tokens
-%macro Q8R_BLK 1
+; Q8R_BLK q[, n]: block q of the group (codes at r13 + 32 q) against 16 (n)
+; tokens
+%macro Q8R_BLK 1-2 16
 %assign qr_i 0
 %rep 8
     mov         r8, [rsp + Q8R_OFF + 8 * qr_i]
@@ -430,7 +437,7 @@ q8f_range4:
 %assign qr_i qr_i + 1
 %endrep
 %assign qr_t 0
-%rep 16
+%rep %2
     vpbroadcastd zmm%[qr_t], [r15 + qr_t * Q8B_XS_STRIDE + 4 * %1]
 %assign qr_t qr_t + 1
 %endrep
@@ -438,7 +445,7 @@ q8f_range4:
 %rep 8
 %assign qr_w 16 + qr_j
 %assign qr_t 0
-%rep 16
+%rep %2
     vpdpbusd    zmm%[qr_t], zmm%[qr_w], [rsi + qr_t * Q8B_XQ_STRIDE + 32 * %1 + 4 * qr_j]{1to16}
 %assign qr_t qr_t + 1
 %endrep
@@ -446,7 +453,7 @@ q8f_range4:
 %endrep
     vmovaps     zmm30, [rsp + Q8R_WS + 64 * %1]
 %assign qr_t 0
-%rep 16
+%rep %2
     vcvtdq2ps   zmm%[qr_t], zmm%[qr_t]
     vmulps      zmm28, zmm30, [r14 + qr_t * Q8B_XS_STRIDE + 4 * %1]{1to16}   ; ws * xs
     vmovaps     zmm29, [rsp + Q8R_F + (16 * %1 + qr_t) * 64]
@@ -456,7 +463,92 @@ q8f_range4:
 %endrep
 %endmacro
 
+%if Q4KF35
+; Q8R_PASS n: the F of tokens t0 .. t0 + n - 1 (rax = t0) of the block at
+; rbx, all its groups (q8f_vnni_range's pass with n tokens)
+%macro Q8R_PASS 1
+    vpxord  zmm0, zmm0, zmm0
+%assign qr_q 0
+%rep 4
+%assign qr_t 0
+%rep %1
+    vmovaps [rsp + Q8R_F + (16 * qr_q + qr_t) * 64], zmm0
+%assign qr_t qr_t + 1
+%endrep
+%assign qr_q qr_q + 1
+%endrep
+    mov     r13, rbx                    ; codes of group 0
+    mov     r12, [rsp + Q8R_K]
+    mov     rcx, r12
+    shr     rcx, 7
+    mov     [rsp + Q8R_GN], rcx
+    add     r12, rbx                    ; the rows' scales
+    imul    rsi, rax, Q8B_XQ_STRIDE
+    lea     rcx, [rel q8b_xq]
+    add     rsi, rcx                    ; token t0's codes
+    imul    r14, rax, Q8B_XS_STRIDE
+    lea     r15, [rel q8f_xcs]
+    add     r15, r14                    ; its block xc totals
+    lea     rcx, [rel q8b_xs]
+    add     r14, rcx                    ; its block scales
+%%group:
+    cmp     dword [rel g_fp16_scales], 0
+    je      %%ws32
+    vpxord      zmm0, zmm0, zmm0
+    vpxord      zmm1, zmm1, zmm1
+    kmovw       k2, k1
+    vpgatherdd  zmm0{k2}, [r12 + zmm27]
+    kmovw       k2, k1
+    vpgatherdd  zmm1{k2}, [r12 + zmm27 + 4]
+    vpmovdw     ymm2, zmm0
+    vcvtph2ps   zmm2, ymm2
+    vmovaps     [rsp + Q8R_WS], zmm2
+    vpsrld      zmm0, zmm0, 16
+    vpmovdw     ymm2, zmm0
+    vcvtph2ps   zmm2, ymm2
+    vmovaps     [rsp + Q8R_WS + 64], zmm2
+    vpmovdw     ymm2, zmm1
+    vcvtph2ps   zmm2, ymm2
+    vmovaps     [rsp + Q8R_WS + 128], zmm2
+    vpsrld      zmm1, zmm1, 16
+    vpmovdw     ymm2, zmm1
+    vcvtph2ps   zmm2, ymm2
+    vmovaps     [rsp + Q8R_WS + 192], zmm2
+    add     r12, 8
+    jmp     %%blocks
+%%ws32:
+%assign qr_q 0
+%rep 4
+    vpxord      zmm0, zmm0, zmm0
+    kmovw       k2, k1
+    vpgatherdd  zmm0{k2}, [r12 + zmm27 + 4 * qr_q]
+    vmovaps     [rsp + Q8R_WS + 64 * qr_q], zmm0
+%assign qr_q qr_q + 1
+%endrep
+    add     r12, 16
+%%blocks:
+    Q8R_BLK 0, %1
+    Q8R_BLK 1, %1
+    Q8R_BLK 2, %1
+    Q8R_BLK 3, %1
+    add     r13, 128
+    add     rsi, 128
+    add     r14, 16
+    add     r15, 16
+    dec     qword [rsp + Q8R_GN]
+    jnz     %%group
+%endmacro
+
 q8f_vnni_range:
+    mov     rsi, [rel q8b_n]
+    shl     rsi, 32                     ; tokens [0, q8b_n)
+; q8f_vnni_tr: q8f_vnni_range on tokens [t0, t1) of the batch slots, rsi =
+; t0 | t1 << 32 (moe.inc's pool jobs). A pass takes 16 of them, or 8 or 4 at
+; the end (it reads up to 7 slots past t1 and stores none of them).
+q8f_vnni_tr:
+%else
+q8f_vnni_range:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -467,6 +559,9 @@ q8f_vnni_range:
     sub     rsp, Q8R_FRAME
     and     rsp, -64
     mov     [rsp + Q8R_SP], rax
+%if Q4KF35
+    mov     [rsp + Q8R_TR], rsi
+%endif
     mov     [rsp + Q8R_W], rdi
     mov     [rsp + Q8R_OUT], rdx
     mov     [rsp + Q8R_K], rcx
@@ -514,6 +609,60 @@ q8f_vnni_range:
     imul    rax, r8
     add     rax, [rsp + Q8R_W]
     mov     rbx, rax                    ; the block's first row
+%if Q4KF35
+    mov     eax, [rsp + Q8R_TR]
+    mov     [rsp + Q8R_T0], rax         ; t0
+
+.pass:
+    mov     rax, [rsp + Q8R_T0]
+    mov     ecx, [rsp + Q8R_TR + 4]
+    sub     rcx, rax
+    jbe     .block_next
+    cmp     rcx, 16
+    jae     .p16
+    cmp     rcx, 4
+    jbe     .p4
+    mov     qword [rsp + Q8R_NT], 8
+    Q8R_PASS 8
+    jmp     .pst
+.p4:
+    mov     qword [rsp + Q8R_NT], 4
+    Q8R_PASS 4
+    jmp     .pst
+.p16:
+    mov     qword [rsp + Q8R_NT], 16
+    Q8R_PASS 16
+.pst:
+    ; out = ((F0 + F1) + (F2 + F3)) + 0 for tokens t0 .. min(t0 + NT, t1) - 1
+    mov     ecx, [rsp + Q8R_TR + 4]
+    mov     rax, [rsp + Q8R_T0]
+    sub     rcx, rax
+    cmp     rcx, [rsp + Q8R_NT]
+    jbe     .ntok
+    mov     rcx, [rsp + Q8R_NT]
+.ntok:
+    imul    rax, [rel q8b_out_stride]
+    add     rax, [rsp + Q8R_OUT]
+    mov     rdx, [rsp + Q8R_ROW]
+    lea     rax, [rax + rdx * 4]
+    lea     rdx, [rsp + Q8R_F]
+    vpxord  zmm3, zmm3, zmm3
+.st_tok:
+    vmovaps     zmm0, [rdx]
+    vaddps      zmm0, zmm0, [rdx + 1024]
+    vmovaps     zmm1, [rdx + 2048]
+    vaddps      zmm1, zmm1, [rdx + 3072]
+    vaddps      zmm0, zmm0, zmm1
+    vaddps      zmm0, zmm0, zmm3
+    vmovups     [rax]{k1}, zmm0
+    add     rax, [rel q8b_out_stride]
+    add     rdx, 64
+    dec     ecx
+    jnz     .st_tok
+    mov     rax, [rsp + Q8R_NT]
+    add     [rsp + Q8R_T0], rax
+    jmp     .pass
+%else
     mov     qword [rsp + Q8R_T0], 0
 
 .pass:
@@ -617,6 +766,7 @@ q8f_vnni_range:
     jnz     .st_tok
     add     qword [rsp + Q8R_T0], 16
     jmp     .pass
+%endif
 .block_next:
     add     qword [rsp + Q8R_ROW], 16
     jmp     .block
