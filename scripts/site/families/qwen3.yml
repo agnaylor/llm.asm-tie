@@ -11,7 +11,7 @@ lede: >-
 glance:
   What it is: Alibaba's small Qwen3 text models. Apache-2.0.
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
-  Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.
+  Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in AWS us-west-2. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
   Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with AMX and VNNI kernels, for 8-bit and 4-bit (Q4_K) files; exact mode gives the same output bytes as every other machine (Qwen3-1.7B Q4_K_M at 16 threads reads a 512-token prompt at 842 tok/s on c7i.4xlarge in exact mode, 1,029 with `--fast-prompt`).
 what:

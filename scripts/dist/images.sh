@@ -15,7 +15,9 @@
 # (import-vVERSION: an AMI of a bare-metal image in your own AWS account) is
 # listed with its newest version tag; while public_amis is limited
 # (scripts/site/families/release.yml) a note on the public AMI limit with
-# its docker run line follows.
+# its docker run line follows, naming the regions of AMI_REGIONS (the
+# release workflow passes DIST_AMI_REGIONS; default us-west-2) and the
+# copy-image command for any other region.
 # The output holds no date, so it changes only when the tags change.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 0 ] || die "usage: images.sh [--dry-run]   (TAGS_FILE=file)"
@@ -38,7 +40,7 @@ PUBLIC_AMIS=
 [ ! -f "$SITE_RELEASE" ] || PUBLIC_AMIS=$(sed -n 's/^public_amis: *\([a-z]*\).*/\1/p' "$SITE_RELEASE")
 printf '%s\n' "$TAGS" | python3 -c '
 import csv, re, sys
-repo, mirrors, pkg, src, project, tsv, public_amis = sys.argv[1:8]
+repo, mirrors, pkg, src, project, tsv, public_amis, ami_regions = sys.argv[1:9]
 tags = sorted({t.strip() for t in sys.stdin if t.strip() and not t.startswith("sha256-")})
 rows = list(csv.DictReader(open(tsv), delimiter="\t"))
 def vkey(v):
@@ -109,7 +111,12 @@ print("All tags: " + pkg)
 if public_amis == "limited" and imports:
     print()
     print("AWS: our account is new, and AWS lets a new account make only 5 AMIs public per region")
-    print("until it raises the limit; we asked for more. Recent releases are public AMIs in us-west-2,")
-    print("us-east-1 and eu-west-1; for any release in any region, the import image above makes the")
-    print("AMI in your own account and prints its id: " + src + "/blob/main/docs/DISTRIBUTION.md#your-own-ami")
-' "$IMAGE_REPO" "$MIRRORS" "$PACKAGE_URL" "$SOURCE_URL" "$PROJECT" "$DIST/models.tsv" "${PUBLIC_AMIS:-open}"
+    print("until it raises the limit; we asked for more.")
+    regions = ami_regions.split() or ["us-west-2"]
+    named = regions[0] if len(regions) == 1 else ", ".join(regions[:-1]) + " and " + regions[-1]
+    print("Recent releases are public AMIs in " + named + ". To launch one in another region, copy it")
+    print("into your own account there:")
+    print("  aws ec2 copy-image --source-region " + regions[0] + " --source-image-id ami-... --region REGION --name NAME")
+    print("For any release in any region, the import image above makes the AMI in your own account")
+    print("and prints its id: " + src + "/blob/main/docs/DISTRIBUTION.md#your-own-ami")
+' "$IMAGE_REPO" "$MIRRORS" "$PACKAGE_URL" "$SOURCE_URL" "$PROJECT" "$DIST/models.tsv" "${PUBLIC_AMIS:-open}" "${AMI_REGIONS:-us-west-2}"

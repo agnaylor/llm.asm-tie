@@ -33,7 +33,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP 2>/dev/null || true
+	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -919,7 +919,12 @@ check "images: the import image at its newest version" grep -qx "ghcr.io/jpr5/ti
 check "images: import versions in version order" grep -qx "  versions v0.5.6 v0.5.10" "$T/out"
 check "images: the import image is not an other tag" sh -c "! grep -q '^Other tags.*import-' '$T/out'"
 check "images: public_amis limited: the AMI limit note" out_has "only 5 AMIs public per region"
+check "images: AMIs in us-west-2 by default" out_has "Recent releases are public AMIs in us-west-2\. "
+check "images: the copy-image line from that region" out_has "aws ec2 copy-image --source-region us-west-2 --source-image-id ami-"
 cp "$T/out" "$T/images.1"
+runs env TAGS_FILE="$T/tags" AMI_REGIONS="eu-west-1 us-east-1 ap-south-1" sh "$D/images.sh"
+check "images: the regions of AMI_REGIONS" out_has "public AMIs in eu-west-1, us-east-1 and ap-south-1\. "
+check "images: copied from the first of them" out_has "copy-image --source-region eu-west-1 "
 sort -r "$T/tags" > "$T/tags.r"; runs env TAGS_FILE="$T/tags.r" sh "$D/images.sh"
 check "images: the same for the same tags in another order" cmp -s "$T/out" "$T/images.1"
 runs env TAGS_FILE="$T/tags" MIRRORS= sh "$D/images.sh"

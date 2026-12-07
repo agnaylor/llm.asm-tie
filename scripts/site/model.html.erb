@@ -99,7 +99,7 @@
 <% end -%>
 <% if f['baremetal'] -%>
 <% b = f['baremetal'] -%>
-  <p>Bare-metal images (arm64, no operating system) of <%= h b['rows'].map { |row| b['labels'][row] }.join(' and ') %> are on <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. <% if public_amis_limited? %>Public AMIs of recent releases are in us-west-2, us-east-1 and eu-west-1; for any other release or region, one command makes the AMI in your own AWS account (below).<% else %>Public AMIs of the same images are in us-west-2, us-east-1 and eu-west-1; the AWS command below finds the newest.<% end %></p>
+  <p>Bare-metal images (arm64, no operating system) of <%= h b['rows'].map { |row| b['labels'][row] }.join(' and ') %> are on <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. <% if public_amis_limited? %>Public AMIs of recent releases are in us-west-2; copy one into your own account for another region, or make the AMI of any release in any region with one command (below).<% else %>Public AMIs of the two newest releases are in us-west-2; the AWS command below finds the newest.<% end %></p>
 <% end -%>
 <% if f['no_baremetal'] -%>
   <p class="note"><%= md f['no_baremetal'] %></p>

@@ -280,9 +280,9 @@ class Page
     out = []
     limited = public_amis_limited?
     ami_text = if limited
-      "Public arm64 AMIs, no operating system, of recent releases, in us-west-2, us-east-1 and eu-west-1. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For an older release or another region, make the AMI in your own account (next)."
+      "Public arm64 AMIs, no operating system, of recent releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
     else
-      "Public arm64 AMIs, no operating system. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`."
+      "Public arm64 AMIs, no operating system, of the two newest releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`)."
     end
     out << {
       'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI', 'status' => 'tested',
@@ -296,7 +296,7 @@ class Page
                 "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
                 "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX",
       'gotchas' => [
-        "The us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off). The us-east-1 and eu-west-1 copies are the same image.",
+        "The us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off).",
         "The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "User data is not a secret: anyone who can describe the instance can read it.",
         "There is no SSH and no shell. To change anything, replace the instance."

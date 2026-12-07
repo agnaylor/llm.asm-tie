@@ -23,7 +23,8 @@ name: Release images
 #   DIST_AWS_ROLE_ARN       role assumed through OIDC to push to ECR Public
 #   DIST_AMI_ROLE_ARN       role assumed through OIDC to make the public AMIs (tag only)
 #   DIST_AMI_BUCKET         S3 bucket of that account for the upload, in its home region
-#   DIST_AMI_REGIONS        regions that get the AMI, space separated (first: home region)
+#   DIST_AMI_REGIONS        regions that get the AMI, space separated (first: home region;
+#                           default and current setting: us-west-2)
 # Optional secrets: REGISTRY_USERNAME / REGISTRY_PASSWORD (a canonical registry
 # other than ghcr.io), DOCKERHUB_USERNAME / DOCKERHUB_TOKEN, HF_TOKEN.
 #
@@ -493,6 +494,8 @@ jobs:
           password: ${{ secrets.REGISTRY_PASSWORD }}
 
       - name: Write and commit the list
+        env:
+          AMI_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
         run: |
           sh scripts/dist/site-images.sh gh-pages
           {
