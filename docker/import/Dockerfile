@@ -4,7 +4,7 @@
 # sha256.
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 \
-#     --build-arg TIE_VERSION=0.5.8 -f docker/import/Dockerfile docker/import
+#     --build-arg TIE_VERSION=0.6.0 -f docker/import/Dockerfile docker/import
 ARG RUST_IMAGE=rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
 ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 

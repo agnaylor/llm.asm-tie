@@ -751,7 +751,7 @@ crates.io with `--locked`), and the cosign and AWS CLI downloads by sha256
 takes):
 
 ```bash
-V=v0.5.8; F=tie-qwen3-0.6b-q8_0-$V-arm64.img; R=https://github.com/jpr5/llm.asm/releases/download/$V
+V=v0.6.0; F=tie-qwen3-0.6b-q8_0-$V-arm64.img; R=https://github.com/jpr5/llm.asm/releases/download/$V
 curl -LO $R/$F.gz -LO $R/$F.gz.sigstore.json
 cosign verify-blob --bundle $F.gz.sigstore.json $F.gz \
   --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
