@@ -27,6 +27,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=17">
 <link rel="stylesheet" href="article.css?v=2">
+<link rel="stylesheet" href="uc.css?v=1">
 </head>
 <body>
 <a class="skip-link" href="#why">Skip to content</a>
@@ -35,6 +36,7 @@
   </a>
   <nav aria-label="Main">
     <a href="#why">The problem</a>
+    <a href="#uses">Use cases</a>
     <a href="#trust">Why trust it</a>
     <a href="#decide">Beyond chat</a>
     <a href="#numbers">Benchmarks</a>
@@ -92,6 +94,154 @@
   </table>
   </div>
   <p class="lede turn center">TIE is built for that job: small enough to secure,<br>and cheap to run.</p>
+
+  <h2 id="uses">Where it fits</h2>
+  <p>Five jobs that run all day in ordinary companies, and what changes when the model runs on servers they already have.</p>
+  <section class="uc wide" aria-roledescription="carousel" aria-label="Where TIE fits">
+    <div class="uc-bar ctrls">
+      <button id="prev" aria-label="Previous case"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 5l-7 7 7 7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button id="next" aria-label="Next case"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+  <div class="tray" id="tray" tabindex="0">
+
+    <article class="slide" aria-roledescription="slide" aria-label="1 of 5">
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 520 400" preserveAspectRatio="xMidYMid meet">
+          <defs><linearGradient id="chip" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2d4a"/><stop offset="1" stop-color="#231c2c"/></linearGradient></defs>
+          <g font-family="Inter" font-size="13" fill="#e9e2f2" text-anchor="middle">
+            <g transform="translate(70 70)"><rect width="110" height="70" rx="10" fill="url(#chip)" stroke="#5d4c6c"/><text x="55" y="31">ARM</text><text x="55" y="50" font-size="11" fill="#9586a2">Graviton</text></g>
+            <g transform="translate(205 70)"><rect width="110" height="70" rx="10" fill="url(#chip)" stroke="#5d4c6c"/><text x="55" y="31">Intel</text><text x="55" y="50" font-size="11" fill="#9586a2">Xeon</text></g>
+            <g transform="translate(340 70)"><rect width="110" height="70" rx="10" fill="url(#chip)" stroke="#5d4c6c"/><text x="55" y="31">AMD</text><text x="55" y="50" font-size="11" fill="#9586a2">EPYC</text></g>
+          </g>
+          <g stroke="#c5afe5" stroke-width="1.5" fill="none" opacity=".7"><path d="M125 140v50q0 20 20 20h115"/><path d="M260 140v70"/><path d="M395 140v50q0 20-20 20H260"/></g>
+          <g transform="translate(110 225)">
+            <rect width="300" height="110" rx="12" fill="#0c0a11" stroke="#9acdb8" stroke-opacity=".6"/>
+            <text x="20" y="32" font-family="JetBrains Mono" font-size="12" fill="#9586a2">answer, all three</text>
+            <text x="20" y="62" font-family="JetBrains Mono" font-size="15" fill="#f0ecf5">"Route to: billing"</text>
+            <text x="20" y="90" font-family="JetBrains Mono" font-size="12" fill="#9acdb8">sha256 7e41…c09a  ✓ ✓ ✓</text>
+          </g>
+          <circle cx="455" cy="320" r="26" fill="#9acdb8" opacity=".14"/><path d="M443 320l8 8 16-17" stroke="#9acdb8" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="copy">
+        <span class="tag">Banks, insurers, health care, vendors</span>
+        <h3>Approve an AI decision once, and replay it forever</h3>
+        <p class="who">For teams that must test what the model says before it goes live, and explain it later.</p>
+        <div class="ba">
+          <div class="t"><b>Today</b><span>Moving to cheaper servers shifts the answers slightly, so weeks of testing start over. A decision disputed six months later can't be reproduced.</span></div>
+          <div class="w"><b>With TIE</b><span>Exact mode gives identical answers on Intel, AMD and ARM, so approval carries over. Keep the model file and the input, and any past answer replays for an auditor.</span></div>
+        </div>
+        <p class="proof">Identical bytes across chips and thread counts, checked in every release. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/USAGE.md#exact-and-fast-mode">Exact mode</a></p>
+      </div>
+    </article>
+
+    <article class="slide" aria-roledescription="slide" aria-label="2 of 5">
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 520 400" preserveAspectRatio="xMidYMid meet">
+          <g transform="translate(60 60) rotate(-4)"><rect width="170" height="230" rx="8" fill="#e9e2f2"/><rect x="18" y="22" width="80" height="10" rx="3" fill="#8d7a9c"/><g fill="#c9bfd6"><rect x="18" y="50" width="134" height="7" rx="3"/><rect x="18" y="66" width="110" height="7" rx="3"/><rect x="18" y="82" width="124" height="7" rx="3"/></g><rect x="18" y="108" width="134" height="40" rx="5" fill="none" stroke="#d29aba" stroke-width="2"/><g fill="#c9bfd6"><rect x="18" y="164" width="96" height="7" rx="3"/><rect x="18" y="180" width="128" height="7" rx="3"/></g><rect x="100" y="198" width="52" height="14" rx="4" fill="#f2c14e"/></g>
+          <path d="M250 175h50" stroke="#c5afe5" stroke-width="1.6" stroke-dasharray="4 5"/><path d="M296 168l9 7-9 7" fill="none" stroke="#c5afe5" stroke-width="1.6"/>
+          <g transform="translate(318 95)" font-family="JetBrains Mono" font-size="12">
+            <rect width="160" height="170" rx="10" fill="#0c0a11" stroke="#5d4c6c"/>
+            <text x="16" y="30" fill="#9586a2">invoice_no</text><text x="16" y="48" fill="#f0ecf5">A-20931</text>
+            <text x="16" y="76" fill="#9586a2">total</text><text x="16" y="94" fill="#f0ecf5">4,180.00</text>
+            <text x="16" y="122" fill="#9586a2">due</text><text x="16" y="140" fill="#f0ecf5">2027-01-15</text>
+          </g>
+          <g transform="translate(222 300)"><rect x="0" y="12" width="36" height="28" rx="5" fill="#9acdb8" opacity=".9"/><path d="M8 12v-6a10 10 0 0 1 20 0v6" fill="none" stroke="#9acdb8" stroke-width="3"/></g>
+          <text x="260" y="360" font-family="Inter" font-size="12" fill="#9586a2" text-anchor="middle">never leaves your network</text>
+        </svg>
+      </div>
+      <div class="copy">
+        <span class="tag">Claims, invoices, intake forms</span>
+        <h3>Pull the fields out of documents that can't leave the building</h3>
+        <p class="who">For back offices that key in forms by hand because no outside service passes the privacy review.</p>
+        <div class="ba">
+          <div class="t"><b>Today</b><span>People retype invoices and claims, or the documents go to an outside API with everything in them: names, account details, medical history.</span></div>
+          <div class="w"><b>With TIE</b><span>The model reads each document on your own servers and returns the fields you asked for. Nothing crosses the network edge, and it works with no internet at all.</span></div>
+        </div>
+        <p class="proof">Runs air-gapped; the whole stack is small enough to put through a security review.</p>
+      </div>
+    </article>
+
+    <article class="slide" aria-roledescription="slide" aria-label="3 of 5">
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 520 400" preserveAspectRatio="xMidYMid meet">
+          <g transform="translate(50 80)"><rect width="190" height="120" rx="10" fill="#231c2c" stroke="#5d4c6c"/><text x="16" y="30" font-family="Inter" font-size="12" fill="#9586a2">Ticket #48213</text><g fill="#b2a7bd"><rect x="16" y="46" width="150" height="7" rx="3"/><rect x="16" y="62" width="128" height="7" rx="3"/><rect x="16" y="78" width="140" height="7" rx="3"/><rect x="16" y="94" width="90" height="7" rx="3"/></g></g>
+          <path d="M250 140h30" stroke="#c5afe5" stroke-width="1.6"/><path d="M276 133l9 7-9 7" fill="none" stroke="#c5afe5" stroke-width="1.6"/>
+          <g font-family="Inter" font-size="13" fill="#e9e2f2">
+            <g transform="translate(300 70)"><text y="14">Billing</text><rect y="22" width="170" height="10" rx="5" fill="#352b40"/><rect y="22" width="164" height="10" rx="5" fill="#9acdb8"/><text x="170" y="14" text-anchor="end" font-family="JetBrains Mono" font-size="12" fill="#9acdb8">0.97</text></g>
+            <g transform="translate(300 130)"><text y="14">Technical</text><rect y="22" width="170" height="10" rx="5" fill="#352b40"/><rect y="22" width="4" height="10" rx="5" fill="#c5afe5"/><text x="170" y="14" text-anchor="end" font-family="JetBrains Mono" font-size="12" fill="#9586a2">0.02</text></g>
+            <g transform="translate(300 190)"><text y="14">Account</text><rect y="22" width="170" height="10" rx="5" fill="#352b40"/><rect y="22" width="2" height="10" rx="5" fill="#c5afe5"/><text x="170" y="14" text-anchor="end" font-family="JetBrains Mono" font-size="12" fill="#9586a2">0.01</text></g>
+          </g>
+          <g transform="translate(50 260)"><rect width="420" height="70" rx="10" fill="#0c0a11" stroke="#352b40"/><text x="18" y="30" font-family="JetBrains Mono" font-size="12" fill="#9586a2">POST /v1/decide</text><text x="18" y="52" font-family="JetBrains Mono" font-size="12" fill="#f0ecf5">one pass · every allowed answer scored</text></g>
+        </svg>
+      </div>
+      <div class="copy">
+        <span class="tag">Support, IT and HR desks</span>
+        <h3>Route every ticket without a per-token bill</h3>
+        <p class="who">For help desks where someone reads each request just to decide which queue it belongs in.</p>
+        <div class="ba">
+          <div class="t"><b>Today</b><span>People triage by hand, or every ticket becomes a paid API call, a line item that grows with volume and that finance notices.</span></div>
+          <div class="w"><b>With TIE</b><span>Send the ticket and the queues. TIE scores every allowed answer in one pass and returns a probability for each, on CPU you already pay for. No answer outside the list.</span></div>
+        </div>
+        <p class="proof">The decision endpoint ships in every container image. <a href="#decide">How it works</a></p>
+      </div>
+    </article>
+
+    <article class="slide" aria-roledescription="slide" aria-label="4 of 5">
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 520 400" preserveAspectRatio="xMidYMid meet">
+          <g font-family="JetBrains Mono" font-size="11.5">
+            <g transform="translate(40 70)"><rect width="200" height="32" rx="6" fill="#231c2c" stroke="#5d4c6c"/><text x="12" y="20" fill="#b2a7bd">login 03:12 from new IP</text></g>
+            <g transform="translate(40 112)"><rect width="200" height="32" rx="6" fill="#231c2c" stroke="#5d4c6c"/><text x="12" y="20" fill="#b2a7bd">"invoice overdue" .zip</text></g>
+            <g transform="translate(40 154)"><rect width="200" height="32" rx="6" fill="#231c2c" stroke="#5d4c6c"/><text x="12" y="20" fill="#b2a7bd">disk 91% on db-07</text></g>
+            <g transform="translate(40 196)"><rect width="200" height="32" rx="6" fill="#231c2c" stroke="#5d4c6c"/><text x="12" y="20" fill="#b2a7bd">vpn: 400 failed logins</text></g>
+            <g transform="translate(40 238)"><rect width="200" height="32" rx="6" fill="#231c2c" stroke="#5d4c6c"/><text x="12" y="20" fill="#b2a7bd">cert expires in 6 days</text></g>
+          </g>
+          <path d="M268 120h0M262 170h44" stroke="#c5afe5" stroke-width="1.6"/><path d="M302 163l9 7-9 7" fill="none" stroke="#c5afe5" stroke-width="1.6"/>
+          <path d="M380 92l52 20v44c0 36-22 60-52 72-30-12-52-36-52-72v-44z" fill="#231c2c" stroke="#9acdb8" stroke-opacity=".7" stroke-width="1.6"/>
+          <g font-family="Inter" font-size="12" text-anchor="middle"><text x="380" y="150" fill="#f0ecf5">2 urgent</text><text x="380" y="170" fill="#9586a2">3 routine</text></g>
+          <text x="260" y="330" font-family="Inter" font-size="12" fill="#9586a2" text-anchor="middle">logs and mail stay inside the walls</text>
+        </svg>
+      </div>
+      <div class="copy">
+        <span class="tag">Security teams</span>
+        <h3>Sort alerts and phishing without sending your logs anywhere</h3>
+        <p class="who">For security analysts buried in alerts, where the evidence is full of passwords, hostnames and customer data.</p>
+        <div class="ba">
+          <div class="t"><b>Today</b><span>Analysts read thousands of alerts and reported emails a day. Outside AI services would help, but the logs can't legally or safely leave.</span></div>
+          <div class="w"><b>With TIE</b><span>Every alert and message is scored inside your network, urgent first, with an appliance that has no shell, no login and nothing to patch but the image.</span></div>
+        </div>
+        <p class="proof">Bare-metal image: no operating system, under 50,000 lines of assembly from firmware to model.</p>
+      </div>
+    </article>
+
+    <article class="slide" aria-roledescription="slide" aria-label="5 of 5">
+      <div class="art" aria-hidden="true">
+        <svg viewBox="0 0 520 400" preserveAspectRatio="xMidYMid meet">
+          <g transform="translate(330 60)" fill="none" stroke="#5d4c6c" stroke-width="1.6"><path d="M30 60a28 28 0 0 1 4-55 36 36 0 0 1 68 8 24 24 0 0 1 2 47z" fill="#1c1723"/></g>
+          <text x="392" y="102" font-family="Inter" font-size="12" fill="#9586a2" text-anchor="middle">outside AI</text>
+          <path d="M392 125v55" stroke="#5d4c6c" stroke-width="1.6" stroke-dasharray="5 6"/><path d="M380 145l24 24M404 145l-24 24" stroke="#d29aba" stroke-width="2.2" stroke-linecap="round"/>
+          <g transform="translate(120 200)"><rect width="220" height="96" rx="12" fill="#231c2c" stroke="#9acdb8" stroke-opacity=".7"/><g fill="#9acdb8"><circle cx="24" cy="78" r="4"/><circle cx="40" cy="78" r="4" opacity=".6"/><circle cx="56" cy="78" r="4" opacity=".3"/></g><text x="20" y="32" font-family="Inter" font-size="13" fill="#f0ecf5">Store 214 · network box</text><text x="20" y="54" font-family="JetBrains Mono" font-size="11.5" fill="#9acdb8">rolled back VLAN change ✓</text></g>
+          <path d="M392 200v20q0 20-20 20h-32" fill="none" stroke="#c5afe5" stroke-width="1.6" opacity=".35"/>
+          <path d="M140 310c-40 0-60-30-60-60s20-56 40-60" fill="none" stroke="#c5afe5" stroke-width="1.6"/><path d="M114 184l8-10 4 12" fill="none" stroke="#c5afe5" stroke-width="1.6"/>
+          <text x="96" y="345" font-family="Inter" font-size="12" fill="#9586a2">fixes itself from an approved list</text>
+        </svg>
+      </div>
+      <div class="copy">
+        <span class="tag soon">In design</span>
+        <h3>An operator that keeps working when the outside world doesn't</h3>
+        <p class="who">For stores, branches and sealed cloud networks, where a dead link or an outside outage leaves no one to help.</p>
+        <div class="ba">
+          <div class="t"><b>Today</b><span>When the connection drops, cloud-based tools go dark with it. Someone drives out or dials in, often the next day.</span></div>
+          <div class="w"><b>With TIE</b><span>A small model on site picks fixes only from an approved list, rolls back what it changed, and reports what happened once the link is back. Every choice can be replayed.</span></div>
+        </div>
+        <p class="proof">Being designed now: it needs the harness around the model as much as the model.</p>
+      </div>
+    </article>
+
+  </div>
+  <div class="dots" id="dots" role="tablist" aria-label="Choose a case"></div>
+  </section>
 
   <h2 id="trust">Why you can trust it</h2>
   <figure class="demo-window wide" aria-label="Software stack comparison">
@@ -311,5 +461,6 @@
 <script src="terminal-hl.js?v=2" defer></script>
 <script src="motion.js?v=2" defer></script>
 <script src="nav.js?v=1" defer></script>
+<script src="uc.js?v=1" defer></script>
 </body>
 </html>
