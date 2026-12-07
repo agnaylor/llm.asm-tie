@@ -1105,9 +1105,8 @@ Settled:
    `ec2:DescribeSnapshots` and the read-only checks in those three
    regions, `servicequotas:GetServiceQuota` on
    `ec2/L-0E3CBAB9` only (added 2026-12-03 for the quota check), the bucket's
-   `dist/` prefix, and `iam:PassRole` on `vmimport`. The `prune` job also
-   needs this statement in `ami` (not applied yet on 2026-12-07; until it
-   is, the job fails and the release still publishes):
+   `dist/` prefix, and `iam:PassRole` on `vmimport`. The `prune` job uses
+   this statement in `ami` (applied 2026-12-07):
 
    ```json
    {
