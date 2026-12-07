@@ -1,0 +1,150 @@
+slug: qwen36
+order: 3
+name: Qwen3.6
+title: Qwen3.6-35B-A3B
+summary: A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.
+card: 35B-A3B runs on both engines. No released images yet.
+lede: >-
+  Qwen3.6-35B-A3B is a mixture of experts: 35 billion weights in all, of which each token uses about 3 billion.
+  It needs the memory for all 35 billion, but each token reads only the experts it picks. TIE runs it from Unsloth's standard GGUF files on ARM64 and x86-64, and in exact mode the output
+  is the same bytes on both and at every thread count.
+glance:
+  What it is: "Qwen3.6-35B-A3B, Alibaba's mixture-of-experts model. Apache-2.0."
+  Good for: "A bigger model than the others here, on a CPU with the memory for it: 25 GiB with 4-bit weights, 35 GiB with 8-bit."
+  Shipped: Not yet. Build it yourself.
+  Endpoints: "`/v1/chat/completions`."
+  Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
+compare:
+  title: Speed against llama.cpp
+  head: [" ", TIE (exact), llama.cpp]
+  rows:
+    - [Q8_0, reading the prompt, 17.4 / 111.1 / 183.2, 13.9 / 85.7 / 162.7]
+    - [Q8_0, writing, 6.88 / 38.7 / 46.8, 6.93 / 35.3 / 42.0]
+    - [UD-Q4_K_M, reading the prompt, 14.6 / 91.3 / 146.4, 10.8 / 71.4 / 134.8]
+    - [UD-Q4_K_M, writing, 7.14 / 40.4 / 50.5, 5.42 / 30.6 / 41.9]
+  note: >-
+    Tokens per second at 1 / 8 / 16 threads, median of 3, on a Graviton3 r7g.4xlarge (16 vCPU): a 500-token
+    prompt, then 128 written tokens. llama.cpp b12855 on the same files and instance. At one thread, Q8_0 writing
+    is level with llama.cpp. The writing numbers were measured before the last prompt speedup, which didn't
+    change the writing code.
+what:
+  - >-
+    The layers are Qwen3.5's: three in four (Gated DeltaNet) keep a fixed-size memory instead of a growing
+    KV cache. Each layer's feed-forward part is 256 small experts plus one shared one; a router picks 8 experts
+    per token, so most of the weights sit idle for any one token.
+    [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines)
+  - >-
+    In exact mode the router's scores, the choice between two equal scores and the order the experts' outputs
+    are added in are fixed, so the output is the same bytes on ARM64 and x86-64 and at every thread count. It
+    is not llama.cpp's output bit for bit: llama.cpp breaks ties and adds the experts in another order.
+  - >-
+    A prompt is read in chunks, by expert: each expert's weights are read once for all the tokens in the
+    chunk that picked it. In exact mode that gives the same bytes as one token at a time.
+variants:
+  - name: "[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B), Q8_0"
+    recipe: qwen36-q8
+    status: source
+    size: 36.9 GB
+    notes: Unsloth's 8-bit file. Run on Graviton3 and an Apple M5 Max; the same output at every thread count we tried.
+  - name: "[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B), UD-Q4_K_M"
+    recipe: qwen36-q4
+    status: source
+    size: 22.1 GB
+    notes: Unsloth's 4-bit file. Gave the 8-bit file's answer to our check prompt.
+source:
+  text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch a model file. The machine needs the memory under [Sizing and speed](#sizing)."
+  code: |-
+    git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
+    make inference-a64 server
+  recipes:
+    - id: qwen36-q4
+      title: "Qwen3.6-35B-A3B, UD-Q4_K_M"
+      status: untested
+      text: "Unsloth's 4-bit file, the one we measured. The last line asks it a question from the command line."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
+          https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+        build/a64/asm-llm -m models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -p "What is 2+2?" -n 64
+    - id: qwen36-q8
+      title: "Qwen3.6-35B-A3B, Q8_0"
+      status: untested
+      text: "Unsloth's 8-bit file, the one we measured."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3.6-35B-A3B-Q8_0.gguf \
+          https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-Q8_0.gguf
+        build/a64/asm-llm -m models/Qwen3.6-35B-A3B-Q8_0.gguf -p "What is 2+2?" -n 64
+recipes:
+  - id: server
+    title: Your own server
+    status: untested
+    text: >-
+      No container or bare-metal image carries Qwen3.6 yet. On the machine you built on, start the server
+      on the model file; `API_KEY` turns on the bearer token.
+    code: |-
+      TOKEN=$(openssl rand -hex 24)
+      API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+        -model models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -model-name qwen3.6-35b-a3b
+    gotchas:
+      - "One request at a time per engine: a mixture of experts doesn't decode several requests together yet."
+      - "The model loads before the server answers; with 25 to 35 GiB to read, give it time."
+      - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer."
+endpoints:
+  - path: POST /v1/chat/completions
+    status: untested
+    text: OpenAI chat completions, as for every model.
+    code: |-
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"qwen3.6-35b-a3b","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
+sizing:
+  - model: Qwen3.6-35B-A3B, Q8_0
+    memory: 34.5 GiB
+    cpus: "16"
+    notes: Peak memory on Graviton3. The file is 36.9 GB.
+  - model: Qwen3.6-35B-A3B, UD-Q4_K_M
+    memory: 24.5 GiB
+    cpus: "16"
+    notes: Peak memory on Graviton3. The file is 22.1 GB; its 5- and 6-bit expert rows become 8-bit at load.
+speed:
+  - model: Qwen3.6-35B-A3B, Q8_0
+    where: r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 38.7
+  - model: Qwen3.6-35B-A3B, Q8_0
+    where: r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 46.8
+  - model: Qwen3.6-35B-A3B, UD-Q4_K_M
+    where: r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads
+    vcpu: 16
+    tok_s: 40.4
+  - model: Qwen3.6-35B-A3B, UD-Q4_K_M
+    where: r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 50.5
+how: [terms, q8, threads, tiers]
+how_extra:
+  - title: Same input, same output
+    text: >-
+      Exact mode gives byte-identical output on ARM64 and x86-64 and at any thread count. The router's scores
+      are added up in a fixed order, an equal score goes to the lower-numbered expert, and the chosen experts'
+      outputs are added in expert order, not in the order they were picked. Fast mode differs only while
+      reading prompts from 4-bit K files (Q4_K).
+  - title: Memory, not speed, sets the machine
+    text: >-
+      All 35 billion weights must be in memory, but each token reads only the 8 experts it picked and the shared
+      one, about 3 billion weights. That is why it writes about 40 to 50 tok/s on 16 vCPU.
+licence:
+  - Qwen3.6-35B-A3B is Apache-2.0 (Qwen team, Alibaba Cloud).
+  - TIE itself is MIT.
+limits:
+  - No released container or bare-metal image yet.
+  - GGUF files only; there is no `.asmbin` form.
+  - One request at a time per engine.
+  - Thinking is off unless you ask for it (`--think` on the command line); the Qwen3.6 template has it on by default.
+  - The server and its endpoints have not been run with this model yet; the command line has.
+docs:
+  - label: Qwen3.6-35B-A3B in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines
+  - label: How the mixture of experts runs (DESIGN.md)
+    url: https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md#mixture-of-experts-gguf-qwen35moe-qwen36-35b-a3b
