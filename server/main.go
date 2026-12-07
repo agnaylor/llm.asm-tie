@@ -392,15 +392,23 @@ func main() {
 		handler = slog.NewJSONHandler(os.Stderr, nil)
 	}
 	log := slog.New(handler)
-	var why string
-	cfg.EngineArgs, cfg.PromptMode, why = choosePromptMode(cfg, runtime.GOARCH, readCPUInfo())
-	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
-
 	tlsConf, reloader, err := newTLSConfig(cfg, log)
 	if err != nil {
 		log.Error("tls", "err", err)
 		os.Exit(1)
 	}
+
+	// the model file first: the prompt mode reads its header
+	if fs, ok, err := fetchSpecFromEnv(cfg); err != nil {
+		log.Error("model file", "err", err)
+		os.Exit(2)
+	} else if ok && !fetchModel(cfg, fs, tlsConf, log) {
+		os.Exit(1)
+	}
+
+	var why string
+	cfg.EngineArgs, cfg.PromptMode, why = choosePromptMode(cfg, runtime.GOARCH, readCPUInfo())
+	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
 
 	pid1 := os.Getpid() == 1
 	reaper := NewReaper(pid1)

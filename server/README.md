@@ -717,6 +717,34 @@ Every flag has an environment variable; the flag wins.
 | `-api-key` | `API_KEY` | empty | bearer token, see [Bearer token](#bearer-token) |
 | `-api-key-file` | `API_KEY_FILE` | empty | file with the token; not together with `-api-key` / `API_KEY` |
 | `-healthcheck` | | | probe `/readyz` on the listen port (over HTTPS when TLS is on), exit 0 or 1 |
+| | `MODEL_URL` | empty | download the model file to `MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
+| | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
+| | `MODEL_SIZE` | empty | its size in bytes, checked too |
+
+### Model file downloaded at start
+
+An image too large to carry its model (the `server-fetch` target of the
+Dockerfile, a `fetch` row of `scripts/dist/models.tsv`) has `MODEL_URL`,
+`MODEL_SHA256` and `MODEL_SIZE` set. Before the engine starts, the server
+makes `MODEL_PATH` hold exactly that file (`fetch.go`):
+
+- A file already at `MODEL_PATH` must have that sha256, or the server exits
+  with an error and leaves the file alone. After one check it writes
+  `MODEL_PATH.sha256` (hash, size, modification time) and skips the check
+  while they match.
+- Otherwise it downloads over HTTPS (`https://` only; `HTTPS_PROXY` is
+  honoured) into `MODEL_PATH.part`, continues a cut transfer with a Range
+  request (up to 8 tries in a row, and again on the next start), checks the
+  size and sha256 and only then renames the file. A file that does not
+  check out is deleted. A transfer with no byte for two minutes is cut and
+  continued.
+- Meanwhile the listen address answers `/healthz` with 200 and every other
+  path with 503 and the progress; `/readyz` turns 200 once the engine has
+  loaded the model. SIGTERM stops the download and keeps the part.
+
+Mount a volume on the model's directory (`-v tie-models:/models`), or the
+file is downloaded again for every new container. The same volume serves
+every later release that pins the same file.
 
 ## TLS
 
