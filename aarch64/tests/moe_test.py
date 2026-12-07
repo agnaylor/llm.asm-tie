@@ -17,8 +17,8 @@ On the files gen_moe_gguf.py wrote (DIR/moe.json):
            in rank order, in every layer where the logits agree to 1e-5; at
            least 90% of the (token, layer) sets elsewhere
   threads  the same bytes (logits and text) at 1, 3, 8 and 17 threads
-  modes    the text of a chat prompt read in chunks (the default) equals the
-           one read a token at a time (--dump-all-logits)
+  modes    a chat prompt of two chunks read in chunks (the default) gives the
+           last logits and the text of one token at a time (--dump-all-logits)
   bad      each refusal prints its line, exit status 2
 Prints one line per check and "moe_test: ok" or "moe_test: FAIL".
 """
@@ -121,12 +121,16 @@ def main():
                 seen.add((l.tobytes(), out))
             check(len(seen) == 1, "threads %s %s: the same bytes at 1, 3, 8, 17" % (name, tag(b)))
             if not a.quick:
-                pr = ["-p", "Hello there, how are you today?", "-n", "8", "-t", "4"]
-                x = run([b, "-m", model] + pr, rp).stdout
-                with tempfile.NamedTemporaryFile(suffix=".f32") as f:
-                    y = run([b, "-m", model] + pr + ["--dump-all-logits", f.name], rp).stdout
+                # over two chunks; --no-q4k-batch: fast mode's Q4_K chunks (q4kb) quantize
+                # their inputs per 256, by design not one token's bytes
+                pr = ["-p", "Hello there, how are you today? " * 14, "-n", "8", "-t", "4", "--no-q4k-batch"]
+                with tempfile.TemporaryDirectory() as d:
+                    x = run([b, "-m", model] + pr + ["--dump-logits", d + "/c"], rp).stdout
+                    y = run([b, "-m", model] + pr + ["--dump-logits", d + "/o", "--dump-all-logits", d + "/a"],
+                            rp).stdout
+                    same = open(d + "/c", "rb").read() == open(d + "/o", "rb").read()
                 strip = lambda s: b"\n".join(l for l in s.split(b"\n") if not l.startswith(b"[asm-llm]"))
-                check(strip(x) == strip(y), "modes %s %s: chunked prompt == one token at a time"
+                check(same and strip(x) == strip(y), "modes %s %s: chunked prompt == one token at a time (logits, text)"
                       % (name, tag(b)))
     for name, line in files["bad"].items():
         for b in a.bin:

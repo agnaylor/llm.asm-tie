@@ -2674,8 +2674,8 @@ Files: `aarch64/moe.inc` (included by `transformer.s`), `aarch64/gguf.s`
   Q6_K through the existing conversions). A plain-row matrix is what every
   build's kernels take at any row offset (`q8_miss_fn`), so an expert is a
   pointer and a row count.
-- Prompts are read one token at a time (`tfb_setup` refuses a mixture of
-  experts), so a chunked prompt and `--dump-all-logits` give the same bytes.
+- Prompts are read in chunks (`tfb_moe`, below); `--batch` / `--slots`
+  refuse a mixture of experts (`tfb_setup`, decode 1).
 
 ### Arithmetic (exact mode: the same bytes at every thread count)
 
@@ -2703,6 +2703,34 @@ Per token and layer, on the post-attention-normed `x`:
 Dispatches per layer: router, gate | up, k downs, the shared expert's two;
 fusing the downs into one job (activations per expert) is the next step for
 speed.
+
+### Prompt chunks (`tfb_moe`)
+
+A chunk's FFN runs by expert, so an expert's weights are read once for all
+the chunk's tokens that picked it:
+
+1. Each token is routed as above (steps 1-3, `moe_route`; its
+   `--dump-experts` record in slot order) and gets its `gs`.
+2. The shared expert runs as a dense model's chunk FFN (`tfb_mm` on the
+   inputs `PH_POST` quantized, `PH_SILU`, down) into a buffer of its own.
+3. The experts in ascending id, each over the tokens that picked it in
+   ascending token order: their `x` quantized as vectors 0 .. n-1
+   (`q8b_quant`), one batched matmul for the gate rows and one for the up
+   rows, `h = silu(gate) * up` quantized, one batched matmul for down; then
+   `acc_t = fma(w, y, acc_t)` for each of those tokens.
+4. `x_t = fma(gs_t, s_t, acc_t)`.
+
+A batched matmul gives each row the kernel's result for that vector
+(`q8b_plain`), and `acc_t` takes its experts in ascending id from 0, so each
+token gets the bytes of step 7 above: a chunked prompt and
+`--dump-all-logits` give the same logits. Fast mode's Q4_K chunks (`q4kb`)
+are the exception every Q4_K model has (inputs quantized per 256); with
+`--no-q4k-batch` they match too. A mixture takes `q8b_pf_q4` in `tfb_setup`
+(`pf_q4_sel`) whatever its types, so the inputs are each vector's plain
+codes: the experts are never copied, and `q8_miss_xfn` reads those (il8mmla
+would otherwise write its pair layout). Three matmul dispatches per expert
+with tokens (up to 768 a layer at 256 experts) is the cost of this first
+version; one job over experts x row blocks is the next step.
 
 ### Verified, and how
 
@@ -2739,6 +2767,14 @@ speed.
     (llama.cpp 7.38).
   - Unsloth's UD-Q4_K_M file: the Q8_0 file's answer to the same prompt,
     the same logits at 3 and 8 threads, peak RSS 24.4 GiB.
+  - Prompt chunks: a 115-token chat prompt (one chunk of 114 tokens) gives
+    the logits of one token at a time, byte for byte, in exact mode at 16
+    threads, on the Q8_0 and the UD-Q4_K_M file. Speed was not measured
+    usefully (the host was saturated by other work).
+- Synthetic prompt chunks (`make test-moe-a64`, "modes"): a prompt of two
+  chunks gives the last logits and text of one token at a time on all three
+  files, exact and fast (`--no-q4k-batch`); a 284-token prompt (three
+  chunks) the same at 1 and 5 threads, il8mmla included.
 - Every other model's output is unchanged: the exact, fast and dual
   binaries of the commit before and after (dual also with `--fast` and
   `--fast-prompt`) print the same bytes (text, errors, `--dump-all-logits`

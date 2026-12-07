@@ -1765,8 +1765,10 @@ tfb_setup:
         bl      q8b_pf_supported
 12:
         cbz     x0, 8f
-        ldr     w9, [x19, #CTX_MOE_E]           // a mixture of experts: one token at a time
-        cbnz    w9, 8f
+        ldr     w9, [x19, #CTX_MOE_E]           // a mixture of experts: prompt chunks only
+        cbz     w9, .Lts_dense                  // (tfb_moe)
+        cbnz    x21, 8f
+.Lts_dense:
         ldr     w9, [x19, #CTX_Q4_LAYERS]
         ldr     w10, [x19, #CTX_Q4_EMBED]
         orr     w9, w9, w10
@@ -2923,6 +2925,12 @@ transformer_forward_batch:
         bl      tfb_run
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_POST)
+        ldr     w9, [x19, #CTX_MOE_E]           // a mixture of experts: by expert (moe.inc)
+        cbz     w9, .Ltb_dense_ffn
+        mov     x0, x27
+        bl      tfb_moe
+        b       .Ltb_ffn_done
+.Ltb_dense_ffn:
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]       // gate | up
         ldr     x1, [x19, #CTX_HIDDEN_DIM]
@@ -2950,6 +2958,7 @@ transformer_forward_batch:
         bl      tfb_mm
         PROF_E 0
         TRC_E   TRC_K_DOWN
+.Ltb_ffn_done:
         add     x27, x27, #LT_STRIDE
         subs    x28, x28, #1
         b.eq    2f
@@ -5702,11 +5711,15 @@ wt_LT_WT_DOWN:
 
 // pf_q4_sel (tfb_setup, x19 = ctx) -> x0: 1 without Q4 matrices, else
 // q8b_pf_q4(CTX_Q4_TYPE). --fast-native's Q6_K rows count too (their kernel
-// reads each vector's plain codes, as the Q4 kernels do). Clobbers x9, x10.
+// reads each vector's plain codes, as the Q4 kernels do), and so do a
+// mixture's experts (never copied: q8_miss_xfn reads the plain codes).
+// Clobbers x9, x10.
         .type pf_q4_sel, %function
 pf_q4_sel:
         ldr     w9, [x19, #CTX_Q4_LAYERS]
         ldr     w10, [x19, #CTX_Q4_EMBED]
+        orr     w9, w9, w10
+        ldr     w10, [x19, #CTX_MOE_E]
         orr     w9, w9, w10
         ADDR    x10, g_gg_q6any
         ldr     x10, [x10]
