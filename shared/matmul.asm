@@ -262,8 +262,15 @@ dequant_row_q8_0:
 ; ----------------------------------------------------------------------------
 quantize_x_q8_0:
 %if Q8V
+%ifdef QWEN35
+    ; the Qwen3.5 build reads 1-token rows with q8v_range only on a pool of
+    ; threads alone on their cores (no matmul_q8_0_range_any_lone there)
+    cmp     dword [rel g_q8v1_paired], 0
+    jne     .noprep
+%endif
     cmp     dword [rel g_q8prep1], 0
     jne     q8v_quant1
+.noprep:
 %endif
     lea     rdx, [rel q8_xq]
     lea     rcx, [rel q8_xs]
@@ -3040,6 +3047,15 @@ matmul_isa_init:
     mov     [rel g_cpu_intel], r10d
     mov     dword [rel g_q8vnni], 1
     mov     dword [rel g_q8f_on], 1
+    ; decode: the 1-token Q8_0 rows on q8v_range on Intel or with --kernel
+    ; vnni, as in the other builds (the same bytes as the AVX2 rows)
+    mov     eax, r10d
+    cmp     dword [rsp], 2
+    jne     .q35k1
+    mov     eax, 1
+.q35k1:
+    mov     [rel g_q8vnni1], eax
+    mov     [rel g_q8prep1], eax
     pop     rdi
     cmp     edi, 2
     je      .q35na                      ; --kernel vnni: no AMX
