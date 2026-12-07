@@ -393,13 +393,21 @@ plat_alloc:
         mov     x2, #0x1FFFFF
         cmp     x19, #0x200000
         csel    x1, x2, x1, hs                  // alignment mask
+        add     x19, x19, x1                    // the size a multiple of it too: blocks
+        bic     x19, x19, x1                    // follow each other with no gap between
         ADRL    x9, g_mem_lock
         mov     w10, #1
 1:      swpal   w10, w11, [x9]
         cbnz    w11, 1b
-        ADRL    x12, g_regions
-        LDG     x13, g_nregions
         mov     x20, #0
+        LDG     x13, g_mem_cap                  // while the engine starts: no further
+        cbz     x13, 20f
+        LDG     x14, g_mem_used
+        add     x14, x14, x19
+        cmp     x14, x13
+        b.hi    41f
+20:     ADRL    x12, g_regions
+        LDG     x13, g_nregions
 2:      cbz     x13, 4f
         ldr     x14, [x12, #REG_CUR]
         add     x14, x14, x1
@@ -432,7 +440,8 @@ plat_alloc:
         .size plat_alloc, . - plat_alloc
 
 // plat_free(x0 = block, x1 = bytes): gives memory back only when the block is
-// the most recent allocation of its region (enough for start-up scratch).
+// the most recent allocation of its region (enough for start-up scratch; a
+// run of blocks freed newest first all comes back, as they have no gaps).
 // A stack from the arena goes to plat_stack_free.
         .type plat_free, %function
 plat_free:
@@ -443,6 +452,12 @@ plat_free:
         b.lo    plat_stack_free
         add     x1, x1, #0xFFF
         and     x1, x1, #~0xFFF
+        cmp     x1, #0x200000                   // as plat_alloc rounded it
+        b.lo    0f
+        mov     x3, #0x1FFFFF
+        add     x1, x1, x3
+        bic     x1, x1, x3
+0:
         add     x2, x0, x1
         ADRL    x9, g_mem_lock
         mov     w10, #1
@@ -553,6 +568,7 @@ g_psci_hvc:     .quad 0
 g_mem_lock:     .quad 0
 g_nregions:     .quad 0
 g_mem_total:    .quad 0
-        .global g_mem_used
+        .global g_mem_used, g_mem_cap
 g_mem_used:     .quad 0                         // bytes handed out and not given back
+g_mem_cap:      .quad 0                         // g_mem_used may not pass this (0: no limit)
 g_regions:      .skip MAX_REGIONS * REG_SIZE

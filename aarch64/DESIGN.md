@@ -1985,7 +1985,11 @@ the prompt's last token always goes through `transformer_forward` for its
 logits. `tfb_prefill_init(128)` runs at startup (not with `--batch`, not with
 the chunks off: [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode)). Slots 1 to 15 get a KV cache, because a worker's
 `--slots` may own them; it stays unmapped pages until then, so it costs
-address space, not memory. Slots 16 to 127 are only ever lent to
+address space, not memory (the bare-metal image assembles this file with
+`BM_KV`: there a mapping is committed memory, so only the slots the
+platform asks for, `g_want_slots`, get a cache, one fewer at a time while
+they do not fit; `tfb_count` counts only those, and a failed `tfb_setup`
+gives back the arenas it mapped). Slots 16 to 127 are only ever lent to
 `tfb_prefill` and get no KV cache (`ca_nokv`). `--batch` and `--slots` stay
 at `TFB_MAX` (16). If the arenas cannot be mapped, the engine says so on
 stderr and reads prompts one token at a time. `tfb_prefill` saves the slots

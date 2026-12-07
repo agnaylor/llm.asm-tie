@@ -213,6 +213,9 @@
 .equ    GEN_TOO_LONG,   2
 .equ    START_AGAIN,    3               // engine_start: not now, call again after engine_step
 .equ    MAX_SLOTS,      16
+.equ    BM_DEF_SLOTS,   4               // slots= absent (DEF_SLOTS of the engines)
+.equ    MEM_PER_SLOT,   0x900000        // 2 answer buffers of api.s (OUT_SIZE + CONTENT_SIZE)
+.equ    MEM_SPARE,      0x4000000       // kept from the engine besides: rings, a margin
 
 // --- NIC driver record (nic.s) ---
 .equ    NICD_PROBE,     0

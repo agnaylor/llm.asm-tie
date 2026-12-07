@@ -1816,6 +1816,12 @@ tfb_setup:
         str     x9, [x10]
         bl      ctx_alloc_arena
         cbnz    x0, 9f
+        .ifdef  BM_KV
+        ldp     x9, x10, [x19, #CTX_ARENA_BASE] // the arena just mapped, for the
+        ADDR    x11, tfb_arenas                 // failure path below
+        add     x11, x11, x21, lsl #4
+        stp     x9, x10, [x11]
+        .endif
         mov     x0, x21
         bl      tfb_save
         add     x21, x21, #1
@@ -1826,6 +1832,12 @@ tfb_setup:
         stp     x23, x24, [x19, #CTX_ARENA_BASE]
         ADDR    x9, tfb_n
         str     x20, [x9]
+        .ifdef  BM_KV
+        cmp     x25, x20                        // sequences with a KV cache
+        csel    x9, x25, x20, lo
+        ADDR    x10, tfb_nkv
+        str     x9, [x10]
+        .endif
         mov     x0, #0
         b       10f
 8:
@@ -1833,6 +1845,20 @@ tfb_setup:
         b       10f
 9:
         mov     x22, x0
+        .ifdef  BM_KV
+        // give back the arenas of slots x21-1 .. 1, the newest first: on bare
+        // metal they are committed memory, and the platform's allocator takes
+        // back only its most recent block (a Linux mapping costs address space
+        // until touched, so the hosted build keeps them)
+91:     subs    x21, x21, #1
+        b.ls    92f
+        ADDR    x9, tfb_arenas
+        add     x9, x9, x21, lsl #4
+        ldp     x0, x1, [x9]
+        bl      sys_munmap
+        b       91b
+92:
+        .endif
         mov     x0, #0
         bl      tfb_swap
         stp     x23, x24, [x19, #CTX_ARENA_BASE]
@@ -2347,10 +2373,37 @@ tfb_prefill_init:
         mov     x29, sp
         str     x19, [sp, #16]
         mov     x19, x0
+        .ifdef  BM_KV
+        // bare metal: a mapping is committed memory, so KV caches only for the
+        // slots the platform asks for (g_want_slots, 1..TFB_MAX), and one fewer
+        // at a time while they do not fit
+        ADDR    x9, g_want_slots
+        ldr     x1, [x9]
+        cmp     x1, #1
+        csinc   x1, x1, xzr, hs
+        mov     x9, #TFB_MAX
+        cmp     x1, x9
+        csel    x1, x9, x1, hi
+2:
+        str     x1, [sp, #24]
+        mov     x0, x19
+        mov     x2, #0                          // prompt chunks: any Q8 kernel
+        bl      tfb_setup
+        cbz     x0, 3f
+        cmn     x0, #4
+        b.ne    1f
+        ldr     x1, [sp, #24]
+        subs    x1, x1, #1
+        b.ne    2b
+        mov     x0, #-4
+        b       1f
+3:
+        .else
         mov     x1, #TFB_MAX                    // slots a worker can own: KV caches
         mov     x2, #0                          // prompt chunks: any Q8 kernel
         bl      tfb_setup
         cbnz    x0, 1f
+        .endif
         ADDR    x9, tfb_pf_max
         str     x19, [x9]
 1:
@@ -2378,6 +2431,12 @@ tfb_prefill_init:
 tfb_count:
         ADDR    x9, tfb_n
         ldr     x0, [x9]
+        .ifdef  BM_KV
+        ADDR    x9, tfb_nkv                     // bare metal: only those with a KV
+        ldr     x9, [x9]                        // cache (tfb_prefill_init)
+        cmp     x9, x0
+        csel    x0, x9, x0, lo
+        .endif
         ret
         .size tfb_count, . - tfb_count
 
@@ -2953,6 +3012,10 @@ ga_blk:   .skip  8                              // ga_attend: items of ga_block_
 ga_nchunk: .skip 8                              // ga_attend: chunks of ATT_CHUNK positions (0: none)
 tfb_nolm: .skip  8
 ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
+        .ifdef  BM_KV
+tfb_nkv:  .skip  8                          // sequences with a KV cache
+tfb_arenas: .skip 16 * TFB_PF_MAX           // each slot's arena (base, size)
+        .endif
         .global tfb_pf_max
 tfb_pf_max: .skip 8
         .ifdef  TFB_PROF

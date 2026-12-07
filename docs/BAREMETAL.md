@@ -156,11 +156,16 @@ never a client.
 
 Memory: per slot the engine holds a KV cache of the whole context (context
 x layers x KV width x 8 bytes in exact mode: 448 MiB for Qwen3-0.6B at
-2048). The ARM engine sets up 16 sequences with their caches for reading
-prompts in chunks where memory allows, and its slots then take nothing more
-(a synthetic model under QEMU: the same engine memory with 1, 4 and 16
-slots); without those, and on x86, the slots get caches of their own. The
-platform adds 9 MB per slot (two answer buffers and two text buffers).
+2048). On the image only the slots asked for get one; the ARM engine's
+sequences for reading prompts in chunks borrow theirs (on Linux it gives
+caches to all 16, which cost address space until used; here a mapping is
+committed memory). Qwen3-0.6B Q8_0 at 2048 under QEMU, `memory_bytes.engine`:
+0.67 GB with `slots=1`, 2.1 GB with 4, 7.7 GB with 16. Where the slots asked
+for do not fit, the engine takes one fewer at a time until they do
+(`slots=16` in 8 GiB: 15) and `http: slots` says how many; what the platform
+needs after the engine has started (answer buffers, network rings, 64 MiB)
+stays out of its reach meanwhile. On x86 every slot has a cache of its own.
+The platform adds 9 MB per slot (two answer buffers and two text buffers).
 
 ### Token from the instance metadata
 
@@ -250,7 +255,7 @@ token like the rest of `/v1/`:
 | `model_load_ms` | the whole load step: the reads plus what the engine did with the bytes |
 | `memory_bytes.loaded` | what the engine's load step allocated and kept: the weights in their kernel layouts, tokenizer, norm vectors. About the file size (the interleaved Q4_K layout is 2.8% larger than the file's matrices) |
 | `memory_bytes.payload` | the model file in memory as it is on disk: 0 unless the engine left the file to the platform |
-| `memory_bytes.engine` | allocated while the engine started: KV cache and activations (context length times 224 KiB for Qwen3-0.6B), thread stacks |
+| `memory_bytes.engine` | allocated while the engine started: KV cache and activations (context length times 224 KiB per slot for Qwen3-0.6B), thread stacks |
 | `memory_bytes.page_tables`, `in_use_besides_payload`, `free` | the image's own allocator: page tables, everything handed out (engine included), and what is left. `payload` and `loaded` are in neither |
 | `cpus`, `threads` | |
 

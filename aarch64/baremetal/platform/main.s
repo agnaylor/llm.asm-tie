@@ -63,9 +63,21 @@ plat_main:
 0:
         mov     w0, #MEM_ENGINE0
         bl      boot_mem_mark
+        bl      plat_mem_total                  // what the platform needs after the engine
+        ldr     x9, [x20, #ENV_SLOTS]           // has started stays out of its reach:
+        mov     x10, #BM_DEF_SLOTS              // answer buffers for the slots asked for,
+        cmp     x9, #0                          // network rings, a margin
+        csel    x9, x10, x9, eq
+        mov     x10, #MEM_PER_SLOT
+        mov     x11, #MEM_SPARE
+        madd    x9, x9, x10, x11
+        subs    x0, x0, x9
+        csel    x0, xzr, x0, ls
+        STG     x0, g_mem_cap
         mov     x0, x20
         bl      engine_init
         mov     x21, x0
+        STG     xzr, g_mem_cap
         mov     w0, #MEM_ENGINE1
         bl      boot_mem_mark
         mov     w0, #BOOT_ENGINE

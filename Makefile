@@ -2056,7 +2056,7 @@ BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci n
                hv_call vmbus netvsc hv_ic net tcp http api metadata siphash
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
-               $(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL)))
+               $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
 BM_ENG_asmllm-exact := $(BM_ASMLLM) $(A64_XDIR)/matmul.o
 BM_ENG_asmllm-fast  := $(BM_ASMLLM) $(A64_FDIR)/matmul.o
 BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
@@ -2088,6 +2088,12 @@ $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_
 $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+
+# the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
+# TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
 # $(1) = image tag: link platform + engine at address 0 as a PIE, flatten to PE32+
 define BM_IMAGE_RULES

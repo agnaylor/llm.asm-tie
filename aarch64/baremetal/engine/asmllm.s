@@ -931,6 +931,7 @@ g_ready_len:    .quad 0
 g_tmpl:         .skip 40
 g_have_ready:   .quad 0
 g_num_s:        .skip 24
+        .global g_want_slots                    // transformer.s (BM_KV): KV caches for these
 g_want_slots:   .quad 0                         // slots asked for (--slots when 2 or more)
 g_nslots:       .quad 0                         // slots the engine has (READY)
 g_gstate:       .quad 0                         // the guest: 0 waits for input, 2 between two steps
