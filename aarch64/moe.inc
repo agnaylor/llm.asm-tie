@@ -8,7 +8,9 @@
 //   moe_range(x0 kind, x3 i0, x4 i1)   pool job items (gqa_attn_range with
 //                                      packed argument 2)
 //   tfb_moe(x0 layer-table entry)      a prompt chunk's FFN, by expert
-//                                      (transformer_forward_batch)
+//                                      (transformer_forward_batch): one pool
+//                                      job each for the routes, the experts'
+//                                      gate | up, their down
 //
 // Per token (exact mode: the same bytes on every chip and thread count):
 //   1. logits[e] = router[e] . x, one f32 dot per expert (dot_f32_avx2, the
@@ -29,6 +31,9 @@
 
         .equ    MOE_RB,         4               // rows per item of the gate | up job
         .equ    MOE_JOB,        2               // gqa_attn_range's packed argument for moe_range
+        .equ    MOE_BRT,        2               // moe_range kinds of tfb_moe (0, 1: moe_ffn)
+        .equ    MOE_BGU,        3
+        .equ    MOE_BDN,        4
                                                 // (0 is the DeltaNet job, 1 a prompt chunk's phase job)
         // moe_job (written by moe_ffn before each dispatch, read by moe_range)
         .equ    MJ_W,           0               // router (kind 0), the experts' gate | up rows (kind 1)
@@ -36,8 +41,18 @@
         .equ    MJ_DIM,         16
         .equ    MJ_E,           24
         .equ    MJ_F,           32
-        .equ    MJ_RS,          40              // bytes of a gate / up row (kind 1)
-        .equ    MJ_SIZE,        64
+        .equ    MJ_RS,          40              // bytes of a gate / up row (kinds 1, 3)
+        .equ    MJ_FGU,         48              // tfb_moe: q8_xfn of the gate | up rows, of
+        .equ    MJ_FDN,         56              // the down rows (both 0: per expert)
+        .equ    MJ_GW,          64              // the experts' gate | up rows (kind 3)
+        .equ    MJ_DW,          72              // the experts' down rows (kind 4)
+        .equ    MJ_RSD,         80              // bytes of a down row (kind 4)
+        .equ    MJ_N,           88              // tokens of the chunk
+        .equ    MJ_NA,          96              // experts with tokens (moe_act)
+        .equ    MJ_DRB,         104             // output rows per item of the down job
+        .equ    MOE_DRMAX,      64              // the down job: at most 64 rows an item,
+        .equ    MOE_DIPT,       2               // at least 1 << 2 items a thread
+        .equ    MJ_SIZE,        128
         // moe_ffn frame
         .equ    MF_GS,          112             // f32: the shared expert's gate
         .equ    MF_X,           120             // moe_route: x
@@ -185,9 +200,37 @@ moe_ffn:
 
 // moe_route(x0 layer-table entry, x1 x): steps 1-3 and 6a for x: moe_sel /
 // moe_w (rank order), moe_ord, the --dump-experts record; s0 = the shared
-// expert's gate. Frame and registers as moe_ffn's (x at MF_X).
+// expert's gate. moe_pick(x0 entry, x1 x, x2 its logits): steps 2-3 and 6a.
+// Frame and registers as moe_ffn's (x at MF_X).
         .type moe_route, %function
 moe_route:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, x1
+        ADDR    x9, g_ctx
+        ADDR    x10, moe_job
+        ldr     x11, [x0, #LT_MOE_ROUTER]
+        str     x11, [x10, #MJ_W]
+        str     x1, [x10, #MJ_X]
+        ldr     x11, [x9, #CTX_DIM]
+        ldr     w12, [x9, #CTX_MOE_E]
+        stp     x11, x12, [x10, #MJ_DIM]
+        ldr     w11, [x9, #CTX_MOE_F]
+        str     x11, [x10, #MJ_F]
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #MOE_JOB
+        mov     x3, x12
+        bl      tp_gqa_attn
+        mov     x0, x19
+        mov     x1, x20
+        ADDR    x2, moe_logit
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        .type moe_pick, %function
+moe_pick:
         stp     x29, x30, [sp, #-MF_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -199,28 +242,14 @@ moe_route:
         str     x1, [sp, #MF_X]
         ADDR    x19, g_ctx
         mov     x27, x0
+        mov     x24, x2
         ldr     w20, [x19, #CTX_MOE_E]
         ldr     w21, [x19, #CTX_MOE_K]
         ldr     w22, [x19, #CTX_MOE_F]
         ldr     x23, [x19, #CTX_DIM]
-        ADDR    x28, moe_job
-
-        // 1. router logits, a pool job over the experts
-        ldr     x9, [x27, #LT_MOE_ROUTER]
-        str     x9, [x28, #MJ_W]
-        ldr     x9, [sp, #MF_X]
-        str     x9, [x28, #MJ_X]
-        stp     x23, x20, [x28, #MJ_DIM]
-        str     x22, [x28, #MJ_F]
-        mov     x0, #0
-        mov     x1, #0
-        mov     x2, #MOE_JOB
-        mov     x3, x20
-        bl      tp_gqa_attn
 
         // 2. top-k: a list in rank order, larger logit first; an equal logit
         // never displaces an entry already there (a lower id)
-        ADDR    x24, moe_logit
         ADDR    x25, moe_sel
         ADDR    x26, moe_lv
         mov     x9, #0                          // e
@@ -340,6 +369,7 @@ moe_route:
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #MF_FRAME
         ret
+        .size moe_pick, . - moe_pick
         .size moe_route, . - moe_route
 
 // ----------------------------------------------------------------------------
@@ -380,14 +410,49 @@ tfb_moe:
         ADDR    x9, tfb_n
         ldr     x24, [x9]
 
-        // a. routes: moe_bsel / moe_bw [t * K + rank], moe_bgs[t]
+        // the experts' kernels for one vector anywhere (q8_xfn): one pool job
+        // over experts x row blocks each for gate | up and for down; else (0)
+        // one batched matmul per expert and matrix
+        ADDR    x28, moe_job
+        ldrb    w0, [x27, #LT_MOE_WT_GU]
+        bl      q8_xfn
+        mov     x25, x0
+        ldrb    w0, [x27, #LT_MOE_WT_DOWN]
+        bl      q8_xfn
+        cmp     x25, #0
+        csel    x0, xzr, x0, eq
+        cmp     x0, #0
+        csel    x25, xzr, x25, eq
+        stp     x25, x0, [x28, #MJ_FGU]
+
+        // a. routes: one job (logits into moe_blogit[t] by blocks of experts,
+        // and with q8_xfn x_t quantized into moe_qx[t]), then per token in
+        // order moe_pick: moe_bsel / moe_bw [t * K + rank], moe_bgs[t]
+        ldr     x9, [x27, #LT_MOE_ROUTER]
+        str     x9, [x28, #MJ_W]
+        stp     x23, x20, [x28, #MJ_DIM]
+        str     x22, [x28, #MJ_F]
+        str     x24, [x28, #MJ_N]
+        mov     x0, #MOE_BRT
+        mov     x1, #0
+        mov     x2, #MOE_JOB
+        add     x3, x20, #(MOE_RE - 1)
+        lsr     x3, x3, #2                      // router items, then one a token
+        ldr     x9, [x28, #MJ_FGU]
+        cmp     x9, #0
+        csel    x9, xzr, x24, eq
+        add     x3, x3, x9
+        bl      tp_gqa_attn
         mov     x25, #0
 1:
         mov     x0, x25
         bl      moe_xb
         mov     x1, x0
         mov     x0, x27
-        bl      moe_route
+        ADDR    x2, moe_blogit
+        mul     x9, x25, x20
+        add     x2, x2, x9, lsl #2
+        bl      moe_pick
         ADDR    x9, moe_bgs
         str     s0, [x9, x25, lsl #2]
         ADDR    x9, moe_bsel
@@ -480,6 +545,68 @@ tfb_moe:
         cmp     x12, x11
         b.lo    6b
 
+        ldr     x9, [x28, #MJ_FGU]
+        cbz     x9, .Ltm_per_expert
+        // c'. the experts with tokens in ascending id (moe_act), then one job
+        // over them x blocks of 32 gate | up rows (h quantized per block into
+        // moe_qh[pair]), one over blocks of output rows (down, the fma
+        // chain in ascending id, the shared expert): steps c and d
+        ADDR    x9, moe_cnt
+        ADDR    x10, moe_act
+        mov     x11, #0                         // e
+        mov     x12, #0                         // experts with tokens
+2:
+        ldr     w13, [x9, x11, lsl #2]
+        cbz     w13, 3f
+        str     w11, [x10, x12, lsl #2]
+        add     x12, x12, #1
+3:
+        add     x11, x11, #1
+        cmp     x11, x20
+        b.lo    2b
+        str     x12, [x28, #MJ_NA]
+        ldr     x9, [x27, #LT_MOE_GU]
+        str     x9, [x28, #MJ_GW]
+        ldrb    w9, [x27, #LT_MOE_WT_GU]
+        MOE_RS  x10, x23, w9
+        str     x10, [x28, #MJ_RS]
+        ldr     x9, [x27, #LT_MOE_DOWN]
+        str     x9, [x28, #MJ_DW]
+        ldrb    w9, [x27, #LT_MOE_WT_DOWN]
+        MOE_RS  x10, x22, w9
+        str     x10, [x28, #MJ_RSD]
+        mov     x0, #MOE_BGU
+        mov     x1, #0
+        mov     x2, #MOE_JOB
+        lsr     x3, x22, #5                     // blocks of 32 rows an expert
+        mul     x3, x3, x12
+        bl      tp_gqa_attn
+        // down: R rows an item, R = 64, halved while it does not divide dim
+        // or gives fewer than 4 items a thread (down to 8)
+        bl      tp_get_nthreads
+        lsl     x10, x0, #MOE_DIPT
+        mov     x9, #MOE_DRMAX
+5:
+        cmp     x9, #8
+        b.ls    6f
+        udiv    x11, x23, x9
+        msub    x12, x11, x9, x23
+        cbnz    x12, 51f
+        cmp     x11, x10
+        b.hs    6f
+51:
+        lsr     x9, x9, #1
+        b       5b
+6:
+        str     x9, [x28, #MJ_DRB]
+        mov     x0, #MOE_BDN
+        mov     x1, #0
+        mov     x2, #MOE_JOB
+        udiv    x3, x23, x9
+        bl      tp_gqa_attn
+        b       .Ltm_ret
+
+.Ltm_per_expert:
         // acc = 0
         ADDR    x9, moe_bacc
         mul     x10, x24, x23
@@ -607,7 +734,7 @@ tfb_moe:
         add     x25, x25, #1
         cmp     x25, x24
         b.lo    9b
-
+.Ltm_ret:
         ldr     d8, [sp, #96]
         ldp     x27, x28, [sp, #80]
         ldp     x25, x26, [sp, #64]
@@ -706,6 +833,12 @@ moe_qxb:
 // ----------------------------------------------------------------------------
         .type moe_range, %function
 moe_range:
+        cmp     x0, #MOE_BRT
+        b.eq    moe_brt_range
+        cmp     x0, #MOE_BGU
+        b.eq    moe_bgu_range
+        cmp     x0, #MOE_BDN
+        b.eq    moe_bdn_range
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -779,6 +912,394 @@ moe_range:
         ret
         .size moe_range, . - moe_range
 
+// The vector layout of q8_quant_to / q8_xfn: VS(K) = K + 3K/8 bytes; the
+// kernel's x7 / x8 / x16 / x17 for the vector at \v (K in \k).
+.macro  MOE_VX  v, k
+        mov     x7, \v
+        add     x8, \v, \k
+        add     x16, x8, \k, lsr #3
+        add     x17, x16, \k, lsr #3
+.endm
+
+// ----------------------------------------------------------------------------
+// moe_brt_range(x3 i0, x4 i1): kind MOE_BRT. Items [0, ceil(E / MOE_RE)):
+// experts [MOE_RE i, MOE_RE i + MOE_RE) for every token t: logits[e] =
+// router[e] . x_t (dot_f32_avx2, as kind 0) into moe_blogit[t * E + e] (the
+// rows stay in cache for all tokens); items from there on, with MJ_FGU: x of
+// token i - ceil(E / MOE_RE) quantized into moe_qx[t] (VS(dim) bytes each)
+// x19 moe_job, x20 i, x21 i1, x22 e, x23 t, x24 dim, x25 E, x26 e end
+// ----------------------------------------------------------------------------
+        .equ    MOE_RE,         4               // router rows an item
+        .type moe_brt_range, %function
+moe_brt_range:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        ADDR    x19, moe_job
+        mov     x20, x3
+        mov     x21, x4
+        ldp     x24, x25, [x19, #MJ_DIM]
+1:
+        cmp     x20, x21
+        b.hs    9f
+        add     x9, x25, #(MOE_RE - 1)
+        lsr     x9, x9, #2                      // router items
+        cmp     x20, x9
+        b.hs    5f
+        lsl     x22, x20, #2                    // first expert
+        add     x26, x22, #MOE_RE
+        cmp     x26, x25
+        csel    x26, x26, x25, lo
+        mov     x23, #0
+2:
+        mov     x0, x23
+        bl      moe_xb
+        str     x0, [sp, #-16]!
+3:
+        ldr     x9, [x19, #MJ_W]
+        mul     x10, x22, x24
+        add     x0, x9, x10, lsl #2
+        ldr     x1, [sp]
+        mov     x2, x24
+        bl      dot_f32_avx2
+        ADDR    x9, moe_blogit
+        madd    x10, x23, x25, x22
+        str     s0, [x9, x10, lsl #2]
+        add     x22, x22, #1
+        cmp     x22, x26
+        b.lo    3b
+        add     sp, sp, #16
+        lsl     x22, x20, #2
+        add     x23, x23, #1
+        ldr     x9, [x19, #MJ_N]
+        cmp     x23, x9
+        b.lo    2b
+        b       8f
+5:
+        sub     x23, x20, x9                    // token
+        mov     x0, x23
+        bl      moe_xb
+        add     x9, x24, x24, lsr #1
+        sub     x9, x9, x24, lsr #3             // VS(dim) = dim + 3 dim / 8
+        ADDR    x2, moe_qx
+        madd    x2, x23, x9, x2
+        add     x3, x2, x24
+        add     x4, x3, x24, lsr #3
+        add     x5, x4, x24, lsr #3
+        lsr     x1, x24, #5
+        bl      q8_quant_to
+8:
+        add     x20, x20, #1
+        b       1b
+9:
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+        .size moe_brt_range, . - moe_brt_range
+
+// ----------------------------------------------------------------------------
+// moe_bgu_range(x3 i0, x4 i1): kind MOE_BGU. Item i: expert e = moe_act[i /
+// (F / 32)], block b = i % (F / 32): rows [32 b, 32 b + 32) of its gate and of
+// its up rows, for its pairs (tokens t ascending) in groups of MOE_GP: each
+// tile of 16 rows runs on every pair of the group (x_t = moe_qx[t], MJ_FGU)
+// while it is in cache, then per pair h = silu(g) * u (silu_mul_avx2) is
+// quantized as block b of moe_qh[p] (VS(F) bytes each). Each row is one dot
+// and each block of h quantizes on its own: the bytes of moe_qxb's vectors.
+// x19 moe_job, x20 i, x21 i1, x22 the group's first pair, x23 pair end,
+// x24 gate rows, x25 up rows, x26 b, x27 F, x28 dim; frame: [96] tile, [104]
+// pair, [112] group end, [120] the tile's rows, [128] g | u per pair (64
+// floats each)
+// ----------------------------------------------------------------------------
+        .equ    MOE_GP,         8               // pairs a tile serves before the next tile
+        .equ    BG_BUF,         128
+        .equ    BG_FRAME,       BG_BUF + MOE_GP * 256
+        .type moe_bgu_range, %function
+moe_bgu_range:
+        sub     sp, sp, #BG_FRAME
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x19, moe_job
+        mov     x20, x3
+        mov     x21, x4
+        ldr     x27, [x19, #MJ_F]
+        ldr     x28, [x19, #MJ_DIM]
+1:
+        cmp     x20, x21
+        b.hs    9f
+        lsr     x9, x27, #5                     // blocks an expert
+        udiv    x10, x20, x9                    // index in moe_act
+        msub    x26, x10, x9, x20               // b
+        ADDR    x11, moe_act
+        ldr     w11, [x11, x10, lsl #2]         // e
+        ADDR    x12, moe_off
+        ldr     w22, [x12, x11, lsl #2]
+        ADDR    x12, moe_cnt
+        ldr     w23, [x12, x11, lsl #2]
+        add     x23, x23, x22
+        ldr     x12, [x19, #MJ_RS]
+        ldr     x13, [x19, #MJ_GW]
+        mul     x14, x11, x27                   // gate: row e * F + 32 b
+        add     x14, x14, x26, lsl #5
+        madd    x24, x14, x12, x13
+        ldr     x15, [x19, #MJ_E]               // up: (E + e) * F + 32 b
+        add     x15, x15, x11
+        mul     x15, x15, x27
+        add     x15, x15, x26, lsl #5
+        madd    x25, x15, x12, x13
+2:                                              // a group of pairs
+        cmp     x22, x23
+        b.hs    8f
+        add     x9, x22, #MOE_GP
+        cmp     x9, x23
+        csel    x9, x9, x23, lo
+        str     x9, [sp, #112]
+        str     xzr, [sp, #96]                  // tile 0..3: gate 16 s, then up 16 (s - 2)
+3:
+        ldr     x9, [sp, #96]
+        ldr     x12, [x19, #MJ_RS]
+        lsl     x12, x12, #4                    // bytes of 16 rows
+        and     x10, x9, #1
+        cmp     x9, #2
+        csel    x11, x24, x25, lo
+        madd    x11, x10, x12, x11
+        str     x11, [sp, #120]
+        str     x22, [sp, #104]
+4:
+        ldr     x10, [sp, #104]                 // pair
+        ADDR    x9, moe_pt
+        ldr     w9, [x9, x10, lsl #2]           // t
+        add     x11, x28, x28, lsr #1
+        sub     x11, x11, x28, lsr #3           // VS(dim)
+        ADDR    x12, moe_qx
+        madd    x12, x9, x11, x12               // x_t
+        sub     x10, x10, x22
+        add     x2, sp, #BG_BUF
+        add     x2, x2, x10, lsl #8             // its g | u
+        ldr     x9, [sp, #96]
+        add     x2, x2, x9, lsl #6              // tile s: floats 16 s
+        ldr     x0, [sp, #120]
+        mov     x3, x28
+        mov     x4, #0
+        mov     x5, #16
+        MOE_VX  x12, x28
+        ldr     x9, [x19, #MJ_FGU]
+        blr     x9
+        ldr     x10, [sp, #104]
+        add     x10, x10, #1
+        str     x10, [sp, #104]
+        ldr     x9, [sp, #112]
+        cmp     x10, x9
+        b.lo    4b
+        ldr     x9, [sp, #96]
+        add     x9, x9, #1
+        str     x9, [sp, #96]
+        cmp     x9, #4
+        b.lo    3b
+        str     x22, [sp, #104]                 // h per pair, quantized
+5:
+        ldr     x10, [sp, #104]
+        sub     x10, x10, x22
+        add     x0, sp, #BG_BUF
+        add     x0, x0, x10, lsl #8
+        add     x1, x0, #128
+        mov     x2, #32
+        bl      silu_mul_avx2
+        ldr     x10, [sp, #104]
+        add     x9, x27, x27, lsr #1
+        sub     x9, x9, x27, lsr #3             // VS(F)
+        ADDR    x11, moe_qh
+        madd    x11, x10, x9, x11               // moe_qh[p]
+        add     x2, x11, x26, lsl #5            // codes of block b
+        add     x3, x11, x27                    // scales
+        add     x3, x3, x26, lsl #2
+        add     x4, x3, x27, lsr #3             // block sums
+        add     x5, x4, x27, lsr #3             // int8 sums
+        sub     x10, x10, x22
+        add     x0, sp, #BG_BUF
+        add     x0, x0, x10, lsl #8
+        mov     x1, #1
+        bl      q8_quant_to
+        ldr     x10, [sp, #104]
+        add     x10, x10, #1
+        str     x10, [sp, #104]
+        ldr     x9, [sp, #112]
+        cmp     x10, x9
+        b.lo    5b
+        mov     x22, x9
+        b       2b
+8:
+        add     x20, x20, #1
+        b       1b
+9:
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #BG_FRAME
+        ret
+        .size moe_bgu_range, . - moe_bgu_range
+
+// ----------------------------------------------------------------------------
+// moe_bdn_range(x3 i0, x4 i1): kind MOE_BDN. Item r: output rows [R r, R r +
+// R) of every token, R = MJ_DRB (a multiple of 8, at most 64). acc_t = 0; for
+// each expert with tokens in ascending id (its R rows read once, in cache for
+// all its pairs), for each of its pairs p (token t, weight w): y = its rows .
+// h_p (moe_qh[p], MJ_FDN), acc_t = fma(w, y, acc_t); then xb_t = fma(gs_t,
+// s_t, acc_t) (s_t in moe_bsh). The fma chain of moe_ffn's step 7, row for
+// row, whatever R is.
+// x19 moe_job, x20 r, x21 i1, x22 index in moe_act, x23 p, x24 pair end,
+// x25 the expert's rows, x26 R r * 4 (byte offset in a row), x27 F, x28 dim;
+// [sp, #96] y (R floats)
+// ----------------------------------------------------------------------------
+        .equ    BD_FRAME,       96 + 4 * MOE_DRMAX
+        .type moe_bdn_range, %function
+moe_bdn_range:
+        sub     sp, sp, #BD_FRAME
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x19, moe_job
+        mov     x20, x3
+        mov     x21, x4
+        ldr     x27, [x19, #MJ_F]
+        ldr     x28, [x19, #MJ_DIM]
+1:
+        cmp     x20, x21
+        b.hs    9f
+        ldr     x9, [x19, #MJ_DRB]
+        mul     x26, x20, x9
+        lsl     x26, x26, #2                    // R r floats, in bytes
+        // acc_t = 0 on these rows
+        ADDR    x11, moe_bacc
+        add     x11, x11, x26
+        ldr     x10, [x19, #MJ_N]
+        movi    v0.4s, #0
+2:
+        mov     x12, x11
+        add     x13, x11, x9, lsl #2
+21:
+        stp     q0, q0, [x12], #32
+        cmp     x12, x13
+        b.lo    21b
+        add     x11, x11, x28, lsl #2
+        subs    x10, x10, #1
+        b.ne    2b
+        mov     x22, #0
+3:
+        ldr     x9, [x19, #MJ_NA]
+        cmp     x22, x9
+        b.hs    6f
+        ADDR    x9, moe_act
+        ldr     w9, [x9, x22, lsl #2]           // e
+        ADDR    x10, moe_off
+        ldr     w23, [x10, x9, lsl #2]
+        ADDR    x10, moe_cnt
+        ldr     w24, [x10, x9, lsl #2]
+        add     x24, x24, x23
+        mul     x10, x9, x28                    // row e * dim + R r
+        add     x10, x10, x26, lsr #2
+        ldr     x11, [x19, #MJ_RSD]
+        ldr     x12, [x19, #MJ_DW]
+        madd    x25, x10, x11, x12
+4:
+        add     x10, x27, x27, lsr #1
+        sub     x10, x10, x27, lsr #3           // VS(F)
+        ADDR    x11, moe_qh
+        madd    x11, x23, x10, x11
+        mov     x0, x25
+        add     x2, sp, #96
+        mov     x3, x27
+        mov     x4, #0
+        ldr     x5, [x19, #MJ_DRB]
+        MOE_VX  x11, x27
+        ldr     x9, [x19, #MJ_FDN]
+        blr     x9
+        ADDR    x9, moe_pt
+        ldr     w10, [x9, x23, lsl #2]          // t
+        ADDR    x9, moe_pw
+        ldr     w11, [x9, x23, lsl #2]
+        ADDR    x9, moe_bw
+        ldr     s1, [x9, x11, lsl #2]           // w
+        ADDR    x9, moe_bacc
+        mul     x10, x10, x28
+        add     x9, x9, x10, lsl #2
+        add     x9, x9, x26                     // acc_t, these rows
+        ldr     x13, [x19, #MJ_DRB]
+        add     x13, x9, x13, lsl #2
+        add     x14, sp, #96
+41:
+        ldp     q2, q3, [x9]
+        ldp     q4, q5, [x14], #32
+        fmla    v2.4s, v4.4s, v1.s[0]
+        fmla    v3.4s, v5.4s, v1.s[0]
+        stp     q2, q3, [x9], #32
+        cmp     x9, x13
+        b.lo    41b
+        add     x23, x23, #1
+        cmp     x23, x24
+        b.lo    4b
+        add     x22, x22, #1
+        b       3b
+6:
+        // xb_t = fma(gs_t, s_t, acc_t)
+        mov     x22, #0
+7:
+        mov     x0, x22
+        bl      moe_xb
+        add     x0, x0, x26
+        ADDR    x9, moe_bgs
+        ldr     s1, [x9, x22, lsl #2]
+        mul     x10, x22, x28
+        lsl     x10, x10, #2
+        add     x10, x10, x26
+        ADDR    x9, moe_bacc
+        add     x9, x9, x10
+        ADDR    x11, moe_bsh
+        add     x11, x11, x10
+        ldr     x13, [x19, #MJ_DRB]
+        add     x13, x0, x13, lsl #2
+71:
+        ldp     q2, q3, [x9], #32
+        ldp     q4, q5, [x11], #32
+        fmla    v2.4s, v4.4s, v1.s[0]
+        fmla    v3.4s, v5.4s, v1.s[0]
+        stp     q2, q3, [x0], #32
+        cmp     x0, x13
+        b.lo    71b
+        add     x22, x22, #1
+        ldr     x9, [x19, #MJ_N]
+        cmp     x22, x9
+        b.lo    7b
+        add     x20, x20, #1
+        b       1b
+9:
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #BD_FRAME
+        ret
+        .size moe_bdn_range, . - moe_bdn_range
+
         .bss
         .balign 64
         .global g_moe_dump_fd
@@ -808,4 +1329,11 @@ moe_bacc:       .skip   4 * MOE_MAX_DIM * TFB_PF_MAX    // the experts' sum
 moe_bsh:        .skip   4 * MOE_MAX_DIM * TFB_PF_MAX    // the shared expert's output
 moe_by:         .skip   4 * MOE_MAX_DIM * TFB_PF_MAX    // an expert's down outputs
 moe_bgu:        .skip   4 * 2 * MOE_MAX_F * TFB_PF_MAX  // an expert's gate | up outputs
+        // the pool jobs of tfb_moe (q8_xfn): logits per token, the experts
+        // with tokens, x per token and h per pair quantized (VS(K) = 11 K / 8)
+moe_blogit:     .skip   4 * MOE_MAX_E * TFB_PF_MAX
+moe_act:        .skip   4 * MOE_MAX_E
+        .balign 64
+moe_qx:         .skip   (MOE_MAX_DIM * 11 / 8) * TFB_PF_MAX
+moe_qh:         .skip   (MOE_MAX_F * 11 / 8) * TFB_PF_MAX * MOE_MAX_K
         .text
