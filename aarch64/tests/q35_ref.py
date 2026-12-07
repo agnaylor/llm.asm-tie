@@ -70,9 +70,9 @@ def main():
     ap.add_argument("--tight", type=float, default=1e-5)
     ap.add_argument("--min-cos", type=float, default=0.999)
     ap.add_argument("--min-cos-deep", type=float, default=0.99)
-    ap.add_argument("--only", default="", help="comma list of model files")
+    ap.add_argument("--only", default="", help="comma list of model files (any v3 files in --models)")
     a = ap.parse_args()
-    models = [m for m in MODELS if not a.only or m in a.only.split(",")]
+    models = a.only.split(",") if a.only else MODELS
     fails = 0
     for m in models:
         path = os.path.join(a.models, m)

@@ -342,7 +342,7 @@
 ; --- Qwen3.5 additions (relocated arena pointers first, 4 entries) ---
 %define CTX_BUF_DN_STATE    384         ; DeltaNet S [n_lin][H][128][128] f32 (zeroed at pos 0)
 %define CTX_BUF_DN_CONV     392         ; conv state [n_lin][3][conv_dim] f32 (adjacent to DN_STATE, zeroed with it)
-%define CTX_BUF_MISC        400         ; 1 KiB scratch: +0 a[H], +128 b[H], +512 delta[128]
+%define CTX_BUF_MISC        400         ; 1 KiB scratch: +0 a[H], +256 b[H] (H <= 64)
 %define CTX_BUF_ONES        408         ; conv_dim x 1.0f (silu(x) = silu_mul(x, ones))
 %define CTX_N_RELOC2        4
 %define CTX_N_FULL          416         ; number of full-attention layers (KV cache layers)
@@ -417,6 +417,7 @@
 %define CTX_GA_SIZE         (CTX_SIZE + 64)
 
 ; --- Batched prefill ---
+%define TP_CHUNK_BYTES      262144      ; 02-baremetal-os smp.asm: max weight bytes of one pool chunk (L2-resident)
 ; Max tokens per transformer_forward_batch: on Linux 128, so a weight matrix
 ; is streamed from memory once per 128 prompt tokens; the bare-metal kernel
 ; keeps 32 (its memory map)

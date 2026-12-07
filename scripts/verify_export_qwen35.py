@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a Qwen3.5-2B .asmbin v3 against the Hugging Face weights (python only, no kernel needed).
+"""Verify a Qwen3.5 / Qwen3.8 .asmbin v3 against the Hugging Face weights (python only, no kernel needed).
 
 Re-reads the file only through the header + descriptor table (layout: scripts/ASMBIN_V3.md), dequantizes every
 Q8_0 / Q4_0 tensor, applies the same de-interleave / (1+w) / transpose to the HF tensor and compares.
@@ -14,7 +14,7 @@ import json, os, struct, sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from export_weights import load_safetensors_header, read_tensor_f32, FIB_MULT, HT_BITS, dequantize_q4_0_rows  # noqa: E402
+from export_weights import Checkpoint, FIB_MULT, HT_BITS, dequantize_q4_0_rows, tokenizer_ids  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--model-dir", required=True, help="HF model directory (config.json, safetensors, tokenizer.json)")
@@ -31,7 +31,7 @@ u64 = lambda o: struct.unpack_from("<Q", hdr, o)[0]
 H = dict(version=u32(4), dim=u32(8), hidden=u32(12), n_layers=u32(16), n_heads=u32(20), n_kv=u32(24), head_dim=u32(28),
          vocab=u32(32), max_seq=u32(36), eos1=u32(48), eos2=u32(52), ht_mask=u32(56), flags=u32(60),
          off_tok=u64(64), off_embed=u64(72), off_layers=u64(80), layer_stride=u64(88), off_final=u64(96),
-         file_size=u64(104), off_table=u64(128), type_mask=u64(136), n_lk=u32(144), n_lv=u32(148), lk=u32(152),
+         file_size=u64(104), off_lm_head=u64(112), off_table=u64(128), type_mask=u64(136), n_lk=u32(144), n_lv=u32(148), lk=u32(152),
          lv=u32(156), conv_k=u32(160), rot=u32(164), flags2=u32(168))
 H["eps"], H["theta"] = struct.unpack_from("<ff", hdr, 40)
 TOK = dict(zip(("endoftext", "im_start", "im_end", "think_start", "think_end", "user", "assistant", "nl", "nl2",
@@ -45,18 +45,18 @@ def check(cond, msg):
 
 check(hdr[:4] == b"ASML" and H["version"] == 3, "magic/version")
 check(H["file_size"] == fsize, f"header file_size {H['file_size']} != actual {fsize}")
-check((1.0e9 if H["flags2"] & 4 else 1.9e9) < fsize < 2.1e9, f"file size {fsize} not ~2.0 GB (Q8_0) / 1.0..2.0 GB (Q4_0 slots)")
 check(not any(hdr[216:256]), "reserved header bytes 216..255 nonzero")
 
 # ---- HF side
-cfgj = json.load(open(os.path.join(hf_dir, "config.json")))["text_config"]
-st = os.path.join(hf_dir, "model.safetensors-00001-of-00001.safetensors")
-if not os.path.exists(st):
-    st = os.path.join(hf_dir, "model.safetensors")
-shdr, doff = load_safetensors_header(st)
-sf = open(st, "rb")
+cfg = json.load(open(os.path.join(hf_dir, "config.json")))
+cfgj = cfg.get("text_config", cfg)
+tied = bool(cfg.get("tie_word_embeddings", cfgj.get("tie_word_embeddings", True)))  # as export_weights.py
+Hk, Hv = cfgj["linear_num_key_heads"], cfgj["linear_num_value_heads"]
+Dk, Dv = cfgj["linear_key_head_dim"], cfgj["linear_value_head_dim"]
+ck = Checkpoint(hf_dir)
 def hf(name, r0=0, r1=None):
-    return read_tensor_f32(sf, shdr, doff, "model.language_model." + name, r0, r1)
+    name = "model.language_model." + name
+    return ck.read_rows_f32(name, r0, ck.shape(name)[0] if r1 is None else r1)
 
 dim, ff, L = H["dim"], H["hidden"], H["n_layers"]
 nh, nkv, hd = H["n_heads"], H["n_kv"], H["head_dim"]
@@ -64,9 +64,11 @@ check((dim, ff, L, nh, nkv, hd) == (cfgj["hidden_size"], cfgj["intermediate_size
       cfgj["num_attention_heads"], cfgj["num_key_value_heads"], cfgj["head_dim"]), "header dims vs config")
 types = cfgj["layer_types"]
 check(H["type_mask"] == sum(1 << l for l, t in enumerate(types) if t == "linear_attention"), "layer_type_mask")
-check(H["rot"] == 64 and H["flags2"] & ~4 == 3 and H["conv_k"] == 4 and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (16, 16, 128, 128),
-      "linear/rotary header fields")
-check(H["flags"] & 4 and H["flags"] & 1, "flags fp16 scales + tied")
+rot = int(cfgj["head_dim"] * cfgj.get("rope_parameters", {}).get("partial_rotary_factor", 1.0))
+check(H["rot"] == rot and H["flags2"] & ~4 == 3 and H["conv_k"] == cfgj["linear_conv_kernel_dim"]
+      and (H["n_lk"], H["n_lv"], H["lk"], H["lv"]) == (Hk, Hv, Dk, Dv), "linear/rotary header fields vs config")
+check(H["flags"] & 4 and bool(H["flags"] & 1) == tied and (H["off_lm_head"] == 0) == tied,
+      f"flags fp16 scales, tied flag and lm_head offset vs tie_word_embeddings={tied}")
 SB = 2  # fp16 scales
 rowb = lambda K: K + (K // 32) * SB
 rowb4 = lambda K: K // 2 + K // 16  # Q4_0: packed nibbles + fp16 scales
@@ -75,9 +77,9 @@ rowb4 = lambda K: K // 2 + K // 16  # Q4_0: packed nibbles + fp16 scales
 tab = bytes(mm[H["off_table"]:H["off_table"] + 136 * L])
 descs = [struct.unpack_from("<II16Q", tab, 136 * l) for l in range(L)]
 SLOT_NAMES = {0: {0: "in_norm", 1: "post_norm", 2: "W_proj(q|k|v|gate)", 3: "W_out(o_proj)", 4: "W_gateup", 5: "W_down", 6: "q_norm", 7: "k_norm"},
-              1: {0: "in_norm", 1: "post_norm", 2: "W_proj(qkv|z)", 3: "W_out(out_proj)", 4: "W_gateup", 5: "W_down", 6: "conv_w[4][6144]",
+              1: {0: "in_norm", 1: "post_norm", 2: "W_proj(qkv|z)", 3: "W_out(out_proj)", 4: "W_gateup", 5: "W_down", 6: "conv_w[4][C]",
                   7: "negExpA", 8: "dt_bias", 9: "gnorm_w", 10: "W_b f32", 11: "W_a f32"}}
-for l in (0, 3, 23):
+for l in sorted({0, types.index("full_attention") if "full_attention" in types else 0, L - 1}):
     d = descs[l]
     print(f"\n-- layer {l} descriptor: type={d[0]} reserved={d[1]}")
     for i in range(16):
@@ -151,6 +153,8 @@ def f32_compare(cls, off, expected, name):
 # embed
 vocab = H["vocab"]
 q8_compare("embed", H["off_embed"], lambda a, b: hf("embed_tokens.weight", a, b), vocab, dim, "embed")
+if not tied and H["off_lm_head"]:
+    q8_compare("lm_head", H["off_lm_head"], lambda a, b: ck.read_rows_f32("lm_head.weight", a, b), vocab, dim, "lm_head")
 f32_compare("final_norm(1+w)", H["off_final"], hf("norm.weight") + 1.0, "final_norm")
 
 for l in range(L):
@@ -184,12 +188,12 @@ for l in range(L):
         check(not any(s[8:]), f"L{l} unused slots nonzero")
     else:
         a = p + "linear_attn."
-        C = 6144
+        C, VD = 2 * Hk * Dk + Hv * Dv, Hv * Dv  # conv channels (q|k|v), value width
         q8_compare("dn_qkv", s[2], lambda x, y: hf(a + "in_proj_qkv.weight", x, y), C, dim, f"L{l}.qkv", q4(2))
-        q8_compare("dn_z", s[2] + C * rb(2, dim), lambda x, y: hf(a + "in_proj_z.weight", x, y), 2048, dim, f"L{l}.z",
+        q8_compare("dn_z", s[2] + C * rb(2, dim), lambda x, y: hf(a + "in_proj_z.weight", x, y), VD, dim, f"L{l}.z",
                    q4(2))
-        q8_compare("dn_out", s[3], lambda x, y: hf(a + "out_proj.weight", x, y), dim, 2048, f"L{l}.out", q4(3))
-        cw = hf(a + "conv1d.weight")[:, 0, :]  # [6144,4]
+        q8_compare("dn_out", s[3], lambda x, y: hf(a + "out_proj.weight", x, y), dim, VD, f"L{l}.out", q4(3))
+        cw = hf(a + "conv1d.weight")[:, 0, :]  # [C,4]
         f32_compare("conv_w tap-major", s[6], cw.T, f"L{l}.conv")
         f32_compare("negExpA", s[7], (-np.exp(hf(a + "A_log").astype(np.float64))).astype(np.float32), f"L{l}.negExpA")
         f32_compare("dt_bias", s[8], hf(a + "dt_bias"), f"L{l}.dt_bias")
@@ -209,13 +213,15 @@ for tid, expect in ((TOK["user"], b"user"), (TOK["assistant"], b"assistant"), (T
                     (TOK["im_start"], b"<|im_start|>"), (TOK["think_end"], b"</think>"), (TOK["nl"], b"\n"), (TOK["nl2"], b"\n\n")):
     check(tokb(tid) == expect, f"tok {tid} bytes {tokb(tid)!r} != {expect!r}")
 check(H["eos1"] == TOK["im_end"] and H["eos2"] == TOK["endoftext"], "EOS ids")
-check(TOK["argmax_limit"] == 248077, f"argmax_limit {TOK['argmax_limit']}")
+check(TOK["argmax_limit"] == tokenizer_ids(tok_json, os.path.join(hf_dir, "tokenizer_config.json"))["argmax_limit"],
+      f"argmax_limit {TOK['argmax_limit']}")
 htarr = np.asarray(mm[tb + ht: tb + ht + (1 << HT_BITS) * 16]).view(np.dtype([("k", "<u8"), ("m", "<u4"), ("r", "<u4")]))
 tj = json.load(open(tok_json))
 vcb = tj["model"]["vocab"]; merges = tj["model"]["merges"]
 bad = 0
 rng = np.random.default_rng(0)
-for rank in list(range(0, 3000)) + list(rng.integers(0, len(merges), 20000)):
+ranks = list(range(min(3000, len(merges)))) + list(rng.integers(0, len(merges), 20000))
+for rank in ranks:
     a_, b_ = merges[rank].split(" ") if isinstance(merges[rank], str) else merges[rank]
     key = (vcb[a_] << 32) | vcb[b_]
     slot = ((key * FIB_MULT) & 0xFFFFFFFFFFFFFFFF) >> (64 - HT_BITS)
@@ -226,7 +232,7 @@ for rank in list(range(0, 3000)) + list(rng.integers(0, len(merges), 20000)):
             bad += htarr[slot]["r"] != rank or htarr[slot]["m"] != vcb[a_ + b_]; break
         slot = (slot + 1) & ((1 << HT_BITS) - 1)
 check(bad == 0, f"{bad} merge-table lookups wrong")
-print(f"\ntokenizer: id bytes OK, {23000} merge lookups via Fibonacci probe OK" if bad == 0 else "")
+print(f"\ntokenizer: id bytes OK, {len(ranks)} merge lookups via Fibonacci probe OK" if bad == 0 else "")
 
 # ---- overlap check
 regions.sort()
@@ -238,7 +244,7 @@ for (a0, a1, an), (b0, b1, bn) in zip(regions, regions[1:]):
 print(f"\nfile size {fsize:,} B ({fsize / 2**30:.3f} GiB); regions checked {len(regions)}")
 print(f"\n{'class':22s} {'n':>4s} {'max_abs_err':>12s} {'max err/step':>13s} {'rel_fro':>10s}  fp32-exact  tiny-blocks(amax<1e-5)")
 for cls, s in stats.items():
-    q = cls in ("embed", "mlp_gate", "mlp_up", "mlp_down", "attn_q", "attn_k", "attn_v", "attn_gate", "attn_o", "dn_qkv", "dn_z", "dn_out")
+    q = cls in ("embed", "lm_head", "mlp_gate", "mlp_up", "mlp_down", "attn_q", "attn_k", "attn_v", "attn_gate", "attn_o", "dn_qkv", "dn_z", "dn_out")
     if q:
         check(s["max_steps"] <= 0.56, f"{cls}: err/step {s['max_steps']:.3f} > 0.56")
         check(s["rel"] < 0.01, f"{cls}: rel err {s['rel']:.4f} >= 1%")

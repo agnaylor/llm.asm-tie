@@ -854,14 +854,12 @@ model_init:
     add     rax, r15
     mov     [rbx + CTX_EMB_PTR], rax
     mov     [rbx + CTX_LMHEAD_PTR], rax ; tied: the embedding is the LM head
-%ifndef QWEN35
     test    dword [r15 + HDR_FLAGS], HDR_FLAG_TIED_EMB
     jnz     .lm_hdr_tied
-    mov     rcx, [r15 + HDR_OFF_LM_HEAD] ; untied: Q8_0 rows at off_lm_head (model_check)
+    mov     rcx, [r15 + HDR_OFF_LM_HEAD] ; untied: Q8_0 rows at off_lm_head (model_check; v3 too)
     add     rcx, r15
     mov     [rbx + CTX_LMHEAD_PTR], rcx
 .lm_hdr_tied:
-%endif
 %if ARCH_GG
     mov     rcx, [rel g_arch_lm]        ; a GGUF file's output.weight (llama, qwen2)
     test    rcx, rcx
@@ -911,9 +909,9 @@ model_init:
     mov     [rbx + CTX_N_LIN], r13
     test    r13, r13
     jz      .lin_cfg_ok
-    ; DeltaNet kernel assumptions: Hv in 1..32, Hk divides Hv, Dk == Dv == 128, conv kernel 4
+    ; DeltaNet kernel assumptions: Hv in 1..64, Hk divides Hv, Dk == Dv == 128, conv kernel 4
     mov     eax, [r15 + HDR_N_LIN_V_HEADS]
-    cmp     eax, 32
+    cmp     eax, 64
     ja      .err_layer_type
     test    eax, eax
     jz      .err_layer_type
@@ -1721,9 +1719,26 @@ model_check:
     cmp     [rdi + HDR_FILE_SIZE], r14
     ja      .mc_ret
     mov     edx, [rdi + HDR_FLAGS]
-    lea     rax, [rel me_nohead]
+    ; Output projection, as for v1/v2/v4: tied (off_lm_head 0), or an untied
+    ; Q8_0 [vocab, dim] lm_head at off_lm_head, 64-byte aligned and past the
+    ; 256-byte header (its extent is checked with the embedding's below)
+    mov     rcx, [rdi + HDR_OFF_LM_HEAD]
     test    edx, HDR_FLAG_TIED_EMB
+    jz      .mc_untied
+    lea     rax, [rel me_tiedhead]
+    test    rcx, rcx
+    jnz     .mc_ret
+    jmp     .mc_head
+.mc_untied:
+    lea     rax, [rel me_nohead]
+    test    rcx, rcx
     jz      .mc_ret
+    lea     rax, [rel me_lmhead]
+    test    ecx, 63
+    jnz     .mc_ret
+    cmp     rcx, ASMBIN_V3_HEADER_BYTES
+    jb      .mc_ret
+.mc_head:
     lea     rax, [rel me_qknorm]
     test    edx, HDR_FLAG_QK_NORM
     jz      .mc_ret
@@ -1916,14 +1931,14 @@ model_check:
 
     test    r15, r15
     jz      .mc_layers
-    ; DeltaNet shape the kernels implement: 1..32 value heads, a whole number of value heads
+    ; DeltaNet shape the kernels implement: 1..64 value heads, a whole number of value heads
     ; per key head (each key head serves Hv / Hk consecutive value heads), Dk == Dv == 128,
     ; conv kernel 4
     lea     rax, [rel me_lin]
     mov     edx, [rdi + HDR_N_LIN_V_HEADS]
     test    edx, edx
     jz      .mc_ret
-    cmp     edx, 32
+    cmp     edx, 64
     ja      .mc_ret
     mov     ebp, [rdi + HDR_N_LIN_K_HEADS]
     test    ebp, ebp
@@ -2085,6 +2100,11 @@ model_check:
     imul    rsi, r8                     ; vocab * row_stride(dim)
     mov     rdx, [rdi + HDR_OFF_EMBED]
     call    .mc_in_file
+    test    dword [rdi + HDR_FLAGS], HDR_FLAG_TIED_EMB
+    jnz     .mc_tied_v3
+    mov     rdx, [rdi + HDR_OFF_LM_HEAD] ; untied lm_head: the embedding's size
+    call    .mc_in_file
+.mc_tied_v3:
     lea     rsi, [r9 * 4]
     mov     rdx, [rdi + HDR_OFF_FINAL_NORM]
     call    .mc_in_file
@@ -5617,7 +5637,7 @@ deltanet_layer:
     jmp     .z_done
 %endif
 
-    ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[128..]
+    ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[256..]
     mov     r14, [rbp + 8*11]           ; W_a row ptr
     mov     r15, [rbp + 8*10]           ; W_b row ptr
     mov     rax, [rbx + CTX_DIM]
@@ -5638,7 +5658,7 @@ deltanet_layer:
     mov     rdx, [rbx + CTX_DIM]
     call    dot_f32_avx2
     mov     rax, [rbx + CTX_BUF_MISC]
-    vmovss  [rax + 128 + r12*4], xmm0
+    vmovss  [rax + 256 + r12*4], xmm0
     add     r14, [rsp + 48]
     add     r15, [rsp + 48]
     inc     r12
@@ -5899,7 +5919,7 @@ deltanet_heads_range:
     lea     rax, [rel g_ctx]
     mov     rcx, [rax + CTX_BUF_MISC]
     vmovss  xmm0, [rcx + r12*4]         ; a
-    vmovss  xmm1, [rcx + 128 + r12*4]   ; b
+    vmovss  xmm1, [rcx + 256 + r12*4]   ; b
     mov     rdi, r12
     mov     rsi, [rax + CTX_BUF_Q]
     mov     rdx, [rax + CTX_BUF_ATT_OUT]
@@ -8615,6 +8635,8 @@ me_short:  db "error: model file is shorter than the 128-byte .asmbin header", 1
 me_v3_q4:  db "error: this is a Q4 model file (.asmbin v3 with a uniform layer stride); use the default build (make inference)", 10, 0
 me_v3_q35q4: db "error: Qwen3.5 model file with Q4 flags, which is not supported", 10, 0
 me_trunc:  db "error: model file is shorter than its header says (truncated or incomplete copy)", 10, 0
+me_tiedhead: db "error: model header sets both tied embeddings and an lm_head offset", 10, 0
+me_lmhead: db "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header", 10, 0
 me_nohead: db "error: model header has neither tied embeddings nor an lm_head", 10, 0
 me_qknorm: db "error: model header lacks the QK-norm flag: not a Qwen3 .asmbin", 10, 0
 me_ht:     db "error: tokenizer merge table is not 2^19 slots", 10, 0
@@ -8627,7 +8649,7 @@ me_maxk:   db "error: dim, hidden_dim and n_heads*head_dim must be at most 32768
 me_rot:    db "error: rotary dims per head must be a multiple of 16 and at most head_dim", 10, 0
 me_tokid:  db "error: a token id or the sampling limit in the model header is outside the vocabulary", 10, 0
 me_ltype:  db "error: unknown layer type in the layer table", 10, 0
-me_lin:    db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
+me_lin:    db "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 me_slot:   db "error: a layer tensor is missing from the layer table", 10, 0
 me_qtype:  db "error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64", 10, 0
 me_range:  db "error: a tensor in the model header lies outside the file", 10, 0

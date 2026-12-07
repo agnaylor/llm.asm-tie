@@ -1049,7 +1049,7 @@ def is_qwen35(cfg: dict) -> bool:
 
 # Engine limits for the Gated DeltaNet layers (model_check, v3 part)
 LIN_DIM = 128            # key and value head dim of the DeltaNet state
-LIN_MAX_HEADS = 32
+LIN_MAX_HEADS = 64
 LIN_CONV_K = 4
 V3_MAX_LAYERS = 64       # layer_type_mask is one u64
 
@@ -1072,9 +1072,6 @@ def read_config_v3(model_dir: str) -> dict:
     for t in layer_types:
         if t not in ("full_attention", "linear_attention"):
             refuse(f"unknown layer type {t!r}")
-    if not bool(cfg.get("tie_word_embeddings", tcfg.get("tie_word_embeddings", True))):
-        refuse("tie_word_embeddings is false (untied lm_head); .asmbin stores one matrix for the "
-               "embedding and the LM head, so this model is not supported")
     if tcfg.get("hidden_act", "silu") != "silu":
         refuse(f"hidden_act {tcfg.get('hidden_act')!r} is not silu")
     if tcfg.get("attention_bias", False):
@@ -1097,6 +1094,7 @@ def read_config_v3(model_dir: str) -> dict:
         conv_k=int(tcfg.get("linear_conv_kernel_dim", 0)),
         gate=bool(tcfg.get("attn_output_gate", False)),
         layer_types=layer_types,
+        tied=bool(cfg.get("tie_word_embeddings", tcfg.get("tie_word_embeddings", True))),  # False: lm_head at 112
     )
     c["rot_dim"] = int(c["head_dim"] * float(rp.get("partial_rotary_factor", 1.0)))
     if min(c["dim"], c["hidden_dim"], n_layers, c["n_heads"], c["n_kv_heads"], c["head_dim"]) <= 0:
@@ -1274,9 +1272,12 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         out.write(tok_blob)
         del tok_blob
 
-        # 2. Embeddings (tied with lm_head), streamed in row blocks
+        # 2. Embeddings (tied: also the LM head), streamed in row blocks
+        tie_emb = c["tied"]
         off_embed = pad64(out)
-        lm_head = "lm_head.weight" if "lm_head.weight" in ck else None
+        lm_head = "lm_head.weight" if ("lm_head.weight" in ck and tie_emb) else None
+        if not tie_emb and "lm_head.weight" not in ck:
+            raise ExportError("tie_word_embeddings is false but the checkpoint has no lm_head.weight")
         print(f"Quantizing embed_tokens ({vocab_size}, {dim}) -> Q8_0 (scale_dtype={scale_dtype}, v{version})...")
         max_diff = write_q8_matrix(out, ck, pre + "embed_tokens.weight", (vocab_size, dim), scale_dtype,
                                    tied_check=lm_head)
@@ -1285,6 +1286,11 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
                 raise ExportError(f"tie_word_embeddings=True but lm_head.weight differs from embed_tokens "
                                   f"(max diff {max_diff})")
             print("Verified embed_tokens == lm_head exact (max_diff=0.0)")
+        off_lm_head = 0
+        if not tie_emb:  # untied: Q8_0 [vocab, dim] right after the embedding, offset at header 112
+            off_lm_head = pad64(out)
+            print(f"Quantizing untied lm_head ({vocab_size}, {dim}) -> Q8_0 (scale_dtype={scale_dtype})...")
+            write_q8_matrix(out, ck, "lm_head.weight", (vocab_size, dim), scale_dtype)
 
         # 3. Transformer layers: each tensor 64-byte aligned, located only through the descriptor table
         off_layers = pad64(out)
@@ -1357,10 +1363,10 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
         out.seek(off_layer_table)
         out.write(b"".join(descs))
 
-        flags = FLAG_TIED_EMB | FLAG_QK_NORM | (FLAG_FP16_SCALES if use_fp16 else 0)
+        flags = (FLAG_TIED_EMB if tie_emb else 0) | FLAG_QK_NORM | (FLAG_FP16_SCALES if use_fp16 else 0)
         eos_1, eos_2 = tids["im_end"], tids["endoftext"]
         header = struct.pack(
-            "<4sIIIIIIIIIffIIIIQQQQQQ16s",
+            "<4sIIIIIIIIIffIIIIQQQQQQQ8s",
             MAGIC,
             version,
             dim,
@@ -1383,7 +1389,8 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
             layer_stride,
             off_final_norm,
             file_size,
-            b"\x00" * 16,
+            off_lm_head,
+            b"\x00" * 8,
         )
         assert len(header) == 128
         # v3 extension (offsets 128..): layer table, type map, linear-attn dims, rotary, flags2

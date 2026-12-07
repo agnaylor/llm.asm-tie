@@ -40,8 +40,9 @@ test_export.py -- scripts/export_weights.py on fabricated checkpoints
   9. Qwen3.5 (.asmbin v3 with a layer table): a fabricated hybrid checkpoint,
      fp16 and fp32 scales: byte-identical to the upstream exporter that
      defined the format (--old35, optional), single file == shards == with a
-     tied lm_head.weight; header fields; untied lm_head, a DeltaNet head dim
-     other than 128 and any Q4 option refused; optionally (--engines35
+     tied lm_head.weight; header fields; an untied lm_head written right after
+     the embedding (offset 112); a DeltaNet head dim other than 128 and any Q4
+     option refused; optionally (--engines35
      X86_QWEN35 A64) both engines print the same bytes on the exported files
 
 Usage: test_export.py --work DIR [--old OLD_EXPORTER.py] [--engine build/asm-llm]
@@ -509,8 +510,22 @@ def qwen35(a, w):
             r = export(EXPORT, d, o, scale)
             check(f"qwen35 {label} {scale}: identical to single-file", r.returncode == 0 and same(o, outs[scale]),
                   r.stderr.decode()[-400:])
-    for label, args, text in (("untied lm_head", ["--untied"], "tie_word_embeddings is false"),
-                              ("DeltaNet head dim 64", ["--lin-dim", "64"], "Gated DeltaNet")):
+    # untied lm_head (upstream #121): Q8_0 [vocab, dim] right after the embedding, its offset at 112
+    d = os.path.join(w, "q35a-untied")
+    make(d, "--shape", "q35a", "--untied")
+    o = os.path.join(w, "q35-untied.asmbin")
+    r = export(EXPORT, d, o)
+    ok = r.returncode == 0
+    if ok:
+        h = open(o, "rb").read(256)
+        flags, vocab, dim = struct.unpack_from("<I", h, 60)[0], struct.unpack_from("<I", h, 32)[0], struct.unpack_from("<I", h, 8)[0]
+        off_embed, off_lm = struct.unpack_from("<Q", h, 72)[0], struct.unpack_from("<Q", h, 112)[0]
+        rowb = dim + dim // 32 * (2 if flags & 4 else 4)
+        end_embed = off_embed + vocab * rowb
+        ok = not flags & 1 and off_lm == end_embed + (-end_embed % 64) and off_lm % 64 == 0
+    check("qwen35 untied lm_head: exported, tied flag clear, head at 112 right after the embedding", ok,
+          r.stderr.decode()[-300:])
+    for label, args, text in (("DeltaNet head dim 64", ["--lin-dim", "64"], "Gated DeltaNet"),):
         d = os.path.join(w, "q35a-bad")
         make(d, "--shape", "q35a", *args)
         o = os.path.join(w, "q35-bad.asmbin")

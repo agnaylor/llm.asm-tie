@@ -85,6 +85,8 @@ class Model:
                          a=self.f32(s[11], self.LH * self.dim).reshape(self.LH, self.dim))
             self.layers.append(d)
         self.emb = self.q8(u64(72), self.vocab, self.dim)
+        # untied output head (tied flag clear): Q8_0 [vocab, dim] at header offset 112
+        self.lm = self.emb if u32(60) & 1 else self.q8(u64(112), self.vocab, self.dim)
         self.fn = self.f32(u64(96), self.dim)
         self.inv_freq = np.exp(-np.log(np.float64(f32(self.theta))) * np.arange(0, self.rot, 2) / self.rot)
         self.reset()
@@ -228,7 +230,7 @@ class Model:
             if taps is not None:
                 x64 = x.astype(np.float64)
                 taps.append((float(x64.sum()), float(np.abs(x64).sum()), float((x64 * x64).sum())))
-        return self.matmul(self.emb, self.rms(x, self.fn)) if want_logits else None
+        return self.matmul(self.lm, self.rms(x, self.fn)) if want_logits else None
 
     def run(self, prompt, n_gen, taps=False):
         """(logits after the prompt, greedy ids, top-2 gap of each pick)"""

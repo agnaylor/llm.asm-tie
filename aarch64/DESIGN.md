@@ -2480,7 +2480,7 @@ Arena additions (all sizes from the header):
 | KV cache | `n_full * max_seq * kv_dim * 4`, twice | full-attention layers only |
 | `CTX_BUF_DN_STATE` | `n_lin * H * 65536` | `S`, 64 KiB per head and layer |
 | `CTX_BUF_DN_CONV` | `n_lin * 3 * C * 4` | conv history, right after the state |
-| `CTX_BUF_MISC` | 1024 | `a` at +0, `b` at +128 (at most 32 heads) |
+| `CTX_BUF_MISC` | 1024 | `a` at +0, `b` at +256 (at most 64 heads) |
 | `CTX_BUF_ONES` | `C * 4` | 1.0f |
 | `CTX_LAYER_TAB` | `n_layers * 128` | the layer table |
 
@@ -2501,21 +2501,22 @@ embedding resident twice (540 MB more), as for Qwen3.
 
 Checked at load by both Linux engines (one `error:` line, exit status 2,
 same order and text; `gen_synth_model.py` `Q35_ERRORS` has one broken file
-per check): file not shorter than its header says; tied embeddings and the
-QK-norm flag; merge table of 2^19 slots; no zero dimension; at most 255
+per check): file not shorter than its header says; tied embeddings (offset
+112 zero) or an untied Q8_0 head at offset 112 (64-byte aligned, past the
+256-byte header, inside the file), as for v1/v2/v4; the QK-norm flag; merge table of 2^19 slots; no zero dimension; at most 255
 layers; `dim`, `hidden_dim`, `head_dim` multiples of 32; `n_heads` a multiple
 of `n_kv_heads`; `dim`, `hidden_dim`, `n_heads * head_dim` at most 32,768;
 rotary dims a multiple of 16 and at most `head_dim`; EOS ids, template ids
 and the sampling limit inside the vocabulary; the layer table inside the
-file; layer types 0 or 1 only; with DeltaNet layers: equal key and value
-head counts, 1 to 32 heads, head dim 128, conv kernel 4; every tensor a
+file; layer types 0 or 1 only; with DeltaNet layers: 1 to 64 value heads, a
+whole number of them per key head, head dim 128, conv kernel 4; every tensor a
 layer's type needs present in its descriptor and inside the file; embedding,
 final norm and tokenizer inside the file. The exporter also refuses more than
 64 layers (the header's layer-type mask is one u64).
 
 Not limits of the format but of the kernels: the DeltaNet head dim (128) and
 conv kernel (4) are fixed in `deltanet_head_avx2` / `conv4_step_avx2` on
-both architectures, and the `a` / `b` scratch holds 32 heads.
+both architectures, and the `a` / `b` scratch holds 64 heads.
 
 Qwen3.5-4B: not examined (no config or weights here). Nothing is sized for
 2B: dims, layer count and pattern, head counts, rotary dims, vocabulary and

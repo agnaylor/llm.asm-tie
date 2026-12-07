@@ -99,7 +99,7 @@ The format, the exporter support and the x86 implementation are an upstream pull
 - the exporter's v3 writer with shards, streaming and refusals; load-time checks for v3 files in both Linux engines; worker mode and the HTTP front end for v3 models (the engine reports the model's template token ids);
 - tests on synthetic Qwen3.5-shaped models, and a numpy reference of the model that reads the `.asmbin` file.
 
-Fewer key heads than value heads (Qwen3.5-4B and 9B): Gated DeltaNet value head `h` reads key head `h / (value heads / key heads)`, as in the Hugging Face model, which repeats q and k before normalizing them. Both engines normalize each key head once per token and share it. The limits: 1 to 32 value heads, a whole number of value heads per key head, head dimension 128, convolution kernel 4. The `.asmbin` v3 header already carries both head counts, so the format is unchanged. A GGUF file with fewer key heads than value heads is refused for now (llama.cpp's layout for it has not been checked): export it from the Hugging Face files with `scripts/export_weights.py`.
+Fewer key heads than value heads (Qwen3.5-4B and 9B): Gated DeltaNet value head `h` reads key head `h / (value heads / key heads)`, as in the Hugging Face model, which repeats q and k before normalizing them. Both engines normalize each key head once per token and share it. The limits: 1 to 64 value heads (upstream's limit, for the Qwen3.8-27B layout of 48 value and 16 key heads), a whole number of value heads per key head, head dimension 128, convolution kernel 4. The `.asmbin` v3 header already carries both head counts, so the format is unchanged. A GGUF file with fewer key heads than value heads is refused for now (llama.cpp's layout for it has not been checked): export it from the Hugging Face files with `scripts/export_weights.py`.
 
 Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Qwen3.5 (`.asmbin` v3)".
 
@@ -585,7 +585,7 @@ Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types (Q4_K_M)
 | v3, Q4 layout | the same with `--q4-version 3`; what this tree wrote for Q4 before version 4 | Qwen3 | as v4, with the projection mask at offset 112. Read for a transition only |
 | v3, Qwen3.5 layout | a Qwen3.5 checkpoint | Qwen3.5 | a 256-byte header and a per-layer descriptor table, see [scripts/ASMBIN_V3.md](../scripts/ASMBIN_V3.md) |
 
-Header offset 112 (u64) in v1, v2 and v4 is the file offset of an untied output head (Q8_0 `[vocab, dim]`, the embedding's row layout, after the final norm, 64-byte aligned; the tied flag clear); 0 with the tied flag means the head is the embedding. Upstream's layout and load checks: the tied flag with an offset, neither, an offset inside the header or not aligned, a head that does not fit the file, and a Q4_0 embedding with an untied head are refused with upstream's lines. The exporter writes an untied head for a checkpoint with `tie_word_embeddings` false (version 4 when it has Q4 layers; `--q4-version 3` and `--embed-quant q4_0` are refused then).
+Header offset 112 (u64) in v1, v2, v4 and the Qwen3.5 layout of v3 is the file offset of an untied output head (Q8_0 `[vocab, dim]`, the embedding's row layout, after the final norm, 64-byte aligned; the tied flag clear); 0 with the tied flag means the head is the embedding. Upstream's layout and load checks: the tied flag with an offset, neither, an offset inside the header or not aligned, a head that does not fit the file, and a Q4_0 embedding with an untied head are refused with upstream's lines. The exporter writes an untied head for a checkpoint with `tie_word_embeddings` false (version 4 when it has Q4 layers; `--q4-version 3` and `--embed-quant q4_0` are refused then). In the Qwen3.5 layout the head comes right after the embedding, as upstream's exporter writes it.
 
 Version 4 is upstream's number for Q4 files: its pull request #64 (open) moves Q4 from version 3 to version 4 with the mask at 120, and keeps version 3 for Qwen3.5. The exporter here writes version 4, byte-identical with the files of that pull request's exporter at cecd4bf (`make test-compat`, `make test-export`). Version 3 Q4 files, which this tree wrote before, still load in both engines here for a transition, and will stop loading; upstream's engine refuses them. Such a file becomes a version 4 file by its header alone: version 4, 0 at 112, the mask at 120. Should the pull request change its layout before it is merged, the exporter follows it.
 
@@ -666,7 +666,8 @@ Qwen3 files with Q4 weights (v3, Q4 layout), in addition:
 
 Qwen3.5 files (v3, Qwen3.5 layout):
 
-- the Gated DeltaNet kernels handle a head dim of 128, at most 32 heads, equal key and value head counts and a conv kernel of 4;
+- the Gated DeltaNet kernels handle a head dim of 128, at most 64 value heads, a whole number of value heads per key head and a conv kernel of 4;
+- an untied output head at header offset 112 (Q8_0 `[vocab, dim]`, written right after the embedding by the exporter), as upstream's v3 has it;
 - rotary dims a multiple of 16;
 - token ids and the sampling limit inside the vocabulary;
 - every tensor of the layer table inside the file.

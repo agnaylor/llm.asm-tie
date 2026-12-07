@@ -1702,7 +1702,7 @@ gg_header:
     ; shapes the image's sizes rest on: what model_check would refuse with this line
     mov     eax, [rbx + GH_LIN_VH]
     dec     eax
-    cmp     eax, 32 - 1
+    cmp     eax, 64 - 1
     ja      .lin
     cmp     dword [rbx + GH_LIN_KD], LIN_DIM_V
     jne     .lin
@@ -5710,7 +5710,7 @@ gg_e_merge:     db "error: GGUF tokenizer: a merge names a token that is not in 
 gg_e_specials35: db "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary", 10, 0
 gg_e_lingroup:  db "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)", 10, 0
 gg_e_specials:  db "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses", 10, 0
-gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
+gg_e_lin:       db "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)", 10, 0
 gg_e_vocab:     db "error: GGUF tokenizer: more tokens than the tokenizer tables hold", 10, 0
 gg_e_pre:       db "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)", 10, 0
 gg_e_template2: db "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini)", 10, 0

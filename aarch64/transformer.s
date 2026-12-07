@@ -592,9 +592,24 @@ model_check_v3:
         ldr     x9, [x15, #HDR_FILE_SIZE]
         cmp     x9, x14
         M3_FAIL hi, me_trunc
+        // Output projection, as for v1/v2/v4: tied (off_lm_head 0), or an
+        // untied Q8_0 [vocab, dim] lm_head at off_lm_head, 64-byte aligned and
+        // past the 256-byte header (its extent is checked with the embedding's)
         ldr     w16, [x15, #HDR_FLAGS]
+        ldr     x17, [x15, #HDR_OFF_LM_HEAD]
         tst     w16, #HDR_FLAG_TIED_EMB
+        b.eq    1f
+        cmp     x17, #0
+        M3_FAIL ne, me_tiedhead
+        b       2f
+1:
+        cmp     x17, #0
         M3_FAIL eq, me_nohead
+        tst     x17, #63
+        M3_FAIL ne, me_lmhead
+        cmp     x17, #ASMBIN_V3_HEADER
+        M3_FAIL lo, me_lmhead
+2:
         tst     w16, #HDR_FLAG_QK_NORM
         M3_FAIL eq, me_qknorm
         mov     x6, #3                          // scale shift: 3 fp32, 4 fp16
@@ -760,7 +775,7 @@ model_check_v3:
         str     x0, [sp, #208 + 8]
 
         cbz     x5, 6f
-        // DeltaNet shape the kernels implement: 1..32 value heads, a whole number of value heads
+        // DeltaNet shape the kernels implement: 1..64 value heads, a whole number of value heads
         // per key head (each key head serves Hv / Hk consecutive value heads), Dk == Dv == 128,
         // conv kernel 4
         ldr     w2, [x15, #HDR_N_LIN_V_HEADS]
@@ -872,6 +887,11 @@ model_check_v3:
         mul     x1, x1, x8                      // vocab * row_stride(dim)
         ldr     x0, [x15, #HDR_OFF_EMBED]
         M3_IN_FILE x0, x1
+        ldr     w0, [x15, #HDR_FLAGS]           // untied lm_head: the embedding's size
+        tbnz    w0, #0, 11f                     // (HDR_FLAG_TIED_EMB)
+        ldr     x0, [x15, #HDR_OFF_LM_HEAD]
+        M3_IN_FILE x0, x1
+11:
         lsl     x1, x9, #2
         ldr     x0, [x15, #HDR_OFF_FINAL_NORM]
         M3_IN_FILE x0, x1
@@ -1166,7 +1186,7 @@ me_tokid:  .asciz "error: a token id or the sampling limit in the model header i
 me_ltype:  .asciz "error: unknown layer type in the layer table\n"
 me_v3_q35q4: .asciz "error: Qwen3.5 model file with Q4 flags, which is not supported\n"
 me_v3_q4tab: .asciz "error: .asmbin v3 with a uniform layer stride and a 256-byte header: neither a Q4 nor a Qwen3.5 file\n"
-me_lin:    .asciz "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of them per key head, head dim 128, conv kernel 4)\n"
+me_lin:    .asciz "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)\n"
 me_slot:   .asciz "error: a layer tensor is missing from the layer table\n"
 me_qtype:  .asciz "error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64\n"
 me_layout: .asciz "error: the model was loaded for another kernel than the one selected\n"
@@ -2020,7 +2040,7 @@ tfb_phase_one:
         ldr     x2, [x20, #CTX_DIM]
         bl      dot_f32_avx2
         SLOTP   x9, CTX_BUF_MISC
-        add     x9, x9, #128
+        add     x9, x9, #256
         str     s0, [x9, x26, lsl #2]
         ldr     x9, [x20, #CTX_DIM]
         add     x24, x24, x9, lsl #2
@@ -3128,7 +3148,7 @@ deltanet_layer:
         ldr     x2, [x19, #CTX_DIM]
         bl      dot_f32_avx2
         ldr     x9, [x19, #CTX_BUF_MISC]
-        add     x9, x9, #128
+        add     x9, x9, #256
         str     s0, [x9, x24, lsl #2]
         add     x22, x22, x25
         add     x23, x23, x25
@@ -3313,7 +3333,7 @@ deltanet_heads_range:
         fcvt    s0, d0
         str     s0, [sp, #DH_DEC]               // dec = exp(g)
         ldr     x9, [sp, #DH_MB]
-        add     x9, x9, #128
+        add     x9, x9, #256
         ldr     s0, [x9, x21, lsl #2]
         fcvt    d0, s0
         fneg    d0, d0

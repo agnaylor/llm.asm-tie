@@ -24,7 +24,7 @@ E = {
     "flags": "error: model header has unknown bits in flags or flags2",
     "rot": "error: rot_dim must be 0 or a multiple of 16 up to head_dim",
     "tokid": "error: a chat token id or the argmax limit in the v3 header is outside the vocabulary",
-    "lin": "error: DeltaNet layers need Hk == Hv in 1..32, Dk == Dv == 128 and conv kernel 4",
+    "lin": "error: DeltaNet layers need Hv = r * Hk <= 64, Dk == Dv == 128 and conv kernel 4",
     "ltab": "error: layer descriptor table lies outside the file",
     "ltype": "error: unknown layer type in the descriptor table",
     "lrange": "error: a layer tensor in the descriptor table lies outside the file",

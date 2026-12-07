@@ -656,7 +656,7 @@ Q35_Q40 = ["synth-q6-v3-q40.asmbin", "synth-q4-v3-q40.asmbin"]
 Q35_ERRORS = ("truncated", "untied", "no_qknorm", "ht_mask", "zero_layers", "layers_256", "dim_not_32",
               "head_dim_48", "gqa_3_2", "row_32800", "q_dim_32832", "rot_24", "rot_over_head_dim",
               "eos_past_vocab", "limit_past_vocab", "tok_past_vocab", "table_outside", "layer_type_2",
-              "lin_heads_differ", "lin_heads_3_2", "lin_heads_33", "lin_dim_64", "conv_k_3", "slot_missing", "slot_outside",
+              "lin_heads_differ", "lin_heads_3_2", "lin_heads_65", "lin_dim_64", "conv_k_3", "slot_missing", "slot_outside",
               "embed_outside", "norm_outside", "version_9", "q4_flags", "qtype_no_ext", "qtype_2", "qtype_norm_slot",
               "qtype_k_not_64", "short_header") + TOK_ERRORS
 Q35_TDET_THREADS = (1, 2, 3, 5, 8, 16)

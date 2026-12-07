@@ -131,7 +131,7 @@
 // type 0: 6 q_norm, 7 k_norm; type 1: 6 conv_w, 7 negExpA, 8 dt_bias,
 // 9 gnorm_w, 10 W_b, 11 W_a
 .equ LIN_DIM,               128         // DeltaNet key / value head dim (deltanet_head_avx2)
-.equ LIN_MAX_HEADS,         32          // a / b scratch in CTX_BUF_MISC
+.equ LIN_MAX_HEADS,         64          // a / b scratch in CTX_BUF_MISC
 .equ LIN_CONV_K,            4           // conv4_step_avx2
 
 // --- Tokenizer Section Header Offsets (relative to base + off_tokenizer) ---
@@ -335,7 +335,7 @@
 // Second group of arena pointers (relocated like the first):
 .equ CTX_BUF_DN_STATE,      384         // DeltaNet S [n_lin][H][128][128] f32 (zeroed at pos 0)
 .equ CTX_BUF_DN_CONV,       392         // conv history [n_lin][3][conv_dim] f32, right after DN_STATE
-.equ CTX_BUF_MISC,          400         // 1 KiB scratch: +0 a[H], +128 b[H]
+.equ CTX_BUF_MISC,          400         // 1 KiB scratch: +0 a[H], +256 b[H]
 .equ CTX_BUF_ONES,          408         // conv_dim x 1.0f (silu(x) = silu_mul(x, ones))
 .equ CTX_LAYER_TAB,         416         // n_layers x LT_STRIDE bytes, see LT_* below
 .equ CTX_N_RELOC2,          4           // (CTX_LAYER_TAB is the loader's, not in the arena)

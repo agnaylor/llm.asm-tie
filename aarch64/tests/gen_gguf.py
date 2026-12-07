@@ -722,7 +722,7 @@ def main():
         "bad35-prefix": (dict(extra_key=("qwen3.block_count", U32, 4)),
                          "error: GGUF metadata is malformed, or the file ends inside it"),
         "bad35-interval": (dict(interval=0),
-                           "error: unsupported Gated DeltaNet shape (needs 1 to 32 value heads, a whole number of "
+                           "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of "
                            "them per key head, head dim 128, conv kernel 4)"),
         "bad35-missing": (dict(drop_tensor="blk.0.ssm_conv1d.weight"), T + "blk.0.ssm_conv1d.weight is missing"),
         "bad35-nogate": (dict(no_gate_rows=True),

@@ -832,7 +832,7 @@ Q35_ERRORS = {
     "layer_type_2": [("desc", 0, "<I", 2)],
     "lin_heads_differ": [(144, "<I", 2)],               # more key heads than value heads
     "lin_heads_3_2": [(144, "<I", 2), (148, "<I", 3)],  # value heads not a multiple of the key heads
-    "lin_heads_33": [(144, "<I", 33), (148, "<I", 33)],
+    "lin_heads_65": [(144, "<I", 65), (148, "<I", 65)],
     "lin_dim_64": [(152, "<I", 64), (156, "<I", 64)],
     "conv_k_3": [(160, "<I", 3)],
     "slot_missing": [("desc", 8 + 8 * 3, "<Q", 0)],
