@@ -41,9 +41,12 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 MKIMAGE = os.path.join(HERE, "..", "mkimage.sh")
 FIRMWARE = ["/usr/share/qemu-efi-aarch64/QEMU_EFI.fd", "/usr/share/AAVMF/AAVMF_CODE.fd",
-            "/usr/share/edk2/aarch64/QEMU_EFI.fd"]
+            "/usr/share/edk2/aarch64/QEMU_EFI.fd", "/opt/homebrew/share/qemu/edk2-aarch64-code.fd"]
 FIRMWARE_X86 = ["/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_CODE.fd",
-                "/usr/share/edk2/ovmf/OVMF_CODE.fd"]
+                "/usr/share/edk2/ovmf/OVMF_CODE.fd", "/opt/homebrew/share/qemu/edk2-x86_64-code.fd"]
+# without mkfs.fat (a Mac with Homebrew's QEMU): the volume is a directory QEMU
+# presents as a FAT disk (vvfat) instead of a GPT image from mkimage.sh
+VVFAT = shutil.which("mkfs.fat") is None
 
 
 def firmware():
@@ -97,18 +100,31 @@ class Machine:
         with open(cfgf, "w") as f:
             f.write(cfg)
         self.img = os.path.join(self.dir, "disk.img")
-        cmd = ["sh", MKIMAGE, self.img, args.efi, cfgf]
-        if model:
-            cmd += [model, "model.bin"]
         x86 = getattr(args, "arch", "a64") == "x86"
-        env = dict(os.environ, BOOT_NAME="BOOTX64.EFI") if x86 else None
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
-        self.size = os.path.getsize(self.img)
+        if VVFAT:
+            vol = os.path.join(self.dir, "vol")
+            os.makedirs(os.path.join(vol, "EFI", "BOOT"))
+            shutil.copy(args.efi, os.path.join(vol, "EFI", "BOOT", "BOOTX64.EFI" if x86 else "BOOTAA64.EFI"))
+            shutil.copy(cfgf, os.path.join(vol, "LLM.CFG"))
+            if model:
+                shutil.copy(model, os.path.join(vol, "model.bin"))
+            self.img = "fat:rw:" + os.path.realpath(vol)
+            self.size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(vol) for f in fs)
+        else:
+            cmd = ["sh", MKIMAGE, self.img, args.efi, cfgf]
+            if model:
+                cmd += [model, "model.bin"]
+            env = dict(os.environ, BOOT_NAME="BOOTX64.EFI") if x86 else None
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
+            self.size = os.path.getsize(self.img)
         self.log = os.path.join(self.dir, "serial.log")
         if x86:             # q35, OVMF code and a copy of its variable store in pflash
             fw = args.fw
             vars_fd = os.path.join(self.dir, "vars.fd")
-            shutil.copy(os.path.join(os.path.dirname(fw), os.path.basename(fw).replace("CODE", "VARS")), vars_fd)
+            vf = os.path.join(os.path.dirname(fw), os.path.basename(fw).replace("CODE", "VARS"))
+            if "CODE" not in os.path.basename(fw):      # Homebrew's names
+                vf = os.path.join(os.path.dirname(fw), "edk2-i386-vars.fd")
+            shutil.copy(vf, vars_fd)
             boot = ["-M", "q35"] + ([] if reboot else ["-no-reboot"]) + [
                     "-drive", "if=pflash,format=raw,readonly=on,file=" + fw,
                     "-drive", "if=pflash,format=raw,file=" + vars_fd]

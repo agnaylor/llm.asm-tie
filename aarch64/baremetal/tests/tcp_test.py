@@ -486,8 +486,8 @@ def case_burst(t):
 
 
 def case_busy(t):
-    """While the engine answers one request: SYNs are answered, the next
-    request waits its turn, and the card is looked at all the while."""
+    """While the engine answers one request: SYNs are answered, so are the
+    requests on them, and the card is looked at all the while."""
     body = json.dumps({"messages": [{"role": "user", "content": "word " * 12}], "max_tokens": 400}).encode()
     a = Conn(t.net, t.port())
     a.open()
@@ -518,7 +518,7 @@ def case_busy(t):
         c.close()
     if not ok:
         print("     answer: %r" % a.data[:300])
-    t.check(ok and others, "chat answer in %.1f s; %d connections opened meanwhile (slowest SYN-ACK %.3f s) answered after it"
+    t.check(ok and others, "chat answer in %.1f s; %d connections opened meanwhile (slowest SYN-ACK %.3f s) answered"
             % (took, len(others), worst))
     n = counters(t.net, t.port())
     t.check(n and n["poll_gap_max_ms"] < 1000, "longest time the card went unpolled: %s ms" % (n and n["poll_gap_max_ms"]))

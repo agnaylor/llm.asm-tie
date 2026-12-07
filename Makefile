@@ -2046,6 +2046,7 @@ clean:
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
 #   make test-baremetal-wx-a64                          W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-net-a64                         SipHash, ISNs, SYN cookies, DHCP and ARP checks
+#   make test-baremetal-multi-a64                       requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-big-a64                         644 MB model
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
@@ -2077,7 +2078,7 @@ BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
         test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
         test-baremetal-power-a64 test-power-scan-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
         test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64 \
-        test-baremetal-wx-a64 test-baremetal-net-a64
+        test-baremetal-wx-a64 test-baremetal-net-a64 test-baremetal-multi-a64
 baremetal-a64: $(BM_EFI)
 
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
@@ -2505,6 +2506,15 @@ test-baremetal-net-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/selftest/BOOTA
 	$(PYTHON) $(BM_DIR)/tests/net_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
 		--selftest-efi $(BM_BUILD)/selftest/BOOTAA64.EFI
 
+# More than one request at a time (tests/multi_test.py), the shipped image (exact
+# mode): requests in the engine's slots against the same requests alone, streamed
+# or not; health during a long generation; queue= and its 503; clients that leave;
+# a Q4_K model (one slot); slow and stalled readers (echo engine)
+test-baremetal-multi-a64: $(BM_BUILD)/echo/BOOTAA64.EFI $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/multi_test.py --efi $(BM_BUILD)/echo/BOOTAA64.EFI \
+		--model-efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --model $(firstword $(BM_TEST_MODELS)) \
+		--model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin
+
 # The bearer token from the instance metadata service (tests/md_test.py): a
 # stand-in for each cloud's service on the host, reached through QEMU's user
 # network; user data with and without TIE_TOKEN, token= of LLM.CFG as fallback,
@@ -2587,7 +2597,8 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
-                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64
+                    test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
+                    test-baremetal-multi-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
@@ -2611,6 +2622,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-net-x86              SipHash, ISNs, SYN cookies, DHCP and ARP checks
+#   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
@@ -2633,7 +2645,8 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
-        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86 test-baremetal-net-x86
+        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
+        test-baremetal-multi-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
@@ -2743,6 +2756,16 @@ test-baremetal-wx-x86: $(BMX_BUILD)/selftest/BOOTX64.EFI
 # Keyed numbers and what the stack accepts from the wire, as on ARM
 test-baremetal-net-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/selftest/BOOTX64.EFI
 	$(PYTHON) $(BM_DIR)/tests/net_test.py $(BMX_TEST_ARGS) --selftest-efi $(BMX_BUILD)/selftest/BOOTX64.EFI
+
+# More than one request at a time (tests/multi_test.py, as on ARM); fewer tokens
+# per request and a looser bound on a health check: one engine step of the x86
+# engine under TCG can take a second. Its timing cases need answers that outlast
+# the clients' start; under KVM this small model answers in milliseconds, so CI
+# runs it under TCG
+BMX_MULTI_ARGS ?= --n 8 --n-health 40 --n-queue 24 --health-max 5
+test-baremetal-multi-x86: $(BMX_BUILD)/echo/BOOTX64.EFI $(BMX_BUILD)/asmllm/BOOTX64.EFI $(WORKER_DEP)
+	$(PYTHON) $(BM_DIR)/tests/multi_test.py $(BMX_TEST_ARGS) --model-efi $(BMX_BUILD)/asmllm/BOOTX64.EFI \
+		--model $(firstword $(BM_TEST_MODELS)) --model1 $(WORKER_MODELS)/synth-q1-q4k.asmbin $(BMX_MULTI_ARGS)
 
 # The bearer token from a stand-in AWS, Azure and Google metadata service on the host
 test-baremetal-md-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
