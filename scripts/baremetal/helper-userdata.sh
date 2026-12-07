@@ -42,9 +42,9 @@ aws s3 cp ../expected.txt "$S3/expected.txt"
 aws s3 cp ../expected.err "$S3/expected.err"
 
 make baremetal-image-a64 MODEL=../model.asmbin BM_CFG=../llm.cfg
-IMG=build/a64/bm/asmllm-fast/disk.img
-ls -l $IMG build/a64/bm/asmllm-fast/BOOTAA64.EFI
-sha256sum $IMG build/a64/bm/asmllm-fast/BOOTAA64.EFI
+IMG=build/a64/bm/asmllm-dual/disk.img
+ls -l $IMG build/a64/bm/asmllm-dual/BOOTAA64.EFI
+sha256sum $IMG build/a64/bm/asmllm-dual/BOOTAA64.EFI
 echo image-built | aws s3 cp - "$S3/status"
 
 # the target volume: the NVMe disk that is not the root disk
