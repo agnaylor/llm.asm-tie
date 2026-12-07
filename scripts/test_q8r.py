@@ -26,7 +26,7 @@ def has_vnni():
 
 
 def make_rows(rng, M, K, fp16):
-    q = rng.integers(-127, 128, size=(M, K), dtype=np.int16).astype(np.int8)
+    q = rng.integers(-128, 128, size=(M, K), dtype=np.int16).astype(np.int8)
     nb = K // 32
     s = (np.abs(rng.standard_normal((M, nb))) * 0.02 + 1e-4).astype(np.float32)
     s[rng.random((M, nb)) < 0.1] *= -1
