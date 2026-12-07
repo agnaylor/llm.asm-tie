@@ -1376,6 +1376,49 @@ matmul_q4_dispatch:
 %endif
     jmp     matmul_q4_0_range
 
+%ifdef QWEN35
+; ----------------------------------------------------------------------------
+; void q35_rows_xp(const void *W, const uint64 *xp, float *out, uint64 K,
+;                  uint64 r0, uint64 r1)
+; Rows [r0, r1) of W on the activations xp names: xp[0] int8 codes, xp[1]
+; their block scales, xp[2] the block sums (Q4_K), xp[3] the weight type
+; (0 Q8_0 rows with fp16 scales, 2 Q4_K): the 1-token rows of
+; matmul_q8_0_range (AVX2, Q8_0) and matmul_q4k_range, whose bytes every
+; other kernel of this file gives too. For moe.inc's jobs, where items of one
+; job read different activations (each expert's h) or weight types (the
+; shared expert): g_wq4 and q8_xq stay as they are. Thread-safe.
+; ----------------------------------------------------------------------------
+global q35_rows_xp
+q35_rows_xp:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r11, [rsi]
+    mov     rbp, [rsi + 8]
+    mov     r13, [rsi + 16]
+    cmp     dword [rsi + 24], 2
+    je      q4k_range_body
+    mov     rsi, r9
+    sub     rsi, r8                     ; rows_left
+    jle     .exit
+    lea     rdx, [rdx + r8 * 4]
+    vpbroadcastw ymm15, [rel q8_one16]
+    mov     r15, rcx                    ; K
+    mov     r13, rcx
+    and     r13, -128                   ; K_128
+    jmp     q8_range_rows.fast_fp16
+.exit:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
 
 %endif
 

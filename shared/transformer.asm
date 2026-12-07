@@ -533,6 +533,10 @@ model_init:
     test    r15, r15
     js      .err_mmap
 
+%ifdef QWEN35
+    mov     dword [rel q35_moe_e], 0    ; an .asmbin: a dense FFN, Hugging Face's
+    mov     dword [rel q35_tiled], 0    ; head order (gguf_load sets them for a GGUF file)
+%endif
     ; A GGUF file: the .asmbin image of the same model, built in memory
     ; (gguf.asm), takes the mapped file's place from here on
     cmp     r14, 4
@@ -3135,6 +3139,16 @@ transformer_forward:
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
 
+%ifdef QWEN35
+%ifndef BARE_METAL
+    cmp     dword [rel q35_moe_e], 0    ; a mixture of experts (moe.inc): buf_xb = its output
+    je      .ffn_dense
+    mov     rdi, [rsp + 16]
+    call    moe_ffn
+    jmp     .ffn_residual
+.ffn_dense:
+%endif
+%endif
     ; Fused gate_proj + up_proj in ONE parallel matmul (contiguous in weights & arena!)
 %ifdef QWEN35
     mov     rdi, [rsp + SLOT(4)]        ; gate_proj (contiguous with up_proj)
@@ -3183,6 +3197,9 @@ transformer_forward:
     call    tp_matmul_q8_0
 %endif
 
+%ifdef QWEN35
+.ffn_residual:
+%endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
@@ -3396,6 +3413,10 @@ transformer_prefill:
 .q35b_lp:
     cmp     dword [rel g_q35b_off], 0
     jne     .per_token
+    cmp     dword [rel q35_moe_e], 0    ; a mixture of experts: one token at a time (as
+    jne     .per_token                  ; ARM); tiled value heads: q35b's DeltaNet groups
+    cmp     dword [rel q35_tiled], 0    ; them by key head (the same bytes token by token)
+    jne     .per_token
     lea     rax, [r13 - 1]
     cmp     rax, 2
     jb      .per_token
@@ -3426,6 +3447,8 @@ transformer_prefill:
     ; chunk get its fast Q4_K chunk arithmetic here too (q35_kf_prep), one
     ; token at a time, so the bytes match
     xor     eax, eax
+    cmp     dword [rel q35_moe_e], 0    ; (a mixture of experts: ARM reads no chunks)
+    jne     .kf
     cmp     r13, 2
     jb      .kf
     ja      .kf1
@@ -5608,6 +5631,8 @@ deltanet_layer:
 %if Q35B
     cmp     dword [rel q35b_on], 0
     jne     .dn_chunk
+    cmp     dword [rel q35_tiled], 0    ; a GGUF file's tiled value heads: per value
+    jne     .dn_tok                     ; head below (dn_dec_kh groups them by key head)
     ; one token on the pool, as a prompt chunk's: per key head (dn_dec_kh)
     ; the conv of its channels, SiLU, the l2norms, then its value heads (a,
     ; b, the state update, the gated norm, silu(z) * o)
@@ -5635,6 +5660,7 @@ deltanet_layer:
     shl     r14, 2
     add     r14, [rbx + CTX_BUF_Q]      ; z region (silu(z) * o done)
     jmp     .z_done
+.dn_tok:
 %endif
 
     ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[256..]
@@ -5717,6 +5743,14 @@ deltanet_layer:
     call    tp_deltanet
 %else
     mov     rsi, rdi
+%if Q35B
+    cmp     dword [rel q35_tiled], 0    ; (tiled value heads: on the pool, one head an item)
+    je      .dn_heads_one
+    lea     rdi, [rel deltanet_heads_range]
+    call    tp_run
+    jmp     .dn_heads_done
+.dn_heads_one:
+%endif
     xor     edi, edi
     call    deltanet_heads_range
 .dn_heads_done:
@@ -5960,6 +5994,17 @@ dn_head:
     mov     rax, r12
     xor     edx, edx
     div     qword [rbx + CTX_LIN_GROUP] ; key head of value head h
+%ifndef BARE_METAL
+    cmp     dword [rel q35_tiled], 0    ; GGUF (llama.cpp's order): h % Hk
+    je      .kh_ok
+    mov     rcx, [rbx + CTX_KEY_DIM]
+    shr     rcx, 7
+    mov     rax, r12
+    xor     edx, edx
+    div     rcx
+    mov     rax, rdx
+.kh_ok:
+%endif
     mov     r14, rax
     shl     r14, 9                      ; kh * 128 * 4
     add     r14, [rsp + 16]             ; q_kh (normalised and scaled by deltanet_layer)
@@ -8561,6 +8606,12 @@ ga_merge:
     pop     rbp
     pop     rbx
     ret
+%endif
+%endif
+
+%ifdef QWEN35
+%ifndef BARE_METAL
+%include "moe.inc"
 %endif
 %endif
 

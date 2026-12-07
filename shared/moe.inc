@@ -1,0 +1,626 @@
+; ============================================================================
+; moe.inc -- mixture-of-experts FFN (GGUF qwen35moe: Qwen3.6-35B-A3B) of the
+; x86 Qwen3.5 build, included by transformer.asm (Linux, not bare metal).
+; The arithmetic of aarch64/moe.inc, so exact mode gives the ARM engine's
+; bytes on every chip and thread count.
+;
+;   moe_ffn(rdi = layer)    in: buf_xb = the post-attention-normed x;
+;                           out: buf_xb = the FFN's output (the caller adds
+;                           the residual)
+;
+; Per token:
+;   1. logits[e] = router[e] . x, one f32 dot per expert (dot_f32_avx2, the
+;      fixed order of the W_a / W_b dots), a pool job split by expert only
+;   2. top-k by (logit descending, expert id ascending); -0 counts as +0, NaN
+;      as -inf
+;   3. w_j = (float)exp_f64(l_j - l_max) / S, S their float sum in rank order
+;   4. x quantized once; ONE pool job runs the selected experts' gate and up
+;      rows and the shared expert's gate | up rows (row blocks of 4, each row
+;      one dot); h = silu(gate) * up per expert and for the shared expert,
+;      each h quantized on its own
+;   5. ONE pool job over the output rows (blocks of 16): per block, each
+;      selected expert's down rows (ascending expert id), the shared expert's
+;      down rows, then out[r] = fma(gs, s[r], fma(w_e, y_e[r], ... fma(w_e0,
+;      y_e0[r], 0))) with the experts in ascending id (not rank), the shared
+;      one last, gs = (float)(1 / (1 + exp_f64(-(shg . x)))). No reduction
+;      across threads: every row's dots and combine run on one thread.
+; Every row is a 1-token row of matmul.asm (q35_rows_xp), whose bytes are
+; those of tp_matmul_q8_0 on the same activations (aarch64: matmul_q8_0_range
+; and tp_matmul_q8_0 per expert).
+; Image layout (gguf.asm gg_walk35): descriptor slot 12 router f32 [E][dim],
+; 13 the shared expert's gate vector f32 [dim], 14 the experts' gate rows
+; (E x F, expert-major) then their up rows, 15 their down rows (E x dim rows
+; of F); slots 4, 5 the shared expert (q35_lt types); q35_moe_wt: the types
+; of slots 14 and 15.
+; ============================================================================
+
+%define MOE_RB          4               ; rows per item of the gate | up job
+%define MOE_DB          16              ; rows per item of the down job
+%define MOE_NXP         (MOE_MAX_K + 2) ; activation slots: the experts' h, the shared h, x
+%define MOE_XQB         (MODEL_MAX_K + MODEL_MAX_K / 4) ; bytes of a slot: codes, scales, sums
+%define MOE_MAX_E       256             ; limits (gguf.asm refuses more, as aarch64/gguf.s)
+%define MOE_MAX_K       16
+%define MOE_MAX_F       2048
+
+; moe_j (written by moe_ffn before each job, read by the range functions)
+%define MJ_ROUTER       0
+%define MJ_SHG          8
+%define MJ_EGU          16              ; the experts' gate rows, then their up rows
+%define MJ_EDN          24
+%define MJ_SHGU         32              ; the shared expert (slots 4, 5)
+%define MJ_SHDN         40
+%define MJ_DIM          48
+%define MJ_E            56
+%define MJ_K            64
+%define MJ_F            72
+%define MJ_FS           80
+%define MJ_X            88
+%define MJ_RSGU         96              ; bytes of a gate / up row
+%define MJ_RSDN         104             ; bytes of an expert's down rows
+%define MJ_NEXP         112             ; items of the experts in the gate | up job
+%define MJ_SIZE         128
+; moe_xp records (32 bytes: codes, scales, sums, weight type)
+%define XP_XGU          0               ; x, the experts' gate | up type
+%define XP_XSH          32              ; x, the shared expert's gate | up type
+%define XP_HS           64              ; the shared expert's h
+%define XP_H            96              ; slot s's h at XP_H + 32 s
+
+extern tp_run
+extern quantize_x_q8_0_to
+extern q35_rows_xp
+extern sys_write_all
+
+global q35_moe_e
+global q35_moe_k
+global q35_moe_f
+global q35_moe_wt
+global q35_tiled
+global q35_moe_dump_fd
+
+; xp record (q35_rows_xp): codes, scales, sums, weight type
+%macro MOE_XP 3                         ; %1 = record address (register), %2 = slot, %3 = type (register, 32-bit)
+    lea     rax, [rel moe_xq]
+    lea     rax, [rax + (%2) * MOE_XQB]
+    mov     [%1], rax
+    add     rax, MODEL_MAX_K
+    mov     [%1 + 8], rax
+    add     rax, MODEL_MAX_K / 8
+    mov     [%1 + 16], rax
+    mov     [%1 + 24], %3
+%endmacro
+
+; %1 = bytes of a row of K = %2 weights of engine type %3 (0 Q8_0, 2 Q4_K): K (or K / 2) + K / 16
+%macro MOE_RS 3
+    mov     %1, %2
+    cmp     %3, 2
+    jne     %%q8
+    shr     %1, 1
+%%q8:
+    push    %2
+    shr     %2, 4
+    add     %1, %2
+    pop     %2
+%endmacro
+
+moe_ffn:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi                    ; layer
+    imul    rax, rdi, DESC_STRIDE
+    add     rax, [rbx + CTX_LAYER_TABLE]
+    mov     rdx, [rbx + CTX_MMAP_BASE]
+    lea     rbp, [rel moe_j]
+    mov     rcx, [rax + DESC_OFFS + 12*8]
+    add     rcx, rdx
+    mov     [rbp + MJ_ROUTER], rcx
+    mov     rcx, [rax + DESC_OFFS + 13*8]
+    add     rcx, rdx
+    mov     [rbp + MJ_SHG], rcx
+    mov     rcx, [rax + DESC_OFFS + 14*8]
+    add     rcx, rdx
+    mov     [rbp + MJ_EGU], rcx
+    mov     rcx, [rax + DESC_OFFS + 15*8]
+    add     rcx, rdx
+    mov     [rbp + MJ_EDN], rcx
+    mov     rcx, [rax + DESC_OFFS + 4*8]
+    add     rcx, rdx
+    mov     [rbp + MJ_SHGU], rcx
+    mov     rcx, [rax + DESC_OFFS + 5*8]
+    add     rcx, rdx
+    mov     [rbp + MJ_SHDN], rcx
+    mov     rax, [rbx + CTX_DIM]
+    mov     [rbp + MJ_DIM], rax
+    mov     eax, [rel q35_moe_e]
+    mov     [rbp + MJ_E], rax
+    mov     eax, [rel q35_moe_k]
+    mov     [rbp + MJ_K], rax
+    mov     eax, [rel q35_moe_f]
+    mov     [rbp + MJ_F], rax
+    mov     rax, [rbx + CTX_HIDDEN_DIM]
+    mov     [rbp + MJ_FS], rax
+
+    ; the activation records: x on the experts' and the shared expert's gate |
+    ; up types, each h on its down type
+    lea     rdx, [rel q35_moe_wt]
+    movzx   r13d, byte [rdx + r12*2]    ; experts' gate | up type
+    movzx   r14d, byte [rdx + r12*2 + 1] ; experts' down type
+    imul    rax, r12, LT_SZ
+    lea     rdx, [rel q35_lt]
+    movzx   r15d, byte [rdx + rax + LT_WT + 2] ; shared gate | up
+    movzx   eax, byte [rdx + rax + LT_WT + 3] ; shared down
+    mov     [rsp], eax
+    lea     rcx, [rel moe_xp]
+    MOE_XP  rcx + XP_XGU, MOE_MAX_K + 1, r13d
+    MOE_XP  rcx + XP_XSH, MOE_MAX_K + 1, r15d
+    mov     edx, [rsp]
+    MOE_XP  rcx + XP_HS, MOE_MAX_K, edx
+%assign s 0
+%rep MOE_MAX_K
+    MOE_XP  rcx + XP_H + s*32, s, r14d
+%assign s s+1
+%endrep
+    mov     rax, [rbp + MJ_DIM]
+    MOE_RS  rcx, rax, r13d              ; bytes of a gate / up row (K = dim)
+    mov     [rbp + MJ_RSGU], rcx
+    mov     rax, [rbp + MJ_F]
+    MOE_RS  rcx, rax, r14d              ; bytes of a down row (K = F)
+    imul    rcx, [rbp + MJ_DIM]         ; an expert's down rows
+    mov     [rbp + MJ_RSDN], rcx
+
+    ; 1. router logits, a pool job over the experts
+    mov     rax, [rbx + CTX_BUF_XB]
+    mov     [rbp + MJ_X], rax
+    lea     rdi, [rel moe_rt_range]
+    mov     rsi, [rbp + MJ_E]
+    call    tp_run
+
+    ; 2. top-k: a list in rank order, larger logit first; an equal logit never
+    ; displaces an entry already there (a lower id)
+    lea     r8, [rel moe_lv]
+    lea     r9, [rel moe_sel]
+    lea     r10, [rel moe_logit]
+    mov     r11, [rbp + MJ_K]
+    xor     ecx, ecx                    ; e
+    xor     edx, edx                    ; entries
+    vxorps  xmm3, xmm3, xmm3
+    vmovss  xmm4, [rel moe_ninf]
+.tk:
+    cmp     rcx, [rbp + MJ_E]
+    jae     .tk_done
+    vmovss  xmm0, [r10 + rcx*4]
+    vucomiss xmm0, xmm0
+    jnp     .tk_num
+    vmovaps xmm0, xmm4                  ; NaN -> -inf
+.tk_num:
+    vaddss  xmm0, xmm0, xmm3            ; -0 -> +0
+    cmp     rdx, r11
+    jb      .tk_add
+    vucomiss xmm0, [r8 + r11*4 - 4]
+    jbe     .tk_next                    ; not above the last: out
+    lea     rsi, [r11 - 1]              ; full: the last one drops out
+    jmp     .tk_shift
+.tk_add:
+    mov     rsi, rdx
+    inc     rdx
+.tk_shift:
+    test    rsi, rsi
+    jz      .tk_put
+    vmovss  xmm1, [r8 + rsi*4 - 4]
+    vucomiss xmm1, xmm0
+    jae     .tk_put                     ; stays ahead (larger, or equal with a lower id)
+    vmovss  [r8 + rsi*4], xmm1
+    mov     eax, [r9 + rsi*4 - 4]
+    mov     [r9 + rsi*4], eax
+    dec     rsi
+    jmp     .tk_shift
+.tk_put:
+    vmovss  [r8 + rsi*4], xmm0
+    mov     [r9 + rsi*4], ecx
+.tk_next:
+    inc     rcx
+    jmp     .tk
+.tk_done:
+
+    ; 3. weights: exp(l_j - l_max) in f64, as f32; S in rank order; w_j = e_j / S
+    mov     dword [rel moe_s], 0
+    xor     r13d, r13d
+.wt:
+    lea     rax, [rel moe_lv]
+    vmovss  xmm0, [rax + r13*4]
+    vsubss  xmm0, xmm0, [rax]
+    vcvtss2sd xmm0, xmm0, xmm0
+    call    exp_f64
+    vcvtsd2ss xmm0, xmm0, xmm0
+    lea     rax, [rel moe_w]
+    vmovss  [rax + r13*4], xmm0
+    vmovss  xmm1, [rel moe_s]
+    vaddss  xmm1, xmm1, xmm0
+    vmovss  [rel moe_s], xmm1
+    inc     r13
+    cmp     r13, [rbp + MJ_K]
+    jb      .wt
+    lea     rax, [rel moe_w]
+    xor     ecx, ecx
+.wdiv:
+    vmovss  xmm0, [rax + rcx*4]
+    vdivss  xmm0, xmm0, [rel moe_s]
+    vmovss  [rax + rcx*4], xmm0
+    inc     rcx
+    cmp     rcx, [rbp + MJ_K]
+    jb      .wdiv
+    ; --dump-experts (test hook): the k ids in rank order, u32 each, per token and layer
+    mov     rdi, [rel q35_moe_dump_fd]
+    test    rdi, rdi
+    jle     .no_dump
+    lea     rsi, [rel moe_sel]
+    mov     rdx, [rbp + MJ_K]
+    shl     rdx, 2
+    call    sys_write_all
+.no_dump:
+    ; the slots in ascending expert id (insertion sort of k <= 16)
+    lea     r8, [rel moe_ord]
+    lea     r9, [rel moe_sel]
+    xor     ecx, ecx
+.ord:
+    mov     rsi, rcx                    ; slot rcx goes in at its place
+    mov     edx, [r9 + rcx*4]
+.ord_in:
+    test    rsi, rsi
+    jz      .ord_put
+    mov     eax, [r8 + rsi*4 - 4]
+    cmp     [r9 + rax*4], edx
+    jbe     .ord_put
+    mov     [r8 + rsi*4], eax
+    dec     rsi
+    jmp     .ord_in
+.ord_put:
+    mov     [r8 + rsi*4], ecx
+    inc     rcx
+    cmp     rcx, [rbp + MJ_K]
+    jb      .ord
+
+    ; 6a. the shared expert's gate: sigmoid(shg . x) in f64, as f32
+    mov     rdi, [rbp + MJ_SHG]
+    mov     rsi, [rbx + CTX_BUF_XB]
+    mov     rdx, [rbp + MJ_DIM]
+    call    dot_f32_avx2
+    vcvtss2sd xmm0, xmm0, xmm0
+    vxorpd  xmm0, xmm0, [rel moe_dsign]
+    call    exp_f64
+    vaddsd  xmm0, xmm0, [rel d_one]
+    vmovsd  xmm1, [rel d_one]
+    vdivsd  xmm1, xmm1, xmm0
+    vcvtsd2ss xmm1, xmm1, xmm1
+    vmovss  [rel moe_gs], xmm1
+
+    ; 4. x quantized once; one pool job: the selected experts' gate and up rows
+    ; (into moe_gu[slot]: gate F, then up F) and the shared expert's (buf_gate,
+    ; buf_up)
+    lea     rax, [rel moe_xp]
+    mov     rdi, [rbx + CTX_BUF_XB]
+    mov     rsi, [rbp + MJ_DIM]
+    mov     rdx, [rax + XP_XGU]
+    mov     rcx, [rax + XP_XGU + 8]
+    mov     r8, [rax + XP_XGU + 16]
+    call    quantize_x_q8_0_to
+    mov     rax, [rbp + MJ_K]
+    imul    rax, [rbp + MJ_F]
+    shr     rax, 1                      ; k * 2F / MOE_RB items
+    mov     [rbp + MJ_NEXP], rax
+    mov     rsi, [rbp + MJ_FS]
+    shr     rsi, 1                      ; and 2 Fs / MOE_RB
+    add     rsi, rax
+    lea     rdi, [rel moe_gu_range]
+    call    tp_run
+
+    ; h = silu(gate) * up, each quantized on its own
+    xor     r13d, r13d                  ; slot
+.swiglu:
+    mov     r14, [rbp + MJ_F]
+    mov     rdi, r13
+    imul    rdi, r14
+    shl     rdi, 3
+    lea     rax, [rel moe_gu]
+    add     rdi, rax                    ; moe_gu + slot * 2F * 4
+    mov     r15, rdi
+    lea     rsi, [rdi + r14*4]
+    mov     rdx, r14
+    call    silu_mul_avx2
+    mov     rax, r13
+    shl     rax, 5
+    lea     rcx, [rel moe_xp]
+    lea     rax, [rcx + rax + XP_H]
+    mov     rdi, r15
+    mov     rsi, r14
+    mov     rdx, [rax]
+    mov     rcx, [rax + 8]
+    mov     r8, [rax + 16]
+    call    quantize_x_q8_0_to
+    inc     r13
+    cmp     r13, [rbp + MJ_K]
+    jb      .swiglu
+    mov     rdi, [rbx + CTX_BUF_GATE]
+    mov     rsi, [rbx + CTX_BUF_UP]
+    mov     rdx, [rbp + MJ_FS]
+    call    silu_mul_avx2
+    lea     rax, [rel moe_xp]
+    mov     rdi, [rbx + CTX_BUF_GATE]
+    mov     rsi, [rbp + MJ_FS]
+    mov     rdx, [rax + XP_HS]
+    mov     rcx, [rax + XP_HS + 8]
+    mov     r8, [rax + XP_HS + 16]
+    call    quantize_x_q8_0_to
+
+    ; 5. one pool job over the output rows: the experts' and the shared
+    ; expert's down rows, then the fma chain into buf_xb
+    mov     rsi, [rbp + MJ_DIM]
+    add     rsi, MOE_DB - 1
+    shr     rsi, 4                      ; / MOE_DB
+    lea     rdi, [rel moe_dn_range]
+    call    tp_run
+
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; moe_rt_range(rdi = i0, rsi = i1): router logits of experts [i0, i1)
+; ----------------------------------------------------------------------------
+moe_rt_range:
+    push    rbx
+    push    rbp
+    push    r12
+    lea     rbp, [rel moe_j]
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     rdx, [rbp + MJ_DIM]
+    mov     rdi, rbx
+    imul    rdi, rdx
+    shl     rdi, 2
+    add     rdi, [rbp + MJ_ROUTER]
+    mov     rsi, [rbp + MJ_X]
+    call    dot_f32_avx2
+    lea     rax, [rel moe_logit]
+    vmovss  [rax + rbx*4], xmm0
+    inc     rbx
+    jmp     .lp
+.done:
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; moe_gu_range(rdi = i0, rsi = i1): row blocks [i0, i1) of the gate | up job.
+; Block b < MJ_NEXP: slot b / (F / 2), block bb = b % (F / 2) of [gate F | up F]
+; of that slot's expert; from MJ_NEXP on: rows 4 (b - MJ_NEXP) of the shared
+; expert's gate | up matrix (slot 4) into buf_gate.
+; ----------------------------------------------------------------------------
+moe_gu_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbp, [rel moe_j]
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    cmp     rbx, r12
+    jae     .done
+    mov     rax, rbx
+    sub     rax, [rbp + MJ_NEXP]
+    jae     .shared
+    mov     rcx, [rbp + MJ_F]
+    shr     rcx, 1                      ; blocks per slot
+    mov     rax, rbx
+    xor     edx, edx
+    div     rcx                         ; rax = slot, rdx = block in the slot
+    mov     r13, rax
+    lea     rsi, [rel moe_sel]
+    mov     r14d, [rsi + rax*4]         ; the slot's expert
+    mov     r15, [rbp + MJ_F]           ; F
+    imul    rax, r15
+    shl     rax, 3
+    lea     rsi, [rel moe_gu]
+    add     rax, rsi                    ; moe_gu[slot]
+    lea     r8, [rdx*4]                 ; first row in [gate F | up F]
+    lea     r9, [rax + r8*4]            ; its output
+    mov     rax, r14
+    imul    rax, r15                    ; e * F
+    cmp     r8, r15
+    jb      .gate
+    sub     r8, r15                     ; up rows: E x F rows further on
+    mov     rcx, [rbp + MJ_E]
+    imul    rcx, r15
+    add     rax, rcx
+.gate:
+    add     r8, rax                     ; matrix row
+    mov     rdx, r8
+    shl     rdx, 2
+    sub     r9, rdx                     ; out, as the kernel indexes it (out + r0 * 4)
+    mov     rdi, [rbp + MJ_EGU]
+    lea     rsi, [rel moe_xp + XP_XGU]
+    mov     rdx, r9
+    mov     rcx, [rbp + MJ_DIM]
+    lea     r9, [r8 + MOE_RB]
+    call    q35_rows_xp
+    inc     rbx
+    jmp     .lp
+.shared:
+    lea     r8, [rax*4]                 ; rows of buf_gate | buf_up
+    lea     r9, [r8 + MOE_RB]
+    mov     rdi, [rbp + MJ_SHGU]
+    lea     rsi, [rel moe_xp + XP_XSH]
+    lea     rax, [rel g_ctx]
+    mov     rdx, [rax + CTX_BUF_GATE]
+    mov     rcx, [rbp + MJ_DIM]
+    call    q35_rows_xp
+    inc     rbx
+    jmp     .lp
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; moe_dn_range(rdi = i0, rsi = i1): output row blocks [i0, i1) of MOE_DB rows:
+; each selected expert's down rows (ascending expert id) into moe_y[slot],
+; the shared expert's into moe_y[k], then the fma chain into buf_xb
+; ----------------------------------------------------------------------------
+moe_dn_range:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbp, [rel moe_j]
+    mov     rbx, rdi
+    mov     r12, rsi
+.blk:
+    cmp     rbx, r12
+    jae     .done
+    mov     r13, rbx
+    shl     r13, 4                      ; r0 = block * MOE_DB
+    lea     r14, [r13 + MOE_DB]
+    cmp     r14, [rbp + MJ_DIM]
+    jbe     .r1
+    mov     r14, [rbp + MJ_DIM]
+.r1:
+    xor     r15d, r15d                  ; j: the slots in ascending expert id
+.ex:
+    cmp     r15, [rbp + MJ_K]
+    jae     .sh
+    lea     rax, [rel moe_ord]
+    mov     eax, [rax + r15*4]          ; slot
+    lea     rcx, [rel moe_sel]
+    mov     ecx, [rcx + rax*4]          ; its expert
+    imul    rcx, [rbp + MJ_RSDN]
+    mov     rdi, [rbp + MJ_EDN]
+    add     rdi, rcx                    ; the expert's down rows
+    mov     rdx, rax
+    imul    rdx, [rbp + MJ_DIM]
+    shl     rdx, 2
+    lea     rcx, [rel moe_y]
+    add     rdx, rcx                    ; moe_y[slot]
+    shl     rax, 5
+    lea     rsi, [rel moe_xp + XP_H]
+    add     rsi, rax
+    mov     rcx, [rbp + MJ_F]
+    mov     r8, r13
+    mov     r9, r14
+    call    q35_rows_xp
+    inc     r15
+    jmp     .ex
+.sh:
+    mov     rdi, [rbp + MJ_SHDN]
+    lea     rsi, [rel moe_xp + XP_HS]
+    mov     rdx, [rbp + MJ_K]
+    imul    rdx, [rbp + MJ_DIM]
+    shl     rdx, 2
+    lea     rcx, [rel moe_y]
+    add     rdx, rcx                    ; moe_y[k]
+    mov     rcx, [rbp + MJ_FS]
+    mov     r8, r13
+    mov     r9, r14
+    call    q35_rows_xp
+    ; out[r] = fma(gs, s[r], fma(w, y[r], ...)), 8 rows a step
+    mov     r8, [rbp + MJ_DIM]
+    shl     r8, 2                       ; bytes of a y row
+    lea     r9, [rel moe_y]
+    lea     r10, [rel moe_ord]
+    lea     r11, [rel moe_w]
+    lea     rax, [rel g_ctx]
+    mov     rdi, [rax + CTX_BUF_XB]
+    mov     rsi, [rbp + MJ_K]
+    mov     rdx, rsi
+    imul    rdx, r8
+    add     rdx, r9                     ; the shared expert's y
+    vbroadcastss ymm2, [rel moe_gs]
+    lea     rcx, [r13*4]                ; byte offset of the row
+.row8:
+    lea     rax, [r14*4]
+    cmp     rcx, rax
+    jae     .next
+    vxorps  ymm0, ymm0, ymm0
+    xor     r15d, r15d
+.fma:
+    mov     eax, [r10 + r15*4]          ; slot
+    vbroadcastss ymm1, [r11 + rax*4]    ; its weight
+    imul    rax, r8
+    add     rax, r9
+    vfmadd231ps ymm0, ymm1, [rax + rcx]
+    inc     r15
+    cmp     r15, rsi
+    jb      .fma
+    vfmadd231ps ymm0, ymm2, [rdx + rcx]
+    vmovups [rdi + rcx], ymm0
+    add     rcx, 32
+    jmp     .row8
+.next:
+    inc     rbx
+    jmp     .blk
+.done:
+    vzeroupper
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+section .data
+align 8
+moe_dsign:      dq 0x8000000000000000
+moe_ninf:       dd 0xFF800000
+
+section .bss
+alignb 8
+q35_moe_e:      resd 1                  ; experts per layer (0: a dense FFN)
+q35_moe_k:      resd 1                  ; experts per token
+q35_moe_f:      resd 1                  ; width of an expert
+q35_tiled:      resd 1                  ; 1: value head h reads key head h % Hk (GGUF)
+alignb 8
+q35_moe_dump_fd: resq 1                 ; --dump-experts file, 0: none
+q35_moe_wt:     resb 2 * MODEL_MAX_LAYERS ; per layer: types of slots 14, 15 (0 Q8_0, 2 Q4_K)
+alignb 64
+moe_j:          resb MJ_SIZE
+moe_xp:         resb XP_H + 32 * MOE_MAX_K
+moe_logit:      resd MOE_MAX_E
+moe_lv:         resd MOE_MAX_K          ; the top-k list: logits, slots' experts (rank order)
+moe_sel:        resd MOE_MAX_K
+moe_w:          resd MOE_MAX_K          ; weights (rank order)
+moe_ord:        resd MOE_MAX_K          ; slots in ascending expert id
+moe_s:          resd 1
+moe_gs:         resd 1                  ; the shared expert's gate
+alignb 64
+moe_gu:         resb 4 * 2 * MOE_MAX_F * MOE_MAX_K
+moe_y:          resb 4 * MODEL_MAX_K * (MOE_MAX_K + 1)
+moe_xq:         resb MOE_NXP * MOE_XQB  ; activation slots (32-byte aligned codes)
+
+section .text

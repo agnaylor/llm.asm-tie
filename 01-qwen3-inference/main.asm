@@ -139,6 +139,9 @@ default rel
 
 extern g_ctx
 extern sys_openat_wr
+%ifdef QWEN35
+extern q35_moe_dump_fd
+%endif
 extern sys_close
 extern sys_write_all
 extern sys_clock_ns
@@ -423,6 +426,21 @@ _start:
     jmp     .arg_next
 
 .chk_dump:
+%ifdef QWEN35
+    mov     rdi, r14                    ; test hook: the experts each token picks (moe.inc)
+    lea     rsi, [rel flg_dump_exp]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_dump0
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    sys_openat_wr
+    mov     [rel q35_moe_dump_fd], rax
+    jmp     .arg_next
+.chk_dump0:
+%endif
     mov     rdi, r14
     lea     rsi, [rel flg_dump_all]
     call    str_eq
@@ -4520,6 +4538,9 @@ flg_dump:       db "--dump-logits", 0
 flg_embed:      db "--embed", 0
 msg_embed_open: db "error: cannot open the --embed output file", 10, 0
 flg_dump_all:   db "--dump-all-logits", 0
+%ifdef QWEN35
+flg_dump_exp:   db "--dump-experts", 0
+%endif
 flg_ptoks:      db "--print-tokens", 0
 flg_chat:       db "--chat", 0
 flg_worker:     db "--worker", 0
