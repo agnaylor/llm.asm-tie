@@ -77,7 +77,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Alibaba&#39;s small Qwen3 text models. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>Classification, routing, extraction and short chat, where a small model is accurate enough.</dd></div>
-    <div><dt>Shipped</dt><dd>0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in three AWS regions. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.</dd></div>
+    <div><dt>Shipped</dt><dd>0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in AWS us-west-2. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>; <code>/v1/embeddings</code> and <code>/v1/rerank</code> with Qwen3-Embedding and Qwen3-Reranker.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with AMX and VNNI kernels, for 8-bit and 4-bit (Q4_K) files; exact mode gives the same output bytes as every other machine (Qwen3-1.7B Q4_K_M at 16 threads reads a 512-token prompt at 842 tok/s on c7i.4xlarge in exact mode, 1,029 with <code>--fast-prompt</code>).</dd></div>
   </dl>
@@ -86,6 +86,7 @@
   <h2 id="what">What it is</h2>
   <p>Qwen3-0.6B and 1.7B are the smallest Qwen3 models. TIE converts them to its own <code>.asmbin</code> format at 8 bits (Q8_0), and loads the standard Qwen3 GGUF files too.</p>
   <p>0.6B is the speed pick: about 129 tok/s on a c7g.xlarge (AWS Graviton3, 4 vCPU). 1.7B is about three times the size, so it&#39;s slower; pick it when 0.6B&#39;s answers aren&#39;t good enough.</p>
+  <p>For a much bigger model on a CPU with the memory for it, see <a href="/models/qwen36/">Qwen3.6-35B-A3B</a>: a mixture of experts that uses about 3B of its 35B weights per token, also as a server image.</p>
   <ul class="plain">
     <li>Yes/no and pick-one decisions through <code>/v1/decide</code>, with a probability per option.</li>
     <li>Pulling fields out of short documents, routing tickets, tagging messages.</li>
@@ -119,7 +120,7 @@
       <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3-reranker-0.6b-q8_0</code></td><td class="q">API server, reranking at <code>/v1/rerank</code></td></tr>
     </tbody>
   </table></div>
-  <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of recent releases are in us-west-2, us-east-1 and eu-west-1; for any other release or region, one command makes the AMI in your own AWS account (below).</p>
+  <p>Bare-metal images (arm64, no operating system) of Qwen3-0.6B and Qwen3-1.7B are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of recent releases are in us-west-2; copy one into your own account for another region, or make the AMI of any release in any region with one command (below).</p>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (<code>build-essential</code> on Ubuntu), and Go 1.22 or newer for the server (<code>golang-go</code>). On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -294,7 +295,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   </section>
   <section class="recipe">
     <h3 id="aws-ami">AWS, bare-metal AMI <span class="badge ok">verified</span></h3>
-    <p>Public arm64 AMIs, no operating system, of recent releases, in us-west-2, us-east-1 and eu-west-1. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest one of Qwen3-0.6B by name, among AMIs owned by our release account only. For an older release or another region, make the AMI in your own account (next).</p>
+    <p>Public arm64 AMIs, no operating system, of recent releases, in us-west-2. The image reads its token from <code>TIE_TOKEN</code> in the user data; launched without one it refuses every <code>/v1/</code> request. Owner account 035136508051, IMDSv2 only. The command looks up the newest one of Qwen3-0.6B by name, among AMIs owned by our release account only. For another region, copy it into your own account there (<code>aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME</code>); for an older release, make the AMI in your own account (next).</p>
     <div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
   --filters &#39;Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64&#39; \
   --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
@@ -304,7 +305,7 @@ aws ec2 run-instances --region us-west-2 --image-id $AMI \
   --metadata-options HttpTokens=required,HttpEndpoint=enabled \
   --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>The us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off). The us-east-1 and eu-west-1 copies are the same image.</li>
+      <li>The us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off).</li>
       <li>The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
       <li>User data is not a secret: anyone who can describe the instance can read it.</li>
       <li>There is no SSH and no shell. To change anything, replace the instance.</li>

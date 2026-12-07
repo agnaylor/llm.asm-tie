@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Qwen3.6 on TIE · Trusted Inference Engine</title>
-<meta name="description" content="A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.">
+<meta name="description" content="A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each. A server image downloads the 4-bit file on first start.">
 <meta property="og:title" content="Qwen3.6 on TIE">
-<meta property="og:description" content="A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each; no released images yet, so build it yourself.">
+<meta property="og:description" content="A mixture of experts, 35B in total with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each. A server image downloads the 4-bit file on first start.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/models/qwen36/">
@@ -48,6 +48,7 @@
       <li class="l2"><a href="#get">Get it</a></li>
       <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
+      <li class="l3"><a href="#docker">Docker</a></li>
       <li class="l3"><a href="#server">Your own server</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
@@ -65,7 +66,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Qwen3.6-35B-A3B, Alibaba&#39;s mixture-of-experts model. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>A bigger model than the others here, on a CPU with the memory for it: 25 GiB with 4-bit weights, 35 GiB with 8-bit.</dd></div>
-    <div><dt>Shipped</dt><dd>Not yet. Build it yourself.</dd></div>
+    <div><dt>Shipped</dt><dd>UD-Q4_K_M as a server image, <code>server-qwen3.6-35b-a3b-ud-q4_k_m</code> (linux/amd64 and linux/arm64). The image holds no model: it downloads the pinned 22.1 GB file into a volume on first start and checks its sha256. No bare-metal image.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 (the same engine as every other model), x86-64 (a separate build: <code>make inference MODEL_ARCH=qwen35</code>).</dd></div>
   </dl>
@@ -92,11 +93,18 @@
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.6-35B-A3B">Qwen3.6-35B-A3B</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen36-q8">how</a></td><td class="n" data-label="Weights">36.9 GB</td><td class="q">Unsloth&#39;s 8-bit file. Run on Graviton3 and an Apple M5 Max; the same output at every thread count we tried.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.6-35B-A3B">Qwen3.6-35B-A3B</a>, UD-Q4_K_M</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen36-q4">how</a></td><td class="n" data-label="Weights">22.1 GB</td><td class="q">Unsloth&#39;s 4-bit file. Gave the 8-bit file&#39;s answer to our check prompt.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.6-35B-A3B">Qwen3.6-35B-A3B</a>, UD-Q4_K_M</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-qwen36-q4">how</a></td><td class="n" data-label="Weights">22.1 GB</td><td class="q">Unsloth&#39;s 4-bit file. Gave the 8-bit file&#39;s answer to our check prompt. Server image; the file downloads on first start.</td></tr>
     </tbody>
   </table></div>
 
   <h2 id="get">Get it</h2>
+  <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll"><table class="bench images">
+    <thead><tr><th>Image</th><th>What it is</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m</code></td><td class="q">API server; downloads the 22.1 GB model file into a volume on first start</td></tr>
+    </tbody>
+  </table></div>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch a model file. The machine needs the memory under <a href="#sizing">Sizing and speed</a>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -115,8 +123,25 @@ build/a64/asm-llm -m models/Qwen3.6-35B-A3B-Q8_0.gguf -p &quot;What is 2+2?&quot
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
+    <h3 id="docker">Docker <span class="badge warn">needs verification</span></h3>
+    <p>Any x86-64 (AVX2) or ARM64 host with Docker and about 25 GiB of memory. The image holds no model: on first start it downloads the pinned 22.1 GB UD-Q4_K_M file into the <code>tie-models</code> volume, continues a cut transfer, checks the size and sha256, and only then serves. <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3.6-35b-a3b-ud-q4_k_m-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m</code> shows the digest.</li>
+      <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>The first start takes as long as the 22.1 GB download. Later starts, and later releases that pin the same file, reuse the volume.</li>
+      <li>Give it about 25 GiB of memory (24.5 GiB peak on Graviton3) and 16 vCPU for the speeds under <a href="#sizing">Sizing and speed</a>.</li>
+      <li>Without network access to Hugging Face, put the file into the volume first; it is checked the same way.</li>
+      <li>The release workflow does not start this image with the real model (a hosted runner has neither the disk nor the memory), so this command has not been run as written.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
     <h3 id="server">Your own server <span class="badge warn">needs verification</span></h3>
-    <p>No container or bare-metal image carries Qwen3.6 yet. On the machine you built on, start the server on the model file; <code>API_KEY</code> turns on the bearer token.</p>
+    <p>On the machine you built on, start the server on the model file; <code>API_KEY</code> turns on the bearer token. This also runs the 8-bit file, which no image carries.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
   -model models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf -model-name qwen3.6-35b-a3b</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -177,7 +202,7 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>No released container or bare-metal image yet.</li>
+    <li>No bare-metal image; the container image carries the 4-bit file only, downloaded on first start.</li>
     <li>GGUF files only; there is no <code>.asmbin</code> form.</li>
     <li>One request at a time per engine.</li>
     <li>Thinking is off unless you ask for it (<code>--think</code> on the command line); the Qwen3.6 template has it on by default.</li>

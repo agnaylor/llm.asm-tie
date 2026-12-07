@@ -69,7 +69,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>A 3.8-billion-parameter chat model from Microsoft, with a 200,064-token vocabulary. MIT.</dd></div>
     <div><dt>Good for</dt><dd>A small model with a large vocabulary, for when Qwen3 1.7B isn&#39;t enough and 7B is too much.</dd></div>
-    <div><dt>Shipped</dt><dd>No image. Download the GGUF file and point the server at it.</dd></div>
+    <div><dt>Shipped</dt><dd>Phi-4-mini-instruct, 8-bit, as a server image: <code>server-phi-4-mini-instruct-q8_0</code> (linux/amd64 and linux/arm64).</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). The ARM64 exact build and the x86 engine gave the same 64-token answer on the file below.</dd></div>
   </dl>
@@ -82,12 +82,19 @@
   <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF">microsoft_Phi-4-mini-instruct-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-phi4-mini">how</a></td><td class="n" data-label="Weights">4.08 GB</td><td class="q">On Graviton4, and on x86 (c7i.4xlarge, Sapphire Rapids; c7a.4xlarge, EPYC Genoa): output matches an independent reference implementation, and the command line and the server give the same answer.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF">microsoft_Phi-4-mini-instruct-GGUF</a>, Q8_0</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-phi4-mini">how</a></td><td class="n" data-label="Weights">4.08 GB</td><td class="q">On Graviton4, and on x86 (c7i.4xlarge, Sapphire Rapids; c7a.4xlarge, EPYC Genoa): output matches an independent reference implementation, and the command line and the server give the same answer.</td></tr>
       <tr><td class="k">Phi-3 and Phi-3.5 files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused. They use a different tokenizer (SentencePiece) with this architecture.</td></tr>
     </tbody>
   </table></div>
 
   <h2 id="get">Get it</h2>
+  <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll"><table class="bench images">
+    <thead><tr><th>Image</th><th>What it is</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-phi-4-mini-instruct-q8_0</code></td><td class="q">API server</td></tr>
+    </tbody>
+  </table></div>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker, and Go 1.22 or newer for the server. On x86-64, run <code>make inference server</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -101,17 +108,15 @@ build/server/server -engine build/a64/asm-llm -model models/microsoft_Phi-4-mini
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge warn">needs verification</span></h3>
-    <p>No image includes this model. Use the Qwen3 server image, mount the file and point <code>MODEL_PATH</code> at it. Not run this way on either architecture.</p>
-    <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/microsoft_Phi-4-mini-instruct-Q8_0.gguf https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
-TOKEN=$(openssl rand -hex 24)
-docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/microsoft_Phi-4-mini-instruct-Q8_0.gguf -e MODEL_NAME=microsoft_Phi-4-mini-instruct-Q8_0 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
+    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-phi-4-mini-instruct-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>The tag follows the latest release. To pin one, add its number: <code>server-qwen3-0.6b-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0</code> shows the digest.</li>
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-phi-4-mini-instruct-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-phi-4-mini-instruct-q8_0</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
-      <li>Needs a release that includes Phi-4-mini support (on x86-64, a later one than on ARM64). Earlier engines refuse the file.</li>
       <li>Give it at least 6 GB of memory: the model alone takes about 3.8 GB.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
@@ -126,8 +131,7 @@ package_update: true
 packages: [docker.io]
 runcmd:
   - systemctl enable --now docker
-  - mkdir -p /models &amp;&amp; curl -L -o /models/microsoft_Phi-4-mini-instruct-Q8_0.gguf https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
-  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN -v /models:/models:ro -e MODEL_PATH=/models/microsoft_Phi-4-mini-instruct-Q8_0.gguf -e MODEL_NAME=microsoft_Phi-4-mini-instruct-Q8_0 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-phi-4-mini-instruct-q8_0
 EOF
 az group create --name tie-rg --location westus2
 az vm create --resource-group tie-rg --name tie \
@@ -154,8 +158,7 @@ package_update: true
 packages: [docker.io]
 runcmd:
   - systemctl enable --now docker
-  - mkdir -p /models &amp;&amp; curl -L -o /models/microsoft_Phi-4-mini-instruct-Q8_0.gguf https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
-  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN -v /models:/models:ro -e MODEL_PATH=/models/microsoft_Phi-4-mini-instruct-Q8_0.gguf -e MODEL_NAME=microsoft_Phi-4-mini-instruct-Q8_0 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-phi-4-mini-instruct-q8_0
 EOF
 export AWS_REGION=us-west-2
 AMI=$(aws ec2 describe-images --owners 099720109477 \
@@ -179,7 +182,7 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
       <li>It uses the region&#39;s default VPC. Without one, give <code>create-security-group</code> a <code>--vpc-id</code> and <code>run-instances</code> a <code>--subnet-id</code> in a public subnet.</li>
       <li>User data, and the token in it, is readable by anyone who can describe the instance&#39;s attributes in the account. Use Secrets Manager for anything that matters.</li>
       <li>Only your current address can reach 8080. Add other clients with <code>authorize-security-group-ingress</code>; for anything public, put a load balancer that terminates TLS in front.</li>
-      <li>Docker installs and pulls the image after the machine reports running, then the model file downloads; the last line waits for that, usually a few minutes.</li>
+      <li>Docker installs and pulls the image after the machine reports running; the last line waits for that, usually a few minutes.</li>
       <li>No key pair, so no SSH: to change anything, replace the instance. Add <code>--key-name</code> and open port 22 if you want a shell.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --instance-ids $ID
@@ -196,8 +199,7 @@ package_update: true
 packages: [docker.io]
 runcmd:
   - systemctl enable --now docker
-  - mkdir -p /models &amp;&amp; curl -L -o /models/microsoft_Phi-4-mini-instruct-Q8_0.gguf https://huggingface.co/bartowski/microsoft_Phi-4-mini-instruct-GGUF/resolve/7ff82c2aaa4dde30121698a973765f39be5288c0/microsoft_Phi-4-mini-instruct-Q8_0.gguf
-  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN -v /models:/models:ro -e MODEL_PATH=/models/microsoft_Phi-4-mini-instruct-Q8_0.gguf -e MODEL_NAME=microsoft_Phi-4-mini-instruct-Q8_0 ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-phi-4-mini-instruct-q8_0
 EOF
 export CLOUDSDK_CORE_PROJECT=your-project
 gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
@@ -216,7 +218,7 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
       <li>Metadata, and the token in it, is readable by anyone with read access to the instance in the project. Use Secret Manager for anything that matters.</li>
       <li>The firewall rule lets only your current address reach 8080, on the project&#39;s <code>default</code> network. Add other ranges with <code>gcloud compute firewall-rules update tie-8080 --source-ranges</code>.</li>
       <li>An organization policy that forbids external IPs (<code>constraints/compute.vmExternalIpAccess</code>) refuses the <code>create</code>. Then add <code>--no-address</code>, give the network Cloud NAT so the VM can install Docker and fetch the model, add <code>35.235.240.0/20</code> to the firewall rule, and reach it through an IAP tunnel: <code>gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a</code>, with <code>HOST=localhost</code>.</li>
-      <li>Docker installs and pulls the image after the machine reports running, then the model file downloads; the last line waits for that, usually a few minutes.</li>
+      <li>Docker installs and pulls the image after the machine reports running; the last line waits for that, usually a few minutes.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
 gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
