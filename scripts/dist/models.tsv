@@ -8,9 +8,14 @@ qwen3-4b-q4_k	qwen3-4b	q4_k	export	qwen3	Qwen/Qwen3-4B	unpinned	-	linux/amd64,li
 qwen3-0.6b-q4_k_m	qwen3-0.6b	q4_k_m	gguf	qwen3	Qwen/Qwen3-0.6B	unpinned	unsloth/Qwen3-0.6B-GGUF	linux/arm64	server,eval,raw	hold
 qwen3-1.7b-q4_k_m	qwen3-1.7b	q4_k_m	gguf	qwen3	Qwen/Qwen3-1.7B	unpinned	unsloth/Qwen3-1.7B-GGUF	linux/arm64	server,eval,raw	hold
 qwen3-4b-q4_k_m	qwen3-4b	q4_k_m	gguf	qwen3	Qwen/Qwen3-4B	unpinned	unsloth/Qwen3-4B-GGUF	linux/arm64	server,eval,raw	hold
-qwen3.5-2b-q8_0	qwen3.5-2b	q8_0	export	qwen35	Qwen/Qwen3.5-2B	unpinned	-	linux/amd64,linux/arm64	server,eval,raw	hold
+qwen3.5-2b-q8_0	qwen3.5-2b	q8_0	gguf	qwen35	Qwen/Qwen3.5-2B	unpinned	unsloth/Qwen3.5-2B-GGUF	linux/amd64,linux/arm64	server	yes
 qwen3.5-2b-q4_k_m	qwen3.5-2b	q4_k_m	gguf	qwen35	Qwen/Qwen3.5-2B	unpinned	unsloth/Qwen3.5-2B-GGUF	linux/arm64	server,eval,raw	hold
 kev-0.8b-q8_0	kev-0.8b	q8_0	kev	qwen35	Qwen/Qwen3.5-0.8B-Base	dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68	jaredpalmer/kev-0.8b	linux/amd64,linux/arm64	server	hold
 kev-4b-q8_0	kev-4b	q8_0	kev	qwen35	Qwen/Qwen3.5-4B-Base	1001bb4d826a52d1f399e183466143f4da7b741b	jaredpalmer/kev-4b	linux/amd64,linux/arm64	server	yes
 qwen3-embedding-0.6b-q8_0	qwen3-embedding-0.6b	q8_0	export	qwen3	Qwen/Qwen3-Embedding-0.6B	97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3	-	linux/amd64,linux/arm64	server	yes
 qwen3-reranker-0.6b-q8_0	qwen3-reranker-0.6b	q8_0	export	qwen3	Qwen/Qwen3-Reranker-0.6B	e61197ed45024b0ed8a2d74b80b4d909f1255473	-	linux/amd64,linux/arm64	server	yes
+qwen2.5-0.5b-instruct-q8_0	qwen2.5-0.5b-instruct	q8_0	gguf	qwen3	Qwen/Qwen2.5-0.5B-Instruct	unpinned	Qwen/Qwen2.5-0.5B-Instruct-GGUF	linux/amd64,linux/arm64	server	yes
+mistral-7b-instruct-v0.3-q8_0	mistral-7b-instruct-v0.3	q8_0	gguf	qwen3	mistralai/Mistral-7B-Instruct-v0.3	unpinned	bartowski/Mistral-7B-Instruct-v0.3-GGUF	linux/amd64,linux/arm64	server	yes
+phi-4-mini-instruct-q8_0	phi-4-mini-instruct	q8_0	gguf	qwen3	microsoft/Phi-4-mini-instruct	unpinned	bartowski/microsoft_Phi-4-mini-instruct-GGUF	linux/amd64,linux/arm64	server	yes
+granite-3.1-2b-instruct-q8_0	granite-3.1-2b-instruct	q8_0	gguf	qwen3	ibm-granite/granite-3.1-2b-instruct	unpinned	bartowski/granite-3.1-2b-instruct-GGUF	linux/amd64,linux/arm64	server	yes
+qwen3.6-35b-a3b-ud-q4_k_m	qwen3.6-35b-a3b	ud-q4_k_m	fetch	qwen35	Qwen/Qwen3.6-35B-A3B	unpinned	unsloth/Qwen3.6-35B-A3B-GGUF	linux/amd64,linux/arm64	server	yes

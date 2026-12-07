@@ -115,7 +115,9 @@ jobs:
                       raw += [{"row": name, "arch": a} for a in arches]
                   else:
                       images.append({"row": name, "kind": kind})
-                      if kind == "server":
+                      # a fetch row downloads its model (tens of GB) on first start:
+                      # more than a hosted runner holds, so no smoke run
+                      if kind == "server" and rows[name]["kind"] != "fetch":
                           smoke += [{"row": name, "arch": a, "runner": runner[a]} for a in arches]
           # public AMIs: every arm64 row before any amd64 one, each in models.tsv
           # order, so the ARM 0.6B and 1.7B AMIs get the quota's free places first

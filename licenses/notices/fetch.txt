@@ -1,0 +1,11 @@
+Model file: not in this image. On first start the server downloads
+  @FETCH_URL@
+  (sha256 @FETCH_SHA256@) into /models and refuses any other file. It is
+  @GGUF_UPSTREAM@'s file, unmodified: a quantized conversion (@QUANT@) of the
+  weights named above, under their license.
+
+CA certificates: /etc/ssl/certs/ca-certificates.crt, from Debian's
+  ca-certificates package (Mozilla's list of certificate authorities), for
+  the download over HTTPS.
+  License: Mozilla Public License 2.0 (MPL-2.0.TXT); the package's
+  copyright file is CA-CERTIFICATES.TXT.

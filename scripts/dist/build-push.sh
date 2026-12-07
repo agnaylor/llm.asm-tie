@@ -4,8 +4,12 @@
 #   ROW    a row of scripts/dist/models.tsv, e.g. qwen3-0.6b-q8_0
 #   KIND   server or eval
 #   WEIGHTS=FILE   the model file that goes into the image as it is: an
-#                  exported .asmbin, or a stock .gguf for a gguf row. A Kev
-#                  row also needs FILE.kev beside it (export_weights.py --kev).
+#                  exported .asmbin, or a stock .gguf for a gguf row (checked
+#                  against its pin file, if it has one). A Kev row also needs
+#                  FILE.kev beside it (export_weights.py --kev). A fetch row
+#                  takes none: its server image (target server-fetch) carries
+#                  the URL, size and sha256 of its pin file and downloads the
+#                  file on first start.
 #   MODEL_REVISION, EXTRA_REVISION   the commits of the upstream and of the
 #                  extra upstream the file was made from, where models.tsv
 #                  does not pin them (fetch-weights.sh sets both for a Kev row)
@@ -44,17 +48,32 @@ case $KIND in server|eval) ;; *) die "KIND is server or eval" ;; esac
 has_form "$KIND" || die "row $ROW has no $KIND image (forms: $R_FORMS)"
 dist_names; dist_version; dist_revision; tags "$KIND"
 need_tool docker "with the buildx plugin"
-need_var WEIGHTS "the model file of row $ROW (.asmbin or .gguf)"
-[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file (export the model first: docs/MODELS.md)"
-case "$R_KIND:$WEIGHTS" in
-gguf:*.gguf|export:*.asmbin|kev:*.asmbin) ;;
-*) die "row $ROW is of kind $R_KIND: WEIGHTS must be $([ "$R_KIND" = gguf ] && echo a .gguf || echo an .asmbin) file" ;;
-esac
-if [ "$R_KIND" = kev ]; then
-	[ -f "$WEIGHTS.kev" ] || die "row $ROW needs the head file $WEIGHTS.kev (export_weights.py --kev writes it)"
+: "${EXTRA_REVISION:=}"
+if [ "$R_KIND" = fetch ]; then
+	# no model in the image: the server downloads the pinned file on first start
+	[ "$KIND" = server ] || die "row $ROW (fetch) has only a server image"
+	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
+	[ -n "$PIN_SIZE" ] || die "$DIST/pins/$ROW.tsv: a fetch row pins the size too"
+	: "${EXTRA_REVISION:=$PIN_COMMIT}"
+	[ "$EXTRA_REVISION" = "$PIN_COMMIT" ] || die "EXTRA_REVISION=$EXTRA_REVISION, the pin file says $PIN_COMMIT"
+	case "$PIN_URL$PIN_FILE" in *"'"*|*'$'*|*'\'*|*'"'*|*" "*) die "the pinned URL holds a quote, \$, backslash or space" ;; esac
+else
+	need_var WEIGHTS "the model file of row $ROW (.asmbin or .gguf)"
+	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file (export the model first: docs/MODELS.md)"
+	case "$R_KIND:$WEIGHTS" in
+	gguf:*.gguf|export:*.asmbin|kev:*.asmbin) ;;
+	*) die "row $ROW is of kind $R_KIND: WEIGHTS must be $([ "$R_KIND" = gguf ] && echo a .gguf || echo an .asmbin) file" ;;
+	esac
+	if [ "$R_KIND" = kev ]; then
+		[ -f "$WEIGHTS.kev" ] || die "row $ROW needs the head file $WEIGHTS.kev (export_weights.py --kev writes it)"
+	fi
+	if [ "$R_KIND" = gguf ] && gguf_pin; then
+		: "${EXTRA_REVISION:=$PIN_COMMIT}"
+		[ "$(sha256_of "$WEIGHTS")" = "$PIN_SHA" ] || die "WEIGHTS=$WEIGHTS is not the file $DIST/pins/$ROW.tsv pins"
+	fi
 fi
 : "${OCI_OUT:=}"
-: "${MODEL_REVISION:=$R_REVISION}" "${EXTRA_REVISION:=}"
+: "${MODEL_REVISION:=$R_REVISION}"
 case "$MODEL_REVISION$EXTRA_REVISION" in *[!0-9a-f]*) die "MODEL_REVISION and EXTRA_REVISION are commit ids" ;; esac
 IMAGE="$IMAGE_REPO:$T_VERSION"
 
@@ -64,11 +83,17 @@ say "# image $IMAGE"
 
 # 1. the weights as the only file of the build context, their checksum
 STAGE="$WORK/weights-$KIND"
-SHA=$(sha256_of "$WEIGHTS")
-BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
-say "# weights $WEIGHTS: $BYTES bytes, sha256 $SHA"
-EXT=${WEIGHTS##*.}
-if [ -z "$DRY_RUN" ]; then
+if [ "$R_KIND" = fetch ]; then
+	SHA=$PIN_SHA BYTES=$PIN_SIZE EXT=${PIN_FILE##*.}
+	say "# no weights in the image: it downloads $PIN_URL ($BYTES bytes, sha256 $SHA) on first start"
+else
+	SHA=$(sha256_of "$WEIGHTS")
+	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
+	say "# weights $WEIGHTS: $BYTES bytes, sha256 $SHA"
+	EXT=${WEIGHTS##*.}
+fi
+if [ "$R_KIND" = fetch ]; then :
+elif [ -z "$DRY_RUN" ]; then
 	mkdir -p "$STAGE"
 	find "$STAGE" -maxdepth 1 -type f -name 'model.*' -delete
 	ln "$WEIGHTS" "$STAGE/model.$EXT" 2>/dev/null || cp "$WEIGHTS" "$STAGE/model.$EXT"
@@ -176,6 +201,13 @@ label "$LABEL_NS.model.upstream" "$R_UPSTREAM${MODEL_REVISION:+@$MODEL_REVISION}
 flag --build-context; flag "licenses=$LIC"
 flag --build-arg; flag "MODEL_ARCH=$R_ARCH"
 if [ "$R_KIND" = kev ] && [ "$KIND" = server ]; then flag --build-arg; flag "KEV_HEAD=/model/model.asmbin.kev"; fi
+if [ "$R_KIND" = fetch ]; then
+	label "$LABEL_NS.model.url" "$PIN_URL"
+	flag --build-arg; flag "MODEL_URL=$PIN_URL"
+	flag --build-arg; flag "MODEL_SHA256=$PIN_SHA"
+	flag --build-arg; flag "MODEL_SIZE=$PIN_SIZE"
+	flag --build-arg; flag "MODEL_FILE=$PIN_FILE"
+fi
 flag --provenance=mode=max
 flag --sbom=true
 flag --metadata-file; flag "$META"
@@ -186,6 +218,7 @@ if [ -z "$DRY_RUN" ]; then
 fi
 set -- make -C "$REPO" "image-$KIND-multi" "IMAGE=$IMAGE" "WEIGHTS=$STAGE" "MODEL_NAME=$R_MODEL" \
 	"PLATFORMS=$R_PLATFORMS" "DOCKER_FLAGS=$FLAGS"
+[ "$R_KIND" = fetch ] && set -- "$@" SERVER_TARGET=server-fetch
 [ -n "$OCI_OUT" ] && set -- "$@" "OCI_OUT=$OCI_OUT"
 run "$@"
 

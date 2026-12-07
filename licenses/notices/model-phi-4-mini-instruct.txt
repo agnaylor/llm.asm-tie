@@ -1,0 +1,5 @@
+Model weights: @MODEL_UPSTREAM@ (Microsoft)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: MIT (WEIGHTS-LICENSE.TXT, the source repository's LICENSE)
+  Copyright (c) Microsoft Corporation.
+  The source repository carries no NOTICE file.

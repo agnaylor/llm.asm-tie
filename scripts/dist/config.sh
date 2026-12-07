@@ -113,6 +113,33 @@ EOF
 	WORK="$REPO/build/dist/$ROW"
 	return 0
 }
+# gguf_pin: the one file of a gguf or fetch row, from scripts/dist/pins/ROW.tsv:
+# a line REPOSITORY COMMIT FILE SHA256 [SIZE], REPOSITORY the row's
+# extra_upstream. Sets PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE (empty if
+# not given) and PIN_URL; returns 1 when the row has no pin file.
+gguf_pin() {
+	_pins="$DIST/pins/$ROW.tsv"
+	[ -f "$_pins" ] || return 1
+	_n=0; _tab=$(printf '\t'); _l=""
+	while IFS=$_tab read -r PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE _more; do
+		case $PIN_REPO in ""|"#"*) continue ;; esac
+		[ -z "$_more" ] || die "$_pins: more than five fields in the line of $PIN_FILE"
+		_n=$((_n + 1)); _l="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"
+	done < "$_pins"
+	[ "$_n" -eq 1 ] || die "$_pins: a $R_KIND row pins exactly one file ($_n lines)"
+	IFS=$_tab read -r PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE <<EOF
+$_l
+EOF
+	[ "$PIN_REPO" = "$R_EXTRA" ] || die "$_pins: $PIN_REPO is not the row's extra_upstream ($R_EXTRA)"
+	case $PIN_COMMIT in *[!0-9a-f]*|"") die "$_pins: commit is not 40 hex digits" ;; esac
+	[ ${#PIN_COMMIT} -eq 40 ] || die "$_pins: commit is not 40 hex digits"
+	case $PIN_FILE in ""|*/*|.*) die "$_pins: '$PIN_FILE' is not a plain file name" ;; esac
+	case $PIN_SHA in *[!0-9a-f]*|"") die "$_pins: $PIN_FILE: sha256 is not 64 hex digits" ;; esac
+	[ ${#PIN_SHA} -eq 64 ] || die "$_pins: $PIN_FILE: sha256 is not 64 hex digits"
+	case $PIN_SIZE in *[!0-9]*) die "$_pins: $PIN_FILE: size is not a number of bytes" ;; esac
+	PIN_URL="${HF_ENDPOINT:-https://huggingface.co}/$PIN_REPO/resolve/$PIN_COMMIT/$PIN_FILE"
+	return 0
+}
 has_form() { case ",$R_FORMS," in *",$1,"*) return 0 ;; esac; return 1; }
 
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }

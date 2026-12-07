@@ -1,0 +1,3 @@
+# Mistral-7B-Instruct-v0.3, bartowski's Q8_0 file: the one the model page's recipe checked.
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+bartowski/Mistral-7B-Instruct-v0.3-GGUF	61fd4167fff3ab01ee1cfe0da183fa27a944db48	Mistral-7B-Instruct-v0.3-Q8_0.gguf	404857e776114baada71a08ebd3bba79d721ec7fca99705e7e7b892ae8bc583f	7702565088

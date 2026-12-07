@@ -11,7 +11,7 @@
 #                  them: what is attached, drafts and published releases, the
 #                  refusal of an image with a token
 #   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
-#                  and exporter
+#                  and exporter; gguf and fetch rows from their pin files
 #   public-amis.sh the order and the quota, arm64 and amd64 AMIs
 #   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
@@ -658,6 +658,55 @@ check "fetch-weights kev --dry-run" rc_is 0
 check "fetch-weights kev --dry-run: no download" calls_lack "curl"
 git -C "$R" checkout -q -- scripts/dist/pins   # the pin files of the tree again
 
+# --- gguf and fetch rows: one pinned file ------------------------------------
+GR=granite-3.1-2b-instruct-q8_0 GREPO=bartowski/granite-3.1-2b-instruct-GGUF GFILE=granite-3.1-2b-instruct-Q8_0.gguf
+GC=dddddddddddddddddddddddddddddddddddddddd
+GP="$D/pins/$GR.tsv"
+GW="$R/build/dist/$GR/weights/$GFILE"
+reset; pin "$GREPO" "$GC" "$GFILE" > "$GP"
+runs env GITHUB_ENV="$T/ghenv-g" sh "$D/fetch-weights.sh" "$GR"
+check "fetch-weights gguf: from its pin file" rc_is 0
+check "fetch-weights gguf: the file at its commit" calls_have "$HF/$GREPO/resolve/$GC/$GFILE"
+check "fetch-weights gguf: the file" [ -s "$GW" ]
+check "fetch-weights gguf: WEIGHTS for the next steps" grep -qx "WEIGHTS=$GW" "$T/ghenv-g"
+check "fetch-weights gguf: the conversion's revision for the notice and labels" grep -qx "EXTRA_REVISION=$GC" "$T/ghenv-g"
+reset; printf '%s\t%s\t%s\t%s\n' "$GREPO" "$GC" "$GFILE" "$(printf x | sha256sum | cut -d ' ' -f 1)" > "$GP"
+runs sh "$D/fetch-weights.sh" "$GR"
+check "fetch-weights gguf: wrong sha256: refused" rc_not0
+check "fetch-weights gguf: wrong sha256: nothing kept" sh -c "[ ! -e '$GW' ] && [ ! -e '$GW.part' ]"
+reset; pin "$GREPO" "$GC" "$GFILE" | sed 's/$/\t12/' > "$GP"
+runs sh "$D/fetch-weights.sh" "$GR"
+check "fetch-weights gguf: wrong size: refused" rc_not0
+reset; pin someone/else "$GC" "$GFILE" > "$GP"
+runs sh "$D/fetch-weights.sh" "$GR"
+check "fetch-weights gguf: a repository other than the row's: refused" rc_not0
+check "fetch-weights gguf: other repository: no download" calls_lack "curl"
+reset; { pin "$GREPO" "$GC" "$GFILE"; pin "$GREPO" "$GC" x.gguf; } > "$GP"
+runs sh "$D/fetch-weights.sh" "$GR"
+check "fetch-weights gguf: two files: refused" rc_not0
+git -C "$R" checkout -q -- scripts/dist/pins
+
+FR=qwen3.6-35b-a3b-ud-q4_k_m
+reset; runs sh "$D/fetch-weights.sh" "$FR"
+check "fetch-weights fetch: nothing to download" rc_is 0
+check "fetch-weights fetch: no download" calls_lack "curl"
+check "fetch-weights fetch: no WEIGHTS" sh -c "! grep -q '^WEIGHTS=' '$T/out'"
+reset; runs sh "$D/build-push.sh" --dry-run "$FR" server
+check "build-push fetch: planned" rc_is 0
+check "build-push fetch: the image without its model" out_has "SERVER_TARGET=server-fetch"
+check "build-push fetch: the pinned URL baked in" out_has "MODEL_URL=https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/a483e9e6cbd595906af30beda3187c2663a1118c/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+check "build-push fetch: its sha256 and size" sh -c "grep -q 'MODEL_SHA256=ac0e2c11' '$T/out' && grep -q 'MODEL_SIZE=22134528992' '$T/out'"
+check "build-push fetch: the label of the model's sha256" out_has "model.sha256=ac0e2c11"
+check "build-push fetch: no weights staged" sh -c "! grep -q '^+ stage' '$T/out'"
+reset; runs sh "$D/build-push.sh" --dry-run "$FR" eval
+check "build-push fetch: no eval image" rc_not0
+reset; runs sh "$D/licenses.sh" --dry-run "$FR" server /x
+check "licenses fetch: says the file is downloaded" out_has "Model file: not in this image"
+check "licenses fetch: names the CA list's licence" out_has "MPL-2.0.TXT"
+reset; runs sh "$D/licenses.sh" "phi-4-mini-instruct-q8_0" server "$T/lic-phi"
+check "licenses: a model's own licence file" grep -q "Microsoft Corporation" "$T/lic-phi/WEIGHTS-LICENSE.TXT"
+check "licenses: a model's own notice" grep -q "^Model weights: microsoft/Phi-4-mini-instruct (Microsoft)" "$T/lic-phi/NOTICE.TXT"
+
 # --- build-push.sh: a Kev row names both revisions -----------------------------
 reset; ROW=kev-4b-q8_0; WORK="$R/build/dist/$ROW"
 printf 'm' > "$T/kev.asmbin"; printf 'h' > "$T/kev.asmbin.kev"
@@ -754,7 +803,7 @@ check "smoke kev: asked /v1/models" calls_have "http://h:8080/v1/models"
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \
 	server-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-0.6b-q8_0-v0.10.0 eval-qwen3-0.6b-q8_0 \
 	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 server-qwen3-embedding-0.6b-q8_0-v0.5.7 \
-	server-qwen3-reranker-0.6b-q8_0-v0.5.7 import-v0.5.6 import-v0.5.10 hand-pushed > "$T/tags"
+	server-qwen3-reranker-0.6b-q8_0-v0.5.7 server-qwen3.6-35b-a3b-ud-q4_k_m-v0.6.0 import-v0.5.6 import-v0.5.10 hand-pushed > "$T/tags"
 reset; runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
 check "images: built" rc_is 0
 check "images: one-line header" sh -c "head -n 1 '$T/out' | grep -q '^TIE container images' && sed -n 2p '$T/out' | grep -qx ''"
@@ -768,6 +817,8 @@ check "images: newest version tag where there is no moving tag" grep -qx "ghcr.i
 check "images: an embedding row says so" grep -qx "  server image, qwen3-embedding-0.6b, Q8_0, embeddings at /v1/embeddings on :8080" "$T/out"
 check "images: a reranker row says so" grep -qx "  server image, qwen3-reranker-0.6b, Q8_0, reranking at /v1/rerank on :8080" "$T/out"
 check "images: a Kev row says so" grep -qx "  server image, kev-4b, Q8_0, Kev decisions at /v1/systemone" "$T/out"
+check "images: a fetch row says so" grep -qx "  server image, qwen3.6-35b-a3b, UD-Q4_K_M, OpenAI-compatible API on :8080; downloads the model into /models on first start" "$T/out"
+check "images: a fetch row's docker run keeps the model in a volume" grep -qx "  docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m-v0.6.0" "$T/out"
 check "images: rows not published are left out" sh -c "! grep -q 'qwen3-1.7b' '$T/out'"
 check "images: a tag of no row is still listed" grep -q "^Other tags in ghcr.io/jpr5/tie: hand-pushed\$" "$T/out"
 check "images: the mirror" grep -q "^Mirrors (same tags, same digests): public.ecr.aws/alias/tie\$" "$T/out"

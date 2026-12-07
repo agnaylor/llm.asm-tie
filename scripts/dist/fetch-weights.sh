@@ -8,9 +8,14 @@
 #       scripts/ci_fetch_model.sh: the Hugging Face checkpoint at a pinned
 #       revision with pinned SHA-256 sums, exported with this tree's exporter.
 #   gguf rows
-#       one file from the row's GGUF repository, only with all three pins:
-#       EXTRA_REVISION (commit of that repository), GGUF_SHA256, and
-#       GGUF_FILE if the name is not <Model>-<QUANT>.gguf.
+#       one file from the row's GGUF repository, pinned by the pin file
+#       scripts/dist/pins/ROW.tsv (one line: repository, commit, file,
+#       sha256, size in bytes) or else by all three of EXTRA_REVISION (commit
+#       of that repository), GGUF_SHA256, and GGUF_FILE if the name is not
+#       <Model>-<QUANT>.gguf.
+#   fetch rows
+#       nothing: the image downloads the file of its pin file (as for a gguf
+#       row) on first start. Only checks the pin file.
 #   kev rows
 #       every file of the base and of the Kev checkpoint from the pin file
 #       scripts/dist/pins/ROW.tsv (repository, commit, file, sha256; see
@@ -53,7 +58,13 @@ export:qwen3-0.6b-q8_0|export:qwen3-1.7b-q8_0)
 	done_with "$REPO/models/qwen3-$SIZE-q8_0.asmbin" ;;
 gguf:*)
 	: "${EXTRA_UPSTREAM:=$R_EXTRA}"
-	need_var EXTRA_REVISION "the commit of $EXTRA_UPSTREAM the file is taken from (not a branch name)"
+	GGUF_SIZE=""
+	if gguf_pin; then
+		EXTRA_REVISION=$PIN_COMMIT GGUF_SHA256=$PIN_SHA GGUF_FILE=$PIN_FILE GGUF_SIZE=$PIN_SIZE
+		say "EXTRA_REVISION=$EXTRA_REVISION"
+		if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then say "EXTRA_REVISION=$EXTRA_REVISION" >> "$GITHUB_ENV"; fi
+	fi
+	need_var EXTRA_REVISION "the commit of $EXTRA_UPSTREAM the file is taken from (not a branch name), or a pin file $DIST/pins/$ROW.tsv"
 	need_var GGUF_SHA256 "the sha256 the file must have"
 	case $EXTRA_REVISION in main|master) die "EXTRA_REVISION is a commit id, not a branch" ;; esac
 	if [ -z "${GGUF_FILE:-}" ]; then
@@ -66,15 +77,28 @@ gguf:*)
 	if [ -z "$DRY_RUN" ]; then
 		mkdir -p "$WORK/weights"
 		if [ ! -f "$DEST" ] || [ "$(sha256_of "$DEST")" != "$GGUF_SHA256" ]; then
-			curl -fsSL --retry 5 --retry-delay 5 -o "$DEST.part" "$URL"
+			if [ -n "${HF_TOKEN:-}" ]; then
+				curl -fsSL --retry 5 --retry-delay 5 -H "Authorization: Bearer $HF_TOKEN" -o "$DEST.part" "$URL"
+			else
+				curl -fsSL --retry 5 --retry-delay 5 -o "$DEST.part" "$URL"
+			fi
 			GOT=$(sha256_of "$DEST.part")
-			[ "$GOT" = "$GGUF_SHA256" ] || die "$URL: sha256 is $GOT, expected $GGUF_SHA256"
+			[ "$GOT" = "$GGUF_SHA256" ] || { rm -f "$DEST.part"; die "$URL: sha256 is $GOT, expected $GGUF_SHA256"; }
+			[ -z "$GGUF_SIZE" ] || [ "$(wc -c < "$DEST.part" | tr -d ' ')" = "$GGUF_SIZE" ] || die "$URL: not $GGUF_SIZE bytes"
 			mv "$DEST.part" "$DEST"
 		fi
 	else
 		say "+ curl -fsSL --retry 5 -o $DEST $URL   # then check sha256 $GGUF_SHA256"
 	fi
 	done_with "$DEST" ;;
+fetch:*)
+	# nothing goes into the image: the server downloads the pinned file on
+	# first start (build-push.sh bakes the URL and checksum into it)
+	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
+	say "EXTRA_REVISION=$PIN_COMMIT"
+	say "# $ROW: the image downloads $PIN_URL (sha256 $PIN_SHA) when it starts; nothing to fetch now"
+	if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then say "EXTRA_REVISION=$PIN_COMMIT" >> "$GITHUB_ENV"; fi
+	exit 0 ;;
 kev:*)
 	PINS="$DIST/pins/$ROW.tsv"
 	[ -f "$PINS" ] || { say "fetch-weights: row $ROW has no pin file $PINS (docs/DISTRIBUTION.md, Kev rows)." >&2; exit 3; }

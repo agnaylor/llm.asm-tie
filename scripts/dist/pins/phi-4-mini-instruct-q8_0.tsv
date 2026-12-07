@@ -1,0 +1,3 @@
+# Phi-4-mini-instruct, bartowski's Q8_0 file: the one the model page's recipe checked.
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+bartowski/microsoft_Phi-4-mini-instruct-GGUF	7ff82c2aaa4dde30121698a973765f39be5288c0	microsoft_Phi-4-mini-instruct-Q8_0.gguf	a12f242c4ee379b9da91673e5d78b30bfacfe4fd86a0b2259d2ecad5d93cb6c7	4084611456

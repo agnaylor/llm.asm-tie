@@ -60,13 +60,20 @@ file is `yes` for the rows whose container images exist and were run today,
 `hold` for rows that need a decision or a first real run, `no` for rows
 that cannot be built.
 
-Three kinds of file:
+Four kinds of file:
 
 - **export**: this project's own `.asmbin`, made by
   `scripts/export_weights.py` from the Hugging Face checkpoint. Both
   engines read it.
-- **gguf**: a stock GGUF file of another publisher, shipped as it is. Only
-  the ARM64 engine reads GGUF, so these rows are linux/arm64 only.
+- **gguf**: a stock GGUF file of another publisher, shipped as it is, pinned
+  by `scripts/dist/pins/ROW.tsv` (repository, commit, file, sha256, size).
+  Both engines read GGUF; `arch` is the engine build (`qwen35` for Qwen3.5
+  files on x86-64, `qwen3`, the default build, for Qwen3, Llama, Qwen2,
+  Mistral, Granite and Phi-4-mini files).
+- **fetch**: a GGUF file too large for an image. The server image carries
+  no model, only the pinned URL, size and sha256 of its pin file, and
+  downloads and checks the file into `/models` on first start
+  ([Fetch rows](#fetch-rows)).
 - **kev**: an export with a Kev adapter merged in, plus the head file.
   Server image only: the `eval` image and the raw image have no
   `/v1/systemone`.
@@ -93,12 +100,17 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3-0.6b-q4_k_m` | gguf | arm64 | never built | no run recorded | Graviton3: perplexity within 0.2% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)) |
 | `qwen3-1.7b-q4_k_m` | gguf (Unsloth), 1.1 GB | arm64 | never built | the stock file booted on c7g.xlarge, answer equal to the Linux binary's, 40.6 tokens/s | Graviton3: perplexity within 0.4% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)) |
 | `qwen3-4b-q4_k_m` | gguf | arm64 | never built | no run recorded | no run recorded |
-| `qwen3.5-2b-q8_0` | export, 2.0 GB | amd64, arm64 | never built (the amd64 image needs the Qwen3.5 build of the x86 engine, see below) | not booted with real weights (synthetic Qwen3.5 models under QEMU only) | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; not re-run since the pre-tokenizer became the default |
+| `qwen3.5-2b-q8_0` | gguf (Unsloth), 2.0 GB | amd64, arm64 | server image from 0.6.0, Qwen3.5 build of the x86 engine | none | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; the GGUF on the x86 Qwen3.5 build gives the export's image byte for byte ([MODELS.md](MODELS.md#on-the-x86-64-engine)) |
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | server image only; never built. Pinned (`pins/kev-0.8b-q8_0.tsv`), `ship` still `hold` | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
 | `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; ships: pinned in `pins/kev-4b-q8_0.tsv` ([Kev rows](#kev-rows)), built once `DIST_ROWS` names it | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). x86 engine on c7a and c7i: 0.838 and 0.837, median 4.7 s and 5.2 s per request |
 | `qwen3-embedding-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image only; ships from 0.5.7, pinned in `pins/qwen3-embedding-0.6b-q8_0.tsv`. Built on c7i and c7g from the pinned export; `smoke.sh` passed on both (`/v1/embeddings`, the same numbers on both) | none (chat only in the bare-metal image) | Graviton3, Graviton4, c7i, c7a: cosine 0.9985 or more against Hugging Face ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
 | `qwen3-reranker-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image only; ships from 0.5.7, pinned in `pins/qwen3-reranker-0.6b-q8_0.tsv`. Built on c7i and c7g; `smoke.sh` passed on both (`/v1/rerank`, the same scores on both) | none | Graviton3, Graviton4, c7i, c7a: scores within 0.048 of Hugging Face, the same order ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
+| `qwen2.5-0.5b-instruct-q8_0` | gguf (Qwen), 676 MB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, EPYC Genoa, Sapphire Rapids: output matches an independent reference ([MODELS.md](MODELS.md#llama-3x-and-qwen25-gguf)) |
+| `mistral-7b-instruct-v0.3-q8_0` | gguf (bartowski), 7.7 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#mistral-v03-gguf)) |
+| `phi-4-mini-instruct-q8_0` | gguf (bartowski), 4.1 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#phi-4-mini-gguf)) |
+| `granite-3.1-2b-instruct-q8_0` | gguf (bartowski), 2.7 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)) |
+| `qwen3.6-35b-a3b-ud-q4_k_m` | fetch (Unsloth), 22.1 GB, downloaded on first start | amd64, arm64 | server image from 0.6.0 (no model inside); no smoke run in the release (a hosted runner has neither the disk nor the 25 GiB of memory) | none | M5 Max (ARM engine): correct answers, 24.4 GiB peak; x86 engine reads the same file ([MODELS.md](MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines)) |
 
 Reading it:
 
@@ -110,13 +122,12 @@ Reading it:
   `models.tsv` follow the pattern and were not checked. Qwen's own
   `Qwen/Qwen3-0.6B-GGUF` holds a Q8_0 file only.
 - Kev-4B runs on both engines (Graviton3; c7a and c7i on x86); its server
-  image has not been built, and no image has used the Qwen3.5 build of the
-  x86 engine yet.
+  image is the first built with the Qwen3.5 build of the x86 engine.
 - Revisions: `models.tsv` pins the Hugging Face commit for Qwen3-0.6B and
   1.7B (the ones `scripts/ci_fetch_model.sh` uses) and the bases of the two
-  Kev rows, whose pin files hold every revision and checksum. Every other
-  row says `unpinned`: its revision and checksum must be recorded before it
-  ships.
+  Kev rows, whose pin files hold every revision and checksum; the pin file
+  of a gguf or fetch row holds its file's commit, sha256 and size. A row
+  without either must have them recorded before it ships.
 
 The Dockerfile was extended for the rows that were impossible before
 (none of this was built, there is no Docker daemon on the development
@@ -131,6 +142,31 @@ host):
   `/model/model.asmbin.kev`, and `--build-arg KEV_HEAD=` sets the server's
   `KEV_HEAD`;
 - `--build-context licenses=DIR` puts the licence files into `/licenses`.
+
+### Fetch rows
+
+A fetch row's image is the Dockerfile's `server-fetch` target: engine,
+server, Debian's CA list for HTTPS, an empty `/models` (a volume, owned by
+the server's user) and `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE`,
+`MODEL_PATH=/models/FILE` from the pin file. On first start the server
+downloads the file, continues a cut transfer, checks size and sha256 and
+only then serves ([server/README.md](../server/README.md#model-file-downloaded-at-start)):
+
+    docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+
+The signed image pins the file by its sha256, so the signature covers the
+weights as it does for a baked image. The volume serves every later
+release that pins the same file. Without network access to Hugging Face,
+put the file into the volume first; it is checked the same way.
+
+Why Qwen3.6-35B-A3B is not baked in: ghcr.io takes at most 10 GB per layer
+and allows 10 minutes per layer upload, so the 22.1 GB file would have to
+be split across layers, and the engines map one model file. A baked image
+needs a loader that maps a file split into parts at consecutive addresses
+(both engines), and a release step that streams the parts into
+deterministic, uncompressed layers without holding the file several times
+on a runner's disk; then each part's digest is the same in every release,
+nothing is pushed again, and users upgrading pull only the engine layers.
 
 ### Kev rows
 

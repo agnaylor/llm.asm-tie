@@ -1,0 +1,6 @@
+GGUF conversion: @GGUF_UPSTREAM@
+  Source: https://huggingface.co/@GGUF_UPSTREAM@ @GGUF_REVISION@
+  The model file is that repository's file, unmodified: a quantized
+  conversion (@QUANT@) of the weights named above, made by the publisher of
+  that repository, under the weights' license. It states no separate
+  license or copyright for the conversion.

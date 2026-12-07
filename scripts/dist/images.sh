@@ -60,6 +60,8 @@ for kind in ("server", "eval"):
         what = "%s image, %s, %s" % (kind, r["model"], r["quant"].upper())
         if r["kind"] == "kev":
             what += ", Kev decisions at /v1/systemone"
+        elif r["kind"] == "fetch":
+            what += ", OpenAI-compatible API on :8080; downloads the model into /models on first start"
         elif kind == "server" and "embedding" in r["model"]:
             what += ", embeddings at /v1/embeddings on :8080"
         elif kind == "server" and "reranker" in r["model"]:
@@ -77,7 +79,9 @@ for kind in ("server", "eval"):
             extra.append("versions " + " ".join("v" + v for v in vers))
         if extra:
             out.append("  " + "; ".join(extra))
-        if kind == "server":
+        if kind == "server" and r["kind"] == "fetch":
+            out.append("  docker run --rm -p 8080:8080 -v " + project + "-models:/models " + ref)
+        elif kind == "server":
             out.append("  docker run --rm -p 8080:8080 " + ref)
         out.append("")
 imports = sorted((t[len("import-v"):] for t in tags if t.startswith("import-v")), key=vkey)

@@ -1,0 +1,5 @@
+Model weights: @MODEL_UPSTREAM@ (Alibaba Cloud, Qwen team)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: Apache License 2.0 (APACHE-2.0.TXT)
+  Copyright 2024 Alibaba Cloud
+  The source repository carries a LICENSE file and no NOTICE file.

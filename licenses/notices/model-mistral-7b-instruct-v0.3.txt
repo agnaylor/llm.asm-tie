@@ -1,0 +1,5 @@
+Model weights: @MODEL_UPSTREAM@ (Mistral AI)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: Apache License 2.0 (APACHE-2.0.TXT), as the model card states
+  ("license: apache-2.0"). The source repository carries no LICENSE and no
+  NOTICE file.
