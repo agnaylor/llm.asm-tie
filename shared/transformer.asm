@@ -49,6 +49,9 @@ default rel
 %endif
 %define Q35B_JDN    0x100               ; Q35B job parks (q35b_jpark): the DeltaNet heads
 %define Q35B_JATT   0x101               ; ... the attention
+%define Q35B_JMOE   0x102               ; ... a mixture of experts' FFN (moe.inc moe_chunk)
+%define Q35B_QMAIN  8                   ; (q35b_qmain)
+%define MOE_BDIM    4096                ; widest model a mixture's prompt chunk takes (moe.inc)
 ; Q35B: Qwen3.5 prompt chunks with batched matmuls (q35b_chunk, Linux build)
 %define Q35B 0
 %ifdef QWEN35
@@ -3413,10 +3416,15 @@ transformer_prefill:
 .q35b_lp:
     cmp     dword [rel g_q35b_off], 0
     jne     .per_token
-    cmp     dword [rel q35_moe_e], 0    ; a mixture of experts: one token at a time (as
-    jne     .per_token                  ; ARM); tiled value heads: q35b's DeltaNet groups
-    cmp     dword [rel q35_tiled], 0    ; them by key head (the same bytes token by token)
-    jne     .per_token
+    cmp     dword [rel q35_moe_e], 0    ; a mixture of experts: by expert (moe_chunk),
+    jne     .q35b_moe                   ; its tiled value heads token by token
+    cmp     dword [rel q35_tiled], 0    ; a dense file's tiled value heads: one token
+    jne     .per_token                  ; at a time
+    jmp     .q35b_w
+.q35b_moe:
+    cmp     qword [rbx + CTX_DIM], MOE_BDIM
+    ja      .per_token
+.q35b_w:
     lea     rax, [r13 - 1]
     cmp     rax, 2
     jb      .per_token
@@ -4918,6 +4926,9 @@ q35b_size:
     mov     rax, [rbx + CTX_DIM]
     cmp     rax, r12
     cmova   r12, rax                    ; max M
+    mov     eax, [rel q35_moe_f]        ; (a mixture's expert rows)
+    cmp     rax, r12
+    cmova   r12, rax
     ; offsets: X, XB, Q, ATT_OUT, GATE, COS, SIN
     mov     rdx, [rbx + CTX_DIM]
     shl     rdx, 2
@@ -5111,6 +5122,8 @@ q35b_chunk:
     je      .jdn
     cmp     rax, Q35B_JATT
     je      .jatt
+    cmp     rax, Q35B_JMOE
+    je      .jmoe
     call    q35b_mm_run
     jmp     .round
 .jdn:
@@ -5121,6 +5134,9 @@ q35b_chunk:
     jmp     .round
 .jatt:
     call    q35b_att_run
+    jmp     .round
+.jmoe:
+    call    moe_chunk                   ; the chunk's FFN, by expert
     jmp     .round
 .bad:
     ud2
@@ -5277,11 +5293,22 @@ q35b_bmm:
     ja      .q
     mov     r15d, 1
 .q:
+    cmp     dword [rel q35b_noq], 0     ; inputs quantized by the call before (moe_chunk)
+    jne     .qdone
     ; the tokens' inputs, quantized across the pool (each token on its own
     ; slot: the same bytes); whole groups of 16 tokens per claim where the
     ; tables hold 16 tokens per cache line (q4kf, AMX)
     mov     [rel q35b_qk], r13
     mov     [rel q35b_qkf], r15d
+    cmp     qword [rel q35b_n], Q35B_QMAIN
+    ja      .qpool
+    cmp     dword [rel q35b_qmain], 0   ; moe_chunk: an expert's few tokens on this
+    je      .qpool                      ; thread (the same bytes, no dispatch)
+    xor     edi, edi
+    mov     rsi, [rel q35b_n]
+    call    q35b_qjob
+    jmp     .qdone
+.qpool:
     mov     eax, r15d
     or      eax, [rel g_q8amx]
     jz      .qrun
@@ -5298,10 +5325,18 @@ q35b_bmm:
     mov     [rel q4kf_nf], rax
     mov     dword [rel q35_kf_on], 1
 .mm:
-    ; the tokens' outputs one token's buffers apart (the same field of
-    ; each): the kernels write them in place, else into q35b_tmp, copied
+    ; the tokens' outputs evenly spaced, at least M floats apart (the same
+    ; field of each token's buffers; moe_chunk's arrays): the kernels write
+    ; them in place, else into q35b_tmp, copied
     mov     rax, [rel q35b_out]
     mov     rdx, [rel q35b_tsz]
+    cmp     qword [rel q35b_n], 2
+    jb      .inplace
+    mov     rdx, [rel q35b_out + 8]
+    sub     rdx, rax
+    lea     rcx, [rbp*4]
+    cmp     rdx, rcx
+    jl      .staged
     lea     rsi, [rel q35b_out]
     mov     ecx, 1
 .ochk:
@@ -5627,10 +5662,10 @@ deltanet_layer:
     mov     r9d, 2
     call    q35_mm
 %if Q35B
-    cmp     dword [rel q35b_on], 0
-    jne     .dn_chunk
     cmp     dword [rel q35_tiled], 0    ; a GGUF file's tiled value heads: per value
-    jne     .dn_tok                     ; head below (dn_dec_kh groups them by key head)
+    jne     .dn_tok                     ; head below, a chunk's tokens too, each in
+    cmp     dword [rel q35b_on], 0      ; turn (dn_dec_kh and dn_chunk_range group
+    jne     .dn_chunk                   ; them by key head)
     ; one token on the pool, as a prompt chunk's: per key head (dn_dec_kh)
     ; the conv of its channels, SiLU, the l2norms, then its value heads (a,
     ; b, the state update, the gated norm, silu(z) * o)
@@ -8748,6 +8783,8 @@ q35b_aleft: resq 1
 q35b_rctx:  resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; ... token contexts (gqa_attn_ctx)
 alignb 8
 q35b_qk:    resq 1                      ; q35b_qjob: K, and 1 for q4kf's inputs
+q35b_noq:   resq 1                      ; 1: q35b_bmm's inputs are already quantized
+q35b_qmain: resq 1                      ; 1: up to Q35B_QMAIN inputs quantized on the calling thread
 q35b_qkf:   resq 1
 q35b_msp:   resq 1                      ; the scheduler's stack
 q35b_W:     resq 1                      ; the parked matmul (token 0's arguments)
