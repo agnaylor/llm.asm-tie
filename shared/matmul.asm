@@ -1894,8 +1894,19 @@ q8v_prep:
     vzeroupper
     ret
 
+%ifndef Q8V_PFR
+%define Q8V_PFR 4                       ; rows ahead that q8v_range prefetches
+%endif
+%ifndef Q8V_R4K
+%define Q8V_R4K 2048                    ; K from which q8v_range takes 4-row passes
+%endif
+%ifndef Q8V_PFI
+%define Q8V_PFI prefetcht0              ; its prefetch instruction
+%endif
+
 ; q8v_quant1(x, K): quantize_x_q8_0 with g_q8vnni: the 1-token vector into
-; q8_xq / q8_xs and its xc / se rows (q8v_xc1, q8v_se1) for q8v_range.
+; q8_xq / q8_xs and its xc / se rows (q8v_xc1, q8v_se1) for q8v_range, and
+; from K = Q8V_R4K its block sums of xc (q8v_cb1) for the 4-row passes.
 q8v_quant1:
     push    rbx
     mov     rbx, rsi                    ; K
@@ -1909,19 +1920,43 @@ q8v_quant1:
     lea     rcx, [rel q8v_se1]
     mov     r8, rbx
     call    q8v_prep
+    cmp     rbx, Q8V_R4K
+    jb      .done
+    ; q8v_cb1[b] = the sum of block b's 8 xc dwords (exact int32)
+    lea     rdi, [rel q8v_xc1]
+    lea     rsi, [rel q8v_cb1]
+    xor     eax, eax
+    xor     ecx, ecx
+.cb:
+    vmovdqa ymm0, [rdi + rax]
+    vextracti128 xmm1, ymm0, 1
+    vpaddd  xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0x4E
+    vpaddd  xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0xB1
+    vpaddd  xmm0, xmm0, xmm1
+    vmovd   [rsi + rcx*4], xmm0
+    add     rax, 32
+    inc     ecx
+    cmp     rax, rbx
+    jb      .cb
+    vzeroupper
+.done:
     pop     rbx
     ret
 
 ; ----------------------------------------------------------------------------
 ; q8v_range: matmul_q8_0_range (one token) on AVX-512 VNNI, K a multiple of
 ; 128. Per row the operations of q8v_batch_range for one token, so ROWDOT's
-; bytes; two rows per pass share each activation load (the last row of an
-; odd range runs alone); the rows two passes ahead are prefetched as the
-; pass goes. A pass that holds a -128 weight byte is done again by ROWDOT.
+; bytes; from K = Q8V_R4K four rows per pass share each activation load and
+; one reduction of their block totals (Q8V_ROWS4), the rest two rows a pass
+; (the last row of an odd range alone); the rows Q8V_PFR rows ahead are
+; prefetched as the pass goes (c7i, 8 threads: 4 = 8 > 16 rows; prefetcht2
+; and no prefetch slower; four-row passes below K = 2048 slower).
 ; In: rdi = W, rdx = out, rcx = K, r8 = r0, r9 = r1.
 ; ----------------------------------------------------------------------------
 ; Q8V_ROWS R: R (1, 2) rows at rax / rbx, fp32 scales r8 / r9, out r14.
-; Uses r12 = q8_xq, r13 = q8v_xc1, r10 = q8v_se1, r11 = 4 rows of bytes
+; Uses r12 = q8_xq, r13 = q8v_xc1, r10 = q8v_se1, r11 = Q8V_PFR rows of bytes
 ; (prefetch distance), r15 = K; zmm31 = 0x80 bytes, k1 = 0xFF00.
 %macro Q8V_ROWS 1
     ; A5 (docs/VERIFICATION.md "What exact means"), ROWDOT_A5's sequence per
@@ -1998,6 +2033,140 @@ align 32
 %endrep
 %endmacro
 
+; Q8V_ROWS4 H: the 4 rows at rbp + i * [rsp + 0] (i = 0 .. 3), out r14; H = 0:
+; fp32 block scales, H = 1: fp16, widened as each group reads them (the same
+; fp32 values). Per row Q8V_ROWS's arithmetic (the same T_b, fl(ws_b * xs_b),
+; F[q] fma order and final sums), but the integer block totals of the 4 rows
+; are reduced together (one tree for 4 x 4 totals instead of one per row),
+; and the float steps run once for the 16 (row, block) lanes of a zmm:
+; F = zmm0, lane 4 r + q. Row pointers rax / rbx / rsi / rdi point at the
+; rows' ends (= their scales), rcx runs from -K to 0. zmm28 = q8f_tr.
+; The accumulators start at zero (zeroing idioms, no uop) and each block's
+; xc sum (q8v_cb1) is added once to the 4 rows' reduced totals: the same
+; integers as starting every row from a copy of the xc row, 8 zmm copies a
+; group fewer. Granite Rapids (Xeon 6975P-C) executes those copies on the
+; vector ports this loop is bound by: with them 4-row passes were 1-2%
+; slower than 2-row passes there, without them 2-4% faster.
+; Clobbers rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r12 (restored to q8_xq).
+%macro Q8V_ROWS4 1
+    mov     r8, [rsp + 0]
+    lea     rax, [rbp + r15]
+    lea     rbx, [rax + r8]
+    lea     rsi, [rbx + r8]
+    lea     rdi, [rsi + r8]
+    add     r12, r15
+    lea     r9, [rel q8v_cb1]
+    mov     rcx, r15
+    neg     rcx
+    xor     edx, edx
+    vxorps  xmm0, xmm0, xmm0
+align 32
+%%grp:
+    lea     r8, [rax + r11]
+    Q8V_PFI [r8 + rcx]
+    Q8V_PFI [r8 + rcx + 64]
+    lea     r8, [rbx + r11]
+    Q8V_PFI [r8 + rcx]
+    Q8V_PFI [r8 + rcx + 64]
+    lea     r8, [rsi + r11]
+    Q8V_PFI [r8 + rcx]
+    Q8V_PFI [r8 + rcx + 64]
+    lea     r8, [rdi + r11]
+    Q8V_PFI [r8 + rcx]
+    Q8V_PFI [r8 + rcx + 64]
+    vmovdqu8 zmm26, [r12 + rcx]
+    vmovdqu8 zmm27, [r12 + rcx + 64]
+%if %1
+    vbroadcasti32x4 zmm24, [r9 + rdx*2]         ; xc sums of the group's 4 blocks, x4
+%else
+    vbroadcasti32x4 zmm24, [r9 + rdx]
+%endif
+%assign %%i 0
+%rep 4
+%assign %%a 8 + 2 * %%i
+%assign %%b 9 + 2 * %%i
+%if %%i == 0
+%define %%R rax
+%elif %%i == 1
+%define %%R rbx
+%elif %%i == 2
+%define %%R rsi
+%else
+%define %%R rdi
+%endif
+    vpxord  zmm16, zmm31, [%%R + rcx]
+    vpxord  zmm%[%%a], zmm%[%%a], zmm%[%%a]
+    vpdpbusd zmm%[%%a], zmm16, zmm26    ; blocks 0, 1
+    vpxord  zmm17, zmm31, [%%R + rcx + 64]
+    vpxord  zmm%[%%b], zmm%[%%b], zmm%[%%b]
+    vpdpbusd zmm%[%%b], zmm17, zmm27    ; blocks 2, 3
+%undef %%R
+%assign %%i %%i + 1
+%endrep
+%if %1
+    vbroadcastf32x4 zmm23, [r10 + rdx*2]        ; xs of the group's 4 blocks, x4
+    vmovq   xmm22, [rax + rdx]
+    vpinsrq xmm22, xmm22, [rbx + rdx], 1
+    vmovq   xmm21, [rsi + rdx]
+    vpinsrq xmm21, xmm21, [rdi + rdx], 1
+    vinserti32x4 ymm22, ymm22, xmm21, 1
+    vcvtph2ps zmm22, ymm22                      ; ws, lane 4 r + q (exact widening)
+%else
+    vbroadcastf32x4 zmm23, [r10 + rdx]
+    vmovups xmm22, [rax + rdx]
+    vinsertf32x4 zmm22, zmm22, [rbx + rdx], 1
+    vinsertf32x4 zmm22, zmm22, [rsi + rdx], 2
+    vinsertf32x4 zmm22, zmm22, [rdi + rdx], 3
+%endif
+    vmulps  zmm22, zmm23, zmm22                 ; fl(ws * xs)
+    ; row i: zmm(8+2i) = blocks 0, 1 (two 128-bit lanes each), zmm(9+2i) = 2, 3
+%assign %%i 0
+%rep 4
+%assign %%a 8 + 2 * %%i
+%assign %%b 9 + 2 * %%i
+    vshufi32x4 zmm16, zmm%[%%a], zmm%[%%b], 0x88
+    vshufi32x4 zmm%[%%a], zmm%[%%a], zmm%[%%b], 0xDD
+    vpaddd  zmm%[%%a], zmm%[%%a], zmm16  ; lane k: block k, 4 partial sums
+%assign %%i %%i + 1
+%endrep
+    vpunpckldq zmm16, zmm8, zmm10
+    vpunpckhdq zmm8, zmm8, zmm10
+    vpaddd  zmm8, zmm8, zmm16                   ; lane k: a02 b02 a13 b13
+    vpunpckldq zmm16, zmm12, zmm14
+    vpunpckhdq zmm12, zmm12, zmm14
+    vpaddd  zmm12, zmm12, zmm16                 ; lane k: c02 d02 c13 d13
+    vpunpcklqdq zmm16, zmm8, zmm12
+    vpunpckhqdq zmm8, zmm8, zmm12
+    vpaddd  zmm8, zmm8, zmm16                   ; lane k: T_k - cb_k of rows 0 .. 3
+    vpermd  zmm8, zmm28, zmm8                   ; lane 4 r + q: T_q - cb_q of row r
+    vpaddd  zmm8, zmm8, zmm24                   ; T_q
+    vcvtdq2ps zmm8, zmm8
+    vfmadd231ps zmm0, zmm8, zmm22
+    add     rcx, 128
+%if %1
+    add     rdx, 8
+%else
+    add     rdx, 16
+%endif
+    test    rcx, rcx
+    jnz     %%grp
+    vxorps  xmm3, xmm3, xmm3
+%assign %%r 0
+%rep 4
+%if %%r == 0
+    vmovaps xmm1, xmm0
+%else
+    vextractf32x4 xmm1, zmm0, %%r
+%endif
+    vhaddps xmm2, xmm1, xmm1            ; F0+F1, F2+F3
+    vhaddps xmm2, xmm2, xmm2            ; (F0+F1)+(F2+F3)
+    vaddss  xmm2, xmm2, xmm3            ; + t (0: K a multiple of 128)
+    vmovss  [r14 + %%r*4], xmm2
+%assign %%r %%r + 1
+%endrep
+    sub     r12, r15
+%endmacro
+
 q8v_range:
     push    rbx
     push    rbp
@@ -2023,7 +2192,7 @@ q8v_range:
 .stride:
     add     rax, rcx
     mov     [rsp + 0], rax
-    lea     r11, [rax * 4]              ; prefetch: two passes ahead
+    imul    r11, rax, Q8V_PFR           ; prefetch distance (bytes)
     lea     r14, [rdx + r8 * 4]         ; out of the first row
     imul    r8, rax
     lea     rbp, [rdi + r8]             ; first row
@@ -2032,6 +2201,30 @@ q8v_range:
     lea     r10, [rel q8_xs]
     vpbroadcastb zmm31, [rel q8v_x80]
     vmovdqu32 zmm30, [rel q8a5_perm]
+    vmovdqu32 zmm28, [rel q8f_tr]
+    cmp     r15, Q8V_R4K
+    jb      .pass
+    cmp     qword [rsp + 80], 0
+    je      .pass4
+    ; fp16 scales (v2 files, GGUF): Q8V_ROWS4 reads them in place
+.pass4_h:
+    cmp     qword [rsp + 8], 4
+    jb      .pass
+    Q8V_ROWS4 1
+    add     r14, 16
+    mov     rax, [rsp + 0]
+    lea     rbp, [rbp + rax * 4]
+    sub     qword [rsp + 8], 4
+    jmp     .pass4_h
+.pass4:
+    cmp     qword [rsp + 8], 4
+    jb      .pass
+    Q8V_ROWS4 0
+    add     r14, 16
+    mov     rax, [rsp + 0]
+    lea     rbp, [rbp + rax * 4]
+    sub     qword [rsp + 8], 4
+    jmp     .pass4
 .pass:
     cmp     qword [rsp + 8], 2
     jb      .one
@@ -3045,6 +3238,8 @@ alignb 64
 q8v_xc1:      resb Q8_MAX_K             ; the 1-token vector's (q8v_quant1)
 alignb 64
 q8v_se1:      resb Q8_MAX_K
+alignb 64
+q8v_cb1:      resb Q8_MAX_K / 8         ; its block sums of xc (q8v_quant1, K >= Q8V_R4K)
 alignb 4096
 q4kf_xq:      resb Q8B_MAX_N * Q8B_XQ_STRIDE        ; q4kf inputs (matmul_q4kf.inc)
 alignb 64
