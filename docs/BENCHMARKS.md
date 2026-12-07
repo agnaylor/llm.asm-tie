@@ -4,6 +4,26 @@ Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says 
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
 
+## AMD `--fast-native`, December 2026
+
+`--fast-native` ([USAGE.md](USAGE.md#exact-and-fast-mode)) is `--fast-prompt`, and while generating it reads a GGUF file's Q6_K matrices, and the q|k|v groups whose attn_v is Q6_K next to Q4_K attn_q and attn_k, as the file's rows (6.56 and 4.5 bits a weight) instead of the 8.5-bit rows they become at load. A Q4_K_M file has them in half its layers (attn_v, ffn_down) and as its LM head, so each generated token reads about as many bytes as llama.cpp's. The server turns it on by itself on AMD CPUs with AVX-512 VNNI. Decode tok/s writing 64 tokens after a one-word prompt and after one of about 2,300 tokens (`-c 8192`), all 16 vCPUs, best of 5 interleaved rounds: main's server mode (`--fast-prompt`) / `--fast-native` / llama.cpp b12855 `llama-bench -t 16` at depth 0 or 2,048, the faster of `-fa 0` and `-fa 1`, on the same instance:
+
+| instance | model | no context | ~2,300 tokens |
+|---|---|---:|---:|
+| c7a.4xlarge (EPYC 9R14) | Qwen3-1.7B Q4_K_M | 57.9 / 65.7 / 60.5 | 49.4 / 54.8 / 45.3 |
+| c7a.4xlarge (EPYC 9R14) | Mistral-7B Q4_K_M | 16.06 / 17.60 / 17.03 | 15.21 / 16.45 / 15.02 |
+| c7a.4xlarge (EPYC 9R14) | Qwen3-14B Q4_K_M | 8.07 / 8.93 / 8.81 | 7.65 / 8.40 / 8.12 |
+| c8a.4xlarge (EPYC 9R45) | Qwen3-1.7B Q4_K_M | 82.5 / 94.3 / 84.7 | 70.6 / 78.9 / 69.0 |
+| c8a.4xlarge (EPYC 9R45) | Mistral-7B Q4_K_M | 22.8 / 25.0 / 24.2 |  |
+
+`--exact` decode is unchanged (c7a Mistral 16.04 / 16.03, Qwen3-14B 8.07 / 8.07). Prompts read the 8-bit rows with `--fast-prompt`'s kernels in both modes, at the same places in memory (the copies sit after the layers): c7a, median of 14 runs in ABBA order, Mistral 512 tokens 220.7 / 221.3, 2,048 tokens 201.5 / 201.7, Qwen3-14B 512 tokens 116.6 / 116.4. On c8a, best of 7, 512 tokens: Mistral 398.2 / 400.1, Qwen3-1.7B 1986 / 1972.
+
+Peak RSS writing 8 tokens (c7a): Qwen3-1.7B 1,279 / 1,419 MB (+11%), Mistral-7B 4,897 / 5,856 MB (+20%), Qwen3-14B 10,754 / 12,429 MB (+16%): the loader keeps the 8-bit rows for prompts and the file's rows for generating. Exact mode and `--fast-prompt` keep main's memory.
+
+The output is the same on every thread count and on ARM and x86 (Qwen3-1.7B and Mistral-7B at `-t 1, 8` and all CPUs on c7i and c8a against c6g; `make test-fast-native-x86`, `make test-arch-parity`), and differs from `--fast-prompt`'s. Elsewhere it is not the default: on c7i (Sapphire Rapids) it writes faster too (Qwen3-1.7B 69.9 / 73.4, Mistral 19.1 / 20.0 with `--fast-prompt` / `--fast-native`) but Intel keeps `--fast-prompt`; on Graviton, where decode is limited by arithmetic more than by memory, `--fast` / `--fast-native` (an earlier build, the same arithmetic): c7g Qwen3-1.7B 127.5 / 138.6, Mistral 38.4 / 39.1; c8g 164.3 / 160.8 and 45.1 / 43.7; c6g Qwen3-1.7B 103.9 / 103.1.
+
+Default modes, main / this build, best of 5 to 7: c7i `--fast-prompt` Qwen3-1.7B 69.84 / 69.87, 2,300 tokens 58.22 / 58.26, `--exact` 69.46 / 69.32; c8g `--fast` Mistral 46.54 / 46.40, 2,300 tokens 38.77 / 38.61, Qwen3-1.7B 163.17 / 162.87, `--exact` 46.35 / 46.36 and 163.39 / 162.51; c7g `--fast` Mistral 38.08 / 38.04, 2,300 tokens 32.42 / 32.41, Qwen3-1.7B 131.08 / 131.34, `--exact` 37.95 / 37.95 and 130.36 / 130.23; c6g `--fast` Mistral 29.50 / 29.37, `--exact` 29.34 / 29.24. The same binary run twice in these rounds differs by up to 0.3%.
+
 ## Exact mode, December 2026
 
 Exact mode now does one float step per block of 32 ([What exact means](VERIFICATION.md#what-exact-means)), so it runs on the VNNI and AMX kernels on x86 and the `sdot`/`smmla` kernels on ARM. Prompt of 560 tokens, then 128 tokens written, `--exact`, best of 3, tok/s, previous exact / current exact. Every row's output is the same bytes on all three machines at 1, 8 and 16 threads.

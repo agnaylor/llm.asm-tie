@@ -556,8 +556,8 @@ behind it, so a long chat request delays both. The wait ends with the
 request's timeout or when its client goes away.
 
 Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
-floats where the server starts the engine with `--fast` or `--fast-prompt`
-(Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
+floats where the server starts the engine with `--fast`, `--fast-prompt` or
+`--fast-native` (Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16` or `--kv f32`
 in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
 follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
@@ -622,25 +622,32 @@ on every machine and at any thread count, at full speed. The mode flags
 change how prompt chunks read Q4_K matrices (activations rounded per 256
 values, not exact) and keep the KV cache in 16-bit floats
 ([VERIFICATION.md](../docs/VERIFICATION.md#16-bit-kv-cache)); both modes give
-the same bytes on every machine. On Intel CPUs with AMX-INT8 and AMD CPUs with AVX-512
-VNNI the server starts the engine with `--fast-prompt`, on arm64 with
-`--fast`; on other x86-64 CPUs and any engine run through `ENGINE_RUN` the
+the same bytes on every machine. On Intel CPUs with AMX-INT8 the server
+starts the engine with `--fast-prompt`, on AMD CPUs with AVX-512 VNNI with
+`--fast-native`, on arm64 with `--fast`; on other x86-64 CPUs and any engine run through `ENGINE_RUN` the
 engine keeps its exact default. For the released images, which hold Q8_0
 weights, the modes differ only in the KV cache (`--kv f32` in `ENGINE_ARGS`
 gives exact mode's bytes in fast mode). Qwen3.5 models (Kev included) keep
-exact mode on x86-64. Both engines take the same three flags with the same
-meaning (`--exact`, the default; `--fast`; `--fast-prompt`), with
-slots in every mode on both.
+exact mode on x86-64. Both engines take the same flags with the same
+meaning (`--exact`, the default; `--fast`; `--fast-prompt`; `--fast-native`), with
+slots in every mode on both. `--fast-native` is `--fast-prompt`, and while
+generating it reads a GGUF file's Q6_K matrices, and the q|k|v groups whose
+attn_v is Q6_K next to Q4_K attn_q and attn_k (Q4_K_M files), as the file's
+6- and 4-bit rows instead of the 8-bit rows they become at load: fewer
+bytes per token, so faster decoding on AMD EPYC, other bytes than
+`--fast-prompt` (the same on ARM and x86 and at every thread count), and
+more memory (prompts still read the 8-bit rows, at `--fast-prompt`'s speed); see
+[USAGE.md](../docs/USAGE.md#exact-and-fast-mode).
 
 - `TIE_EXACT=1` (or `-exact`) keeps exact mode on those CPUs too (it matters for Q4_K weights).
-- A mode flag in `ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`, or
-  `--kernel avx2`) wins over both: the server passes it as given.
+- A mode flag in `ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`,
+  `--fast-native`, or `--kernel avx2`) wins over both: the server passes it as given.
 - The server reads the CPU flags from `/proc/cpuinfo` at start and logs one
-  line, `prompt mode mode=fast-prompt why=AMX-INT8` (`why="AMD AVX-512 VNNI"`
-  on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`,
+  line, `prompt mode mode=fast-prompt why=AMX-INT8` (`mode=fast-native
+  why="AMD AVX-512 VNNI"` on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`,
   and the `listening` line shows the engine's full command.
 - The engine's own default (`asm-llm` on the command line) stays exact.
-- The KV cache follows the mode: 16-bit floats with `--fast` and `--fast-prompt`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16` or `--kv f32` in `ENGINE_ARGS` is passed as given.
+- The KV cache follows the mode: 16-bit floats with `--fast`, `--fast-prompt` and `--fast-native`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16` or `--kv f32` in `ENGINE_ARGS` is passed as given.
 
 ## Workers
 
@@ -681,8 +688,8 @@ Every flag has an environment variable; the flag wins.
 | `-listen` | `LISTEN` | `:8080` | listen address |
 | `-engine` | `ENGINE_PATH` | `/asm-llm` | engine binary |
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
-| `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
-| `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64) or `--fast-prompt` (Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI) |
+| `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
+| `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
