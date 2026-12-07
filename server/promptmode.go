@@ -9,15 +9,20 @@ import (
 
 // Engine mode. Both engines take the same flags with the same meaning:
 // --exact (their default: the same bytes on every machine and thread count),
-// --fast (the fast 8-bit kernels throughout) and --fast-prompt (fast while
-// reading a prompt, exact while generating). The server picks the mode that
-// was measured faster on the CPU, unless the operator chose one: TIE_EXACT=1
-// (-exact), or a mode flag in ENGINE_ARGS (--exact, --fast, --fast-prompt, or
-// --kernel avx2, which the fast kernels cannot use).
+// --fast (the fast 8-bit kernels throughout), --fast-prompt (fast while
+// reading a prompt, exact while generating) and --fast-native (--fast-prompt,
+// and generating reads a GGUF file's Q6_K matrices, and q|k|v groups whose v
+// is Q6_K, as the file's rows: fewer bytes per token, more memory). The
+// server picks the mode that was measured faster on the CPU, unless the
+// operator chose one: TIE_EXACT=1 (-exact), or a mode flag in ENGINE_ARGS
+// (--exact, --fast, --fast-prompt, --fast-native, or --kernel avx2, which
+// the fast kernels cannot use).
 //   arm64: --fast (Graviton: the fast kernels read and generate faster)
-//   x86-64, Intel CPUs with AMX-INT8 (Sapphire Rapids and later) and AMD CPUs
-//          with AVX-512 VNNI (Zen 4 and later): --fast-prompt, prompts 1.3 to
-//          2.9 times as fast (the fast kernels generate no faster there)
+//   x86-64, Intel CPUs with AMX-INT8 (Sapphire Rapids and later):
+//          --fast-prompt, prompts 1.3 to 2.9 times as fast (the fast kernels
+//          generate no faster there)
+//   x86-64, AMD CPUs with AVX-512 VNNI (Zen 4 and later): --fast-native,
+//          the prompts of --fast-prompt and faster generating (EPYC 9R14)
 //   other x86-64 (Intel with AVX-512 VNNI but no AMX is not measured): exact
 
 // cpuField is the value of the first "name : value" line in /proc/cpuinfo,
@@ -45,7 +50,11 @@ func cpuFlags(cpuinfo string) map[string]bool {
 	return m
 }
 
+const amdVNNI = "AMD AVX-512 VNNI"
+
 // fastPromptCPU says why --fast-prompt pays on this CPU, "" if it does not.
+// On AMD the server starts the engine with --fast-native (its prompts are
+// those of --fast-prompt).
 // The engine's --fast-prompt needs AVX-512 F, DQ, BW, VL and VNNI.
 func fastPromptCPU(cpuinfo string) string {
 	flags := cpuFlags(cpuinfo)
@@ -58,7 +67,7 @@ func fastPromptCPU(cpuinfo string) string {
 		return "AMX-INT8"
 	}
 	if cpuField(cpuinfo, "vendor_id") == "AuthenticAMD" {
-		return "AMD AVX-512 VNNI"
+		return amdVNNI
 	}
 	return ""
 }
@@ -75,6 +84,8 @@ func userMode(engineArgs string) string {
 			mode = "fast"
 		case "--fast-prompt":
 			mode = "fast-prompt"
+		case "--fast-native":
+			mode = "fast-native"
 		case "--kernel":
 			if i+1 < len(f) && f[i+1] == "avx2" && mode == "" {
 				mode = "exact"
@@ -108,6 +119,9 @@ func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string)
 	}
 	if qwen35Model(c.ModelPath) {
 		return c.EngineArgs, "exact", "Qwen3.5 model"
+	}
+	if cpu == amdVNNI {
+		return strings.TrimSpace(c.EngineArgs + " --fast-native"), "fast-native", cpu
 	}
 	return strings.TrimSpace(c.EngineArgs + " --fast-prompt"), "fast-prompt", cpu
 }

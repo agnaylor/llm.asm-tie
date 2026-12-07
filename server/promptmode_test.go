@@ -31,7 +31,11 @@ func TestChoosePromptMode(t *testing.T) {
 		{"spr --fast-prompt given", "--fast-prompt", "", "amd64", spr, true, "--fast-prompt", "fast-prompt", "ENGINE_ARGS"},
 		{"spr --kernel avx2", "--kernel avx2", "", "amd64", spr, false, "--kernel avx2", "exact", "ENGINE_ARGS"},
 		{"spr under a runner", "", "qemu-x86_64", "amd64", spr, false, "", "exact", "ENGINE_RUN set"},
-		{"zen4", "", "", "amd64", zen4, false, "--fast-prompt", "fast-prompt", "AMD AVX-512 VNNI"},
+		{"zen4", "", "", "amd64", zen4, false, "--fast-native", "fast-native", "AMD AVX-512 VNNI"},
+		{"zen4 keeps other args", "-c 4096", "", "amd64", zen4, false, "-c 4096 --fast-native", "fast-native", "AMD AVX-512 VNNI"},
+		{"zen4 --fast-prompt", "--fast-prompt", "", "amd64", zen4, false, "--fast-prompt", "fast-prompt", "ENGINE_ARGS"},
+		{"spr --fast-native", "--fast-native", "", "amd64", spr, false, "--fast-native", "fast-native", "ENGINE_ARGS"},
+		{"arm64 --fast-native", "--fast-native", "", "arm64", "", false, "--fast-native", "fast-native", "ENGINE_ARGS"},
 		{"zen4 TIE_EXACT", "", "", "amd64", zen4, true, "", "exact", "TIE_EXACT"},
 		{"zen4 --exact", "--exact", "", "amd64", zen4, false, "--exact", "exact", "ENGINE_ARGS"},
 		{"zen3", "", "", "amd64", zen3, false, "", "exact", "no AMX-INT8, not AMD"},
@@ -116,7 +120,7 @@ func TestPromptModeQwen35(t *testing.T) {
 			t.Errorf("%s: got %q %q, want %q %q", tc.path, mode, why, tc.mode, tc.why)
 		}
 		if tc.why == "AMX-INT8" {
-			tc.why = "AMD AVX-512 VNNI"
+			tc.mode, tc.why = "fast-native", "AMD AVX-512 VNNI"
 		}
 		if _, mode, why := choosePromptMode(Config{ModelPath: tc.path}, "amd64", zen4); mode != tc.mode || why != tc.why {
 			t.Errorf("zen4 %s: got %q %q, want %q %q", tc.path, mode, why, tc.mode, tc.why)
