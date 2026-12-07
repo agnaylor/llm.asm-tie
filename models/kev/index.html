@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=16">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=11">
+<link rel="stylesheet" href="/models.css?v=12">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -47,11 +47,6 @@
       <li class="l2"><a href="#variants">Variants</a></li>
       <li class="l2"><a href="#get">Get it</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
-      <li class="l3"><a href="#docker">Docker</a></li>
-      <li class="l3"><a href="#aci">Azure Container Instances</a></li>
-      <li class="l3"><a href="#azure-vm">Azure ARM VM running the container</a></li>
-      <li class="l3"><a href="#aws-ec2">AWS EC2 (Graviton) running the container</a></li>
-      <li class="l3"><a href="#gcp-vm">Google Cloud VM (Axion ARM) running the container</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-systemone">POST /v1/systemone</a></li>
       <li class="l3"><a href="#get-v1-models">GET /v1/models</a></li>
@@ -121,8 +116,16 @@
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <div class="platforms" data-platforms>
+    <div class="platform-tabs" role="tablist" aria-label="Where to run it" hidden>
+      <button type="button" role="tab" id="tab-docker" aria-controls="stand-docker" aria-selected="true" tabindex="0" data-platform="docker">Docker</button>
+      <button type="button" role="tab" id="tab-aws" aria-controls="stand-aws" aria-selected="false" tabindex="-1" data-platform="aws">AWS</button>
+      <button type="button" role="tab" id="tab-azure" aria-controls="stand-azure" aria-selected="false" tabindex="-1" data-platform="azure">Azure</button>
+      <button type="button" role="tab" id="tab-gcp" aria-controls="stand-gcp" aria-selected="false" tabindex="-1" data-platform="gcp">Google Cloud</button>
+    </div>
+    <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
+    <h3 id="docker" class="notoc">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-kev-4b-q8_0
@@ -135,54 +138,10 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+    <div class="platform-panel" id="stand-aws" data-platform="aws">
   <section class="recipe">
-    <h3 id="aci">Azure Container Instances <span class="badge ok">verified</span></h3>
-    <p>The quickest way onto Azure. One container, a public IP, billed per second.</p>
-    <div class="cmd multi"><pre class="snippet"><code>az provider register --namespace Microsoft.ContainerInstance --wait   # once per subscription
-az group create --name tie-rg --location westus2
-TOKEN=$(openssl rand -hex 24)
-az container create --resource-group tie-rg --name tie \
-  --image ghcr.io/jpr5/tie:server-kev-4b-q8_0 --os-type Linux \
-  --cpu 4 --memory 8 --ports 8080 --ip-address Public \
-  --secure-environment-variables API_KEY=$TOKEN
-HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-    <ul class="gotchas">
-      <li>ACI runs x86-64 only, at most 4 vCPU per container. We measured 20.8 s for one request here (the first after start). On a c7a.4xlarge (AMD EPYC, 16 vCPU) a request takes 4.7 s (median).</li>
-      <li>The IP is public and the traffic is plain HTTP, so the token crosses the internet in the clear. For anything real, put it in a VNet (<code>--vnet</code>, <code>--subnet</code>) instead.</li>
-      <li>The first start pulls the whole image (about 4.5 GB); allow a few minutes before <code>/readyz</code> answers.</li>
-      <li>A new subscription can run 4 vCPU of containers per region, so one of these at a time.</li>
-    </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  </section>
-  <section class="recipe">
-    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge ok">verified</span></h3>
-    <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
-    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-cat &gt; cloud-init.yaml &lt;&lt;EOF
-#cloud-config
-package_update: true
-packages: [docker.io]
-runcmd:
-  - systemctl enable --now docker
-  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-kev-4b-q8_0
-EOF
-az group create --name tie-rg --location westus2
-az vm create --resource-group tie-rg --name tie \
-  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D4ps_v5 \
-  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys
-az vm open-port --resource-group tie-rg --name tie --port 8080
-HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-    <ul class="gotchas">
-      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and Kev is slow on it: we measured 5.6 s per request here (median of 3), where a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms. Use 16 vCPU for real use, and ask Azure to raise the vCPU limit first.</li>
-      <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
-      <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
-      <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
-      <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
-    </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  </section>
-  <section class="recipe">
-    <h3 id="aws-ec2">AWS EC2 (Graviton) running the container <span class="badge warn">needs verification</span></h3>
+    <h3 id="aws-ec2" class="notoc">AWS EC2 (Graviton) running the container <span class="badge warn">needs verification</span></h3>
     <p>An arm64 Ubuntu instance that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -222,8 +181,58 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
 aws ec2 wait instance-terminated --instance-ids $ID
 aws ec2 delete-security-group --group-id $SG</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+    <div class="platform-panel" id="stand-azure" data-platform="azure">
   <section class="recipe">
-    <h3 id="gcp-vm">Google Cloud VM (Axion ARM) running the container <span class="badge warn">needs verification</span></h3>
+    <h3 id="aci" class="notoc">Azure Container Instances <span class="badge ok">verified</span></h3>
+    <p>The quickest way onto Azure. One container, a public IP, billed per second.</p>
+    <div class="cmd multi"><pre class="snippet"><code>az provider register --namespace Microsoft.ContainerInstance --wait   # once per subscription
+az group create --name tie-rg --location westus2
+TOKEN=$(openssl rand -hex 24)
+az container create --resource-group tie-rg --name tie \
+  --image ghcr.io/jpr5/tie:server-kev-4b-q8_0 --os-type Linux \
+  --cpu 4 --memory 8 --ports 8080 --ip-address Public \
+  --secure-environment-variables API_KEY=$TOKEN
+HOST=$(az container show --resource-group tie-rg --name tie --query ipAddress.ip -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>ACI runs x86-64 only, at most 4 vCPU per container. We measured 20.8 s for one request here (the first after start). On a c7a.4xlarge (AMD EPYC, 16 vCPU) a request takes 4.7 s (median).</li>
+      <li>The IP is public and the traffic is plain HTTP, so the token crosses the internet in the clear. For anything real, put it in a VNet (<code>--vnet</code>, <code>--subnet</code>) instead.</li>
+      <li>The first start pulls the whole image (about 4.5 GB); allow a few minutes before <code>/readyz</code> answers.</li>
+      <li>A new subscription can run 4 vCPU of containers per region, so one of these at a time.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="azure-vm" class="notoc">Azure ARM VM running the container <span class="badge ok">verified</span></h3>
+    <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+cat &gt; cloud-init.yaml &lt;&lt;EOF
+#cloud-config
+package_update: true
+packages: [docker.io]
+runcmd:
+  - systemctl enable --now docker
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-kev-4b-q8_0
+EOF
+az group create --name tie-rg --location westus2
+az vm create --resource-group tie-rg --name tie \
+  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D4ps_v5 \
+  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys
+az vm open-port --resource-group tie-rg --name tie --port 8080
+HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. This is the smallest Arm VM a new Azure subscription can start (its default limit is 4 vCPU per region), and Kev is slow on it: we measured 5.6 s per request here (median of 3), where a c8g.4xlarge (AWS Graviton4, 16 vCPU) takes 452 ms. Use 16 vCPU for real use, and ask Azure to raise the vCPU limit first.</li>
+      <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
+      <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
+      <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
+      <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+    </div>
+    <div class="platform-panel" id="stand-gcp" data-platform="gcp">
+  <section class="recipe">
+    <h3 id="gcp-vm" class="notoc">Google Cloud VM (Axion ARM) running the container <span class="badge warn">needs verification</span></h3>
     <p>An Arm64 Ubuntu VM on Google&#39;s Axion (C4A) that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -256,6 +265,8 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
 gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+  </div>
 
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address (<code>localhost</code> for Docker) and <code>TOKEN</code> to the token you gave the server.</p>
@@ -308,16 +319,15 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers">
     <thead><tr><th>Model</th><th>Where</th><th>Measured</th><th>Tier</th></tr></thead>
-    <tbody>
-      <tr><td class="k">Kev-4B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), release 0.5.4</td><td class="n">452 ms per request</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Kev-4B</td><td class="q">c9g.4xlarge (AWS Graviton5, 16 vCPU), release 0.5.4</td><td class="n">444 ms per request</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Kev-4B</td><td class="q">c7g.4xlarge (AWS Graviton3, 16 vCPU), release 0.5.4</td><td class="n">533 ms per request</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Kev-4B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), release 0.5.3</td><td class="n">4.7 s per request</td><td><span class="badge off">batch only</span></td></tr>
-      <tr><td class="k">Kev-4B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), release 0.5.3</td><td class="n">5.2 s per request</td><td><span class="badge off">batch only</span></td></tr>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Kev-4B</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> c8g.4xlarge (AWS Graviton4, 16 vCPU), release 0.5.4</td><td class="n v">452 ms per request</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Kev-4B</span></td><td class="q">c9g.4xlarge (AWS Graviton5, 16 vCPU), release 0.5.4</td><td class="n v">444 ms per request</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Kev-4B</span></td><td class="q">c7g.4xlarge (AWS Graviton3, 16 vCPU), release 0.5.4</td><td class="n v">533 ms per request</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Kev-4B</span></td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), release 0.5.3</td><td class="n v">4.7 s per request</td><td class="tr"><span class="badge off">batch only</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Kev-4B</span></td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), release 0.5.3</td><td class="n v">5.2 s per request</td><td class="tr"><span class="badge off">batch only</span></td></tr>
     </tbody>
   </table></div>
-  <p class="note"><strong>Recommended for Kev-4B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), release 0.5.4, 452 ms per request.</p>
-  <p class="note"><span class="badge ok">good</span> about 1 second or less per request; <span class="badge off">batch only</span> slower. A decision sits inside someone else's request, so time per request is what counts. <a href="#how">Why</a></p>
+  <p class="note legend"><span class="badge ok">good</span> 1 s or less per request · <span class="badge off">batch only</span> slower · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. A decision sits inside someone else's request, so time per request is what counts. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
@@ -370,7 +380,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=2" defer></script>
+<script src="/models.js?v=3" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>

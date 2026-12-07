@@ -60,3 +60,63 @@
   });
   pick();
 })();
+
+// "Stand it up": one tab per platform. Without JavaScript every panel shows, one after another.
+// The last platform picked is kept across model pages; a link to a panel (#stand-aws) or to a
+// recipe inside one (#aws-ami) opens that tab.
+(() => {
+  const box = document.querySelector('[data-platforms]');
+  const list = box && box.querySelector('[role="tablist"]');
+  if (!list) return;
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  const panels = tabs.map(t => document.getElementById(t.getAttribute('aria-controls')));
+  const KEY = 'tie.platform';
+  const load = () => { try { return localStorage.getItem(KEY); } catch (e) { return null; } };
+  const save = v => { try { localStorage.setItem(KEY, v); } catch (e) { /* private mode, storage off */ } };
+
+  const show = i => tabs.forEach((t, j) => {
+    const on = j === i;
+    t.setAttribute('aria-selected', String(on));
+    t.tabIndex = on ? 0 : -1;
+    panels[j].hidden = !on;
+  });
+  // The tab holding the element the address points at, or -1.
+  const target = () => {
+    const id = decodeURIComponent(location.hash.slice(1));
+    const el = id && document.getElementById(id);
+    const i = el ? panels.findIndex(p => p.contains(el)) : -1;
+    return i < 0 ? null : { i, el: panels[i] === el ? list : el };
+  };
+  const follow = instant => {
+    const t = target();
+    if (!t) return false;
+    show(t.i);
+    t.el.scrollIntoView(instant === true ? { behavior: 'instant' } : undefined);
+    return true;
+  };
+
+  panels.forEach((p, i) => { p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', tabs[i].id); });
+  list.hidden = false;
+  box.classList.add('tabbed');
+  if (!follow(true)) {
+    const i = tabs.findIndex(t => t.dataset.platform === load());
+    show(i < 0 ? 0 : i);
+  }
+  addEventListener('hashchange', follow);
+
+  const pick = (i, focus) => {
+    show(i);
+    save(tabs[i].dataset.platform);
+    if (focus) tabs[i].focus();
+  };
+  tabs.forEach((t, i) => t.addEventListener('click', () => pick(i)));
+  list.addEventListener('keydown', e => {
+    const i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const n = tabs.length;
+    const j = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+    if (j === undefined) return;
+    e.preventDefault();
+    pick(j, true);
+  });
+})();

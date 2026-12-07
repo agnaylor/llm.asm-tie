@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=16">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=11">
+<link rel="stylesheet" href="/models.css?v=12">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -48,8 +48,6 @@
       <li class="l2"><a href="#get">Get it</a></li>
       <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
-      <li class="l3"><a href="#docker">Docker</a></li>
-      <li class="l3"><a href="#server">Your own server</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
       <li class="l2"><a href="#sizing">Sizing and speed</a></li>
@@ -122,8 +120,14 @@ build/a64/asm-llm -m models/Qwen3.6-35B-A3B-Q8_0.gguf -p &quot;What is 2+2?&quot
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <div class="platforms" data-platforms>
+    <div class="platform-tabs" role="tablist" aria-label="Where to run it" hidden>
+      <button type="button" role="tab" id="tab-docker" aria-controls="stand-docker" aria-selected="true" tabindex="0" data-platform="docker">Docker</button>
+      <button type="button" role="tab" id="tab-server" aria-controls="stand-server" aria-selected="false" tabindex="-1" data-platform="server">Your own server</button>
+    </div>
+    <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge warn">needs verification</span></h3>
+    <h3 id="docker" class="notoc">Docker <span class="badge warn">needs verification</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker and about 25 GiB of memory. The image holds no model: on first start it downloads the pinned 22.1 GB UD-Q4_K_M file into the <code>tie-models</code> volume, continues a cut transfer, checks the size and sha256, and only then serves. <code>API_KEY</code> turns on the bearer token.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
@@ -139,8 +143,10 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+    <div class="platform-panel" id="stand-server" data-platform="server">
   <section class="recipe">
-    <h3 id="server">Your own server <span class="badge warn">needs verification</span></h3>
+    <h3 id="server" class="notoc">Your own server <span class="badge warn">needs verification</span></h3>
     <p>On the machine you built on, start the server on the model file; <code>API_KEY</code> turns on the bearer token. This also runs the 8-bit file, which no image carries.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
@@ -151,6 +157,8 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer.</li>
     </ul>
   </section>
+    </div>
+  </div>
 
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
@@ -173,17 +181,17 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers">
-    <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
-    <tbody>
-      <tr><td class="k">Qwen3.6-35B-A3B, Q8_0</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads</td><td class="n">38.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.6-35B-A3B, Q8_0</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">46.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads</td><td class="n">40.4 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">50.5 tok/s</td><td><span class="badge ok">good</span></td></tr>
+    <thead><tr><th>Model</th><th>Where</th><th>Threads</th><th>Writing speed</th><th>Tier</th></tr></thead>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Qwen3.6-35B-A3B, Q8_0</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> r7g.4xlarge (AWS Graviton3, 16 vCPU)</td><td class="n t">8</td><td class="n v">38.7 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen3.6-35B-A3B, Q8_0</span></td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU)</td><td class="n t">16</td><td class="n v">46.8 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> r7g.4xlarge (AWS Graviton3, 16 vCPU)</td><td class="n t">8</td><td class="n v">40.4 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen3.6-35B-A3B, UD-Q4_K_M</span></td><td class="q">r7g.4xlarge (AWS Graviton3, 16 vCPU)</td><td class="n t">16</td><td class="n v">50.5 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
     </tbody>
   </table></div>
-  <p class="note"><strong>Recommended for Qwen3.6-35B-A3B, Q8_0:</strong> r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads, 38.7 tok/s.</p>
-  <p class="note"><strong>Recommended for Qwen3.6-35B-A3B, UD-Q4_K_M:</strong> r7g.4xlarge (AWS Graviton3, 16 vCPU), 8 threads, 40.4 tok/s.</p>
-  <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
+  <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
 
   <h2 id="how">How it works and what's non-obvious</h2>
@@ -223,7 +231,7 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=2" defer></script>
+<script src="/models.js?v=3" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>

@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=16">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=11">
+<link rel="stylesheet" href="/models.css?v=12">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -47,8 +47,6 @@
       <li class="l2"><a href="#get">Get it</a></li>
       <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
-      <li class="l3"><a href="#docker">Docker</a></li>
-      <li class="l3"><a href="#docker-file">Docker, your own model file</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
       <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
@@ -113,8 +111,10 @@ build/server/server -engine build/a64/asm-llm -model models/qwen3.5-4b-q8_0.asmb
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <div class="platforms" data-platforms>
+    <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
+    <h3 id="docker" class="notoc">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen3.5-2b-q8_0
@@ -127,7 +127,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="docker-file">Docker, your own model file <span class="badge warn">needs verification</span></h3>
+    <h3 id="docker-file" class="notoc">Docker, your own model file <span class="badge warn">needs verification</span></h3>
     <p>Another Qwen3.5 file, such as a 4-bit <code>.asmbin</code> you exported: mount it into the server image and point <code>MODEL_PATH</code> at it.</p>
     <div class="cmd multi"><pre class="snippet"><code># models/qwen3.5-2b-q4_0.asmbin: see Build it yourself above
 TOKEN=$(openssl rand -hex 24)
@@ -135,6 +135,8 @@ docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:r
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+  </div>
 
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
@@ -162,19 +164,19 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers">
-    <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
-    <tbody>
-      <tr><td class="k">Qwen3.5-2B</td><td class="q">Graviton2 .16xlarge (64 vCPU), 8 threads</td><td class="n">52.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.5-2B</td><td class="q">Graviton3 .16xlarge (64 vCPU), 8 threads</td><td class="n">74.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.5-2B</td><td class="q">Graviton4 .16xlarge (64 vCPU), 8 threads</td><td class="n">77.3 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">70.6 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q">c7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads</td><td class="n">98.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">124.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
+    <thead><tr><th>Model</th><th>Where</th><th>Threads</th><th>Writing speed</th><th>Tier</th></tr></thead>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Qwen3.5-2B</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> Graviton2 .16xlarge (64 vCPU)</td><td class="n t">8</td><td class="n v">52.8 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen3.5-2B</span></td><td class="q">Graviton3 .16xlarge (64 vCPU)</td><td class="n t">8</td><td class="n v">74.2 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen3.5-2B</span></td><td class="q">Graviton4 .16xlarge (64 vCPU)</td><td class="n t">8</td><td class="n v">77.3 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Qwen3.5-2B, Q4_K_M</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> c6g.4xlarge (AWS Graviton2, 16 vCPU)</td><td class="n t">16</td><td class="n v">70.6 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen3.5-2B, Q4_K_M</span></td><td class="q">c7g.4xlarge (AWS Graviton3, 16 vCPU)</td><td class="n t">16</td><td class="n v">98.2 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen3.5-2B, Q4_K_M</span></td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td><td class="n t">16</td><td class="n v">124.2 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
     </tbody>
   </table></div>
-  <p class="note"><strong>Recommended for Qwen3.5-2B:</strong> Graviton2 .16xlarge (64 vCPU), 8 threads, 52.8 tok/s.</p>
-  <p class="note"><strong>Recommended for Qwen3.5-2B, Q4_K_M:</strong> c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads, 70.6 tok/s.</p>
-  <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
+  <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
@@ -227,7 +229,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=2" defer></script>
+<script src="/models.js?v=3" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>

@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=16">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=11">
+<link rel="stylesheet" href="/models.css?v=12">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -47,11 +47,6 @@
       <li class="l2"><a href="#get">Get it</a></li>
       <li class="l3"><a href="#source">Build it yourself</a></li>
       <li class="l2"><a href="#run">Stand it up</a></li>
-      <li class="l3"><a href="#docker">Docker</a></li>
-      <li class="l3"><a href="#docker-file">Docker, your own model file</a></li>
-      <li class="l3"><a href="#azure-vm">Azure ARM VM running the container</a></li>
-      <li class="l3"><a href="#aws-ec2">AWS EC2 (Graviton) running the container</a></li>
-      <li class="l3"><a href="#gcp-vm">Google Cloud VM (Axion ARM) running the container</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
       <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
@@ -138,8 +133,16 @@ build/a64/asm-llm -m models/Meta-Llama-3.1-8B-Instruct-Q8_0.gguf -p &quot;What i
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+  <div class="platforms" data-platforms>
+    <div class="platform-tabs" role="tablist" aria-label="Where to run it" hidden>
+      <button type="button" role="tab" id="tab-docker" aria-controls="stand-docker" aria-selected="true" tabindex="0" data-platform="docker">Docker</button>
+      <button type="button" role="tab" id="tab-aws" aria-controls="stand-aws" aria-selected="false" tabindex="-1" data-platform="aws">AWS</button>
+      <button type="button" role="tab" id="tab-azure" aria-controls="stand-azure" aria-selected="false" tabindex="-1" data-platform="azure">Azure</button>
+      <button type="button" role="tab" id="tab-gcp" aria-controls="stand-gcp" aria-selected="false" tabindex="-1" data-platform="gcp">Google Cloud</button>
+    </div>
+    <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
-    <h3 id="docker">Docker <span class="badge ok">verified</span></h3>
+    <h3 id="docker" class="notoc">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen2.5-0.5b-instruct-q8_0
@@ -152,7 +155,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="docker-file">Docker, your own model file <span class="badge warn">needs verification</span></h3>
+    <h3 id="docker-file" class="notoc">Docker, your own model file <span class="badge warn">needs verification</span></h3>
     <p>Any other file on this page: mount it into a server image and point <code>MODEL_PATH</code> at it. The Qwen3 0.6B image is the smallest to pull; its x86-64 and ARM64 engines both read these GGUF files. Shown with Llama-3.2-1B-Instruct, from the URL in its recipe above.</p>
     <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/Llama-3.2-1B-Instruct-Q8_0.gguf https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/067b946cf014b7c697f3654f621d577a3e3afd1c/Llama-3.2-1B-Instruct-Q8_0.gguf
 TOKEN=$(openssl rand -hex 24)
@@ -164,35 +167,10 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+    <div class="platform-panel" id="stand-aws" data-platform="aws">
   <section class="recipe">
-    <h3 id="azure-vm">Azure ARM VM running the container <span class="badge warn">needs verification</span></h3>
-    <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
-    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
-cat &gt; cloud-init.yaml &lt;&lt;EOF
-#cloud-config
-package_update: true
-packages: [docker.io]
-runcmd:
-  - systemctl enable --now docker
-  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen2.5-0.5b-instruct-q8_0
-EOF
-az group create --name tie-rg --location westus2
-az vm create --resource-group tie-rg --name tie \
-  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D4ps_v5 \
-  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys
-az vm open-port --resource-group tie-rg --name tie --port 8080
-HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-    <ul class="gotchas">
-      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. Speed not measured on Azure.</li>
-      <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
-      <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
-      <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
-      <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
-    </ul>
-    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  </section>
-  <section class="recipe">
-    <h3 id="aws-ec2">AWS EC2 (Graviton) running the container <span class="badge warn">needs verification</span></h3>
+    <h3 id="aws-ec2" class="notoc">AWS EC2 (Graviton) running the container <span class="badge warn">needs verification</span></h3>
     <p>An arm64 Ubuntu instance that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -232,8 +210,39 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
 aws ec2 wait instance-terminated --instance-ids $ID
 aws ec2 delete-security-group --group-id $SG</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+    <div class="platform-panel" id="stand-azure" data-platform="azure">
   <section class="recipe">
-    <h3 id="gcp-vm">Google Cloud VM (Axion ARM) running the container <span class="badge warn">needs verification</span></h3>
+    <h3 id="azure-vm" class="notoc">Azure ARM VM running the container <span class="badge warn">needs verification</span></h3>
+    <p>An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+cat &gt; cloud-init.yaml &lt;&lt;EOF
+#cloud-config
+package_update: true
+packages: [docker.io]
+runcmd:
+  - systemctl enable --now docker
+  - docker run -d --restart unless-stopped -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-qwen2.5-0.5b-instruct-q8_0
+EOF
+az group create --name tie-rg --location westus2
+az vm create --resource-group tie-rg --name tie \
+  --image Canonical:ubuntu-24_04-lts:server-arm64:latest --size Standard_D4ps_v5 \
+  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys
+az vm open-port --resource-group tie-rg --name tie --port 8080
+HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. Speed not measured on Azure.</li>
+      <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
+      <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
+      <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
+      <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+    </div>
+    <div class="platform-panel" id="stand-gcp" data-platform="gcp">
+  <section class="recipe">
+    <h3 id="gcp-vm" class="notoc">Google Cloud VM (Axion ARM) running the container <span class="badge warn">needs verification</span></h3>
     <p>An Arm64 Ubuntu VM on Google&#39;s Axion (C4A) that installs Docker and starts the container at boot, from the same cloud-init. Port 8080 is open to your address only.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 cat &gt; cloud-init.yaml &lt;&lt;EOF
@@ -266,6 +275,8 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
 gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+    </div>
+  </div>
 
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
@@ -297,25 +308,29 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers">
-    <thead><tr><th>Model</th><th>Where</th><th>Writing speed</th><th>Tier</th></tr></thead>
-    <tbody>
-      <tr><td class="k">DeepSeek-R1-Distill-Qwen-1.5B</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">41.8 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads</td><td class="n">97.9 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">178.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 16 threads</td><td class="n">74.2 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads</td><td class="n">54.3 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen2.5-7B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">32.7 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Qwen2.5-7B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">12.6 tok/s</td><td><span class="badge warn">usable</span></td></tr>
-      <tr><td class="k">Llama-3.1-8B</td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">31.1 tok/s</td><td><span class="badge ok">good</span></td></tr>
-      <tr><td class="k">Llama-3.1-8B</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU), 8 threads</td><td class="n">11.4 tok/s</td><td><span class="badge warn">usable</span></td></tr>
-      <tr><td class="k">Qwen2.5-0.5B, Llama-3.2-1B</td><td class="q">-</td><td class="n">not measured</td><td></td></tr>
+    <thead><tr><th>Model</th><th>Where</th><th>Threads</th><th>Writing speed</th><th>Tier</th></tr></thead>
+    <tbody class="group">
+      <tr class="pick"><td class="k">DeepSeek-R1-Distill-Qwen-1.5B</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> c7a.4xlarge (AWS AMD EPYC, 16 vCPU)</td><td class="n t">16</td><td class="n v">41.8 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Llama-3.2-1B-Instruct, Q8_0</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> c6g.4xlarge (AWS Graviton2, 16 vCPU)</td><td class="n t">16</td><td class="n v">97.9 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Llama-3.2-1B-Instruct, Q8_0</span></td><td class="q">c8g.4xlarge (AWS Graviton4, 16 vCPU)</td><td class="n t">16</td><td class="n v">178.7 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Llama-3.2-1B-Instruct, Q8_0</span></td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td><td class="n t">16</td><td class="n v">74.2 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Llama-3.2-1B-Instruct, Q8_0</span></td><td class="q">c7a.4xlarge (AWS AMD EPYC, 16 vCPU)</td><td class="n t">16</td><td class="n v">54.3 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Qwen2.5-7B</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> c8g.4xlarge (AWS Graviton4, 16 vCPU)</td><td class="n t">16</td><td class="n v">32.7 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Qwen2.5-7B</span></td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td><td class="n t">8</td><td class="n v">12.6 tok/s</td><td class="tr"><span class="badge warn">usable</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">Llama-3.1-8B</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> c8g.4xlarge (AWS Graviton4, 16 vCPU)</td><td class="n t">16</td><td class="n v">31.1 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr><td class="k rep"><span class="sr-only">Llama-3.1-8B</span></td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td><td class="n t">8</td><td class="n v">11.4 tok/s</td><td class="tr"><span class="badge warn">usable</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr><td class="k">Qwen2.5-0.5B, Llama-3.2-1B</td><td class="q">-</td><td class="n t"></td><td class="n v">not measured</td><td class="tr"></td></tr>
     </tbody>
   </table></div>
-  <p class="note"><strong>Recommended for DeepSeek-R1-Distill-Qwen-1.5B:</strong> c7a.4xlarge (AWS AMD EPYC, 16 vCPU), 16 threads, 41.8 tok/s.</p>
-  <p class="note"><strong>Recommended for Llama-3.2-1B-Instruct, Q8_0:</strong> c6g.4xlarge (AWS Graviton2, 16 vCPU), 16 threads, 97.9 tok/s.</p>
-  <p class="note"><strong>Recommended for Qwen2.5-7B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 32.7 tok/s.</p>
-  <p class="note"><strong>Recommended for Llama-3.1-8B:</strong> c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads, 31.1 tok/s.</p>
-  <p class="note"><span class="badge ok">good</span> 20 tok/s or more; <span class="badge warn">usable</span> 10 to 20, fine for chat you read as it streams; <span class="badge off">batch only</span> under 10. One request at a time. <a href="#how">Why</a></p>
+  <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
@@ -364,7 +379,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=2" defer></script>
+<script src="/models.js?v=3" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>

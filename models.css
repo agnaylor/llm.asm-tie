@@ -127,3 +127,44 @@ html:has(body.model-page) { scroll-behavior: smooth; }
   .model-page .article > * { min-width: 0; max-width: 100%; }
   .model-page pre { max-width: 100%; overflow-x: auto; }
 }
+
+/* "Stand it up": a row of platform tabs over one panel. The tabs stay hidden without
+   JavaScript, and every panel shows. */
+.platform-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 24px; padding: 4px; width: fit-content; max-width: 100%; border: 1px solid var(--edge); border-radius: 12px; background: var(--panel); }
+.platform-tabs[hidden] { display: none; }
+.platform-tabs [role="tab"] { font: inherit; font-size: 14px; font-weight: 500; line-height: 1.2; padding: 9px 14px; min-height: 38px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; transition: color .15s, background-color .15s; }
+.platform-tabs [role="tab"]:hover { color: var(--text); }
+.platform-tabs [role="tab"][aria-selected="true"] { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--violet); }
+.platform-tabs [role="tab"]:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.platforms.tabbed .platform-panel > .recipe:first-child { margin-top: 30px; }
+/* A link to a panel (#stand-aws) lands with the tab row still in view. */
+.platforms.tabbed .platform-panel { scroll-margin-top: 84px; }
+@media (max-width: 640px) {
+  .platform-tabs { width: auto; }
+  .platform-tabs [role="tab"] { flex: 1 1 auto; padding: 9px 10px; font-size: 13.5px; }
+}
+
+/* Fast enough?: one group per model; the recommended machine carries a check. */
+.model-page .bench.tiers td { padding-top: 10px; padding-bottom: 10px; }
+.model-page .bench.tiers tbody.group + tbody.group { border-top: 1px solid var(--edge); }
+.model-page .bench.tiers td.v { text-align: right; }
+.model-page .bench.tiers tr.pick td { background: color-mix(in srgb, var(--jade) 7%, transparent); }
+.model-page .bench.tiers .mark { color: var(--jade); font-weight: 600; }
+.model-page .bench.tiers .mark.best { display: inline-block; font-size: 11.5px; font-weight: 500; color: var(--gold); white-space: nowrap; }
+.model-page .bench.tiers tr.none td { font-size: 13px; color: var(--quiet); padding-top: 6px; }
+.note.legend .mark { color: var(--jade); font-weight: 600; margin: 0 2px 0 4px; }
+/* Phones: a row is the machine on one line, then threads, speed and tier on the next. */
+@media (max-width: 640px) {
+  .model-page .bench.tiers tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px; row-gap: 2px; padding: 10px 8px; margin: 0 -8px; }
+  .model-page .bench.tiers tbody tr:first-child { border-top: 0; }
+  .model-page .bench.tiers tbody.group + tbody.group tr:first-child { border-top: 1px solid var(--edge); }
+  .model-page .bench.tiers td { padding: 0; background: none !important; }
+  .model-page .bench.tiers tr.pick { background: color-mix(in srgb, var(--jade) 7%, transparent); }
+  .model-page .bench.tiers td.k { grid-column: 1 / -1; color: var(--ink); font-weight: 500; padding-top: 4px; }
+  .model-page .bench.tiers td.k.rep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .model-page .bench.tiers td.q { grid-column: 1 / -1; display: block; font-size: 13.5px; }
+  .model-page .bench.tiers td.t { color: var(--quiet); font-size: 13px; }
+  .model-page .bench.tiers td.t:not(:empty)::after { content: " threads"; }
+  .model-page .bench.tiers tr.none { display: block; padding-top: 4px; }
+  .model-page .bench.tiers tr.none td { padding: 0; }
+}
