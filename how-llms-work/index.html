@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How LLMs work · TIE</title>
+<meta name="description" content="How a large language model turns text into text, one piece at a time: tokens, vectors, layers, attention, picking the next word, and why it runs on an ordinary CPU. Plain words, with things you can try.">
+<meta property="og:title" content="How LLMs work">
+<meta property="og:description" content="How a large language model turns text into text, one piece at a time, in plain words, with things you can try.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="TIE">
+<meta property="og:url" content="https://trustedinference.ai/how-llms-work/">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=3">
+<meta name="theme-color" content="#13131c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=17">
+<link rel="stylesheet" href="/article.css?v=3">
+<link rel="stylesheet" href="/how-llms-work/explainer.css?v=1">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header wrap">
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b></span></a>
+  <nav aria-label="Main">
+    <a href="/#why">The problem</a>
+    <a href="/#uses">Use cases</a>
+    <a href="/#trust">Why trust it</a>
+    <a href="/#decide">Beyond chat</a>
+    <a href="/#numbers">Benchmarks</a>
+    <a href="/models/">Models</a>
+    <a href="/how-llms-work/" class="on" aria-current="page">How LLMs work</a>
+    <a href="/#start">Run it</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
+<main id="main" class="wrap article v xp-page">
+  <p class="crumbs">Explainer</p>
+  <h1>How LLMs work</h1>
+  <p class="lede">TIE runs open models such as Qwen3, Llama, Mistral, Phi-4, SmolLM2 and Granite on ordinary CPUs. Under the hood they share the same basic design. Here it is, one piece at a time, with things you can try.</p>
+  <ol class="xp-toc">
+    <li><a href="#next-piece">It only guesses the next piece</a></li>
+    <li><a href="#tokens">Text becomes tokens</a></li>
+    <li><a href="#vectors">Tokens become numbers</a></li>
+    <li><a href="#layers">A stack of layers</a></li>
+    <li><a href="#attention">Attention</a></li>
+    <li><a href="#feed-forward">Feed-forward</a></li>
+    <li><a href="#output">From numbers to a word</a></li>
+    <li><a href="#reading-writing">Reading vs writing</a></li>
+    <li><a href="#size">Size and squeezing</a></li>
+    <li><a href="#cpu">Why a CPU can do it</a></li>
+    <li><a href="#tie">Where TIE fits</a></li>
+  </ol>
+
+  <!-- 1 -->
+  <h2 id="next-piece"><span class="num">01</span>It only ever guesses the next piece</h2>
+  <p>A language model does one thing: look at the text so far and guess what comes next. To write a whole answer, it guesses one piece, sticks it on the end, and runs again. Over and over, in a loop.</p>
+  <figure class="xp wide">
+    <div class="machine">
+      <div class="box">text so far</div><div class="arrow">→</div>
+      <div class="box model" id="loopModel">model</div><div class="arrow">→</div>
+      <div class="box">next piece: <span id="loopNext" style="color:var(--jade)">?</span></div>
+    </div>
+    <div id="loopText"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="pri" id="loopStep">Guess next piece</button>
+      <button id="loopPlay">Auto-play</button>
+      <button id="loopReset">Reset</button>
+    </div>
+    <figcaption>Illustrative: the continuation is scripted to show the loop, not produced by a real model.</figcaption>
+  </figure>
+
+  <!-- 2 -->
+  <h2 id="tokens"><span class="num">02</span>Text is chopped into tokens</h2>
+  <p>Models don't read letters or whole words. A <b>tokenizer</b> cuts text into common chunks called <b>tokens</b>: often a whole word, sometimes part of one, often with its leading space attached. Each token has an ID number, and the model only ever sees those numbers.</p>
+  <figure class="xp wide">
+    <input type="text" id="tokIn" value="Tokenizers chop unbelievably long words into smaller pieces!" aria-label="Text to tokenize">
+    <div id="tokOut"></div>
+    <div class="stat"><div><strong id="tokChars">0</strong>characters</div><div><strong id="tokCount">0</strong>tokens (toy)</div><div><strong>~150,000</strong>tokens in Qwen3's real vocabulary</div></div>
+    <figcaption>Toy tokenizer: the splits and ID numbers here are made up. Real tokenizers learn their pieces from huge amounts of text, so they split differently.</figcaption>
+  </figure>
+
+  <!-- 3 -->
+  <h2 id="vectors"><span class="num">03</span>Each token becomes a list of numbers</h2>
+  <p>The first step inside the model swaps each token ID for a long list of numbers called a <b>vector</b> (or <b>embedding</b>). Think of it as coordinates for meaning: tokens used in similar ways end up near each other.</p>
+  <figure class="xp wide">
+    <span class="tag">Simplified toy picture</span>
+    <svg class="fig" id="embSvg" viewBox="0 0 600 340" role="img" aria-label="A 2D map of word meanings: animals, food, royalty and numbers each sit in their own cluster"></svg>
+    <div id="embInfo">Hover or tap a dot to see its (toy) coordinates.</div>
+    <figcaption>Real embeddings have far more than 2 numbers: Qwen3-0.6B uses 1,024 per token, Qwen3-32B uses 5,120. We squash it to 2 so it fits on a screen; the positions here are hand-placed.</figcaption>
+  </figure>
+
+  <!-- 4 -->
+  <h2 id="layers"><span class="num">04</span>A tall stack of layers</h2>
+  <p>The vector then climbs a stack of <b>layers</b>. In these models every layer has the same two main parts: <b>attention</b> (look at the other tokens) and a <b>feed-forward</b> block (work on what it found). Each part adds its result back onto the running vector instead of replacing it. That "add back" trick is called a <b>residual connection</b>: each layer only makes an edit, nothing earlier is thrown away, and it's a big part of why very deep stacks can be trained at all.</p>
+  <figure class="xp wide">
+    <div class="row">
+      <button class="sel" data-m="0">Qwen3-0.6B</button>
+      <button data-m="1">Qwen3-32B</button>
+      <button class="pri" id="layRun">Send a token up</button>
+    </div>
+    <div class="stackWrap">
+      <div>
+        <div id="stack"></div>
+        <div class="cap" id="stackLbl" style="width:190px"></div>
+      </div>
+      <div class="layerDetail">
+        <div class="lbl">Inside one layer <span id="layNow" class="mono" style="color:var(--jade)"></span></div>
+        <div class="flow">
+          <div class="f" id="fIn">running vector in</div>
+          <div class="f att" id="fAtt">attention: gather info from earlier tokens</div>
+          <div class="f add" id="fAdd1">+ add back to running vector</div>
+          <div class="f mlp" id="fMlp">feed-forward: work on it</div>
+          <div class="f add" id="fAdd2">+ add back to running vector</div>
+        </div>
+        <div class="lbl" style="margin-top:14px">The running vector (first 32 numbers, shown as colors)</div>
+        <div class="vecbar" id="vecbar"></div>
+      </div>
+    </div>
+    <figcaption>Layer counts and vector sizes are from the published model configs. Left out for clarity: a small rescaling step (normalization) before each part. The colors in the vector strip are illustrative.</figcaption>
+  </figure>
+
+  <!-- 5 -->
+  <h2 id="attention"><span class="num">05</span>Attention: looking back at what matters</h2>
+  <p>Attention lets each token pull in information from the tokens before it. It works like a tiny library search. For each token, the model makes three vectors:</p>
+  <div class="qkv wide">
+    <div><b style="color:var(--gold)">Query</b>"What am I looking for?" The search you type in.</div>
+    <div><b style="color:var(--rose)">Key</b>"What do I contain?" The label on each book's spine.</div>
+    <div><b style="color:var(--blue)">Value</b>"Here's my actual info." What's inside the book.</div>
+  </div>
+  <p>A token compares its query with its own key and every earlier key. Good matches get a big weight, the weights add up to 100%, and the token takes that blend of the values. Tap a word to see where it looks.</p>
+  <figure class="xp wide">
+    <div class="row">
+      <button class="sel" data-h="0">Head 1: "who is 'it'?"</button>
+      <button data-h="1">Head 2: "previous word"</button>
+    </div>
+    <div id="attWrap">
+      <div id="attInner">
+        <div id="attWords"></div>
+        <svg id="attSvg" aria-hidden="true"></svg>
+      </div>
+    </div>
+    <div id="attList">Tap a word.</div>
+    <figcaption>Illustrative weights, made by hand to show the idea, not measured from a real model.</figcaption>
+  </figure>
+  <p><b>No peeking ahead.</b> A token can only look at itself and the tokens before it (the faded words are "the future"). This is called <b>causal masking</b>. It matches how text gets written, one token after another, and it means a token's keys and values never change once they're made, which is what makes the KV cache in section 8 possible.</p>
+  <p><b>Many heads.</b> Each layer runs many attention "heads" side by side, each free to learn a different way of looking. With <b>grouped-query attention</b>, several heads share the same keys and values, which saves a lot of memory. Qwen3-0.6B, for example, has 16 query heads sharing 8 sets of keys and values.</p>
+
+  <!-- 6 -->
+  <h2 id="feed-forward"><span class="num">06</span>Feed-forward: giant multiplication tables</h2>
+  <p>After attention, each token's vector goes through the <b>feed-forward</b> block (also called the MLP). Research suggests this is where much of what the model "knows" is stored. Mechanically, it's mostly <b>matrix multiplication</b>: in the models TIE runs, two big grids of learned numbers each multiply the vector, one result is passed through a simple squashing function and used to scale the other, and a third grid shrinks it back to size.</p>
+  <p>Each output number is just "multiply pairs, add them up." Real grids are thousands of rows by thousands of columns, in every layer, and this multiply-and-add work is where most of the computer's time goes. It's the work TIE's hand-written assembly is built to do fast.</p>
+  <figure class="xp wide">
+    <div id="mm">
+      <div><div class="lbl">weights (grid)</div><div class="mmGrid" id="mmW"></div></div>
+      <div class="mmOp">×</div>
+      <div><div class="lbl">vector</div><div class="mmGrid" id="mmX" style="grid-template-columns:22px"></div></div>
+      <div class="mmOp">=</div>
+      <div><div class="lbl">result</div><div class="mmGrid" id="mmY" style="grid-template-columns:40px"></div></div>
+    </div>
+    <div id="mmCalc"></div>
+    <div class="row" style="margin-top:10px"><button class="pri" id="mmStep">Compute next row</button><button id="mmAll">Run all</button><button id="mmReset">New numbers</button></div>
+    <figcaption>A tiny 6×6 toy with small whole numbers. In Qwen3-0.6B, a single one of these grids has over 3 million entries, and each layer has three of them.</figcaption>
+  </figure>
+
+  <!-- 7 -->
+  <h2 id="output"><span class="num">07</span>From a vector to a word</h2>
+  <p>At the top of the stack, the final vector is turned into a <b>score for every token in the vocabulary</b> (about 150,000 scores for Qwen3). A function called <b>softmax</b> turns the scores into probabilities that add up to 100%. Then one token is picked.</p>
+  <p><b>Temperature</b> controls how adventurous the pick is. At 0 it always takes the top choice ("greedy"). Higher values flatten the odds, so less likely words get a real chance; values below 1 sharpen them.</p>
+  <figure class="xp wide">
+    <div class="lbl">Prompt: <span style="color:var(--text)">"The best thing to eat for breakfast is"</span></div>
+    <div class="row nowrap" style="margin-top:14px">
+      <span style="white-space:nowrap;font-size:14px">Temperature <b id="tempV" class="mono">0.70</b></span>
+      <input type="range" id="temp" min="0" max="2" step="0.05" value="0.7" aria-label="Temperature">
+    </div>
+    <div class="bars" id="bars"></div>
+    <div class="row" style="margin-top:16px"><button class="pri" id="sampleBtn">Pick a token</button></div>
+    <div id="sampled"></div>
+    <figcaption>Illustrative scores for a handful of candidates. A real model scores the entire vocabulary.</figcaption>
+  </figure>
+  <p>The picked token is added to the text, and the whole thing runs again for the next one. That's the loop from section 1.</p>
+
+  <!-- 8 -->
+  <h2 id="reading-writing"><span class="num">08</span>Reading is fast. Writing is one at a time.</h2>
+  <p><b>Reading your prompt</b> ("prefill"): all the prompt tokens are already known, so the computer can push many of them through each layer together. The limit is raw arithmetic: it's <b>compute-bound</b>.</p>
+  <p><b>Writing the answer</b> ("decode"): each new token depends on the one before, so it's one at a time. For every single token, a model like the ones above has to read <i>all</i> of its weights from memory, only to do a little math with each one. The limit is how fast memory can deliver them: it's <b>memory-bandwidth-bound</b>.</p>
+  <p>The <b>KV cache</b> keeps each earlier token's keys and values around, so they never have to be worked out again. It grows by one entry per token, in every layer.</p>
+  <figure class="xp wide">
+    <div class="row"><button class="pri" id="pdRun">Run prompt, then write</button><button id="pdReset">Reset</button></div>
+    <div class="phase" id="pdPhase">Press the button to read a short prompt, then write an answer.</div>
+    <div class="lbl" style="margin-top:6px">Tokens</div>
+    <div class="lane" id="pdLane"></div>
+    <div class="lbl" style="margin-top:12px">Weights read from memory (each sweep = every weight, once)</div>
+    <div class="meter"><div id="pdMeter"></div></div>
+    <div class="lbl" style="margin-top:6px" id="pdSweeps">Sweeps: 0</div>
+    <div class="lbl" style="margin-top:14px">KV cache (one slot per token)</div>
+    <div id="kv"></div>
+    <figcaption>Illustrative timing: the animation shows the shape of the work, not real speeds. During prefill, one sweep of the weights serves a whole batch of prompt tokens.</figcaption>
+  </figure>
+
+  <!-- 9 -->
+  <h2 id="size"><span class="num">09</span>Weights, size, and squeezing them down</h2>
+  <p>The grids of learned numbers are called <b>weights</b> or <b>parameters</b>. "0.6B" means about 0.6 billion of them; "32B" means about 32 billion. More parameters usually means a more capable model, but also a bigger file and slower writing.</p>
+  <p><b>Quantization</b> stores each weight with fewer bits by rounding it to a smaller set of allowed values. Fewer bits means a smaller file and less to read from memory for each token, so writing gets faster. At 8 or 4 bits the cost in accuracy is usually small; much below that, quality drops off quickly.</p>
+  <figure class="xp wide">
+    <div class="row nowrap"><span style="white-space:nowrap;font-size:14px">Bits per weight</span>
+      <input type="range" id="bits" min="0" max="3" step="1" value="0" aria-label="Bits per weight"><b class="mono" id="bitsV" style="white-space:nowrap">16-bit</b></div>
+    <svg class="fig" id="qSvg" viewBox="0 0 600 200" role="img" aria-label="A wave of weight values, and the same values rounded to fewer allowed levels"></svg>
+    <div id="qDesc"></div>
+    <div class="sizes">
+      <div><span class="lbl">0.6B model, approx.</span><strong id="sz1"></strong><div class="sb" id="sb1"></div></div>
+      <div><span class="lbl">32B model, approx.</span><strong id="sz2"></strong><div class="sb" id="sb2"></div></div>
+    </div>
+    <figcaption>Sizes are simple arithmetic (parameters × bits ÷ 8), ignoring the extra bookkeeping in real files. The curve is a toy: pale dots are the original values, bright dots the rounded ones. Real 4-bit formats round small blocks of weights, each with its own scale, which keeps the error smaller than this picture suggests.</figcaption>
+  </figure>
+
+  <!-- 10 -->
+  <h2 id="cpu"><span class="num">10</span>Why this runs on a plain CPU</h2>
+  <p>Strip away the jargon and every step above comes down to a few kinds of work: look up a vector, multiply grids by vectors, add, and a few simple functions like squashing and rescaling. Any modern processor can do that. With carefully tuned code and quantized weights, ordinary server CPUs (ARM Graviton, Intel, AMD) run small and mid-size models at useful speeds, with no graphics card.</p>
+  <p>It's the same math on every chip, but different chips add numbers up in different orders, and rounding can make the last digit come out differently, which can eventually change a word. TIE has an <b>exact mode</b> where the same model file and prompt give the same output bytes on ARM, Intel and AMD.</p>
+  <figure class="xp wide">
+    <div class="row"><button class="pri" id="cpuRun">Run the same prompt on three chips</button></div>
+    <div class="chips3">
+      <div><b>ARM Graviton</b><div class="ic">aarch64</div><div class="out" id="c0">—</div></div>
+      <div><b>Intel</b><div class="ic">x86-64</div><div class="out" id="c1">—</div></div>
+      <div><b>AMD</b><div class="ic">x86-64</div><div class="out" id="c2">—</div></div>
+    </div>
+    <figcaption>Illustrative: the fingerprint shown is a placeholder, not a real run.</figcaption>
+  </figure>
+
+  <!-- where TIE fits -->
+  <h2 id="tie"><span class="num">11</span>Where TIE fits</h2>
+  <p><b>Writing is limited by memory, not math.</b> A graphics card has far more arithmetic than a CPU, but writing one token at a time can't use most of it, because the work is waiting on memory (section 8). Server CPUs have a lot of memory bandwidth too, which is why they can write text at useful speeds.</p>
+  <p><b>Some models only use a small part of themselves for each word.</b> A <b>mixture-of-experts</b> model is split into many smaller "experts", and for each token it picks just a few of them. Qwen3.6-35B-A3B, for example, has about 35 billion weights but uses only about 3 billion for each token. It needs room to hold all of them, but only has to read a small slice from memory per token. Lots of ordinary memory and a modest amount of reading per token is a good fit for a CPU server. Support for it in TIE is coming.</p>
+  <p><b>Same input, same answer, on any chip.</b> In exact mode, the same model file and prompt give the same output bytes on ARM, Intel and AMD, at any thread count. A result you checked once stays checked when the job moves to different hardware.</p>
+  <div class="next-links">
+    <a class="text-link" href="/#uses">See where it fits <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+    <a class="text-link" href="/#numbers">See the benchmarks <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </div>
+
+  <div class="recap"><b>Recap.</b> Text → tokens → vectors → dozens of layers of attention and feed-forward → a score for every token → pick one → repeat. Everything else is making that fast.</div>
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <span>MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span>
+    <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
+  </div>
+</footer>
+<script src="/nav.js?v=1" defer></script>
+<script src="/how-llms-work/explainer.js?v=1" defer></script>
+</body>
+</html>
