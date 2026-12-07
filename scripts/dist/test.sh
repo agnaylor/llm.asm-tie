@@ -13,6 +13,9 @@
 #   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
 #                  and exporter; gguf and fetch rows from their pin files
 #   public-amis.sh the order and the quota, arm64 and amd64 AMIs
+#   prune-amis.sh  the newest two versions kept per row and architecture,
+#                  the release being published, the newest public AMI,
+#                  what is never touched
 #   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
 #   site-images.sh the list committed to a local stand-in of gh-pages
@@ -30,7 +33,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY 2>/dev/null || true
+	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -134,10 +137,16 @@ case "$1 $2" in
 "ec2 disable-image-block-public-access") echo pending2 > "$STUB/bpa.$region"; echo '{"ImageBlockPublicAccessState":"unblocked"}' ;;
 "ec2 import-snapshot") echo import-snap-1 ;;
 "ec2 describe-import-snapshot-tasks") printf 'completed\tsnap-1\n' ;;
-"ec2 describe-snapshots") cat "$STUB/encrypted" 2>/dev/null || echo False ;;
+"ec2 describe-snapshots") case "$*" in
+	*"--owner-ids self"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); grep -qx "$s" "$STUB/foreign" 2>/dev/null || echo "$s" ;;
+	*) cat "$STUB/encrypted" 2>/dev/null || echo False ;; esac ;;
+"sts get-caller-identity") echo 111122223333 ;;
+"ec2 deregister-image") [ ! -f "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 254 ;;
 "ec2 register-image") echo ami-home ;;
 "ec2 copy-image") echo "ami-$region" ;;
 "ec2 describe-images") case "$*" in
+	*"[Name,ImageId,State"*) cat "$STUB/amis.$region" 2>/dev/null ;;
+	*"block-device-mapping.snapshot-id"*) s=$(printf '%s\n' "$*" | sed -n 's/.*snapshot-id,Values=\([^ ]*\).*/\1/p'); cat "$STUB/used.$s" 2>/dev/null ;;
 	*"[ImageId,Public"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" 2>/dev/null || echo None ;;
 	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
 "service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
@@ -751,6 +760,88 @@ check "public-amis: amd64 with room: public" calls_have "--image-id ami-x86 --la
 check "public-amis: amd64 list written" grep -q "^us-west-2 ami-x86\$" "$R/build/dist/qwen3-0.6b-q8_0/raw/tie-qwen3-0.6b-q8_0-v0.5.0-amd64.img.aws.txt"
 reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:x86
 check "public-amis: unknown arch refused" rc_not0
+
+# --- prune-amis.sh: newest two versions per row and arch ------------------------------
+ami() { printf 'tie-%s-v%s-%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "${6:-available}" "${7:-111122223333}" "${9:-False}" "${8:-}" >> "$STUB/amis.$1"; }   # REGION ROW VER ARCH ID [STATE OWNER SNAPS PUBLIC]
+prune_fixture() {
+	reset
+	for v in 0.5.9 0.5.10 0.6.0; do ami us-west-2 qwen3-0.6b-q8_0 $v arm64 "ami-a$v" available 111122223333 "snap-a$v"; done
+	ami us-west-2 qwen3-0.6b-q8_0 0.4.2 arm64 ami-old available 111122223333 snap-x,snap-shared
+	echo ami-other > "$STUB/used.snap-shared"
+	for v in 0.5.9 0.6.0; do ami us-west-2 qwen3-0.6b-q8_0 $v amd64 "ami-x$v"; done
+	ami us-west-2 qwen3-1.7b-q8_0 0.5.7 arm64 ami-pending pending
+	for v in 0.5.8 0.5.9; do ami us-west-2 qwen3-1.7b-q8_0 $v arm64 "ami-b$v"; done
+	ami us-west-2 qwen3-0.6b-q8_0 0.6.0-rc1 arm64 ami-rc
+	ami us-west-2 qwen3-0.6b-q8_0 0.3.0 arm64 ami-theirs available 999988887777 snap-t
+	for v in 0.5.6 0.5.7 0.5.8; do ami us-east-1 qwen3-0.6b-q8_0 $v arm64 "ami-e$v" available 111122223333 "snap-e$v"; done
+	echo snap-e0.5.6 > "$STUB/foreign"
+}
+pr() { runs env "$@" sh "$D/prune-amis.sh" us-west-2 us-east-1; }
+prune_fixture; pr VERSION=0.5.9
+check "prune-amis: without PUBLISH=yes: status 2" rc_is 2
+check "prune-amis: without PUBLISH=yes: nothing removed" calls_lack "deregister-image"
+check "prune-amis: plan names what goes" out_has "us-west-2: remove tie-qwen3-0.6b-q8_0-v0.4.2-arm64 ami-old"
+prune_fixture; pr VERSION=0.5.9 DRY_RUN=1
+check "prune-amis --dry-run" rc_is 0
+check "prune-amis --dry-run: nothing removed" calls_lack "deregister-image"
+check "prune-amis --dry-run: prints the command" out_has "+ aws ec2 deregister-image --region us-west-2 --image-id ami-old"
+prune_fixture; pr VERSION=0.5.9 PUBLISH=yes GITHUB_STEP_SUMMARY="$T/summary"
+check "prune-amis: done" rc_is 0
+check "prune-amis: oldest version deregistered" calls_have "deregister-image --region us-west-2 --image-id ami-old"
+check "prune-amis: its own snapshot deleted" calls_have "delete-snapshot --region us-west-2 --snapshot-id snap-x"
+check "prune-amis: deregistered before its snapshot is deleted" sh -c "grep -n . '$STUB/calls' | awk '/deregister-image .*ami-old/{d=\$0+0} /delete-snapshot .*snap-x/{s=\$0+0} END{exit !(d && s && d < s)}'"
+check "prune-amis: a snapshot another AMI uses is kept" calls_lack "delete-snapshot --region us-west-2 --snapshot-id snap-shared"
+check "prune-amis: says why" out_has "snapshot snap-shared kept: used by ami-other"
+check "prune-amis: 0.6.0 and 0.5.10 kept" sh -c "! grep -qE 'deregister-image .*(ami-a0.6.0|ami-a0.5.10)' '$STUB/calls'"
+check "prune-amis: the release being published kept though third" calls_lack "--image-id ami-a0.5.9"
+check "prune-amis: says it is kept for that" out_has "keep tie-qwen3-0.6b-q8_0-v0.5.9-arm64 ami-a0.5.9 (the release being published)"
+check "prune-amis: architectures counted apart" sh -c "! grep -q 'deregister-image .*ami-x' '$STUB/calls'"
+check "prune-amis: an AMI not available is left alone" calls_lack "ami-pending"
+check "prune-amis: a version with a suffix is left alone" sh -c "! grep -q 'deregister-image .*ami-rc' '$STUB/calls' && grep -q 'name not PROJECT-ROW-vX.Y.Z-ARCH: tie-qwen3-0.6b-q8_0-v0.6.0-rc1-arm64' '$T/out'"
+check "prune-amis: another owner's AMI is left alone" sh -c "! grep -qE 'ami-theirs|snap-t' '$STUB/calls'"
+check "prune-amis: every region given" calls_have "deregister-image --region us-east-1 --image-id ami-e0.5.6"
+check "prune-amis: a snapshot the account does not own is kept" calls_lack "--snapshot-id snap-e0.5.6"
+check "prune-amis: newest two kept in the other region" sh -c "! grep -qE 'deregister-image .*(ami-e0.5.7|ami-e0.5.8)' '$STUB/calls'"
+check "prune-amis: exactly two AMIs removed" [ "$(count 'deregister-image')" = 2 ]
+check "prune-amis: summary" grep -q "deregistered tie-qwen3-0.6b-q8_0-v0.4.2-arm64 ami-old" "$T/summary"
+prune_fixture; pr VERSION=0.6.0 PUBLISH=yes
+check "prune-amis: 0.5.10 is newer than 0.5.9" calls_have "--image-id ami-a0.5.9"
+check "prune-amis: 0.5.10 kept" calls_lack "--image-id ami-a0.5.10"
+prune_fixture; echo ami-old > "$STUB/fail"; pr VERSION=0.5.9 PUBLISH=yes
+check "prune-amis: a failed deregistration fails the run" rc_not0
+check "prune-amis: its snapshots are kept" calls_lack "--snapshot-id snap-x"
+check "prune-amis: the rest still done" calls_have "deregister-image --region us-east-1 --image-id ami-e0.5.6"
+prune_fixture; pr VERSION=0.5.9 PUBLISH=yes KEEP=1
+check "prune-amis: KEEP=1 keeps one version and the release" sh -c "grep -q 'image-id ami-a0.5.10' '$STUB/calls' && ! grep -qE 'image-id (ami-a0.6.0|ami-a0.5.9)' '$STUB/calls'"
+pub_fixture() {   # 0.6.0 and 0.5.9 private (quota), 0.5.8 and 0.5.7 public, 0.5.6 private
+	reset
+	ami us-west-2 qwen3-0.6b-q8_0 0.6.0 arm64 ami-n60; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 arm64 ami-n59
+	ami us-west-2 qwen3-0.6b-q8_0 0.5.8 arm64 ami-p58 available 111122223333 snap-p58 True
+	ami us-west-2 qwen3-0.6b-q8_0 0.5.7 arm64 ami-p57 available 111122223333 snap-p57 True
+	ami us-west-2 qwen3-0.6b-q8_0 0.5.6 arm64 ami-q56
+	ami us-west-2 qwen3-0.6b-q8_0 0.6.0 amd64 ami-xn60; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 amd64 ami-xn59
+	ami us-west-2 qwen3-0.6b-q8_0 0.5.7 amd64 ami-xp57 available 111122223333 "" True
+	ami eu-west-1 qwen3-0.6b-q8_0 0.6.0 arm64 ami-en60; ami eu-west-1 qwen3-0.6b-q8_0 0.5.8 arm64 ami-en58
+	ami eu-west-1 qwen3-0.6b-q8_0 0.5.7 arm64 ami-ep57 available 111122223333 snap-ep57 true
+}
+pub_fixture; runs env VERSION=0.6.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2 eu-west-1
+check "prune-amis public: done" rc_is 0
+check "prune-amis public: the newest public AMI kept below the newest two" calls_lack "--image-id ami-p58"
+check "prune-amis public: says why" out_has "keep tie-qwen3-0.6b-q8_0-v0.5.8-arm64 ami-p58 (the newest public AMI of qwen3-0.6b-q8_0 arm64 here)"
+check "prune-amis public: an older public AMI removed" calls_have "deregister-image --region us-west-2 --image-id ami-p57"
+check "prune-amis public: an older private AMI removed" calls_have "deregister-image --region us-west-2 --image-id ami-q56"
+check "prune-amis public: per architecture" calls_lack "--image-id ami-xp57"
+check "prune-amis public: per region, in a region no longer published too" calls_lack "--image-id ami-ep57"
+pub_fixture; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 arm64 ami-p59 available 111122223333 "" True
+sed -i.bak '/ami-n59/d' "$STUB/amis.us-west-2"; rm -f "$STUB/amis.us-west-2.bak"
+runs env VERSION=0.6.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2
+check "prune-amis public: a public AMI among the newest two covers the row" calls_have "deregister-image --region us-west-2 --image-id ami-p58"
+check "prune-amis public: and the rest still go" calls_have "deregister-image --region us-west-2 --image-id ami-p57"
+reset; runs env VERSION=0.5.9 KEEP=0 sh "$D/prune-amis.sh" us-west-2
+check "prune-amis: KEEP=0 refused" rc_not0
+reset; runs env VERSION=0.5.9 sh "$D/prune-amis.sh" "us-west-2;x"
+check "prune-amis: a region that is not a region name refused" rc_not0
+check "prune-amis: refused before any aws call" [ ! -s "$STUB/calls" ]
 
 # --- smoke.sh: the request for each kind of row ---------------------------------------
 sm() { runs env WAIT=60 "$@"; }

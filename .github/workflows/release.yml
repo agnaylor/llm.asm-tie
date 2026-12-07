@@ -5,9 +5,10 @@ name: Release images
 # architectures and asks it the request its model answers, builds, signs and
 # attaches the raw bare-metal images (arm64 and x86-64) to the draft GitHub
 # release of the tag, makes AMIs of them and as many public as the account's
-# quota allows, boots one per architecture, builds the import image (your
-# own AMI), publishes the release once all of that passed, and
-# updates the image list of the site (gh-pages). It runs only
+# quota allows, boots one per architecture, removes the AMIs of all but the
+# newest two releases, builds the import image (your own AMI), publishes
+# the release once all of that passed, and updates the image list of the
+# site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
 # has these variables (Settings -> Secrets and variables -> Actions ->
 # Variables):
@@ -779,6 +780,40 @@ jobs:
             done
             echo "::error::security group $SG not deleted"; exit 1
           fi
+
+  # Once the new AMIs are public and booted: keeps the AMIs of the newest two
+  # release versions of each row and architecture (and this release's), and
+  # the newest public AMI of each per region; deregisters the others and
+  # deletes their snapshots
+  # (scripts/dist/prune-amis.sh). us-east-1 and eu-west-1 are pruned too:
+  # earlier releases left copies there. A failure here does not hold back
+  # the release.
+  prune:
+    name: prune old AMIs
+    needs: [plan, public, boot]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != '' &&
+      needs.public.result == 'success' && needs.boot.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: prune-amis
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write      # the role for the AMIs
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Prune
+        run: PUBLISH=yes sh scripts/dist/prune-amis.sh us-west-2 us-east-1 eu-west-1
 
   # Publishes the draft release once every image, smoke and raw job passed
   # and the AMIs answered (or no AMI was made: no DIST_AMI_ROLE_ARN). A draft whose
