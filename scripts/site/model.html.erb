@@ -27,6 +27,7 @@
   <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b></span></a>
   <nav aria-label="Main">
     <a href="/models/">Models</a>
+    <a href="/how-llms-work/">How LLMs work</a>
     <a href="#get">Get it</a>
     <a href="#run">Stand it up</a>
     <a href="#call">Call it</a>
@@ -37,6 +38,7 @@
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> <%= h f['name'] %></p>
   <h1><%= h f['title'] %></h1>
   <p class="lede"><%= md f['lede'] %></p>
+  <p class="note new-here" style="margin-top:-12px">New to this? <a href="/how-llms-work/">How LLMs work</a>, in plain words.</p>
 <% if speed_none_usable? -%>
   <p class="note"><span class="badge off">batch only</span> No machine we've measured runs this fast enough to use interactively yet: under 10 tok/s writing. Fine for batch work. See <a href="#sizing-tier">Fast enough?</a></p>
 <% end -%>
