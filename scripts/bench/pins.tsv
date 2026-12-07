@@ -1,0 +1,7 @@
+# scripts/bench/reproduce.sh: the pinned llama.cpp release and GGUF files.
+# llama.cpp: tag, then the commit the tag must point at.
+llama.cpp	b12855	9a278b02b83d476d7c9758c8c91e32392f896e66
+# name	Hugging Face repository	commit	file	bytes	sha256
+qwen3-0.6b-q8_0	Qwen/Qwen3-0.6B-GGUF	23749fefcc72300e3a2ad315e1317431b06b590a	Qwen3-0.6B-Q8_0.gguf	639446688	9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+qwen3-1.7b-q8_0	Qwen/Qwen3-1.7B-GGUF	90862c4b9d2787eaed51d12237eafdfe7c5f6077	Qwen3-1.7B-Q8_0.gguf	1834426016	061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a
+qwen3-1.7b-q4_k_m	unsloth/Qwen3-1.7B-GGUF	d7f544eead698dbd1f15126ef60b45a1e1933222	Qwen3-1.7B-Q4_K_M.gguf	1107409472	b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897

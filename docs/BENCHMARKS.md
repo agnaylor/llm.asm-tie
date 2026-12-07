@@ -1617,6 +1617,8 @@ The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, m
 - AWS: c6g, c7g, c8g and c9g `.16xlarge` (64 vCPU), us-west-2, Amazon Linux 2023, threads not pinned, nothing else running. x86: c7a.4xlarge (AMD EPYC 9R14, 16 vCPU).
 - Apple M5: a MacBook running a Linux arm64 VM (Docker Desktop, 18 CPUs visible, container limited to 12), 3 rounds. llama.cpp built with `-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm`.
 
+To run TIE against llama.cpp on your own machine with one command (pinned llama.cpp release and GGUF files, an A/A control and output hashes): [REPRODUCE.md](REPRODUCE.md).
+
 `make bench-a64` runs the same kind of interleaved sweep (see `scripts/bench_compare.sh`). Its default prompt differs from the one above; set `PROMPT=...` in the environment and `BENCH_ROUNDS=3` to match.
 
 ### x86, decode at 16 threads
