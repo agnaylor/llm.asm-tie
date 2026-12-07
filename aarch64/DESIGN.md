@@ -3640,8 +3640,10 @@ User documentation, the engine interface and the test results are in
   calls into the engine objects (no `svc`): builds the engine's command
   line, selects the kernels with `q8_rt_init` (MIDR_EL1 and HWCAP2 from the
   ID registers, the thread count from `threads=` or the engine's rule on
-  `plat_ncpus`), and calls `model_load` ("Streaming loader"). `engine_init`
-  passes `--kernel` / `--q4-kernel` with the names selected there.
+  `plat_ncpus`; with `slots=` above 1, `il8mmla` where the CPU has i8mm, as
+  `main.s` does for `--slots`), and calls `model_load` ("Streaming loader").
+  `engine_init` passes `--kernel` / `--q4-kernel` with the names selected
+  there, and `--slots N`.
 - `platform/kernel.s`, `mmu.s`, `smp.s`: an identity map of the whole physical
   address space replaces the firmware's (1 GiB blocks, 2 MiB where RAM and
   devices share a GiB; RAM from the UEFI memory map, the rest device memory),
@@ -3660,8 +3662,11 @@ User documentation, the engine interface and the test results are in
   unassigned. `ena_mmio.s` holds the only code that touches the device, so
   `tests/ena_mock.s` can stand in for it.
 - `platform/net.s`, `tcp.s`, `http.s`, `api.s`: the boot core runs the whole
-  network stack. While the engine generates, it polls the network once per
-  token through the request's poll callback; the other cores compute.
+  network stack in one loop: the card, requests that have arrived (answered
+  at once, or a chat request becomes a job of its connection), the jobs
+  (started in free engine slots oldest first, answers moved from each job's
+  buffer to TCP without waiting), then one engine step (`engine_step`).
+  The other cores compute.
 - `platform/metadata.s`: between DHCP and the HTTP server, the token from
   the cloud's instance metadata service (cloud chosen by the network
   driver's name: ena, netvsc, gvnic). An HTTP client with its own
@@ -3676,13 +3681,18 @@ User documentation, the engine interface and the test results are in
   system calls the engine makes (files are memory, `mmap` is the allocator,
   `clone` puts a thread on its own core, `futex` is WFE/SEV on a global
   sequence number). The guest's main thread and the platform switch stacks
-  when the guest blocks reading fd 0.
+  when the guest blocks reading fd 0, and when it polls fd 0 between two
+  steps (`guest_poll` answers "yield" once per poll).
 - `engine/asmllm.s`: other end of the worker protocol; renders the chat
-  template of `server/template.go` into GENERATE frames, with Qwen3's token
-  ids or, for an `.asmbin` v3 model, the ids of its READY frame.
+  template of `server/template.go` into GENERATE frames for a slot, with
+  Qwen3's token ids or, for an `.asmbin` v3 model, the ids of its READY
+  frame; TOKEN, DONE and ERROR frames go to the request of the slot their
+  header names. Frames for the guest wait in a queue that GENERATE enters
+  only empty (CANCELs append), so a CANCEL is never read after the next
+  GENERATE of its slot.
 - `platform/power.s`: the stop request (ACPI power button). The event source
   is found by scanning the DSDT bytes for the Generic Event Device's event
-  register or a PL061 event pin, and polled; a request in flight gets
+  register or a PL061 event pin, and polled; requests in flight get
   `stop_ms`, then PSCI `SYSTEM_OFF`.
 - `platform/boot.s`: milliseconds since entry at each boot milestone and the
   allocator's byte counts, on the console and at `GET /v1/internal/boot`.

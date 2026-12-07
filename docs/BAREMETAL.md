@@ -83,6 +83,8 @@ exists even if the platform's own console does not come up.
 | `token` | none | require `Authorization: Bearer <token>` on `/v1/*`. `token=` with nothing after it refuses every `/v1/` request (the console says so): a secret that failed to arrive does not open the API. On a cloud, `TIE_TOKEN` in the instance's user data wins over it, and without either every `/v1/` request is refused ([Token from the instance metadata](#token-from-the-instance-metadata)) |
 | `name` | engine's id | model id reported by the API |
 | `max_tokens` | 512 (console: 128) | completion length when the request has none |
+| `slots` | 4 | chat requests the engine runs at once, 1 to 16 ([Requests at once](#requests-at-once)); a model without batched decode runs one |
+| `queue` | 16 | chat requests that may wait for a slot; one more is answered 503 (half of the 32 connections, so health checks still get in) |
 | `prompt` | | console mode: answer this prompt once, then exit |
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
@@ -100,7 +102,65 @@ HTTP routes: `GET /healthz`, `GET /readyz`, `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
-ICMP echo is answered.
+ICMP echo is answered. Up to `slots=` chat requests run at once and every
+route is answered while they do ([Requests at once](#requests-at-once)).
+
+### Requests at once
+
+The engine runs up to `slots=` chat requests side by side in its slots
+(`--slots N`, [DESIGN.md](../aarch64/DESIGN.md), "Slots"): every request
+reading its prompt reads a chunk of it, then every request generating
+advances one token in one batched step, each weight matrix read once for
+all of them. Each request gets the bytes it would get alone, streamed or
+not, chunk for chunk; the console says how many slots the engine has:
+
+    http: slots 4, queue 16
+
+A model without batched decode (Qwen3.5, 4-bit weights, an ARM CPU without
+i8mm) has one slot: its requests run one after the other. On ARM the load
+step lays the weights out for the `il8mmla` kernel when there is more than
+one slot and the CPU has i8mm, as the Linux engine does for `--slots`
+(`--kernel` among the `engine=` words wins).
+
+One loop on the boot core does everything else between two engine steps
+(`platform/http.s`, `api.s`): it takes in what the network card has, answers
+every request that has arrived and is not a chat request (`/healthz`,
+`/readyz`, `/v1/models`, the internal routes, errors), checks chat requests
+and queues them, starts the oldest waiting one when a slot is free, and moves
+answers to TCP as far as each client takes them. The engine's main thread
+runs as a coroutine on that core and gives way at every step; its other
+threads keep the other cores. So a health check waits at most one engine
+step (one token of the running requests, or one prompt chunk of up to 128
+tokens, 32 while another request is running), never a whole generation, and
+never a client.
+
+- A chat request that arrives while every slot is busy waits in its
+  connection, oldest first; with `queue=` requests waiting already it is
+  answered at once with 503, `queue_full` (type `server_error`, message
+  "too many requests waiting; retry later", `Retry-After: 1`), as by
+  `server/`. Up to 32 connections in all (requests, waiting ones, health
+  checks).
+- Each running request writes its answer into a 4 MiB buffer of its own
+  (the largest answer the image writes; text: 512 kB), from which it goes
+  to TCP as the client takes it. A client that leaves its send buffer full
+  for 10 s in all is reset, its request cancelled if still running; so is
+  one that lets its answer buffer fill. Twice as many answer buffers as
+  slots, so that clients still reading finished answers do not keep a free
+  slot idle.
+- A client that closes its connection while its request waits or runs is
+  dropped (`http: 499` on the console); a running request is cancelled and
+  its slot is free at the next step.
+- A stop request: waiting requests are reset, running ones go on for
+  `stop_ms` and are then cut short with what they have, as before
+  ([Stop and reboot requests](#stop-and-reboot-requests)).
+
+Memory: per slot the engine holds a KV cache of the whole context (context
+x layers x KV width x 8 bytes in exact mode: 448 MiB for Qwen3-0.6B at
+2048). The ARM engine sets up 16 sequences with their caches for reading
+prompts in chunks where memory allows, and its slots then take nothing more
+(a synthetic model under QEMU: the same engine memory with 1, 4 and 16
+slots); without those, and on x86, the slots get caches of their own. The
+platform adds 9 MB per slot (two answer buffers and two text buffers).
 
 ### Token from the instance metadata
 
@@ -278,11 +338,10 @@ No interrupt is taken. The source is read at most every 5 ms from the loops
 that poll the network card and the console. After a request:
 
 1. New connections are refused (RST); connections with no answer yet are
-   reset.
-2. A request in flight keeps running for `stop_ms`. If it is still
-   generating then, it ends there with `finish_reason` `"length"` and a
-   complete HTTP answer. A send that still waits for its client 1 s later
-   is given up.
+   reset, requests waiting for a slot included.
+2. Requests in flight keep running for `stop_ms`. Those still generating
+   then end there with `finish_reason` `"length"` and a complete HTTP
+   answer. A send that still waits for its client 1 s later is given up.
 3. Connections waiting on `/v1/internal/power/event` are answered, answered
    connections get up to 500 ms to close, then PSCI `SYSTEM_OFF` or
    `SYSTEM_RESET`, whatever `onexit` says.
@@ -304,10 +363,11 @@ The console shows `power: ...` (the source and pins) at boot, then
 
 ## Engine interface
 
-Four functions, AAPCS64 (arguments x0.., result x0, x19-x28 and the low
+Eight functions, AAPCS64 (arguments x0.., result x0, x19-x28 and the low
 halves of v8-v15 preserved, x18 never touched). They are called on the boot
 core, one call at a time. Structure offsets are the `ENV_*`, `EI_*`, `GR_*`,
-`MSG_*` constants of `platform/bm.inc`.
+`MSG_*` constants of `platform/bm.inc`. The server uses `engine_start`,
+`engine_step` and `engine_cancel`; the console uses `engine_generate`.
 
 **`engine_load(env) -> LOAD_DONE | LOAD_WHOLE | negative`**, once, first,
 while the firmware still owns the machine (before ExitBootServices): the
@@ -346,9 +406,29 @@ from here on interrupts are masked and the `plat_*` services exist.
 | `ENV_THREADS` | `threads=`, 0 = the engine's choice |
 | `ENV_CTX` | `ctx=`, 0 = the engine's choice |
 | `ENV_OPTIONS` | the `engine=` string or 0; meaning is the engine's |
+| `ENV_SLOTS` | `slots=`, 0 = the engine's choice |
 
 **`engine_info(info)`** fills `EI_NAME` (model id for the API,
-NUL-terminated), `EI_CTX`, `EI_MAX_TOKENS` (largest completion), `EI_THREADS`.
+NUL-terminated), `EI_CTX`, `EI_MAX_TOKENS` (largest completion), `EI_THREADS`,
+`EI_SLOTS` (requests at once).
+
+**`engine_slots() -> n`**: requests `engine_start` can run at once, 1 to 16.
+
+**`engine_start(req, slot) -> 0 | GEN_BAD_REQUEST | GEN_TOO_LONG | START_AGAIN | negative`**
+starts a request (the fields of `engine_generate` below) in a slot that has
+none and returns at once: 0, or the request is refused (`START_AGAIN`: not
+now, try again after `engine_step`). Its output arrives through `GR_EMIT`
+while `engine_step` runs; when it ends the engine stores the out fields,
+`GR_STATUS` (`GEN_*`, or -1 if the engine is gone) and `GR_DONE` = 1, and
+the slot is free.
+
+**`engine_step() -> 1 | 0 | negative`** gives the engine one step: a prompt
+chunk of every request reading its prompt and one token of every request
+generating. 1: there is more to do; 0: no request is running; negative: the
+engine is gone.
+
+**`engine_cancel(slot)`**: the slot's request is to stop; it ends with
+`GS_CANCELLED` at a later step.
 
 **`engine_generate(req) -> GEN_OK | GEN_BAD_REQUEST | GEN_TOO_LONG | negative`**
 (negative: the engine cannot continue).
@@ -397,7 +477,7 @@ interface, and both platforms provide it to the same object files:
 |---|---|---|
 | model file | read by the loader (`aarch64/loader.s`) with `pread`, from `model_init` | read by the loader (`aarch64/loader.s`) in `engine_load`, through the platform's `read` |
 | process start, system calls | the kernel | `engine/linux_abi.s`: `svc` traps served from `plat_*` (files in memory, `mmap` = `plat_alloc`, `clone` = one core per thread, `futex` = WFE/SEV) |
-| other end of the worker protocol | `server/` (Go) | `engine/asmllm.s`: chat template (Qwen3 ids, or a v3 model's own), GENERATE/TOKEN/DONE frames |
+| other end of the worker protocol | `server/` (Go) | `engine/asmllm.s`: chat template (Qwen3 ids, or a v3 model's own), GENERATE/TOKEN/DONE frames per slot (`--slots`) |
 | HTTP | `server/` (Go) | `platform/http.s`, `api.s` |
 
 The load step is the one place where the image calls engine code directly
@@ -420,14 +500,14 @@ program as the engine" and is reusable by any engine built the same way.
 - **Another engine of the same program shape** (a Linux binary with a
   `--worker` mode): link its objects instead of `aarch64/*.o`; `linux_abi.s`
   is unchanged. If its chat template differs in more than token ids, copy
-  `engine/asmllm.s` and change `engine_generate`. Its `engine_load` can
+  `engine/asmllm.s` and change `build_generate`. Its `engine_load` can
   return `LOAD_WHOLE` and let the guest open the file from memory. Add `BM_ENG_<name>` and the
   name to the `BM_IMAGE_RULES` list in the Makefile. A system call that
   `la_trap` does not serve returns `-ENOSYS`; add the case there.
 - **A native engine** (no Linux shape, or not an LLM at all): write
-  `engine/<name>.s` with the four functions on top of `plat_*`, as
-  `engine/echo.s` does in about 150 lines, and add the same two Makefile
-  lines. The HTTP API stays chat-completions shaped; a payload with another
+  `engine/<name>.s` with the eight functions on top of `plat_*`, as
+  `engine/echo.s` does in about 280 lines (requests in slots, a piece per
+  step), and add the same two Makefile lines. The HTTP API stays chat-completions shaped; a payload with another
   API replaces `platform/api.s`, not the layers under it.
 
 ## Adding a network card or cloud
@@ -448,8 +528,8 @@ called to start the card the next way, and DHCP is tried again. A sixth,
 card refused, wrong IP and TCP checksums, connections accepted, SYNs with
 no free record, segments for no connection).
 
-TCP keeps 32 connection records (10 MiB of buffers: requests are answered
-one at a time, and the others wait in their records). A record still in its
+TCP keeps 32 connection records (10 MiB of buffers; a request waiting for a
+slot waits in its record). A record still in its
 handshake is freed when the peer resets it or when its SYN-ACK, sent again
 after 0.5, 1, 2 and 4 s, stays unanswered for 8 s more; one the image has
 answered and closed is freed when the peer has closed too, or after 5 s of
@@ -1289,6 +1369,7 @@ measures speed.
 | HTTP against `server/` driving the Linux binary (fast build, 4 cores), on a Qwen3 model and on a Qwen3.5 model: 36 chat requests (plain, streamed, sampling, history, system role, content parts, escapes, thinking, refusals) and the other routes | same status, content, finish reason, usage, error type / code / param |
 | HTTP server alone: 200 kB body, oversized body, request in 7-byte pieces, 6 clients at once, client gone mid-stream, idle connection, curl with `Expect: 100-continue`, curl streaming, bearer token, static address, `/v1/internal/boot` | pass |
 | `BM_ENGINE=echo`, 4 cores: parallel-for pool, 119 kB answer, 1.5 MB event stream | pass |
+| Requests at once (`make test-baremetal-multi-a64`, `tests/multi_test.py`), shipped image, 4 cores, `slots=4`, `queue=4`: 8 requests (plain and streamed, greedy and seeded sampling, history, thinking, UTF-8) one at a time, then all at once, staggered 0.15 s, and 4 of them twice side by side; 4 streams together; `/healthz`, `/readyz` and `/v1/models` during a 300-token answer; 11 requests at once; clients gone while running and while waiting; a Q4_K model (one slot); with the echo engine a client that never reads (1 MB stream) and one that reads 16 kB every 50 ms | every answer the bytes it had alone (id and created aside), chunk for chunk; every stream's first token before any stream's end; health checks answered in 0.03 s or less; the first 8 answered, 3 refused with 503 `queue_full` and `Retry-After`; the others answered and every slot free again, 499 logged; the Q4_K model one slot, its requests in turn and each its own answer; the reader that never reads costs the others nothing and is reset after 10 s (`tcp_given_up`), the slow one gets every byte |
 | TCP against a peer driven by hand over a QEMU socket network (`make test-baremetal-tcp-a64`, `tests/tcp_test.py`): 400 connections in a row, SYN-ACK lost, SYN twice, handshake ACK lost, 20 connections reset after the SYN-ACK, 12 SYNs never followed up, a port used again while its old connection lingers or is open, 40 answers reset by the client, 8 clients gone after their request, 24 connections at once, 6 connections opened while the engine answers | pass; before the fixes the image answered no SYN after 8 reset or abandoned handshakes and ignored a SYN on a lingering connection's port |
 | 16550 console code on a QEMU `pci-serial` card | same bytes as the Linux binary |
 | Synthetic model of Qwen3-0.6B's shape and size (644 MB; 664 MB disk image, 3 GiB guest, 2 cores) | identical to the Linux binary |
@@ -1333,16 +1414,20 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
 - Graviton generations other than Graviton3 (c6g, c8g, c9g); `.metal`
   instance types (EL2 runs under QEMU only); instance types with an SMMU in
   front of the ENA or with unassigned BARs.
-- Sustained load, long uptimes, many clients. Requests are answered one at a
-  time; a request behind a long one waits without being told; at most 32
-  connections are open at once; one request per connection.
+- Sustained load, long uptimes, many clients: under QEMU only (the
+  `multi` rows above); not measured on a cloud. Up to `slots=` chat
+  requests at once (one for a model without batched decode), `queue=`
+  waiting, then 503; at most 32 connections are open at once; one request
+  per connection. No per-client limit: one client can take every slot.
 - Time limits on a connection, so that one client cannot hold the image
-  (`platform/http.s`, `platform/tcp.s`): a request has 30 s from the moment
-  the server first looks at its connection to arrive completely, however
-  it trickles in; a client that leaves the 64 kB send buffer full for 10 s
-  in all (everything else waits while an answer is being sent) is reset;
-  a connection the server has closed is given up 10 s later if the peer
-  has not taken what was queued, or after 5 s of silence. A flood of SYNs
+  (`platform/http.s`, `platform/tcp.s`, `platform/api.s`): a request has
+  30 s from the moment the server first looks at its connection to arrive
+  completely, however it trickles in; a client that leaves the 64 kB send
+  buffer full for 10 s in all is reset (nobody else waits for it: its
+  answer waits in its own 4 MiB buffer); a connection the server has closed
+  is given up 10 s later if the peer has not taken what was queued, or
+  after 5 s of silence. A request waiting for a slot has no time limit of
+  its own. A flood of SYNs
   holds no records (SYN cookies). What they do not prevent: 32 clients that
   complete the handshake and open again every 30 s still fill the table;
   keep the port reachable only from the load balancer
@@ -1413,7 +1498,7 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   has not been seen to fire there; it powers the machine off unless
   `sleep_button=reboot`. A stop request raised before the image starts
   polling is seen only if the source still holds it.
-- Differences from `server/`: no `/metrics`, no queue-full answer; the error
+- Differences from `server/`: no `/metrics`, no `REQUEST_TIMEOUT`; the error
   `param` for a bad content part names the message, not the part; invalid
   UTF-8 inside a JSON string is passed through.
 - Console mode keeps no conversation history.

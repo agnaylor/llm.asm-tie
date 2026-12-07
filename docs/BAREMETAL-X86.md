@@ -355,7 +355,9 @@ the QEMU command line ([Verified under QEMU](#verified-under-qemu)).
   `net.asm` hands it the segments for our address (never broadcasts), runs
   its timers from `net_poll`, and now keeps the poll-gap and receive-burst
   counters too.
-- **HTTP** (`http.asm`): the ARM routes, limits and answers (one request
+- **HTTP** (`http.asm`): the ARM routes, limits and answers (requests at
+  once in the engine's slots, `slots=` and `queue=`, answers buffered per
+  request: [BAREMETAL.md](BAREMETAL.md#requests-at-once); one request
   per connection, Content-Length bodies up to the receive buffer, 16 KB of
   headers, `Expect: 100-continue`, the 30 s read deadline, the bearer token
   compared without an early exit, two waiters on the power event at most).
@@ -531,8 +533,11 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
   engine's `mmap` of it is the payload itself.
 - `asmllm.asm` is `asmllm.s` without the ARM loader path: `engine_load`
   returns `LOAD_WHOLE`, `engine_init` starts the guest with
-  `asm-llm -m NAME [-t N] [-c N] --worker [engine= words]` and runs it
-  until READY.
+  `asm-llm -m NAME [-t N] [-c N] --worker [--slots N] [engine= words]` and
+  runs it until READY. The x86 engine's slots (the default AVX2 build,
+  Qwen3 with Q8_0 weights; one slot otherwise) run requests together as on
+  ARM ([BAREMETAL.md](BAREMETAL.md#requests-at-once)); each slot's KV cache
+  is its own, so memory grows with `slots=`.
 - The mode comes from `engine=` as on ARM: `--exact` (the engine's
   default), `--fast` or `--fast-prompt`. The platform turns on the AVX-512
   state in XCR0, so the fast kernels run on CPUs with AVX-512 VNNI; AMX
@@ -731,6 +736,7 @@ was printed and that QEMU exited by itself after the power-off):
 | `make test-baremetal-models-x86`: Q4_K (`synth-q1-q4k`) and Q4_0 (`synth-q2-q40`), the same 12 cases | 12 of 12 identical |
 | `make test-baremetal-server-x86` (4 cores, `synth-s1-v2`): `/healthz`, `/readyz`, `/v1/models`, three refused paths, the request list against the Go front end driving `build/asm-llm` (all but the two long ones, see [Hosting](#hosting-the-x86-engine-phase-4)), logprobs refused, then the HTTP-alone checks with the real engine (200 KB body refused as too long for the context, 413, 7-byte pieces, six clients, a client gone mid-stream, an idle connection, a 120-token answer twice, the boot JSON with the model read whole) and the token cases | 56 pass; the two curl cases could not run (this host's `curl` is a stub of another job) |
 | the `default max_tokens` request alone, streamed, 4 cores | 494 tokens in 1071 s, every one arriving (about 2 s each, as for the Linux binary under `qemu-x86_64`): slow under TCG, not a hang |
+| `make test-baremetal-multi-x86` (4 cores, `slots=4`, `queue=4`): the ARM image's `multi_test.py` cases with shorter answers ([BAREMETAL.md](BAREMETAL.md#verified-under-qemu)) | every answer at once the bytes it had alone, chunk for chunk; streams interleaved; health answered during generation; 503 `queue_full` past the queue; gone clients; a Q4_K model one slot; stalled and slow readers |
 | `make test-baremetal-boot-x86` after phase 3: the DHCP and ping cases wait for `http: listening`, and Ctrl-D (the stop stand-in) still powers off | pass |
 | `make test-baremetal-echo-a64`, and `tcp_test.py` on the ARM echo image (cases `arp`, `plain`), after the `--arch` change to the shared rigs | pass |
 | ARM images after the shared change to `mkimage.sh` | `make baremetal-a64` (fast build and echo) builds; the image's ESP still holds `\EFI\BOOT\BOOTAA64.EFI` |
@@ -769,6 +775,7 @@ was printed and that QEMU exited by itself after the power-off):
 - The metadata client has met the stand-in services of `md_test.py` and
   the AWS service with no user data (the `token=` fall-back); a `TIE_TOKEN=`
   line from real AWS user data, and Azure and Google, have not run.
+- Requests at once: under TCG only, as on ARM; no load on hardware.
 - 64 cores at most (`MAX_CPUS`), as on ARM.
 - Cores that never answer the start-up IPIs are left out after 200 ms; a
   machine where the firmware's MADT lists absent cores waits that long.

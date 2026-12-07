@@ -29,7 +29,7 @@ with an error line; it is not treated as an attacker's input beyond that.
 | authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
-| requests at once | one; 32 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
+| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 16) waiting, then 503; 32 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
 ## What is defended
 
@@ -70,7 +70,18 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   valid cookie back. 32 records (was 8).
 - Slow clients: 30 s for a request to arrive, 10 s of a full send buffer
   per connection, 10 s for a closed connection to drain
-  ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)).
+  ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)). Answers are written
+  into a buffer of their own request (4 MiB) and go to TCP as the client
+  takes them: the image never waits for one client, so a slow or stalled
+  reader holds up nobody else, and a client that lets its buffer fill is
+  reset.
+- Many requests: up to `slots=` run together in the engine's slots (one
+  batched step for all of them), later ones wait in arrival order, at most
+  `queue=` of them; the next is answered 503 (`queue_full`, `Retry-After`),
+  as by `server/`. `/healthz`, `/readyz` and every other route are answered
+  between two engine steps (one token of the running requests, or one
+  prompt chunk), never after a whole generation
+  ([BAREMETAL.md](BAREMETAL.md#requests-at-once)).
 - Numbers on the wire: TCP initial sequence numbers are a 4 us clock plus
   SipHash-2-4 of both addresses and ports under a boot secret (RFC 6528), so
   one connection tells nothing about another peer's; the DHCP transaction id
@@ -142,13 +153,12 @@ line and exit status 2 (`scripts/test_model_check.py`,
   handshake and open again every 30 s keep other clients out for as long
   as they do. Up to two connections may wait on
   `/v1/internal/power/event` indefinitely.
-- **One request at a time in the image, a few per engine in the container.**
-  The image runs one request at a time, and an engine of the container at
-  most `SLOTS` (one where it has no slots). A long generation delays everything behind
-  it, the health routes of the image included (the image answers nothing
-  while it sends an answer to a slow reader, for up to 10 s per
-  connection). There is no per-client rate limit or fairness in either
-  server.
+- **No per-client limit.** Both servers run at most `slots=` / `SLOTS`
+  requests at once and queue a few more, oldest first, then answer 503;
+  nothing stops one client from taking all of them. Where the engine has no
+  slots (Qwen3.5, 4-bit weights, ARM without i8mm, the x86 AVX1 build) the
+  image runs one request at a time and a long one delays those behind it
+  (not the health routes).
 - **The layer-2 segment.** An attacker on the same segment, which a cloud
   VPC does not give to other tenants, can still answer DHCP and ARP first
   when it sees the image's requests, and can forge the metadata service's
@@ -203,9 +213,9 @@ line and exit status 2 (`scripts/test_model_check.py`,
 6. **Model files.** Take them from a source you trust, keep a checksum
    with the deployment and compare it after copying.
 7. **Watch** `tcp_table_full`, `tcp_given_up` and `tcp_evicted` in the
-   `nic` object of `/v1/internal/boot` (image) and
-   `asmllm_requests_total{code="503"}` (container): they rise when
-   something is filling the connection table or the queue.
+   `nic` object of `/v1/internal/boot` and the `http: 503` lines on the
+   console (image), and `asmllm_requests_total{code="503"}` (container):
+   they rise when something is filling the connection table or the queue.
 
 ## Reporting a problem
 
@@ -225,7 +235,8 @@ reading and by fuzzing.
 | `token=` with an empty value served everyone, announced "bearer token required" and let anyone power the machine off | `platform/http.s` | fixed |
 | request method and path were printed on the console unfiltered (forged log lines, terminal escapes) | `platform/http.s` | fixed |
 | a request sent a byte at a time kept its connection for ever; eight of them were all the image has | `platform/http.s` | fixed (30 s in all) |
-| a client taking its answer a byte at a time stopped the server for everyone | `platform/tcp.s` | fixed (10 s per connection) |
+| a client taking its answer a byte at a time stopped the server for everyone | `platform/tcp.s` | fixed (10 s per connection); since then answers are buffered per request and nobody waits for a slow reader |
+| one request at a time: a long generation held every other client and the health routes | `platform/http.s`, `api.s` | fixed (engine slots, a queue with 503, health between engine steps) |
 | a closed connection whose peer kept acknowledging a byte at a time kept its record | `platform/tcp.s` | fixed (10 s) |
 | the MSS option of a SYN was read up to two bytes past a truncated header | `platform/tcp.s` | fixed |
 | TCP resets and ICMP echo replies were sent for frames addressed to the broadcast address | `platform/net.s` | fixed |

@@ -85,7 +85,7 @@ aws ec2 run-instances --region us-west-2 --image-id "$AMI" --instance-type c7g.x
 The ids of each version are in the release's `*.aws.txt`; an older id keeps launching after its deprecation date.
 /public-amis:open -->
 
-Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own).
+Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The bare-metal image does the same with `slots=` and `queue=` in its `LLM.CFG`, same defaults ([docs/BAREMETAL.md](docs/BAREMETAL.md#requests-at-once)).
 
 Build it natively on an ARM64 Linux host (GNU `as` and `ld` only):
 
