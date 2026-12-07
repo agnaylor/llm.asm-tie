@@ -552,6 +552,7 @@ $(A64_PSTAMP): FORCE | $(A64_BUILD)
 $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
+$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -2091,7 +2092,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 

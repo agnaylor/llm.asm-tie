@@ -132,15 +132,21 @@
         .equ    GG_GSCALE,      496             // granite: embedding, residual, attention, logit scale (f32 bits)
         .equ    GG_AF,          528             // phi3: rope.scaling.attn_factor (float bits), 0: none
         .equ    GG_OCTX,        536             // phi3: rope.scaling.original_context_length, 0: none
-        .equ    GG_SIZE,        544
+        .equ    GG_MOE,         544             // 1: general.architecture qwen35moe (GG_ARCH 2)
+        .equ    GG_MOEV,        552             // its expert_count, expert_used_count,
+                                                // expert_feed_forward_length, expert_shared_feed_forward_length
+        .equ    GG_MOEHAVE,     584             // bit i: value i of GG_MOEV was read
+        .equ    GG_D2,          592             // gg_tensor: the third dimension wanted (0: none)
+        .equ    GG_SIZE,        600
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
         .equ    TN_D0,          16
         .equ    TN_D1,          24
         .equ    TN_SEEN,        32              // 1 + number of dimensions
-        .equ    TN_SIZE,        40
-        .equ    TN_PER_LAYER,   24
+        .equ    TN_D2,          40
+        .equ    TN_SIZE,        48
+        .equ    TN_PER_LAYER,   32
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -167,6 +173,8 @@
                                                 // rope.scaling.original_context_length
         .equ    KEY_PHI3,       74              // key 74 + i is key i (1..9) under the phi3 prefix
         .equ    KEY_SEEN,       64              // keys from here on have no bit in GG_HAVE (never required)
+        .equ    KEY_MOE,        84              // 84..90: keys 16..22, 91..99: keys 1..9 under the qwen35moe prefix
+        .equ    KEY_MOE_X,      100             // 100..103: the qwen35moe expert keys (GG_MOEV)
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
         .equ    GA_QWEN2,       4
         .equ    GA_GRANITE,     5
@@ -611,6 +619,17 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_MOE                   // qwen35moe.*: keys 1..9 and 16..22 under its
+        b.lo    70f                             // prefix, then its four expert keys
+        mov     x9, #64                         // (prefix bit 6)
+        cmp     x27, #KEY_MOE_X
+        b.hs    .Lkv_moe
+        sub     x27, x27, #(KEY_MOE - KEY_Q35_FIRST)
+        cmp     x27, #(KEY_Q35_FIRST + 7)
+        b.lo    72f
+        sub     x27, x27, #(KEY_Q35_FIRST + 7 - 1)
+        b       72f
+70:
         mov     x9, #0                          // which prefix the key has: bit 0 qwen3,
         sub     x10, x27, #1                    // 1 qwen35, 2 llama, 3 qwen2, 4 granite
         cmp     x10, #9
@@ -755,6 +774,17 @@ gg_parse:
 91:
         mov     x24, x0
         mov     x25, x1
+        ADDR    x2, gg_s_qwen35moe              // qwen35moe: Qwen3.5 layers with a mixture of experts
+        mov     x3, #9
+        bl      gg_eq
+        cbz     x0, 93f
+        mov     x9, #1
+        str     x9, [x20, #GG_MOE]
+        mov     x9, #2
+        b       92f
+93:
+        mov     x0, x24
+        mov     x1, x25
         ADDR    x2, gg_s_qwen35                 // "qwen3": its first five characters
         mov     x3, #5
         bl      gg_eq
@@ -995,6 +1025,24 @@ gg_parse:
 1:
         str     x0, [x20, x9]
         b       .Lkv
+.Lkv_moe:                                       // expert_count, expert_used_count, expert_feed_forward_length,
+        ldr     x10, [x20, #GG_PFX]             // expert_shared_feed_forward_length (UINT32)
+        orr     x10, x10, x9
+        str     x10, [x20, #GG_PFX]
+        bl      gg_u32                          // value type
+        cmp     x0, #4
+        b.ne    .Lkv_type
+        bl      gg_u32
+        ldr     x27, [x20, #GG_KIDX]
+        sub     x27, x27, #KEY_MOE_X
+        add     x9, x20, x27, lsl #3
+        str     x0, [x9, #GG_MOEV]
+        ldr     x9, [x20, #GG_MOEHAVE]
+        mov     x10, #1
+        lsl     x10, x10, x27
+        orr     x9, x9, x10
+        str     x9, [x20, #GG_MOEHAVE]
+        b       .Lkv
 .Lkv_type:
         ldr     x0, [x20, #GG_KIDX]
         b       gg_fail_key
@@ -1005,6 +1053,17 @@ gg_parse:
         cmp     x11, #2
         b.ne    13f
         movk    x12, #0x7F, lsl #16             // and keys 16..22
+        ldr     x10, [x20, #GG_MOE]             // qwen35moe: no feed_forward_length; the four
+        cbz     x10, 13f                        // expert keys instead
+        bic     x12, x12, #(1 << 4)
+        ldr     x10, [x20, #GG_MOEHAVE]
+        mvn     x10, x10
+        ands    x10, x10, #0xF
+        b.eq    13f
+        rbit    x10, x10
+        clz     x0, x10
+        add     x0, x0, #KEY_MOE_X
+        b       gg_fail_key
 13:
         cmp     x11, #GA_LLAMA                  // llama, qwen2, granite: key_length may be
         b.lo    14f                             // absent (head_dim = dim / heads); the
@@ -1024,6 +1083,18 @@ gg_parse:
         b.eq    16f
         rbit    x10, x10                        // the first one missing
         clz     x0, x10
+        ldr     x10, [x20, #GG_MOE]             // qwen35moe: every name under its prefix
+        cbz     x10, 152f
+        sub     x9, x0, #KEY_Q35_FIRST
+        cmp     x9, #7
+        mov     x9, #(KEY_MOE - KEY_Q35_FIRST)
+        b.lo    151f
+        mov     x9, #(KEY_MOE + 7 - 1)
+        sub     x10, x0, #1
+        cmp     x10, #9
+        b.lo    151f
+        b       15f
+152:
         sub     x9, x0, #1
         cmp     x9, #9
         b.hs    15f
@@ -1051,6 +1122,10 @@ gg_parse:
         sub     x12, x11, #1
         mov     x13, #1
         lsl     x12, x13, x12
+        ldr     x13, [x20, #GG_MOE]             // qwen35moe: its own prefix (bit 6)
+        cmp     x13, #0
+        mov     x13, #64
+        csel    x12, x13, x12, ne
         bic     x10, x10, x12
         cbnz    x10, .Ltn_bad
         ldr     x9, [x20, #GG_SPM]              // SentencePiece: llama files only
@@ -1099,6 +1174,7 @@ gg_parse:
         mov     x26, #0
         mov     x27, #0
         mov     x28, #0
+        str     xzr, [x20, #GG_D2]              // (the third dimension, until the record is written)
 17:
         cmp     x28, x25
         b.hs    18f
@@ -1107,6 +1183,10 @@ gg_parse:
         csel    x26, x0, x26, eq
         cmp     x28, #1
         csel    x27, x0, x27, eq
+        cmp     x28, #2
+        b.ne    171f
+        str     x0, [x20, #GG_D2]
+171:
         add     x28, x28, #1
         b       17b
 18:
@@ -1123,10 +1203,37 @@ gg_parse:
         stp     x26, x27, [x10, #TN_D0]
         add     x9, x25, #1
         str     x9, [x10, #TN_SEEN]
+        ldr     x9, [x20, #GG_D2]
+        str     x9, [x10, #TN_D2]
         b       .Ltn
 .Ltn_bad:
         FAIL    gg_e_meta
 .Ltn_done:
+        str     xzr, [x20, #GG_D2]
+        ldr     x9, [x20, #GG_MOE]              // qwen35moe: the experts' shape (moe.s limits); the
+        cbz     x9, 1f                          // shared expert is the layer's dense FFN
+        ldr     x9, [x20, #GG_MOEV]             // experts, used
+        ldr     x10, [x20, #GG_MOEV + 8]
+        ldr     x11, [x20, #GG_MOEV + 16]       // width, shared width
+        ldr     x12, [x20, #GG_MOEV + 24]
+        sub     x13, x9, #1
+        cmp     x13, #MOE_MAX_E
+        b.hs    2f
+        sub     x13, x10, #1
+        cmp     x13, #MOE_MAX_K
+        b.hs    2f
+        cmp     x10, x9
+        b.hi    2f
+        cbz     x11, 2f
+        tst     x11, #255
+        b.ne    2f
+        cmp     x11, #MOE_MAX_F
+        b.hi    2f
+        str     x12, [x20, #GG_FF]
+        b       1f
+2:
+        FAIL    gg_e_moe
+1:
         ldr     x9, [x20, #GG_POS]              // tensor data: the next multiple of the alignment
         ldr     x10, [x20, #GG_ALIGN]
         sub     x10, x10, #1
@@ -1237,11 +1344,12 @@ gg_parse:
         str     w9, [x23, #HDR_EOS_1]
         ldr     w9, [x23, #HDR_TOK_ENDOFTEXT]
         str     w9, [x23, #HDR_EOS_2]
-        ldr     x9, [x20, #GG_RANK]             // Gated DeltaNet: key heads, value heads, their dims
+        // Gated DeltaNet: key heads (ssm.group_count), value heads (ssm.time_step_rank), their dims.
+        // With fewer key heads than value heads the file has llama.cpp's tiled value-head order
+        // (gg_plan sets CTX_LIN_TILED); model_check_v3 wants a whole number of value heads per key head.
+        ldr     x9, [x20, #GG_GROUPS]
         str     w9, [x23, #HDR_N_LIN_K_HEADS]
-        ldr     x10, [x20, #GG_GROUPS]
-        cmp     x9, x10                         // grouped key heads: GGUF tensor order not verified yet
-        b.ne    27f
+        ldr     x10, [x20, #GG_RANK]
         str     w10, [x23, #HDR_N_LIN_V_HEADS]
         ldr     x9, [x20, #GG_STATE]
         str     w9, [x23, #HDR_LIN_K_DIM]
@@ -1336,7 +1444,9 @@ gg_classify:
         bl      gg_eq
         cbz     x0, 1f
         mov     x9, #TN_OUT                     // an untied LM head: not in a Qwen3.5 file
-        ADDR    x10, g_gg
+        ADDR    x10, g_gg                       // (qwen35moe files have one)
+        ldr     x11, [x10, #GG_MOE]
+        cbnz    x11, 8f
         ldr     x10, [x10, #GG_ARCH]
         cmp     x10, #2
         b.ne    8f
@@ -1493,6 +1603,21 @@ gg_tensor:
         ldp     x10, x11, [x20, #TN_D0]
         cmp     x10, x2
         b.ne    8f
+        ADDR    x13, g_gg                       // a stack of GG_D2 matrices: [x2, x3 / GG_D2, GG_D2]
+        ldr     x13, [x13, #GG_D2]
+        cbz     x13, 14f
+        cmp     x9, #4
+        b.ne    8f
+        ldr     x12, [x20, #TN_D2]
+        cmp     x12, x13
+        b.ne    8f
+        umulh   x12, x11, x13
+        cbnz    x12, 8f
+        mul     x12, x11, x13
+        cmp     x12, x3
+        b.ne    8f
+        b       1f
+14:
         cmp     x3, #0
         mov     x12, #2
         cinc    x12, x12, ne                    // 1 + dimensions
@@ -1737,10 +1862,11 @@ gg_tname:
         cbnz    x0, .Lgp_range
 102:
 .endm
-// gate | up and down_proj of the layer (both architectures)
-.macro  PLAN_FFN
-        PLAN_RUN 0, 8, x26, x25                 // gate | up: one matrix, one weight type
-        PLAN_RUN 1, 9, x26, x25
+// gate | up and down_proj of the layer (both architectures; a qwen35moe layer's shared expert:
+// tensor kinds 28, 29, 30)
+.macro  PLAN_FFN gk=8, uk=9, dk=10
+        PLAN_RUN 0, \gk, x26, x25               // gate | up: one matrix, one weight type
+        PLAN_RUN 1, \uk, x26, x25
         ldp     x9, x10, [sp, #PL_RT]
         str     x9, [sp, #PL_FMT]
         cmp     x9, x10
@@ -1768,7 +1894,7 @@ gg_tname:
         lsl     x0, x26, #1
         mov     x1, x25
         PLAN_Q6 2, 2
-        PLAN_SEG 0, 10, x25, x26                // ffn_down [dim, hidden]
+        PLAN_SEG 0, \dk, x25, x26               // ffn_down [dim, hidden]
         mov     x0, x25
         mov     x1, x26
         add     x2, x24, #LT_SLOT + 5 * 8
@@ -1866,7 +1992,21 @@ gg_plan:
         mov     x23, #0
         ldr     x9, [x19, #CTX_VERSION]
         cmp     x9, #ASMBIN_VERSION_V3
-        b.eq    .Lgp35
+        b.ne    1f
+        ldr     x9, [x19, #CTX_LIN_GROUP]       // grouped DeltaNet heads in a GGUF file: llama.cpp's
+        cmp     x9, #1                          // tiled order (value head h reads key head h % Hk)
+        cset    w9, hi
+        str     w9, [x19, #CTX_LIN_TILED]
+        ldr     x9, [x20, #GG_MOE]              // qwen35moe: the experts' shape (gg_parse checked it)
+        cbz     x9, .Lgp35
+        ldr     x9, [x20, #GG_MOEV]
+        ldr     x10, [x20, #GG_MOEV + 8]
+        str     w9, [x19, #CTX_MOE_E]
+        str     w10, [x19, #CTX_MOE_K]
+        ldr     x9, [x20, #GG_MOEV + 16]
+        str     w9, [x19, #CTX_MOE_F]
+        b       .Lgp35
+1:
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_PHI3
         b.eq    .Lgp_phi3
@@ -2044,6 +2184,8 @@ gg_plan:
         b.hs    .Lgp_family
         cmp     x9, #1                          // qwen3: output.weight, when the file has one
         b.eq    .Lgp_out
+        ldr     x9, [x20, #GG_MOE]              // qwen35moe: its untied head
+        cbnz    x9, .Lgp_out
 .Lgp_done:
         add     sp, sp, #PL_SIZE
         b       gg_ok
@@ -2368,7 +2510,10 @@ gg_plan:
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_OUT]
 .Lgp35_ffn:
+        ldr     x9, [x20, #GG_MOE]
+        cbnz    x9, .Lgp35_moe
         PLAN_FFN
+.Lgp35_next:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
         add     x22, x22, #1
@@ -2382,6 +2527,86 @@ gg_plan:
         FAIL    gg_e_mixed
 .Lgp_embq4:
         FAIL    gg_e_embq4
+
+        // ---- qwen35moe: the FFN is a mixture of experts. The shared expert is the
+        // layer's dense FFN (slots 4, 5; hidden_dim = its width); the router and the
+        // shared expert's gate stay F32; the experts are two matrices of rows the engine
+        // addresses by expert (gate rows of all experts, then their up rows; down rows),
+        // never repacked: Q4_K stays Q4_K where both gate and up are, every other type
+        // becomes Q8_0 rows ----
+.Lgp35_moe:
+        PLAN_FFN 28, 29, 30
+        ldr     w21, [x19, #CTX_MOE_E]
+        add     x0, x23, #24                    // ffn_gate_inp: F32 [dim, E]
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x25
+        mov     x3, x21
+        mul     x4, x25, x21
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_MOE_ROUTER
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        add     x0, x23, #31                    // ffn_gate_inp_shexp: F32 [dim]
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x25
+        mov     x3, #0
+        lsl     x4, x25, #2
+        bl      gg_tensor
+        lsl     x1, x25, #2
+        add     x2, x24, #LT_MOE_SHG
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        ldr     w9, [x19, #CTX_MOE_F]
+        mul     x26, x9, x21                    // rows of a stack: E x F
+        str     x21, [x20, #GG_D2]
+        PLAN_RUN 0, 25, x26, x25                // ffn_gate_exps [dim, F, E]
+        PLAN_RUN 1, 26, x26, x25                // ffn_up_exps
+        ldp     x9, x10, [sp, #PL_RT]
+        cmp     x9, x10
+        b.eq    1f
+        mov     x9, #0                          // one Q4_K, one not: both Q8_0
+        mov     x10, #MF_GG_Q4K_Q8
+        ldr     x11, [sp, #PL_RUNS + 16]
+        cmp     x11, #MF_GG_Q4_K
+        csel    x11, x10, x11, eq
+        str     x11, [sp, #PL_RUNS + 16]
+        ldr     x11, [sp, #PL_RUNS + 48]
+        cmp     x11, #MF_GG_Q4_K
+        csel    x11, x10, x11, eq
+        str     x11, [sp, #PL_RUNS + 48]
+1:
+        cmp     x9, #2                          // 4: Q4_K rows, 5: Q8_0 rows, neither repacked
+        mov     x10, #4
+        mov     x11, #5
+        csel    x9, x10, x11, eq
+        str     x9, [sp, #PL_FMT]
+        lsl     x0, x26, #1
+        mov     x1, x25
+        add     x2, x24, #LT_MOE_GU
+        mov     x3, #2
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_GU]
+        ldr     w9, [x19, #CTX_MOE_F]
+        mul     x26, x25, x21                   // E x dim rows of F
+        PLAN_RUN 0, 27, x26, x9                 // ffn_down_exps [F, dim, E]
+        str     xzr, [x20, #GG_D2]
+        ldr     x9, [sp, #PL_RT]
+        cmp     x9, #2
+        mov     x10, #4
+        mov     x11, #5
+        csel    x9, x10, x11, eq
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x26
+        ldr     w1, [x19, #CTX_MOE_F]
+        add     x2, x24, #LT_MOE_DOWN
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_DOWN]
+        ldr     x26, [x19, #CTX_HIDDEN_DIM]     // (x26: hidden, as the loop has it)
+        b       .Lgp35_next
         .size gg_plan, . - gg_plan
 
 // gg_add_proj(x0 runs, x1 K, x2 layer table entry): W_proj of a Qwen3.5 layer
@@ -2530,6 +2755,11 @@ gg_add_mat:
         mov     x13, #1
         stp     x13, x3, [x19, #ME_FMT]
         mov     x21, #0
+        cmp     x12, #5                         // 5: Q8_0 rows, never repacked (the experts)
+        b.ne    12f
+        mov     x12, #0
+        mov     x21, #1
+12:
         cmp     x12, #4                         // 4: Q4_K in the file layout, never
         b.ne    11f                             // repacked (--fast-native's q | k copy)
         mov     x12, #2
@@ -4485,6 +4715,27 @@ gg_k80:         .asciz  "phi3.attention.head_count_kv"
 gg_k81:         .asciz  "phi3.attention.key_length"
 gg_k82:         .asciz  "phi3.attention.layer_norm_rms_epsilon"
 gg_k83:         .asciz  "phi3.rope.freq_base"
+gg_k84:         .asciz  "qwen35moe.ssm.conv_kernel"     // keys 16..22 of a qwen35moe file
+gg_k85:         .asciz  "qwen35moe.ssm.state_size"
+gg_k86:         .asciz  "qwen35moe.ssm.group_count"
+gg_k87:         .asciz  "qwen35moe.ssm.time_step_rank"
+gg_k88:         .asciz  "qwen35moe.ssm.inner_size"
+gg_k89:         .asciz  "qwen35moe.full_attention_interval"
+gg_k90:         .asciz  "qwen35moe.rope.dimension_count"
+gg_k91:         .asciz  "qwen35moe.block_count"         // keys 1..9
+gg_k92:         .asciz  "qwen35moe.context_length"
+gg_k93:         .asciz  "qwen35moe.embedding_length"
+gg_k94:         .asciz  "qwen35moe.feed_forward_length"
+gg_k95:         .asciz  "qwen35moe.attention.head_count"
+gg_k96:         .asciz  "qwen35moe.attention.head_count_kv"
+gg_k97:         .asciz  "qwen35moe.attention.key_length"
+gg_k98:         .asciz  "qwen35moe.attention.layer_norm_rms_epsilon"
+gg_k99:         .asciz  "qwen35moe.rope.freq_base"
+gg_k100:        .asciz  "qwen35moe.expert_count"        // GG_MOEV
+gg_k101:        .asciz  "qwen35moe.expert_used_count"
+gg_k102:        .asciz  "qwen35moe.expert_feed_forward_length"
+gg_k103:        .asciz  "qwen35moe.expert_shared_feed_forward_length"
+gg_s_qwen35moe: .ascii  "qwen35moe"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
 // header fields: 16 bytes each, the length first
         .balign 16
@@ -4538,6 +4789,14 @@ gg_x20:         .asciz  "ssm_alpha.weight"
 gg_x21:         .asciz  "attn_q.bias"                   // qwen2 (and llama files with biases)
 gg_x22:         .asciz  "attn_k.bias"
 gg_x23:         .asciz  "attn_v.bias"
+gg_x24:         .asciz  "ffn_gate_inp.weight"           // qwen35moe: the router
+gg_x25:         .asciz  "ffn_gate_exps.weight"          // the experts, stacked [K, F, E]
+gg_x26:         .asciz  "ffn_up_exps.weight"
+gg_x27:         .asciz  "ffn_down_exps.weight"
+gg_x28:         .asciz  "ffn_gate_shexp.weight"         // the shared expert
+gg_x29:         .asciz  "ffn_up_shexp.weight"
+gg_x30:         .asciz  "ffn_down_shexp.weight"
+gg_x31:         .asciz  "ffn_gate_inp_shexp.weight"     // its output gate
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
@@ -4598,6 +4857,7 @@ gg_e_nobyte:    .asciz  "error: GGUF tokenizer: a byte value has no token\n"
 gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table holds\n"
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
+gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
 gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)\n"
@@ -4638,10 +4898,13 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k50, gg_k51, gg_k52, gg_k53, gg_k54, gg_k55, gg_k56, gg_k57, gg_k58, gg_k59
                 .quad   gg_k60, gg_k61, gg_k62, gg_k63, gg_k64, gg_k65, gg_k66, gg_k67, gg_k68, gg_k69
                 .quad   gg_k70, gg_k71, gg_k72, gg_k73, gg_k74, gg_k75, gg_k76, gg_k77, gg_k78, gg_k79
-                .quad   gg_k80, gg_k81, gg_k82, gg_k83, 0
+                .quad   gg_k80, gg_k81, gg_k82, gg_k83, gg_k84, gg_k85, gg_k86, gg_k87, gg_k88, gg_k89
+                .quad   gg_k90, gg_k91, gg_k92, gg_k93, gg_k94, gg_k95, gg_k96, gg_k97, gg_k98, gg_k99
+                .quad   gg_k100, gg_k101, gg_k102, gg_k103, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
-                .quad   gg_x21, gg_x22, gg_x23, 0
+                .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
+                .quad   gg_x31, 0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)
@@ -4660,6 +4923,9 @@ gg_templates:
         .quad   0
 gg_templates35:
         .quad   0xec78de75eacfb478              // Qwen3.5 as Unsloth's GGUF files carry it (7816 bytes)
+        .quad   0x77679534b83745d6              // Qwen3.6 (Unsloth's Qwen3.6-35B-A3B files, 8057 bytes):
+                                                // thinking on unless enable_thinking is false, a developer
+                                                // role, two leading system messages merged
         .quad   0
         .balign 4
 // token ids the engine has built in, and the text each must have

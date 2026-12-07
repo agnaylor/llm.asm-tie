@@ -1572,6 +1572,12 @@ transformer_forward:
         ldr     s0, [x19, #CTX_RMS_EPS]
         bl      rmsnorm_avx2
 
+        ldr     w9, [x19, #CTX_MOE_E]           // a mixture of experts (moe.inc)
+        cbz     w9, 1f
+        mov     x0, x27
+        bl      moe_ffn
+        b       2f
+1:
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]       // gate_proj rows, then up_proj rows
         ldr     x1, [x19, #CTX_BUF_XB]
@@ -1593,7 +1599,7 @@ transformer_forward:
         ldr     x3, [x19, #CTX_DIM]
         ldr     x4, [x19, #CTX_HIDDEN_DIM]
         bl      tp_matmul_q8_0
-
+2:
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
@@ -1759,6 +1765,8 @@ tfb_setup:
         bl      q8b_pf_supported
 12:
         cbz     x0, 8f
+        ldr     w9, [x19, #CTX_MOE_E]           // a mixture of experts: one token at a time
+        cbnz    w9, 8f
         ldr     w9, [x19, #CTX_Q4_LAYERS]
         ldr     w10, [x19, #CTX_Q4_EMBED]
         orr     w9, w9, w10
@@ -3367,6 +3375,13 @@ deltanet_heads_range:
         str     x12, [sp, #DH_OB]
         ldr     x9, [x19, #CTX_LIN_GROUP]
         udiv    x9, x21, x9                     // key head of value head h
+        ldr     w10, [x19, #CTX_LIN_TILED]      // GGUF (llama.cpp's order): h % Hk
+        cbz     w10, 4f
+        ldr     x10, [x19, #CTX_KEY_DIM]
+        lsr     x10, x10, #7
+        udiv    x9, x21, x10
+        msub    x9, x9, x10, x21
+4:
         ldr     x24, [sp, #DH_QB]
         add     x24, x24, x9, lsl #9            // q_kh = buf_q + kh * 128 * 4 (normalised by deltanet_layer)
         ldr     x9, [x19, #CTX_KEY_DIM]
@@ -3537,6 +3552,8 @@ gqa_attn_range:
         ldr     x9, [x9, :lo12:tfb_mode]
         cmp     x9, #TFB_MODE_PHASE
         b.eq    tfb_phase_range
+        cmp     x2, #2                          // packed 2: a mixture-of-experts job (moe.inc;
+        b.eq    moe_range                       // attention's is (gqa_ratio << 32) | scale)
         stp     x29, x30, [sp, #-GA_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -5755,6 +5772,8 @@ mm_prompt_q6:
         str     x0, [x9]
         mov     x0, x10
         ret
+
+        .include "moe.inc"
 
         .bss
         .balign 64

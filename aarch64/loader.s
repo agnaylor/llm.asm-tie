@@ -66,7 +66,7 @@
         .equ    IT_SRC,     40                  //   of the IT_SRC bytes in the file (GI_* in gguf.s),
         .equ    IT_AUX,     48                  //   with this parameter
         .equ    IT_SIZE,    64
-        .equ    LD_MAX_ITEMS, 8 * MODEL_MAX_LAYERS + 8
+        .equ    LD_MAX_ITEMS, 10 * MODEL_MAX_LAYERS + 8
 
 // ----------------------------------------------------------------------------
 // int64 model_load(x0 ops, x1 file size, x2 map function or 0)
@@ -344,6 +344,8 @@ model_load:
         str     xzr, [x19, #CTX_ARCH]           // (CTX_AFLAGS too) Qwen3 / Qwen3.5; gg_plan says otherwise
         str     xzr, [x19, #CTX_ROPE_FF]
         str     xzr, [x19, #CTX_LM_PTR]
+        str     xzr, [x19, #CTX_MOE_E]          // (CTX_MOE_K too) a dense FFN
+        str     xzr, [x19, #CTX_MOE_F]          // (CTX_LIN_TILED too) Hugging Face head order
         str     xzr, [x19, #CTX_TOK_WHOLE]
         str     xzr, [x19, #CTX_EMB_MUL]        // (CTX_LOGIT_MUL too) no Granite scales
         str     wzr, [x19, #CTX_ATT_SCALE]

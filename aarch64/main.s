@@ -354,6 +354,13 @@ _start:
         STQ     x0, opt_rng
         b       .Larg_next
 .Lchk_dump:
+        FLAG    flg_dump_exp, .Lchk_dump0       // test hook: the experts each token picks
+        NEXTARG
+        bl      sys_openat_wr
+        ADDR    x9, g_moe_dump_fd
+        str     x0, [x9]
+        b       .Larg_next
+.Lchk_dump0:
         FLAG    flg_dump_all, .Lchk_dump1
         NEXTARG
         STQ     x0, opt_dump_all
@@ -4594,6 +4601,7 @@ kname_avx2:     .asciz "avx2"
 kname_vnni:     .asciz "vnni"
 flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
+flg_dump_exp:   .asciz "--dump-experts"
 flg_midr:       .asciz "--midr"
 s_batched:      .asciz "batched"
 s_plain:        .asciz "plain"

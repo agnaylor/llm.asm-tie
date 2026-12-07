@@ -381,7 +381,18 @@
 .equ CTX_LOGIT_MUL,         676         // f32 bits: the logits times this (Granite 1 / logit_scale), 0: as they are
 .equ CTX_ATT_SCALE,         680         // f32 bits: attention scores times this (Granite), 0: 1 / sqrt(head_dim)
 .equ CTX_ROPE_AF,           684         // f32 bits: RoPE cos / sin times this (phi3 rope.scaling.attn_factor), 0: none
+// Mixture of experts (GGUF qwen35moe; moe.s): 0 experts = a dense FFN. The shared expert is the
+// layer's dense FFN (slots 4, 5; hidden_dim = its width).
+.equ CTX_MOE_E,             688         // u32 experts per layer
+.equ CTX_MOE_K,             692         // u32 experts per token (top-k)
+.equ CTX_MOE_F,             696         // u32 width of an expert
+.equ CTX_LIN_TILED,         700         // u32 1: DeltaNet value head h reads key head h % Hk (llama.cpp's
+                                        // GGUF order), 0: h / (Hv / Hk) (Hugging Face, .asmbin)
 .equ CTX_SIZE,              704
+.equ MOE_MAX_E,             256         // limits of moe.s (gguf.s refuses more)
+.equ MOE_MAX_K,             16
+.equ MOE_MAX_F,             2048
+.equ MOE_MAX_DIM,           8192
 .equ ARCH_QWEN3,            0           // Qwen3, Qwen3.5 (.asmbin or GGUF)
 .equ ARCH_LLAMA,            1           // GGUF general.architecture llama
 .equ ARCH_QWEN2,            2           // GGUF general.architecture qwen2
@@ -416,7 +427,7 @@
 
 // Layer table entry (built by model_init for every file version): absolute
 // pointers of the layer's tensors and the two shapes that depend on its type.
-.equ LT_STRIDE,             256
+.equ LT_STRIDE,             320
 .equ LT_TYPE,               0           // LAYER_TYPE_*
 .equ LT_SLOT,               8           // 12 pointers, descriptor slot order
 .equ LT_PROJ_M,             104         // rows of W_proj
@@ -442,3 +453,10 @@
 .equ LT_PC_MAX,             3
 .equ LT_Q6,                 208         // fast mode: Q6_K copies of W_proj, W_out, gate | up, down_proj (0: none)
 .equ LT_QKM,                240         // --fast-native, q | k Q4_K and v Q6_K: q | k as Q4_K, then v as Q6_K (0: none)
+// mixture of experts (CTX_MOE_E not 0): the router, the shared expert's gate and the experts' rows
+.equ LT_MOE_ROUTER,         256         // f32 [E][dim]
+.equ LT_MOE_SHG,            264         // f32 [dim]: the shared expert's output is times sigmoid(this . x)
+.equ LT_MOE_GU,             272         // the experts' gate rows (E x F, expert-major), then their up rows
+.equ LT_MOE_DOWN,           280         // the experts' down rows (E x dim, expert-major), K = F
+.equ LT_MOE_WT_GU,          288         // byte: weight type of LT_MOE_GU (0 Q8_0, 2 Q4_K)
+.equ LT_MOE_WT_DOWN,        289         // byte: of LT_MOE_DOWN
