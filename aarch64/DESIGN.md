@@ -1,37 +1,3 @@
-1. Routes: one pool job computes every token's router logits (blocks of 4
-   experts for all tokens, so the rows stay in cache) and quantizes each
-   token's `x` once (`q8_quant_to`); then each token in order takes its top-k,
-   weights and `gs` (`moe_pick`, steps 2-3; its `--dump-experts` record in
-   slot order).
-2. The shared expert runs as a dense model's chunk FFN (`tfb_mm` on the
-   inputs `PH_POST` quantized, `PH_SILU`, down) into a buffer of its own.
-3. One pool job over (expert with tokens, block of 32 gate | up rows): each
-   tile of 16 rows runs on each of the expert's tokens in turn (up to 8
-   while it is in cache) through `q8_xfn`, the kernel entry `q8b_plain`
-   would call for one vector anywhere in memory; `h = silu(gate) * up` of
-   the block is quantized as that block of the pair's input to down (a
-   block of 32 quantizes on its own).
-4. One pool job over blocks of R output rows (R = 64, halved down to 8 to
-   give each thread 4 items): `acc_t = 0`, then for each expert with tokens
-   in ascending id, its R down rows on each of its tokens' `h`, `acc_t =
-   fma(w, y, acc_t)`; then `x_t = fma(gs_t, s_t, acc_t)`.
-
-Each row is the kernel's row result for that vector, the block quantizations
-are those of the whole vector, and `acc_t` takes its experts in ascending id
-from 0, so each token gets the bytes of step 7 above, whatever the thread
-count or R: a chunked prompt and `--dump-all-logits` give the same logits.
-Six dispatches a layer replace up to 3 per expert with tokens plus one per
-token (on Graviton3 at 8 threads, the workers' spin time in a 512-token
-prompt fell from ~19% to ~4% of the profile). A mixture takes `q8b_pf_q4` in
-`tfb_setup` (`pf_q4_sel`) whatever its types, so the shared expert's inputs
-are each vector's plain codes (il8mmla would otherwise write its pair
-layout). Where `q8_xfn` has no one-vector entry (fast mode's Q4_K chunks,
-`q4kb`, which quantize inputs per 256; builds without `q8b_plain`), steps 3
-and 4 run per expert as before: their x quantized as vectors 0 .. n-1
-(`q8b_quant`), one batched matmul each for gate, up and down, then the fma
-chain. `q4kb` is the exception every Q4_K model has; with `--no-q4k-batch`
-it matches too.
-
 # AArch64 Linux port of 01-qwen3-inference: design
 
 Port of the x86-64 NASM Qwen3-0.6B inference engine (`shared/*.asm`,
@@ -2743,28 +2709,39 @@ speed.
 A chunk's FFN runs by expert, so an expert's weights are read once for all
 the chunk's tokens that picked it:
 
-1. Each token is routed as above (steps 1-3, `moe_route`; its
-   `--dump-experts` record in slot order) and gets its `gs`.
+1. Routes: one pool job computes every token's router logits (blocks of 4
+   experts for all tokens, so the rows stay in cache) and quantizes each
+   token's `x` once (`q8_quant_to`); then each token in order takes its top-k,
+   weights and `gs` (`moe_pick`, steps 2-3; its `--dump-experts` record in
+   slot order).
 2. The shared expert runs as a dense model's chunk FFN (`tfb_mm` on the
    inputs `PH_POST` quantized, `PH_SILU`, down) into a buffer of its own.
-3. The experts in ascending id, each over the tokens that picked it in
-   ascending token order: their `x` quantized as vectors 0 .. n-1
-   (`q8b_quant`), one batched matmul for the gate rows and one for the up
-   rows, `h = silu(gate) * up` quantized, one batched matmul for down; then
-   `acc_t = fma(w, y, acc_t)` for each of those tokens.
-4. `x_t = fma(gs_t, s_t, acc_t)`.
+3. One pool job over (expert with tokens, block of 32 gate | up rows): each
+   tile of 16 rows runs on each of the expert's tokens in turn (up to 8
+   while it is in cache) through `q8_xfn`, the kernel entry `q8b_plain`
+   would call for one vector anywhere in memory; `h = silu(gate) * up` of
+   the block is quantized as that block of the pair's input to down (a
+   block of 32 quantizes on its own).
+4. One pool job over blocks of R output rows (R = 64, halved down to 8 to
+   give each thread 4 items): `acc_t = 0`, then for each expert with tokens
+   in ascending id, its R down rows on each of its tokens' `h`, `acc_t =
+   fma(w, y, acc_t)`; then `x_t = fma(gs_t, s_t, acc_t)`.
 
-A batched matmul gives each row the kernel's result for that vector
-(`q8b_plain`), and `acc_t` takes its experts in ascending id from 0, so each
-token gets the bytes of step 7 above: a chunked prompt and
-`--dump-all-logits` give the same logits. Fast mode's Q4_K chunks (`q4kb`)
-are the exception every Q4_K model has (inputs quantized per 256); with
-`--no-q4k-batch` they match too. A mixture takes `q8b_pf_q4` in `tfb_setup`
-(`pf_q4_sel`) whatever its types, so the inputs are each vector's plain
-codes: the experts are never copied, and `q8_miss_xfn` reads those (il8mmla
-would otherwise write its pair layout). Three matmul dispatches per expert
-with tokens (up to 768 a layer at 256 experts) is the cost of this first
-version; one job over experts x row blocks is the next step.
+Each row is the kernel's row result for that vector, the block quantizations
+are those of the whole vector, and `acc_t` takes its experts in ascending id
+from 0, so each token gets the bytes of step 7 above, whatever the thread
+count or R: a chunked prompt and `--dump-all-logits` give the same logits.
+Six dispatches a layer replace up to 3 per expert with tokens plus one per
+token (on Graviton3 at 8 threads, the workers' spin time in a 512-token
+prompt fell from ~19% to ~4% of the profile). A mixture takes `q8b_pf_q4` in
+`tfb_setup` (`pf_q4_sel`) whatever its types, so the shared expert's inputs
+are each vector's plain codes (il8mmla would otherwise write its pair
+layout). Where `q8_xfn` has no one-vector entry (fast mode's Q4_K chunks,
+`q4kb`, which quantize inputs per 256; builds without `q8b_plain`), steps 3
+and 4 run per expert as before: their x quantized as vectors 0 .. n-1
+(`q8b_quant`), one batched matmul each for gate, up and down, then the fma
+chain. `q4kb` is the exception every Q4_K model has; with `--no-q4k-batch`
+it matches too.
 
 ### Verified, and how
 
