@@ -29,12 +29,18 @@
 
   document.querySelectorAll('pre.snippet code').forEach(function (el) { el.innerHTML = hl(el.textContent); });
 
-  // a model picker rewrites the command beside it
+  // a model picker rewrites the command beside it; an option's data-flags
+  // (a volume, say) go in before the image
   document.querySelectorAll('[data-image-pick]').forEach(function (sel) {
     var code = sel.closest('.cmd').querySelector('code');
-    sel.addEventListener('change', function () {
-      code.innerHTML = hl('docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:' + sel.value);
-    });
+    function show() {
+      var opt = sel.options[sel.selectedIndex];
+      if (!opt) return;
+      var flags = opt.getAttribute('data-flags');
+      code.innerHTML = hl('docker run --rm -p 8080:8080 ' + (flags ? flags + ' ' : '') + 'ghcr.io/jpr5/tie:' + opt.value);
+    }
+    sel.addEventListener('change', show);
+    show();   // a browser may restore another choice on reload
   });
 
   // copy buttons beside a command

@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=17">
-<link rel="stylesheet" href="article.css?v=4">
+<link rel="stylesheet" href="article.css?v=5">
 <link rel="stylesheet" href="uc.css?v=3">
 </head>
 <body>
@@ -407,11 +407,11 @@
   <p id="models">Standard model files (GGUF) from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
   <dl class="spec">
     <div><dt>Qwen3</dt><dd>0.6B to 32B, with 8-bit or 4-bit weights. 0.6B and 1.7B come as prebuilt container images.</dd></div>
-    <div><dt>Qwen3.5</dt><dd>2B, with 8-bit or 4-bit weights. The newer generation, with a longer context. It runs in the bare-metal image.</dd></div>
-    <div><dt>Qwen3.6</dt><dd>35B-A3B, a mixture of experts that uses about 3B of its weights per token. 8-bit or 4-bit; in exact mode, the same output on ARM64 and x86-64.</dd></div>
-    <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Llama 3.1 8B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.</dd></div>
-    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, 8-bit or 4-bit.</dd></div>
-    <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B.</dd></div>
+    <div><dt>Qwen3.5</dt><dd>2B, with 8-bit or 4-bit weights. The newer generation, with a longer context. It runs in the bare-metal image, and 2B comes as a prebuilt container image.</dd></div>
+    <div><dt>Qwen3.6</dt><dd>35B-A3B, a mixture of experts that uses about 3B of its weights per token. 8-bit or 4-bit; in exact mode, the same output on ARM64 and x86-64. A container image downloads the 4-bit file on first start.</dd></div>
+    <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Llama 3.1 8B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template. Qwen2.5-0.5B comes as a prebuilt container image.</dd></div>
+    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, 8-bit or 4-bit. The 8-bit one comes as a prebuilt container image.</dd></div>
+    <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B. Phi-4-mini and Granite 3.1 2B come as prebuilt container images.</dd></div>
     <div><dt>Search</dt><dd>Qwen3-Embedding-0.6B for vectors and Qwen3-Reranker-0.6B for ranking.</dd></div>
     <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.</dd></div>
     <div><dt>Next</dt><dd>Gemma.</dd></div>
@@ -444,6 +444,12 @@
       <label class="pick"><span class="sr-only">Model</span><select data-image-pick>
         <option value="server-qwen3-0.6b" selected>Qwen3-0.6B &middot; chat</option>
         <option value="server-qwen3-1.7b">Qwen3-1.7B &middot; chat</option>
+        <option value="server-qwen3.5-2b">Qwen3.5-2B &middot; chat</option>
+        <option value="server-qwen2.5-0.5b-instruct">Qwen2.5-0.5B &middot; chat</option>
+        <option value="server-granite-3.1-2b-instruct">Granite-3.1-2B &middot; chat</option>
+        <option value="server-phi-4-mini-instruct">Phi-4-mini &middot; chat</option>
+        <option value="server-mistral-7b-instruct-v0.3">Mistral-7B &middot; chat</option>
+        <option value="server-qwen3.6-35b-a3b-ud-q4_k_m" data-flags="-v tie-models:/models">Qwen3.6-35B-A3B &middot; chat (22 GB download)</option>
         <option value="server-kev-4b">Kev-4B &middot; decisions</option>
         <option value="server-qwen3-embedding-0.6b">Qwen3-Embedding &middot; vectors</option>
         <option value="server-qwen3-reranker-0.6b">Qwen3-Reranker &middot; ranking</option>
@@ -467,7 +473,7 @@
 </footer>
 <script src="field.js?v=7" defer></script>
 <script src="counters.js?v=3" defer></script>
-<script src="terminal-hl.js?v=3" defer></script>
+<script src="terminal-hl.js?v=4" defer></script>
 <script src="motion.js?v=2" defer></script>
 <script src="nav.js?v=1" defer></script>
 <script src="uc.js?v=1" defer></script>

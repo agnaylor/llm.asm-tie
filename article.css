@@ -280,6 +280,8 @@ section.v-sec { display: block; padding: 0; }
 .cmd .pick::after { content: ""; position: absolute; right: 16px; top: 50%; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
 .cmd .pick:hover { background: var(--raised); }
 .cmd .pick select:focus-visible { outline: 2px solid var(--violet); outline-offset: -3px; }
+/* a picked command can outgrow the row (a volume flag, a long tag): wrap it rather than hide its end */
+.cmd .pick ~ .snippet { white-space: pre-wrap; overflow-wrap: anywhere; }
 .closing > .button { margin-top: 28px; }
 .article > p.credit { grid-column: 1 / -1; justify-self: center; text-align: center; text-wrap: balance; max-width: 62ch; margin-top: 64px; font-size: 13.5px; line-height: 1.65; color: var(--quiet); }
 
