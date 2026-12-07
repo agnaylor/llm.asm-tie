@@ -29,6 +29,14 @@
 
   document.querySelectorAll('pre.snippet code').forEach(function (el) { el.innerHTML = hl(el.textContent); });
 
+  // a model picker rewrites the command beside it
+  document.querySelectorAll('[data-image-pick]').forEach(function (sel) {
+    var code = sel.closest('.cmd').querySelector('code');
+    sel.addEventListener('change', function () {
+      code.innerHTML = hl('docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:' + sel.value);
+    });
+  });
+
   // copy buttons beside a command
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     var src = btn.parentNode.querySelector('code');

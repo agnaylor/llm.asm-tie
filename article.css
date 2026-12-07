@@ -273,6 +273,13 @@ section.v-sec { display: block; padding: 0; }
 .cmd .copy:active { background: var(--panel); }
 .cmd .copy:focus-visible { outline: 2px solid var(--violet); outline-offset: -3px; }
 .cmd .copy.ok { color: var(--jade); }
+/* model picker in front of a command */
+.cmd .pick { flex: none; position: relative; display: flex; border-right: 1px solid var(--line); background: var(--panel); }
+.cmd .pick select { appearance: none; -webkit-appearance: none; margin: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; padding: 0 36px 0 16px; min-height: 44px; cursor: pointer; }
+.cmd .pick select option { background: var(--panel); color: var(--text); }
+.cmd .pick::after { content: ""; position: absolute; right: 16px; top: 50%; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.cmd .pick:hover { background: var(--raised); }
+.cmd .pick select:focus-visible { outline: 2px solid var(--violet); outline-offset: -3px; }
 .closing > .button { margin-top: 28px; }
 .article > p.credit { grid-column: 1 / -1; justify-self: center; text-align: center; text-wrap: balance; max-width: 62ch; margin-top: 64px; font-size: 13.5px; line-height: 1.65; color: var(--quiet); }
 
@@ -288,6 +295,8 @@ section.v-sec { display: block; padding: 0; }
   .cmd { flex-direction: column; width: 100%; }
   .cmd .snippet { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px 18px; font-size: 13px; }
   .cmd .copy { border-left: 0; border-top: 1px solid var(--line); min-height: 46px; }
+  .cmd .pick { border-right: 0; border-bottom: 1px solid var(--line); }
+  .cmd .pick select { width: 100%; min-height: 46px; padding-left: 18px; }
 }
 
 /* ------------------------------------------------------------------ */

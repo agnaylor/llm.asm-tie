@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=17">
-<link rel="stylesheet" href="article.css?v=3">
+<link rel="stylesheet" href="article.css?v=4">
 <link rel="stylesheet" href="uc.css?v=3">
 </head>
 <body>
@@ -441,6 +441,13 @@
   <div class="closing wide">
     <h2>Run it in one command</h2>
     <div class="cmd">
+      <label class="pick"><span class="sr-only">Model</span><select data-image-pick>
+        <option value="server-qwen3-0.6b" selected>Qwen3-0.6B &middot; chat</option>
+        <option value="server-qwen3-1.7b">Qwen3-1.7B &middot; chat</option>
+        <option value="server-kev-4b">Kev-4B &middot; decisions</option>
+        <option value="server-qwen3-embedding-0.6b">Qwen3-Embedding &middot; vectors</option>
+        <option value="server-qwen3-reranker-0.6b">Qwen3-Reranker &middot; ranking</option>
+      </select></label>
       <pre class="snippet"><code>docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
       <button type="button" class="copy" data-copy>Copy</button>
       <span class="sr-only" role="status" data-copy-status></span>
@@ -460,7 +467,7 @@
 </footer>
 <script src="field.js?v=7" defer></script>
 <script src="counters.js?v=3" defer></script>
-<script src="terminal-hl.js?v=2" defer></script>
+<script src="terminal-hl.js?v=3" defer></script>
 <script src="motion.js?v=2" defer></script>
 <script src="nav.js?v=1" defer></script>
 <script src="uc.js?v=1" defer></script>
