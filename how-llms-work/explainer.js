@@ -1,6 +1,6 @@
 (function(){
 const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
-const COLORS=['#f2c14e','#9acdb8','#d29aba','#c5afe5','#8fb4f6','#ef933f'];
+const COLORS=['#f2c14e','#ef933f','#e66847','#cb5a7a','#a664bb','#5b8def'];
 const SVGNS='http://www.w3.org/2000/svg';
 function el(tag,attrs,parent){const e=document.createElementNS(SVGNS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
 
@@ -55,14 +55,14 @@ $('#tokIn').addEventListener('input',tokenize);tokenize();
 
 /* ---------- 3 embeddings ---------- */
 const emb=[
- ['cat',95,70,'#d29aba'],['dog',130,95,'#d29aba'],['puppy',150,60,'#d29aba'],['kitten',80,110,'#d29aba'],
+ ['cat',95,70,'#e66847'],['dog',130,95,'#e66847'],['puppy',150,60,'#e66847'],['kitten',80,110,'#e66847'],
  ['apple',430,80,'#f2c14e'],['banana',480,115,'#f2c14e'],['bread',420,135,'#f2c14e'],['soup',500,65,'#f2c14e'],
- ['king',110,250,'#c5afe5'],['queen',165,280,'#c5afe5'],['prince',90,295,'#c5afe5'],['castle',190,235,'#c5afe5'],
- ['seven',430,250,'#8fb4f6'],['three',480,280,'#8fb4f6'],['ten',520,235,'#8fb4f6'],['42',455,300,'#8fb4f6'],
- ['run',300,170,'#9acdb8'],['jump',330,200,'#9acdb8']];
+ ['king',110,250,'#a664bb'],['queen',165,280,'#a664bb'],['prince',90,295,'#a664bb'],['castle',190,235,'#a664bb'],
+ ['seven',430,250,'#5b8def'],['three',480,280,'#5b8def'],['ten',520,235,'#5b8def'],['42',455,300,'#5b8def'],
+ ['run',300,170,'#cb5a7a'],['jump',330,200,'#cb5a7a']];
 const es=$('#embSvg');
 el('line',{x1:300,y1:15,x2:300,y2:325,stroke:'#352b40'},es);el('line',{x1:15,y1:170,x2:585,y2:170,stroke:'#352b40'},es);
-[['animals',115,30,'#d29aba'],['food',465,30,'#f2c14e'],['royalty',140,330,'#c5afe5'],['numbers',475,333,'#8fb4f6']].forEach(([t,x,y,c])=>{const tx=el('text',{x,y,'text-anchor':'middle','font-size':13,'font-weight':700,opacity:.75},es);tx.style.fill=c;tx.textContent=t;});
+[['animals',115,30,'#e66847'],['food',465,30,'#f2c14e'],['royalty',140,330,'#a664bb'],['numbers',475,333,'#5b8def']].forEach(([t,x,y,c])=>{const tx=el('text',{x,y,'text-anchor':'middle','font-size':13,'font-weight':700,opacity:.75},es);tx.style.fill=c;tx.textContent=t;});
 emb.forEach(([w,x,y,c])=>{
   const g=el('g',{class:'pt',tabindex:0},es);
   el('circle',{cx:x,cy:y,r:6,fill:c},g);
@@ -78,7 +78,7 @@ emb.forEach(([w,x,y,c])=>{
 const models=[{n:'Qwen3-0.6B',L:28,d:'1,024'},{n:'Qwen3-32B',L:64,d:'5,120'}];
 let mIdx=0,layTimer=null;
 const vec=Array.from({length:32},()=>Math.random()*2-1);
-function drawVec(){const vb=$('#vecbar');vb.innerHTML='';vec.forEach(v=>{const s=document.createElement('span');const a=Math.min(1,Math.abs(v));s.style.background=v>0?`rgba(154,205,184,${.15+a*.85})`:`rgba(197,175,229,${.15+a*.85})`;vb.appendChild(s);});}
+function drawVec(){const vb=$('#vecbar');vb.innerHTML='';vec.forEach(v=>{const s=document.createElement('span');const a=Math.min(1,Math.abs(v));s.style.background=v>0?`rgba(242,193,78,${.15+a*.85})`:`rgba(91,141,239,${.15+a*.85})`;vb.appendChild(s);});}
 function buildStack(){
   clearInterval(layTimer);layTimer=null;$('#layRun').disabled=false;
   const st=$('#stack');st.innerHTML='';const m=models[mIdx];
@@ -125,7 +125,7 @@ function drawAtt(){
   const qc=centers[qSel];const ws=W[head][qSel];
   const list=[];
   Object.keys(ws).forEach(k=>{k=+k;const wt=ws[k];const kc=centers[k];
-    const c=k===qSel?'#f2c14e':['#9acdb8','#d29aba','#c5afe5','#8fb4f6'][k%4];
+    const c=k===qSel?'#f2c14e':COLORS[(k*2+1)%6];
     if(k===qSel){el('circle',{cx:qc.x,cy:qc.y+10,r:5+wt*6,fill:'none',stroke:c,'stroke-width':1+wt*5,opacity:.45+wt*.55},svg);}
     else{const low=Math.max(qc.y,kc.y);const d=Math.min(maxY,low+22+Math.abs(qc.x-kc.x)*.18);
       el('path',{d:`M${qc.x},${qc.y+2} C${qc.x},${d} ${kc.x},${d} ${kc.x},${kc.y+2}`,fill:'none',stroke:c,'stroke-width':1.5+wt*8,opacity:.35+wt*.65,'stroke-linecap':'round'},svg);
@@ -133,13 +133,13 @@ function drawAtt(){
     list.push([words[k]+(k===qSel?' (itself)':''),wt]);});
   const box=$('#attWrap');if(box.scrollWidth>box.clientWidth){const xs=Object.keys(ws).map(k=>centers[+k].x);const qr=btns[qSel].offsetLeft+btns[qSel].offsetWidth;box.scrollLeft=Math.max(0,Math.min(Math.min(...xs)-30,qr-box.clientWidth+8));}
   list.sort((a,b)=>b[1]-a[1]);
-  $('#attList').innerHTML='<b style="color:var(--gold);font-weight:550">'+words[qSel]+'</b> looks at: '+list.map(([w,v])=>w+' <span class="mono">'+Math.round(v*100)+'%</span>').join(' · ');
+  $('#attList').innerHTML='<b style="color:var(--y);font-weight:550">'+words[qSel]+'</b> looks at: '+list.map(([w,v])=>w+' <span class="mono">'+Math.round(v*100)+'%</span>').join(' · ');
 }
 window.addEventListener('resize',drawAtt);drawAtt();
 
 /* ---------- 6 matmul ---------- */
 const N=6;let Wm=[],Xv=[],mmRowI=0,mmTimer=null;
-function cval(v,max){const t=(v+max)/(2*max);return t<.5?`rgba(197,175,229,${.25+(.5-t)*1.5})`:`rgba(154,205,184,${.25+(t-.5)*1.5})`;}
+function cval(v,max){const t=(v+max)/(2*max);return t<.5?`rgba(91,141,239,${.25+(.5-t)*1.5})`:`rgba(242,193,78,${.25+(t-.5)*1.5})`;}
 function mmInit(){
   clearInterval(mmTimer);mmTimer=null;mmRowI=0;
   Wm=Array.from({length:N},()=>Array.from({length:N},()=>Math.floor(Math.random()*7)-3));
@@ -182,7 +182,7 @@ $('#temp').addEventListener('input',()=>{lastPick=-1;drawBars();});
 $('#sampleBtn').onclick=()=>{
   const p=probs(+$('#temp').value);let r=Math.random(),i=0;for(;i<p.length-1;i++){r-=p[i];if(r<=0)break;}
   lastPick=i;drawBars();
-  $('#sampled').innerHTML='"The best thing to eat for breakfast is<span style="color:var(--gold);font-weight:550">'+cands[i][0]+'</span>" <span style="font-size:13.5px;color:var(--quiet)">→ append, then guess again</span>';
+  $('#sampled').innerHTML='"The best thing to eat for breakfast is<span style="color:var(--y);font-weight:550">'+cands[i][0]+'</span>" <span style="font-size:13.5px;color:var(--quiet)">→ append, then guess again</span>';
 };
 drawBars();
 
@@ -198,13 +198,13 @@ let sweeps=0;
 $('#pdRun').onclick=()=>{
   pdReset();$('#pdRun').disabled=true;sweeps=0;
   const at=(ms,f)=>pdTimers.push(setTimeout(f,ms));
-  $('#pdPhase').innerHTML='<span style="color:var(--blue)">Prefill:</span> all prompt tokens go through together (compute-bound)';
+  $('#pdPhase').innerHTML='<span style="color:#8fb0f5">Prefill:</span> all prompt tokens go through together (compute-bound)';
   at(100,()=>{prompt.forEach(t=>chip(t,'p'));sweep(900);sweeps=1;$('#pdSweeps').textContent='Sweeps: 1 (for '+prompt.length+' tokens)';});
-  at(1000,()=>prompt.forEach(t=>kvAdd(t,'#8fb4f6')));
+  at(1000,()=>prompt.forEach(t=>kvAdd(t,'#5b8def')));
   let t0=1500;
   gen.forEach((g,i)=>{
-    at(t0+i*1100,()=>{$('#pdPhase').innerHTML='<span style="color:var(--jade)">Decode:</span> one token at a time; every token needs a full read of the weights (memory-bandwidth-bound)';sweep(900);});
-    at(t0+i*1100+900,()=>{chip(g,'g');kvAdd(g,'#9acdb8');sweeps++;$('#pdSweeps').textContent='Sweeps: '+sweeps+' (1 for the prompt + '+(sweeps-1)+' for written tokens)';});
+    at(t0+i*1100,()=>{$('#pdPhase').innerHTML='<span style="color:var(--y)">Decode:</span> one token at a time; every token needs a full read of the weights (memory-bandwidth-bound)';sweep(900);});
+    at(t0+i*1100+900,()=>{chip(g,'g');kvAdd(g,'#f2c14e');sweeps++;$('#pdSweeps').textContent='Sweeps: '+sweeps+' (1 for the prompt + '+(sweeps-1)+' for written tokens)';});
   });
   at(t0+gen.length*1100+200,()=>{$('#pdPhase').innerHTML='Done. The KV cache now holds '+(prompt.length+gen.length)+' tokens, so nothing earlier is recomputed.';$('#pdRun').disabled=false;});
 };
@@ -223,11 +223,11 @@ function drawQ(){
   const q=v=>{if(b>=16)return v;const st=2/(levels-1);return Math.round((v+1)/st)*st-1;};
   let err=0;
   vals.forEach((v,i)=>{const x=15+i*9.6;const qv=q(v);err+=Math.abs(qv-v);
-    el('line',{x1:x,x2:x,y1:y(v),y2:y(qv),stroke:'#d29aba','stroke-width':1.5,opacity:.8},qs);
-    el('circle',{cx:x,cy:y(v),r:2.6,fill:'#5d4c6c'},qs);
-    el('circle',{cx:x,cy:y(qv),r:3.2,fill:'#9acdb8'},qs);});
+    el('line',{x1:x,x2:x,y1:y(v),y2:y(qv),stroke:'#e66847','stroke-width':1.5,opacity:.8},qs);
+    el('circle',{cx:x,cy:y(v),r:2.6,fill:'#6b6378'},qs);
+    el('circle',{cx:x,cy:y(qv),r:3.2,fill:'#f2c14e'},qs);});
   const lvTxt=b>=16?'65,536 allowed values: basically the original numbers':levels+' allowed values'+(b===8?'':' — visible rounding');
-  $('#qDesc').innerHTML='<b style="color:var(--text);font-weight:550">'+b+' bits</b> → '+lvTxt+'. Average rounding error in this toy: <span class="mono">'+(err/vals.length).toFixed(3)+'</span> (pink ticks).';
+  $('#qDesc').innerHTML='<b style="color:var(--text);font-weight:550">'+b+' bits</b> → '+lvTxt+'. Average rounding error in this toy: <span class="mono">'+(err/vals.length).toFixed(3)+'</span> (red ticks).';
   const fmt=g=>g>=1?g.toFixed(g<10?1:0)+' GB':Math.round(g*1000)+' MB';
   const g1=0.6*b/8,g2=32*b/8;
   $('#sz1').textContent=fmt(g1);$('#sz2').textContent=fmt(g2);
@@ -239,6 +239,6 @@ $('#bits').addEventListener('input',drawQ);drawQ();
 $('#cpuRun').onclick=()=>{
   const fp='3f9a 01c7 e2b4 8d55';
   ['c0','c1','c2'].forEach((id,i)=>{const e=$('#'+id);e.textContent='running…';e.style.color='var(--quiet)';
-    setTimeout(()=>{e.textContent=fp;e.style.color='var(--jade)';},500+i*350);});
+    setTimeout(()=>{e.textContent=fp;e.style.color='var(--y)';},500+i*350);});
 };
 })();

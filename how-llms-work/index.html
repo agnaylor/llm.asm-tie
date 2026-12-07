@@ -20,7 +20,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=17">
 <link rel="stylesheet" href="/article.css?v=3">
-<link rel="stylesheet" href="/how-llms-work/explainer.css?v=1">
+<link rel="stylesheet" href="/how-llms-work/explainer.css?v=2">
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
@@ -63,7 +63,7 @@
     <div class="machine">
       <div class="box">text so far</div><div class="arrow">→</div>
       <div class="box model" id="loopModel">model</div><div class="arrow">→</div>
-      <div class="box">next piece: <span id="loopNext" style="color:var(--jade)">?</span></div>
+      <div class="box">next piece: <span id="loopNext" style="color:var(--y)">?</span></div>
     </div>
     <div id="loopText"></div>
     <div class="row" style="margin-top:14px">
@@ -109,7 +109,7 @@
         <div class="cap" id="stackLbl" style="width:190px"></div>
       </div>
       <div class="layerDetail">
-        <div class="lbl">Inside one layer <span id="layNow" class="mono" style="color:var(--jade)"></span></div>
+        <div class="lbl">Inside one layer <span id="layNow" class="mono" style="color:var(--y)"></span></div>
         <div class="flow">
           <div class="f" id="fIn">running vector in</div>
           <div class="f att" id="fAtt">attention: gather info from earlier tokens</div>
@@ -128,9 +128,9 @@
   <h2 id="attention"><span class="num">05</span>Attention: looking back at what matters</h2>
   <p>Attention lets each token pull in information from the tokens before it. It works like a tiny library search. For each token, the model makes three vectors:</p>
   <div class="qkv wide">
-    <div><b style="color:var(--gold)">Query</b>"What am I looking for?" The search you type in.</div>
-    <div><b style="color:var(--rose)">Key</b>"What do I contain?" The label on each book's spine.</div>
-    <div><b style="color:var(--blue)">Value</b>"Here's my actual info." What's inside the book.</div>
+    <div><b style="color:var(--y)">Query</b>"What am I looking for?" The search you type in.</div>
+    <div><b style="color:var(--p)">Key</b>"What do I contain?" The label on each book's spine.</div>
+    <div><b style="color:var(--b)">Value</b>"Here's my actual info." What's inside the book.</div>
   </div>
   <p>A token compares its query with its own key and every earlier key. Good matches get a big weight, the weights add up to 100%, and the token takes that blend of the values. Tap a word to see where it looks.</p>
   <figure class="xp wide">
@@ -251,6 +251,6 @@
   </div>
 </footer>
 <script src="/nav.js?v=1" defer></script>
-<script src="/how-llms-work/explainer.js?v=1" defer></script>
+<script src="/how-llms-work/explainer.js?v=2" defer></script>
 </body>
 </html>
