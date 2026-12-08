@@ -195,6 +195,49 @@ def cookie_get(t, c, path="/healthz", tries=6):
     return None
 
 
+def mss_through_cookie(t, half):
+    """Every record in a handshake (`half`), then a client whose SYN says MSS
+    1000 and gets a cookie: its request, again each second until the image
+    acknowledges it (a record frees once a handshake's SYN-ACK has gone out
+    again). The acknowledgement may come alone, the answer after it ->
+    (the answer's segment sizes, the counters once `half` is let go)."""
+    net = t.net
+    for c in half:
+        c.syn()
+    q = Conn(net, t.port())
+    net.send(q.port, q.iss, 0, SYN, mss=1000)
+    sizes = []
+    if q.synack(1.0):
+        q.ack()
+        req = tcp_test.request("/v1/internal/boot")
+        acked, again, end = False, 0, time.time() + 10
+        while time.time() < end:
+            if not acked and time.time() >= again:
+                net.send(q.port, q.snd, q.rcv, ACK | tcp_test.PSH, req)
+                again = time.time() + 1.0
+            s = net.recv(q.port, 2.0 if sizes else 0.1)
+            if s is None:
+                if sizes:
+                    break                       # the answer is over
+                continue
+            if s.flags & RST:
+                break
+            if not acked and (s.ack - q.snd) & 0xFFFFFFFF == len(req):
+                acked = True
+                q.snd = (q.snd + len(req)) & 0xFFFFFFFF
+            if s.data:
+                sizes.append(len(s.data))
+                q.rcv = (s.seq + len(s.data)) & 0xFFFFFFFF
+                q.ack()
+            if s.flags & tcp_test.FIN:
+                break
+    for h in half:
+        net.send(h.port, h.iss + 1, 0, RST)
+    time.sleep(0.2)
+    net.drain()
+    return sizes, tcp_test.counters(net, t.port())
+
+
 def case_flood(args, t):
     net, m = boot(args)
     t.net = net
@@ -251,34 +294,19 @@ def case_flood(args, t):
         t.check(n2 and n2["tcp_syn_cookies_accepted"] == n["tcp_syn_cookies_accepted"],
                 "no connection came of them (accepted still %d)" % (n2 and n2["tcp_syn_cookies_accepted"]))
         # the peer's MSS travels in the cookie
-        for c in half:
-            c.syn()
-        q = Conn(net, t.port())
-        net.send(q.port, q.iss, 0, SYN, mss=1000)
-        sa = q.synack(1.0)
-        sizes = []
-        if sa:
-            q.ack()
-            req = tcp_test.request("/v1/internal/boot")
-            for _ in range(6):
-                net.send(q.port, q.snd, q.rcv, ACK | tcp_test.PSH, req)
-                s = net.recv(q.port, 1.0)
-                if s and s.data:
-                    sizes.append(len(s.data))
-                    q.rcv = (s.seq + len(s.data)) & 0xFFFFFFFF
-                    q.snd = (q.snd + len(req)) & 0xFFFFFFFF
-                    q.ack()
-                    while True:
-                        s = net.recv(q.port, 1.0)
-                        if s is None or s.flags & (RST | tcp_test.FIN):
-                            break
-                        if s.data:
-                            sizes.append(len(s.data))
-                            q.rcv = (s.seq + len(s.data)) & 0xFFFFFFFF
-                            q.ack()
-                    break
-        t.check(sizes and max(sizes) <= 536 and sum(sizes) > 536,
-                "MSS 1000 through a cookie: segments of at most 536 bytes (%s)" % (sizes[:6],))
+        accepted = n2 and n2["tcp_syn_cookies_accepted"]
+        for _ in range(3):
+            sizes, n3 = mss_through_cookie(t, half)
+            took = n3 and n3["tcp_syn_cookies_accepted"] - accepted
+            accepted = n3 and n3["tcp_syn_cookies_accepted"]
+            if took or not sizes or max(sizes) <= 536:
+                break
+            # a record of its own (a handshake's SYN-ACK went out again before
+            # the client's SYN came, and that handshake gave way): not this case
+            print("     MSS 1000: answered from a record, not a cookie (%s); again" % (sizes[:6],))
+        t.check(took == 1 and sizes and max(sizes) <= 536 and sum(sizes) > 536,
+                "MSS 1000 through a cookie: segments of at most 536 bytes (%s, cookies accepted %s)"
+                % (sizes[:6], took))
         # a flood: 3000 SYNs from as many ports, nobody answers
         syn0 = tcp_test.counters(net, t.port())["tcp_syn"]
         t0 = time.time()
