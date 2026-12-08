@@ -70,6 +70,7 @@ VERSION = 1
 T_GENERATE, T_CANCEL, T_SCORE, T_POINT = 0x01, 0x02, 0x03, 0x04
 T_READY, T_TOKEN, T_DONE, T_ERROR, T_SCORED, T_LOGPROBS, T_HIDDEN = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
 F_RESET, F_THINK, F_SEED, F_LOGPROBS, F_BIAS, F_GRAMMAR = 1, 2, 4, 8, 16, 32
+F_UNASSIGNED = 1 << 31                          # a GENERATE flag bit kept unassigned (always ERROR 5)
 SEG_TOKENS, SEG_TEXT, SEG_CHAT, SEG_GROUP, SEG_CAND, SEG_MARK = 1, 2, 3, 4, 5, 6
 S_EOS, S_MAX, S_CTX, S_CANCEL, S_ERROR, S_SCORED, S_POINTED = 1, 2, 3, 4, 5, 6, 7
 D_CTX_RESET, D_KV_DISCARDED = 1, 2
@@ -630,7 +631,9 @@ def g_errors(cfg):
         ("reserved header bits", frame(T_GENERATE, good, reserved=1), E_FRAME),
         ("cancel with payload", frame(T_CANCEL, b"x"), E_FRAME),
         ("short payload", frame(T_GENERATE, good[:31]), E_FIELD),
-        ("unknown flags", frame(T_GENERATE, generate_payload([seg_chat(b"x")], flags=32)), E_FIELD),
+        ("unknown flags", frame(T_GENERATE, generate_payload([seg_chat(b"x")], flags=F_UNASSIGNED)), E_FIELD),
+        ("unknown flag before the blocks", frame(T_GENERATE, generate_payload([seg_chat(b"x")],
+                                                  flags=F_BIAS | F_GRAMMAR | F_UNASSIGNED)), E_FIELD),
         ("reserved field", frame(T_GENERATE, generate_payload([seg_chat(b"x")], reserved=1)), E_FIELD),
         ("zero segments", frame(T_GENERATE, generate_payload([], nseg=0)), E_SEGMENT),
         ("too many segments", frame(T_GENERATE, generate_payload([seg_chat(b"x")], nseg=4097)), E_SEGMENT),
