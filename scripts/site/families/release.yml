@@ -9,8 +9,9 @@ ami_owner: "035136508051"
 # import image (your own AMI). open: every release public, the text from
 # before the limit. Flip with: python3 scripts/site/public-amis.py open
 public_amis: limited
-# status badge of the "AWS, your own AMI" recipe
+# status badges of the "AWS, your own AMI" recipe: arm64, and x86-64 (--arch amd64)
 import_status: tested
+import_x86_status: untested
 
 images:
   server-qwen3-0.6b-q8_0:

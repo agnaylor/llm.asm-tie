@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=16">
 <link rel="stylesheet" href="/article.css?v=2">
-<link rel="stylesheet" href="/models.css?v=13">
+<link rel="stylesheet" href="/models.css?v=14">
 </head>
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
@@ -99,7 +99,7 @@
 <% end -%>
 <% if f['baremetal'] -%>
 <% b = f['baremetal'] -%>
-  <p>Bare-metal images (arm64, no operating system) of <%= h b['rows'].map { |row| b['labels'][row] }.join(' and ') %> are on <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. <% if public_amis_limited? %>Public AMIs of recent releases are in us-west-2; copy one into your own account for another region, or make the AMI of any release in any region with one command (below).<% else %>Public AMIs of the two newest releases are in us-west-2; the AWS command below finds the newest.<% end %></p>
+  <p>Bare-metal images (no operating system) of <%= h b['rows'].map { |row| b['labels'][row] }.join(' and ') %>, for arm64 (<code>…-arm64.img.gz</code>) and x86-64 (<code>…-amd64.img.gz</code>), are on <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. <% if public_amis_limited? %>Public AMIs of recent releases, arm64 and x86-64, are in us-west-2; copy one into your own account for another region, or make the AMI of any release in any region with one command (below).<% else %>Public AMIs of the two newest releases, arm64 and x86-64, are in us-west-2; the AWS command below finds the newest.<% end %></p>
 <% end -%>
 <% if f['no_baremetal'] -%>
   <p class="note"><%= md f['no_baremetal'] %></p>
@@ -130,9 +130,9 @@
     <div class="platform-panel" id="stand-<%= id %>" data-platform="<%= id %>">
 <% list.each do |rc| -%>
   <section class="recipe">
-    <h3 id="<%= h(rc['id'] || slug(rc['title'])) %>" class="notoc"><%= h rc['title'] %> <%= badge(rc['status']) %></h3>
+    <h3 id="<%= h(rc['id'] || slug(rc['title'])) %>" class="notoc"><%= h rc['title'] %> <%= recipe_badge(rc) %></h3>
     <p><%= md rc['text'] %></p>
-    <%= cmd(rc['code']) %>
+    <%= recipe_cmd(rc) %>
 <% if rc['gotchas'] && !rc['gotchas'].empty? -%>
     <ul class="gotchas">
 <% rc['gotchas'].each do |g| -%>
@@ -177,13 +177,14 @@
 <% end -%>
 <% unless speed.empty? -%>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
-  <div class="table-scroll wide"><table class="bench tiers">
-<% thr = speed_threads?; cols = thr ? 5 : 4 -%>
+<% thr = speed_threads?; cols = thr ? 5 : 4; extra = speed_extra -%>
+  <div class="table-scroll wide"><table class="bench tiers"<%= extra.zero? ? '' : ' id="tiers-table" data-tiers' %>>
     <thead><tr><th>Model</th><th>Where</th><% if thr %><th>Threads</th><% end %><th><%= speed.any? { |s| s['ms'] } ? 'Measured' : 'Writing speed' %></th><th>Tier</th></tr></thead>
 <% speed_groups.each do |m, rows, pick, best| -%>
     <tbody class="group">
-<% rows.each_with_index do |s, i| where, threads = speed_where(s) -%>
-      <tr<%= s.equal?(pick) ? ' class="pick"' : '' %>><%= i.zero? ? %(<td class="k">#{md m}</td>) : %(<td class="k rep"><span class="sr-only">#{md m}</span></td>) %><td class="q"><% if s.equal?(pick) %><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> <% end %><%= md where %><% if s.equal?(best) %> <span class="mark best">best measured</span><% end %></td><% if thr %><td class="n t"><%= threads %></td><% end %><td class="n v"><%= h speed_value(s) %></td><td class="tr"><%= tier(s) %></td></tr>
+<% rows.each_with_index do |s, i| where, threads = speed_where(s); key = s.equal?(pick) || s.equal?(best) -%>
+<% cls = [s.equal?(pick) ? 'pick' : nil, key ? nil : 'more'].compact -%>
+      <tr<%= cls.empty? ? '' : %( class="#{cls.join(' ')}") %>><%= i.zero? ? %(<td class="k">#{md m}</td>) : key ? %(<td class="k rep"><span class="sr-only">#{md m}</span><span class="lead" aria-hidden="true">#{md m}</span></td>) : %(<td class="k rep"><span class="sr-only">#{md m}</span></td>) %><td class="q"><% if s.equal?(pick) %><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> <% end %><%= md where %><% if s.equal?(best) %> <span class="mark best">best measured</span><% end %></td><% if thr %><td class="n t"><%= threads %></td><% end %><td class="n v"><%= h speed_value(s) %></td><td class="tr"><%= tier(s) %></td></tr>
 <% end -%>
 <% if best -%>
       <tr class="none"><td colspan="<%= cols %>">No good-tier machine measured yet for <%= md m %>.</td></tr>
@@ -198,6 +199,9 @@
     </tbody>
 <% end -%>
   </table></div>
+<% unless extra.zero? -%>
+  <p class="tiers-more"><button type="button" class="more-toggle" aria-controls="tiers-table" aria-expanded="true" data-show="Show all <%= speed.size %> measurements" data-hide="Show fewer" hidden>Show fewer</button></p>
+<% end -%>
 <% if speed.any? { |s| s['ms'] } -%>
   <p class="note legend"><span class="badge ok">good</span> 1 s or less per request · <span class="badge off">batch only</span> slower · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. A decision sits inside someone else's request, so time per request is what counts. <a href="#how">Why</a></p>
 <% else -%>
@@ -255,7 +259,7 @@
   </div>
 </footer>
 <script src="/terminal-hl.js?v=2" defer></script>
-<script src="/models.js?v=3" defer></script>
+<script src="/models.js?v=4" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>

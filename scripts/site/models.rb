@@ -67,6 +67,35 @@ class Page
     end
   end
 
+  # A recipe with `arch:` variants carries one badge when they agree, else one per variant.
+  ARCH_TAB = { 'arm64' => 'arm64 (Graviton)', 'amd64' => 'x86-64 (Intel)' }.freeze
+  def arch_statuses(rc)
+    (rc['arch'] || []).map { |a| a['status'] }.uniq
+  end
+
+  def recipe_badge(rc)
+    return badge(rc['status']) unless rc['arch']
+    s = arch_statuses(rc)
+    s.size == 1 ? badge(s.first) : ''
+  end
+
+  # The command of a recipe, or an arm64 | x86-64 switch over one command per
+  # architecture. Without JavaScript every variant shows under its label.
+  def recipe_cmd(rc)
+    return cmd(rc['code']) unless rc['arch']
+    id = h(rc['id'] || slug(rc['title']))
+    each = arch_statuses(rc).size > 1
+    tabs = rc['arch'].each_with_index.map do |a, i|
+      %(<button type="button" role="tab" id="#{id}-#{a['id']}-tab" aria-controls="#{id}-#{a['id']}" aria-selected="#{i.zero?}" tabindex="#{i.zero? ? 0 : -1}" data-arch="#{a['id']}">#{h ARCH_TAB.fetch(a['id'], a['id'])}</button>)
+    end
+    panels = rc['arch'].map do |a|
+      label = md(a['label']) + (each ? " #{badge(a['status'])}" : '')
+      %(<div class="arch-panel" id="#{id}-#{a['id']}" data-arch="#{a['id']}"><p class="cmd-label">#{label}</p>#{cmd(a['code'])}</div>)
+    end
+    %(<div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden>#{tabs.join}</div>) +
+      panels.join + '</div>'
+  end
+
   # A row of the Variants table: what the reader can do with it, and the recipe if they build it.
   VARIANT = { 'shipped' => ['shipped', 'ok'], 'source' => ['build it yourself', nil], 'next' => ['next release', 'warn'],
               'held' => ['held back', 'off'], 'unshipped' => ['not supported', 'off'] }.freeze
@@ -298,17 +327,23 @@ class Page
   # Your own AMI from the released raw image, with the import image.
   def aws_import_recipe(row, b)
     img = "#{r['registry']}:import-$V"
+    code = lambda do |arch|
+      "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+      "AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \\\n" \
+      "  #{img} #{row} --region us-west-2#{arch ? " --arch #{arch}" : ''})"
+    end
     {
-      'id' => 'aws-import', 'title' => 'AWS, your own AMI', 'status' => r['import_status'] || 'untested',
+      'id' => 'aws-import', 'title' => 'AWS, your own AMI',
       'text' => "Our AWS account is new, and AWS lets a new account make only 5 AMIs public per region until it raises the limit. We've asked for more; until then only recent releases are public. For any release in any region, this makes a private AMI in your own account. The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above. Once AWS raises our limit, every release will be public again.",
-      'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
-                "AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \\\n" \
-                "  #{img} #{row} --region us-west-2)",
+      'arch' => [
+        { 'id' => 'arm64', 'status' => r['import_status'] || 'untested', 'label' => 'arm64 AMI, for Graviton:', 'code' => code.call(nil) },
+        { 'id' => 'amd64', 'status' => r['import_x86_status'] || 'untested', 'label' => 'x86-64 AMI, for Intel and AMD:', 'code' => code.call('amd64') }
+      ],
       'gotchas' => [
         "Your AWS credentials need `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`, `ebs:CompleteSnapshot`, `ec2:RegisterImage`, `ec2:DescribeImages`, `ec2:DescribeSnapshots` and `ec2:CreateTags`. No S3 bucket, no import role.",
         "With AWS SSO, run `aws sso login` first: the container reads your login but can't renew it. Keys in the environment work too: `-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN` in place of the `~/.aws` mount.",
         "On an EC2 instance using its role, set the instance's metadata hop limit to 2 (`aws ec2 modify-instance-metadata-options --http-put-response-hop-limit 2`): the container is one network hop further from the instance's credentials than the instance is.",
-        "We ran it on Graviton (c7g) and Intel (c7i) instances, with the instance's role and with keys passed in, for Qwen3-0.6B and 1.7B: 30 and 90 seconds there, then each AMI booted and answered, and refused requests without the token. Not tried: an account that encrypts new disks by default, and `--kms-key-id`.",
+        "We ran it on Graviton (c7g) and Intel (c7i) instances, with the instance's role and with keys passed in, for Qwen3-0.6B and 1.7B: 30 and 90 seconds there, then each AMI booted and answered, and refused requests without the token. Those were arm64 AMIs. Not tried: `--arch amd64` (an x86-64 AMI), an account that encrypts new disks by default, and `--kms-key-id`.",
         "To check the import image yourself first: `docker run --rm #{COSIGN_IMAGE} verify #{img} --certificate-identity-regexp '^https://github\\.com/jpr5/llm\\.asm/\\.github/workflows/release\\.yml@refs/tags/v' --certificate-oidc-issuer https://token.actions.githubusercontent.com`. It checks the bare-metal image's signature itself either way.",
         "The snapshot is billed to you as EBS snapshot storage. Any other release: put its tag in place of `$V`."
       ],
@@ -328,23 +363,31 @@ class Page
     out = []
     limited = public_amis_limited?
     ami_text = if limited
-      "Public arm64 AMIs, no operating system, of recent releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
+      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of recent releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
     else
-      "Public arm64 AMIs, no operating system, of the two newest releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`)."
+      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of the two newest releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`)."
     end
+    ami_code = lambda do |arch, instance|
+      "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
+      "  --filters 'Name=name,Values=tie-#{row}-v*-#{arch}' \\\n" \
+      "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
+      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
+      "  --instance-type #{instance} --user-data file://ud.txt \\\n" \
+      "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
+      "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX"
+    end
+    x86 = b['instance_x86'] or abort "#{f['slug']}: baremetal needs instance_x86"
     out << {
-      'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI', 'status' => 'tested',
+      'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI',
       'text' => ami_text,
-      'code' => "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
-                "  --filters 'Name=name,Values=tie-#{row}-v*-arm64' \\\n" \
-                "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
-                "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-                "aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
-                "  --instance-type #{b['instance']} --user-data file://ud.txt \\\n" \
-                "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
-                "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX",
+      'arch' => [
+        { 'id' => 'arm64', 'status' => 'tested', 'label' => "arm64, on a #{b['instance']} (Graviton):", 'code' => ami_code.call('arm64', b['instance']) },
+        { 'id' => 'amd64', 'status' => b['x86_status'] || 'untested', 'label' => "x86-64, on a #{x86} (Intel):", 'code' => ami_code.call('amd64', x86) }
+      ],
       'gotchas' => [
-        "The us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off).",
+        "The arm64 us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off).",
+        "Every release boots its new #{b['labels'][row]} AMI of each architecture before it goes out, arm64 on a c7g.large and x86-64 on a #{x86}, and waits for a chat answer. The x86-64 AMI boots in UEFI mode, so it needs a current (Nitro) instance type; built from main, it has booted AMD (c7a.large) too.",
         "The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "User data is not a secret: anyone who can describe the instance can read it.",
         "There is no SSH and no shell. To change anything, replace the instance."
@@ -439,6 +482,12 @@ class Page
       best = pick ? nil : rows.max_by { |s| s['ms'] ? -s['ms'] : s['tok_s'] }
       [m, rows, pick && pick[0], best]
     end
+  end
+
+  # Rows of Fast enough? that are neither the pick nor the best measured: folded
+  # away behind "Show all" (shown without JavaScript).
+  def speed_extra
+    speed_groups.sum { |_, rows, pick, best| rows.count { |s| !s.equal?(pick) && !s.equal?(best) } }
   end
 
   # "Stand it up": one tab per platform, in this order; a recipe goes under
