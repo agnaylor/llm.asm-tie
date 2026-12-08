@@ -338,8 +338,8 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
   </section>
   <section class="recipe">
     <h3 id="azure-bm" class="notoc">Azure, bare-metal image <span class="badge warn">needs verification</span></h3>
-    <p>There is no Azure Marketplace image. The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
-    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <p>There is no Azure Marketplace image. The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with <code>ARCH=x64</code>. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-bm-arm64-tab" aria-controls="azure-bm-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-bm-amd64-tab" aria-controls="azure-bm-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-bm-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100):</p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
@@ -348,11 +348,22 @@ export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv
 export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
 ./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh
-./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="azure-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):</p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+F=tie-qwen3-0.6b-q8_0-$V-amd64.img.gz
+curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
+shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
+git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/azure
+export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv
+export ARCH=x64
+export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+./0-check.sh &amp;&amp; ./1-make-vhd.sh ../../../../${F%.gz}
+./2-upload.sh &amp;&amp; USERDATA=$PWD/ud.txt ./3-launch.sh
+./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
-      <li>We booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served <code>/healthz</code> and refused requests without the token. The chat check through <code>5-http-test.sh</code> has not run with these exact commands yet.</li>
+      <li>Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served <code>/healthz</code> and refused requests without the token. The chat check through <code>5-http-test.sh</code> has not run with these exact commands yet.</li>
+      <li>x86-64: these scripts booted Qwen3-0.6B, built from main, on Standard_D2s_v7 (Intel) and D2as_v7 (AMD): listening 38 s after the VM was created (most of it reading the model from disk), 401 without the token, a chat answer, and <code>az vm stop</code> seen by the image. The released files predate the Azure driver: use a release made after it.</li>
       <li>Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.</li>
-      <li><code>LOCATION</code> (default westus2), <code>RG</code> and <code>VM_SIZE</code> can be set the same way as <code>SUBSCRIPTION</code>, or in <code>config.local.sh</code> next to the scripts. Everything goes into one resource group.</li>
+      <li><code>LOCATION</code> (default westus2), <code>RG</code> and <code>VM_SIZE</code> can be set the same way as <code>SUBSCRIPTION</code>, or in <code>config.local.sh</code> next to the scripts. Everything goes into one resource group. A size counts against the region&#39;s vCPU quota and its family&#39;s (4 each on a new subscription).</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # deletes the resource group</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -394,8 +405,8 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   </section>
   <section class="recipe">
     <h3 id="gcp-bm" class="notoc">Google Cloud, bare-metal image <span class="badge warn">needs verification</span></h3>
-    <p>The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it on an Axion (C4A) instance. The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
-    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <p>The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with <code>ARCH=x86_64</code> on an N2 or E2 instance (virtio-net). The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="gcp-bm-arm64-tab" aria-controls="gcp-bm-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="gcp-bm-amd64-tab" aria-controls="gcp-bm-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="gcp-bm-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a c4a-standard-4 (Axion):</p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
@@ -404,9 +415,20 @@ export PROJECT=your-project
 TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 ./0-check.sh c4a-standard-4 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
 USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4
-TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="gcp-bm-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on an n2-standard-2 (Intel):</p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+F=tie-qwen3-0.6b-q8_0-$V-amd64.img.gz
+curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
+shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
+git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm/scripts/baremetal/gcp
+export PROJECT=your-project
+export ARCH=x86_64
+TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+./0-check.sh n2-standard-2 &amp;&amp; ./1-prebuilt.sh ../../../../${F%.gz}
+USERDATA=$PWD/ud.txt ./3-launch.sh n2-standard-2
+TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
-      <li>The image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.</li>
+      <li>The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.</li>
+      <li>x86-64: the driver for these machine types runs under QEMU but has not been run on Google Cloud yet, and the released files predate it. It has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.</li>
       <li><code>3-launch.sh</code> gives the instance no external address; the test script reaches it through an IAP tunnel.</li>
       <li>Metadata is readable by anyone with read access to the instance.</li>
     </ul>
@@ -584,7 +606,7 @@ curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; 
   <ul class="plain">
     <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens.</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
-    <li>The x86-64 bare-metal image runs on AWS only (Intel c7i, AMD c7a); it doesn&#39;t run on Azure or Google Cloud yet, so their recipes use the ARM64 image.</li>
+    <li>The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a) and, built from main, on Azure&#39;s v7 sizes (Intel and AMD); not on Google Cloud yet. The released x86-64 files run on AWS only.</li>
     <li>Qwen3-8B, 14B and 32B: run from Qwen&#39;s GGUF files with the engine; not yet through the server. On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance&#39;s disk, 2 to 7 s once it is in the page cache.</li>
     <li>Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 <code>context_length_exceeded</code>; send fewer or shorter inputs per request.</li>
   </ul>
