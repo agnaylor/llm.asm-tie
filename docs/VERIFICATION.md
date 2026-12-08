@@ -325,6 +325,29 @@ Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
 | Go server, `TestIntegrationSlots` with the x86 engine (`test-server-x86`) | development host | passes (it was skipped while the x86 engine reported one slot) |
 | x86 per-row work on the pool and one attention job for all rows of a decode batch: `test-slots-x86` with Qwen3-0.6B, `test-worker-x86`, `test-threads-x86`, `test-server-x86`, `test-gguf-x86 GGUF_IMAGE=1`; `e2e.py compare` against recordings of the previous build (390 Qwen3 cases, 190 Qwen3.5 cases); 16 tokens after a 561-token prompt on the AVX2 and AVX1 builds and after a short prompt on the FAST_Q8=0 build against the same builds before; `make os`, `SSE2=1 os`, `AVX1=1 os`, `CHAT_SESSIONS=4 os`, `MODEL_ARCH=qwen35 os` | development host (2 vCPUs, AVX2) | pass; the same bytes everywhere except the usage-banner cases, which the recordings hold in their AArch64 form |
 
+## Build your own model (`scripts/tie`)
+
+The release path through `scripts/tie build`, dry run of `release.yml` on a branch (run 47968874884, December 2026; every row of `DIST_ROWS` in every form, `compare_ref` main), against each artifact built by main's `build-push.sh` and `raw-image.sh` on the same runner:
+
+| Artifact | Same bytes | Differs |
+|---|---|---|
+| server images, 11 rows, amd64 and arm64 | `/asm-llm`, `/model/model.asmbin` (and the Kev head, the fetch row's CA file), every licence file | `/server` (serves `GET /v1/build`), `/licenses/BUILD.JSON` added; labels `build.manifest.sha256` added, `revision` and `created` (other commit) |
+| eval images, Qwen3-0.6B and 1.7B | everything else | `/licenses/BUILD.JSON` added |
+| raw images, Qwen3-0.6B and 1.7B, arm64 and amd64 | `BOOTAA64.EFI` / `BOOTX64.EFI`, `MODEL.BIN`, `LLM.CFG`, every licence file | `\LICENSES\BUILD.JSON` added |
+
+- In each image job (amd64) the reference answer recorded by `scripts/tie build` was run again with the engine and model of the tie-built image and of main's image: the same generated token ids, logits md5, stdout and chat text (`scripts/tie verify --image --rerun`).
+- Each smoke job built its architecture's server image natively, passed `smoke.sh` as a release does, then with `TIE_EXACT=1` served the manifest it was built with and answered the chat reference byte for byte (`scripts/tie verify --url`).
+- `dry-report`: for every row the reference answers recorded on amd64 (image jobs) and on arm64 and amd64 (smoke jobs) are the same bytes.
+
+A model of a user's own, on an Apple M-series Mac (Docker Desktop, arm64): a LoRA fine-tune of Qwen3-0.6B (60 steps on 256 rows of `tatsu-lab/alpaca`, one added control token `<|tie_ok|>`, the embedding grown from 151,936 to 152,000 rows, a chat template with a comment prepended as fine-tuning tools write them), merged, converted with llama.cpp b12855 to BF16 and quantized to Q4_K_M:
+
+- `scripts/tie check`: the added token listed; the template found to render as Qwen's in all 78 cases and replaced (sha256 `a62c632e...` to Qwen's `57f1fd00...`).
+- `scripts/tie build` with `--eval`: both images for amd64 and arm64; model file sha256 `f7b386f6...` (input `285f5ebc...`); reference answer `<|tie_ok|> Hello! I'm glad to hear ...`.
+- Served on arm64 with `TIE_EXACT=1`: `GET /v1/build` equals the manifest and the chat answer equals the reference; `scripts/tie verify --image --rerun` on arm64: model and engine hashes, label, and the reference re-run byte for byte.
+- `scripts/tie_fidelity.py` against the merged checkpoint in float32: top-1 0.828, mean KL 0.114 over 708 positions (bound for Q4_K_M: 0.80 and 0.30); the engine's tokenizer gives Hugging Face's ids on the three texts.
+
+`make test-tie`: [TESTING.md](TESTING.md#gguf-targets).
+
 ## Not tested
 
 Deployment and platforms:
@@ -334,6 +357,7 @@ Deployment and platforms:
 - The amd64 image under x86 emulation on Apple silicon: with Docker Desktop the engine dies with SIGSEGV there. It runs on real x86.
 - Assemblers other than GNU binutils 2.41 and 2.42 and clang 18 for A64, nasm 2.16 for x86, and the Debian bookworm packages the Dockerfile installs.
 - The release workflow (`release.yml`) end to end: no tag has been pushed.
+- `scripts/tie build --ami`, `--push` to a registry other than one on the runner, and `--raw` for a model of a user's own (the raw path was run for release rows only); booting a raw image built through `scripts/tie` (its boot file, model and `LLM.CFG` are byte-identical to the previous path's); a user build signed with a user's key.
 
 Server:
 

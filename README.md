@@ -97,6 +97,8 @@ aws ec2 copy-image --source-region us-west-2 --source-image-id "$AMI" --region e
 ```
 
 For an older release, or to build the AMI yourself in any region, use the import image: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#your-own-ami).
+
+Your own fine-tuned model: `scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE` checks the file, records an exact-mode reference answer and builds the same container, raw and AMI images we ship, in your own environment: [docs/build-your-own.md](docs/build-your-own.md).
 /public-amis:open -->
 
 Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The bare-metal image does the same with `slots=` and `queue=` in its `LLM.CFG`, same defaults ([docs/BAREMETAL.md](docs/BAREMETAL.md#requests-at-once)).

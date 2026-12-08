@@ -135,6 +135,14 @@ in `.asmbin` and GGUF files alike; a file that fails is refused with one
 line and exit status 2 (`scripts/test_model_check.py`,
 `make test-gguf-a64`).
 
+Chat templates: neither engine nor server interprets one. The engine
+renders its own built-in templates and refuses a Qwen file whose template
+is not on its list of hashes. `scripts/tie build` may put a known
+template's text into a user's file in place of an unknown one that renders
+the same; that rendering runs once, at build time, on the builder's own
+machine and file, in jinja2's sandbox, never in an image
+([build-your-own.md](build-your-own.md#chat-templates)).
+
 ## What is not defended
 
 - **No TLS in the image, by design.** TLS is terminated at the load
@@ -178,7 +186,11 @@ line and exit status 2 (`scripts/test_model_check.py`,
   inside the text is not something either server controls.
 - **Weights of a damaged model file.** The loaders check structure, not
   content: a file whose weight bytes changed loads and answers wrongly.
-  Check the file's checksum when it is copied.
+  Check the file's checksum when it is copied. The build manifest
+  (`GET /v1/build`, `/licenses/BUILD.JSON`) records the sha256 and an
+  exact-mode reference answer for that check (`scripts/tie verify`); the
+  engine does not hash the file at load, and the manifest is only as
+  trustworthy as the image's signature.
 - **`/metrics`, `/v1/internal/boot`, `/v1/internal/power`** show counters,
   timings, memory sizes and a device address. Without a token they are
   open to the network.

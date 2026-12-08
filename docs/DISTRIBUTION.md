@@ -990,6 +990,8 @@ the image; the load balancer or a sidecar would have to do it), and
 
 ## Scripts
 
+Every artifact is built through `scripts/tie build` ([build-your-own.md](build-your-own.md)): `--row ROW --form server|eval|raw` for a row of `models.tsv`, a GGUF file for a model of a user's own. It checks the model file, records its reference answer in exact mode with the engine of the image, writes the build manifest (`BUILD.JSON`: `/licenses/BUILD.JSON` in the images, `\LICENSES\BUILD.JSON` on the raw image's boot partition, served at `GET /v1/build`), then runs `build-push.sh` or `raw-image.sh` below with `BUILD_MANIFEST` set. Those scripts are unchanged otherwise and still run alone.
+
 All in `scripts/dist/`; each has its usage in its header.
 
 | Script | Does |
@@ -1011,6 +1013,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
 | `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (2) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
 | `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |
+| `image-diff.py A B`, `image-diff.py --raw A.img B.img` | two builds of an image compared file by file (sha256), with their labels and config; `--expect-same` files must be identical (the dry run's comparison) |
 | `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
 
 One row by hand, in order:
@@ -1018,11 +1021,12 @@ One row by hand, in order:
     export PROJECT=... OWNER=... COPYRIGHT_NOTICE='Copyright (c) ...' VERSION=0.1.0
     export MIRRORS="public.ecr.aws/ALIAS/NAME docker.io/ACCOUNT/NAME"
     export WEIGHTS=models/qwen3-0.6b-q8_0.asmbin
-    sh scripts/dist/build-push.sh qwen3-0.6b-q8_0 server
+    python3 scripts/tie build --row qwen3-0.6b-q8_0 --form server   # check, reference, manifest, build-push.sh
     sh scripts/dist/mirror.sh     qwen3-0.6b-q8_0 server
     sh scripts/dist/sign.sh       qwen3-0.6b-q8_0 server      # COSIGN_KEY=... outside CI
     sh scripts/dist/promote.sh    qwen3-0.6b-q8_0 server      # verifies first
-    STEPS="build pack sign upload" sh scripts/dist/raw-image.sh qwen3-0.6b-q8_0
+    STEPS="build pack" python3 scripts/tie build --row qwen3-0.6b-q8_0 --form raw
+    STEPS="sign upload" sh scripts/dist/raw-image.sh qwen3-0.6b-q8_0
     PUBLISH=yes sh scripts/dist/publish-aws.sh qwen3-0.6b-q8_0
 
 `.github/workflows/release.yml` does the container part (build matrix,
@@ -1037,6 +1041,20 @@ in every form they have (`server`, `eval`, `raw`); from the Actions tab the
 rows and kinds are inputs. It builds only rows `fetch-weights.sh` can
 fetch. The cloud images are not in the workflow: publication needs cloud
 credentials the owner has not decided to give a workflow.
+
+A dry run (from the Actions tab, `dry_run` on a branch; refused on a tag)
+builds and tests what a release would, and publishes nothing: no push to a
+registry (each job pushes to `registry:2` on its own runner), no mirror,
+signature, promotion, site update, release asset or AMI. Each smoke job
+builds its own architecture's image with `scripts/tie build`, so its
+reference answer is recorded natively, serves it, runs `smoke.sh`, then
+restarts it with `TIE_EXACT=1` and checks the served manifest and chat
+answer (`scripts/tie verify --url`). With `compare_ref` (a branch or tag)
+each image and raw image is also built by that ref's `build-push.sh` /
+`raw-image.sh`, and `image-diff.py` lists what differs (the engine and the
+model file must not), and the reference answer is re-run with that build's
+engine and model. The last job, `dry-report`, checks that every row's
+reference answers from amd64 and arm64 are the same bytes.
 
 ## Tested and not tested
 
