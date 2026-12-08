@@ -189,4 +189,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` end to end (a full `tie build --attest` and the resulting image on a confidential VM; the server binary it builds is tested, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran on an Azure confidential VM and verified, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

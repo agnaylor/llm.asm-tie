@@ -137,3 +137,53 @@ func TestAzureForgeries(t *testing.T) {
 	ev.Platform.VCEK = ""
 	mustFail(t, Verify(ev, exp(nonce)), "signed by the chip's VCEK")
 }
+
+// Evidence recorded from the same kind of VM running an image built from
+// this tree with scripts/tie build --attest (row qwen3-0.6b-q8_0) and
+// TLS_CERT set, fetched over https: tls is the key of the connection the
+// evidence came over. The tampered recording ran a model with one bit
+// flipped; the terminator recording was fetched through a TLS terminator
+// (socat) in front of the server, with its own key.
+var recordedTLS = time.Date(2026, 12, 8, 22, 45, 0, 0, time.UTC)
+
+func tlsKey(t *testing.T, name string) string {
+	b, err := os.ReadFile("testdata/" + name + "-tlskey.hex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func TestAzureTLSKey(t *testing.T) {
+	man, err := os.ReadFile("testdata/qwen3-0.6b-attest-BUILD.JSON")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := func(nonce []byte, key string) Expect {
+		return Expect{Nonce: nonce, Manifest: man, SNPMeasurements: []string{azureMeasurement}, Now: recordedTLS, TLSKey: key}
+	}
+	ev, nonce := load(t, "azure-snp-tls")
+	if r := Verify(ev, exp(nonce, tlsKey(t, "azure-snp-tls"))); !r.OK() {
+		t.Fatalf("failed: %q", failedChecks(r))
+	}
+	// the same evidence held to another key (the terminator's)
+	r := Verify(ev, exp(nonce, tlsKey(t, "azure-snp-terminator")))
+	mustFail(t, r, "TLS key")
+	if n := len(failedChecks(r)); n != 1 {
+		t.Fatalf("want only the TLS key check to fail, failed: %q", failedChecks(r))
+	}
+	// through the terminator: genuine evidence, but the connection's key is not the server's
+	ev, nonce = load(t, "azure-snp-terminator")
+	r = Verify(ev, exp(nonce, tlsKey(t, "azure-snp-terminator")))
+	mustFail(t, r, "TLS key")
+	if n := len(failedChecks(r)); n != 1 {
+		t.Fatalf("want only the TLS key check to fail, failed: %q", failedChecks(r))
+	}
+	// a tampered model: only the model check fails
+	ev, nonce = load(t, "azure-snp-tls-tampered")
+	r = Verify(ev, exp(nonce, tlsKey(t, "azure-snp-tls-tampered")))
+	mustFail(t, r, "is the manifest's model")
+	if n := len(failedChecks(r)); n != 1 {
+		t.Fatalf("want only the model check to fail, failed: %q", failedChecks(r))
+	}
+}

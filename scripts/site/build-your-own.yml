@@ -67,7 +67,7 @@ options:
   - flag: --attest
     status: untested
     what: A server image that can prove which engine and model it runs, and that you are talking to it over TLS, on a confidential VM.
-    notes: Without it the image has no attestation code at all. Set `TIE_ATTEST=1` when you run it ([ATTESTATION.md](https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md)).
+    notes: Without it the image has no attestation code at all. Set `TIE_ATTEST=1` when you run it. Our build of one of our own models with `--attest` ran on an Azure confidential VM and verified; a model of your own with it, not yet ([ATTESTATION.md](https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md)).
   - flag: --notice FILE
     status: untested
     what: A notice of your own, as `MODEL-NOTICE.TXT` in every image.
@@ -114,7 +114,7 @@ tested:
   - "Our releases: every published image is built with `tie build`. A dry run of the release built every image and compared it, file by file, with the image built the old way: the same engine, model and licence files, plus the manifest. Each architecture's server image then answered the reference byte for byte."
 untested:
   - "`--raw`, `--ami` and `--push` for a model of your own, and booting a bare-metal image built that way."
-  - "`--attest` end to end: a full build with it, and that image on a confidential VM."
+  - "`--attest` for a model of your own (our own model built with it ran and verified on an Azure confidential VM)."
   - "Signing a build with your own key."
   - "A fine-tune of any architecture but `qwen3`."
   - "Running the x86-64 image of a build of your own: we built it but could not run it on the Mac (Docker Desktop's x86 emulation on Apple silicon can't run the engine). Our release images run on x86-64."

@@ -310,7 +310,30 @@ TCG2 measurements, then the endpoint.
   (`server/internal/attest/verify/testdata`): it verifies, and a flipped
   byte in the SNP report, changed runtime data, another nonce, another
   launch measurement, another manifest, a missing VCEK and an expected TLS
-  key the recording does not have each fail.
+  key the recording does not have each fail; the `tls` recordings below
+  verify against their connection's key and fail against the
+  terminator's.
+- Azure, Standard_DC2as_v5, westus, Ubuntu 24.04 CVM image, December 8,
+  2026: an image built on the VM from this tree with `scripts/tie build
+  --row qwen3-0.6b-q8_0 --form server --attest` (linux/amd64; the
+  manifest says `"attest": true`, the label `build.attest` is 1, the
+  notice names go-tpm), run with `TIE_ATTEST=1`, `TIE_EXACT=1` and a
+  self-signed `TLS_CERT`. `tie-attest verify --insecure-tls` from a Mac
+  over https passed every check, launch measurement pinned (the same value
+  as before): events `engine, server, manifest, model, tls`, the `tls`
+  digest equal to the key of the connection. The answer to the reference
+  message was the manifest's exact-mode reference, with no `tie_receipt`.
+  Through a TLS terminator (socat with its own key) on the same VM the
+  evidence was genuine and exactly one check failed: the measured TLS key
+  is not the connection's. Without `--insecure-tls` the self-signed
+  certificate was refused, with the hint. A renewed certificate for the
+  same key was taken on reload; one for another key was refused and
+  logged, the measured certificate kept. `TIE_RECEIPTS=1` stopped the
+  server at start. The same image with one bit flipped in the model (400
+  MB in) gave the same reference answer and failed exactly one check, the
+  model; it started from a non-zero base (a restart on the same vTPM), as
+  did the clean model again after it, which verified. Recordings:
+  `testdata/azure-snp-tls-*`, `-tls-tampered-*`, `-terminator-*`.
 - Azure, Standard_DC2as_v5 (2 vCPU, AMD EPYC 9V74, SEV-SNP), westus,
   Ubuntu 24.04 CVM image, the published `server-qwen3-0.6b` image (0.6.1)
   with the attestation server binary of the time (with receipts): `tie
@@ -325,9 +348,10 @@ TCG2 measurements, then the endpoint.
   symbols (`go tool nm`), no module dependency (`go version -m`), static on
   amd64 and arm64; `TIE_ATTEST=1` refused at start, `/v1/attestation` 404.
   It is 0.6 MB smaller (linux/amd64 7.7 MB against 8.4 MB stripped).
-- Not tested: the `tls` event on a real vTPM (Azure) and through a real
-  TLS-terminating proxy; an image built with `scripts/tie build --attest`
-  on a confidential VM; TDX; Azure DCasv6 and other sizes or regions (other
+- Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
+  own (the row build above ran); the arm64 attest image; a certificate
+  signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer
+  passing TLS through; TDX; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
   events on a real vTPM; `--fetch-certs` against AMD's KDS; the arm64
   server (no confidential VMs exist for it).
