@@ -105,6 +105,10 @@
 // Nothing was measured between 8 and 32 threads, so the Graviton5 threshold
 // is the last point where q4il is ahead (8) and the Graviton2 one stays at
 // the Q8 threshold. Apple: q4il is the faster kernel on an M5 at 1-12 threads.
+// Qualcomm Oryon (Snapdragon 8 Elite, MIDR 0x514F0014 / 0x513F0014): il8mmla
+// with q4il, from a user report (issue #3): Qwen3-0.6B Q4_K_M, 4 threads,
+// 600-token prompt, exact mode, prompt 245 -> 542 tok/s against r2pf512 +
+// q4r1, decode level, same text. Not measured above 4 threads.
 // If il8mmla is chosen on a CPU without HWCAP2_I8MM, il16sdot is used.
 // Neoverse V3 (Graviton5): il8mmla at every thread count, from prompt and
 // decode tok/s of the forced kernels on a c9g.16xlarge (two NUMA nodes) and
@@ -130,6 +134,7 @@ q8_sel_tab:
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
         Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il8mmla, q4il <= 8 threads
         Q8SEL   0x61, Q8_SEL_ANY, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL // Apple: il16sdot, q4il
+        Q8SEL   0x51, 0x001, 64, Q8K_IL8MMLA, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL    // Qualcomm Oryon (Snapdragon 8 Elite): il8mmla, q4il
         .hword  0, 0                                         // end
         .byte   0, 0, 0, 0, 0, 0, 0, 0
 

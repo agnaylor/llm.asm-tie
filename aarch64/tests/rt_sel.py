@@ -182,6 +182,8 @@ SEL_CASES = [
     ("0x410fd840", 1, "il8mmla"), ("0x410fd840", 4, "il8mmla"), ("0x410fd840", 5, "il8mmla"),
     ("0x410fd840", 64, "il8mmla"),
     ("0x610f0220", 1, "il16sdot"), ("0x611f0390", 16, "il16sdot"),     # Apple, any part
+    ("0x514f0014", 4, "il8mmla"), ("0x513f0014", 8, "il8mmla"),       # Qualcomm Oryon
+    ("0x510f8020", 4, "r2pf512"),                                       # Qualcomm, other part
     ("0x410fd0b0", 1, "r2pf512"),                                       # Cortex-A76: unknown
     ("0x480fd010", 4, "r2pf512"),                                       # other implementer
     ("0x0", 1, "r2pf512"), ("junk", 1, "r2pf512"),                      # unreadable -> MIDR 0
@@ -295,6 +297,7 @@ def cmd_sel(a):
                                 ("0x410fd840", 4, "il8mmla", "q4il"), ("0x410fd840", 5, "il8mmla", "q4il"),
                                 ("0x410fd840", 8, "il8mmla", "q4il"), ("0x410fd840", 9, "il8mmla", "q4r1"),
                                 ("0x610f0220", 3, "il16sdot", "q4il"),
+                                ("0x514f0014", 4, "il8mmla", "q4il"),
                                 ("0x410fd0b0", 1, "r2pf512", "q4r1"), ("0x0", 2, "r2pf512", "q4r1")]:
             if k8 == "il8mmla" and not i8mm:
                 k8 = "il16sdot"

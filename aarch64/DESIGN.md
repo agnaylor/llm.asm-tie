@@ -1040,6 +1040,7 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Arm 0x41 / Neoverse V2 0xd4f | Graviton4 | `il16sdot` at <= 8 threads, else `il8mmla` |
 | Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il8mmla` |
 | Apple 0x61 / any | - | `il16sdot` |
+| Qualcomm 0x51 / Oryon 0x001 | - | `il8mmla` (user report, issue #3) |
 | anything else, unreadable MIDR | - | `r2pf512` |
 
 With prompts read in chunks (the default, [USAGE.md](../docs/USAGE.md#prompts-in-chunks-batched-decode);
