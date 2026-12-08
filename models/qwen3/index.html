@@ -49,6 +49,7 @@
       <li class="l2"><a href="#run">Stand it up</a></li>
       <li class="l2"><a href="#call">Call it</a></li>
       <li class="l3"><a href="#post-v1-chat-completions">POST /v1/chat/completions</a></li>
+      <li class="l3"><a href="#post-v1-chat-completions-structured">POST /v1/chat/completions, structured</a></li>
       <li class="l3"><a href="#post-v1-decide">POST /v1/decide</a></li>
       <li class="l3"><a href="#post-v1-embeddings">POST /v1/embeddings</a></li>
       <li class="l3"><a href="#post-v1-rerank">POST /v1/rerank</a></li>
@@ -445,6 +446,27 @@ TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel</code></pre><button ty
     <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
   -H &#39;Content-Type: application/json&#39; \
   -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="endpoint">
+    <h3 id="post-v1-chat-completions-structured"><code>POST /v1/chat/completions, structured</code> <span class="badge warn">next release</span></h3>
+    <p>For field extraction: with <code>response_format</code> <code>json_schema</code> the reply is JSON of the schema, checked token by token as it is written, so a reply that ends with <code>finish_reason</code> <code>stop</code> always parses and matches; <code>{&quot;type&quot;: &quot;json_object&quot;}</code> asks for any JSON object. The schema subset and its limits: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/STRUCTURED.md">STRUCTURED.md</a>.</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{
+  &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Extract the invoice fields.\n\nACME Industrial Supply Co., INVOICE No. INV-20931, Date: 2026-03-14. Bearings 124.00, bolts 55.50, gaskets 82.50; tax 22.93; TOTAL DUE (USD) 284.93. Payment received: no.&quot;}],
+  &quot;response_format&quot;: {&quot;type&quot;: &quot;json_schema&quot;, &quot;json_schema&quot;: {&quot;name&quot;: &quot;invoice&quot;, &quot;strict&quot;: true, &quot;schema&quot;:
+    {&quot;type&quot;: &quot;object&quot;,
+     &quot;properties&quot;: {
+       &quot;invoice_number&quot;: {&quot;type&quot;: &quot;string&quot;},
+       &quot;date&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;format&quot;: &quot;date&quot;},
+       &quot;total&quot;: {&quot;type&quot;: &quot;number&quot;, &quot;minimum&quot;: 0},
+       &quot;currency&quot;: {&quot;enum&quot;: [&quot;USD&quot;, &quot;EUR&quot;, &quot;GBP&quot;]},
+       &quot;paid&quot;: {&quot;type&quot;: &quot;boolean&quot;}},
+     &quot;required&quot;: [&quot;invoice_number&quot;, &quot;date&quot;, &quot;total&quot;, &quot;currency&quot;, &quot;paid&quot;],
+     &quot;additionalProperties&quot;: false}}}}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Qwen3-0.6B&#39;s answer in exact mode, the same bytes on ARM and x86, trimmed:</p>
+    <pre class="snippet out"><code>{&quot;choices&quot;: [{&quot;finish_reason&quot;: &quot;stop&quot;, &quot;index&quot;: 0, &quot;message&quot;: {&quot;role&quot;: &quot;assistant&quot;,
+  &quot;content&quot;: &quot;{ \&quot;invoice_number\&quot;: \&quot;INV-20931\&quot;, \&quot;date\&quot;: \&quot;2026-03-14\&quot;, \&quot;total\&quot;: 284.93, \&quot;currency\&quot;: \&quot;USD\&quot;, \&quot;paid\&quot;: false }&quot;}}],
+ &quot;usage&quot;: {&quot;completion_tokens&quot;: 51, &quot;prompt_tokens&quot;: 102, &quot;total_tokens&quot;: 153}, ...}</code></pre>
   </section>
   <section class="endpoint">
     <h3 id="post-v1-decide"><code>POST /v1/decide</code> <span class="badge ok">verified</span></h3>
