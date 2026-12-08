@@ -636,7 +636,10 @@ to `DRAFT_K` tokens (1..15, default 6), stopping early at a token it gives a
 probability below `DRAFT_P_MIN` (0..1, default 0.6); the model checks them
 in one pass and keeps those that are its own next tokens, and every pass
 writes one more token of its own. The answer is the model's own, byte for
-byte, with the same usage and finish reason; only the time changes.
+byte, with the same usage and finish reason; only the time changes. In
+Docker, the `server-qwen3-0.6b-q8_0` image runs a mounted Qwen3-8B or
+larger file with its own 0.6B model as the draft
+([docker/README.md](../docker/README.md#run-the-server-image)).
 
 On 16 vCPUs with Qwen3-0.6B Q8_0 as draft and the defaults, chat and
 extraction prompts: Qwen3-14B Q4_K_M 1.71x and Qwen3-8B Q4_K_M 1.46x faster

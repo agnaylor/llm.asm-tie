@@ -270,15 +270,26 @@ curl -s localhost:8080/v1/models
 curl -s localhost:8080/metrics
 ```
 
-Speculative decoding: mount a draft model of the same tokenizer and set
-`DRAFT_MODEL_PATH` (`DRAFT_K`, `DRAFT_P_MIN` optional); greedy answers stay
-the model's own, byte for byte
-([server/README.md](../server/README.md#speculative-decoding)):
+Speculative decoding: set `DRAFT_MODEL_PATH` to a draft model of the same
+tokenizer (`DRAFT_K`, `DRAFT_P_MIN` optional); greedy answers stay the
+model's own, byte for byte
+([server/README.md](../server/README.md#speculative-decoding)). The
+`server-qwen3-0.6b-q8_0` image carries Qwen3-0.6B, the draft for Qwen3-8B
+and larger, so it runs both: the big model from a mounted GGUF file, its own
+`/model/model.asmbin` as the draft. Run on an Apple M5 Max (arm64, Docker
+Desktop) with Qwen3-8B Q4_K_M; the answer was the same bytes as without the
+draft:
 
 ```bash
-docker run --rm -p 8080:8080 -v /models:/models:ro -e MODEL_PATH=/models/Qwen3-14B-Q4_K_M.gguf \
-  -e MODEL_NAME=qwen3-14b -e DRAFT_MODEL_PATH=/models/Qwen3-0.6B-Q8_0.gguf asm-llm:latest-server
+mkdir -p models && curl -L -o models/Qwen3-8B-Q4_K_M.gguf \
+  https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
+docker run --rm -p 8080:8080 -v $PWD/models:/models:ro \
+  -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
+  -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
 ```
+
+The image's 0.6B model holds at most 4,096 tokens of context; for a longer
+`CTX_LEN`, mount Qwen's `Qwen3-0.6B-Q8_0.gguf` as the draft instead.
 
 API, configuration and limitations: [server/README.md](../server/README.md).
 The image's `HEALTHCHECK` runs `/server -healthcheck` (GET `/readyz` on the
