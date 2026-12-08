@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gemma 4 on TIE · Trusted Inference Engine</title>
-<meta name="description" content="Google&#39;s Gemma 4 12B and 31B chat models, text only, from the standard GGUF files on both engines. Their answers match llama.cpp&#39;s on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.">
+<meta name="description" content="Google&#39;s Gemma 4 chat models, text only, from the standard GGUF files on both engines: the dense 12B and 31B, the small E2B and E4B, and the 26B-A4B mixture of experts. Their answers match llama.cpp&#39;s on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.">
 <meta property="og:title" content="Gemma 4 on TIE">
-<meta property="og:description" content="Google&#39;s Gemma 4 12B and 31B chat models, text only, from the standard GGUF files on both engines. Their answers match llama.cpp&#39;s on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.">
+<meta property="og:description" content="Google&#39;s Gemma 4 chat models, text only, from the standard GGUF files on both engines: the dense 12B and 31B, the small E2B and E4B, and the 26B-A4B mixture of experts. Their answers match llama.cpp&#39;s on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/models/gemma4/">
@@ -36,8 +36,8 @@
 </header>
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Gemma 4</p>
-  <h1>Gemma 4 12B and 31B (GGUF)</h1>
-  <p class="lede">Gemma 4 12B and 31B run on both TIE engines straight from the published GGUF files: ggml-org&#39;s 8-bit files and unsloth&#39;s 4-bit Q4_K_M. On the 8-bit files their answers match llama.cpp&#39;s word for word on 8 of 8 (12B) and 7 of 8 (31B) prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the file and point the server at it.</p>
+  <h1>Gemma 4 (GGUF)</h1>
+  <p class="lede">Gemma 4 runs on both TIE engines straight from the published GGUF files: the dense 12B and 31B, the small E2B and E4B (per-layer embeddings, layers that share another layer&#39;s cache) and the 26B-A4B mixture of experts, from ggml-org&#39;s 8-bit files and unsloth&#39;s 4-bit 12B. On the 8-bit files their answers match llama.cpp&#39;s word for word on 6 to 8 of 8 prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the file and point the server at it.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -63,8 +63,8 @@
   <p class="note new-here" style="margin-top:-12px">New to this? <a href="/how-llms-work/">How LLMs work</a>, in plain words.</p>
 
   <dl class="spec glance">
-    <div><dt>What it is</dt><dd>12- and 31-billion-parameter chat models from Google, text only (the image and audio parts are separate files TIE doesn&#39;t read). Apache-2.0.</dd></div>
-    <div><dt>Good for</dt><dd>A stronger chat model than the 7B and 8B families: 12B on a 16 vCPU machine with 16 GB of memory or more, 31B with 40 GB.</dd></div>
+    <div><dt>What it is</dt><dd>Chat models from Google, text only (the image and audio parts are separate files TIE doesn&#39;t read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0.</dd></div>
+    <div><dt>Good for</dt><dd>E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense.</dd></div>
     <div><dt>Shipped</dt><dd>From release 0.6.2, the 4-bit 12B file as a server image: <code>server-gemma-4-12b-it-q4_k_m</code> (linux/amd64 and linux/arm64). For the 8-bit and 31B files, download the file and point the server at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
@@ -72,7 +72,8 @@
 
 
   <h2 id="what">What it is</h2>
-  <p>The chat format is Gemma 4&#39;s: <code>&lt;|turn&gt;user</code> text <code>&lt;turn|&gt;</code>, then <code>&lt;|turn&gt;model</code>, with thinking off (the empty thought channel the file&#39;s template writes). Five of every six layers look back over the last 1,024 tokens only; every sixth looks at the whole context.</p>
+  <p>The chat format is Gemma 4&#39;s: <code>&lt;|turn&gt;user</code> text <code>&lt;turn|&gt;</code>, then <code>&lt;|turn&gt;model</code>, with thinking off (the empty thought channel the file&#39;s template writes). Most layers look back over a window of recent tokens only (the last 1,024 on the 12B and 31B); the rest look at the whole context.</p>
+  <p>E2B and E4B add 256 values per layer and token from a table of their own to each layer&#39;s input, and their last 20 of 35 (18 of 42) layers read the cache of an earlier layer instead of writing one. 26B-A4B runs a dense feed-forward beside 8 of its 128 experts, chosen per token. Their chat template has no empty thought channel (E2B, E4B); TIE writes the file&#39;s.</p>
   <p>The server runs one request at a time with this model: no batching of requests yet.</p>
 
   <h2 id="variants">Variants</h2>
@@ -82,7 +83,10 @@
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF">gemma-4-12B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-12b">how</a></td><td class="n" data-label="Weights">12.7 GB</td><td class="q">Apple M5 Max (ARM64): the answers to 8 prompts and after a 3,539-token prompt equal llama.cpp&#39;s on the same file; text split into tokens the same way. ARM64 and x86-64 the same bytes.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/unsloth/gemma-4-12b-it-GGUF">gemma-4-12b-it-GGUF</a>, Q4_K_M (4-bit)</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-gemma4-12b-q4">how</a></td><td class="n" data-label="Weights">7.12 GB</td><td class="q">Server image from release 0.6.2. Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (<code>--fast-native</code> writes from them as they are), so 6 of 8 answers equal llama.cpp&#39;s and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF">gemma-4-31B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-31b">how</a></td><td class="n" data-label="Weights">32.6 GB</td><td class="q">Graviton4 (ARM64): the answers to 7 of 8 prompts equal llama.cpp&#39;s on the same file, the eighth parts at a near-tie; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes.</td></tr>
-      <tr><td class="k">Gemma 4 E2B, E4B and 26B-A4B</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused. E2B and E4B add per-layer embeddings, 26B-A4B is a mixture of experts.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF">gemma-4-E2B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-e2b">how</a></td><td class="n" data-label="Weights">4.97 GB</td><td class="q">Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp&#39;s on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF">gemma-4-E4B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-e4b">how</a></td><td class="n" data-label="Weights">8.03 GB</td><td class="q">Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp&#39;s on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF">gemma-4-26B-A4B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-26b">how</a></td><td class="n" data-label="Weights">26.9 GB</td><td class="q">Graviton4 and Sapphire Rapids: 6 and 8 of 8 answers equal llama.cpp&#39;s on the same file; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes.</td></tr>
+      <tr><td class="k">Gemma 4 26B-A4B, unsloth&#39;s 4-bit files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused with one line. Their experts&#39; down matrices are Q5_1, a type TIE doesn&#39;t read.</td></tr>
     </tbody>
   </table></div>
 
@@ -108,6 +112,21 @@ build/server/server -engine build/a64/asm-llm -model models/gemma-4-12B-it-Q8_0.
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-12b-it-Q4_K_M.gguf \
   https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/gemma-4-12b-it-Q4_K_M.gguf
 build/server/server -engine build/a64/asm-llm -model models/gemma-4-12b-it-Q4_K_M.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-gemma4-e2b">gemma-4-E2B-it, 8-bit <span class="badge warn">needs verification</span></h4>
+  <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-E2B-it-Q8_0.gguf \
+  https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q8_0.gguf
+build/server/server -engine build/a64/asm-llm -model models/gemma-4-E2B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-gemma4-e4b">gemma-4-E4B-it, 8-bit <span class="badge warn">needs verification</span></h4>
+  <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-E4B-it-Q8_0.gguf \
+  https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q8_0.gguf
+build/server/server -engine build/a64/asm-llm -model models/gemma-4-E4B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-gemma4-26b">gemma-4-26B-A4B-it, 8-bit <span class="badge warn">needs verification</span></h4>
+  <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested. Needs 32 GB of memory.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-26B-A4B-it-Q8_0.gguf \
+  https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF/resolve/1ca99aae748b4b01f609fa51eb23682ee5f00b85/gemma-4-26B-A4B-it-Q8_0.gguf
+build/server/server -engine build/a64/asm-llm -model models/gemma-4-26B-A4B-it-Q8_0.gguf</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-gemma4-31b">gemma-4-31B-it, 8-bit <span class="badge warn">needs verification</span></h4>
   <p>ggml-org&#39;s Q8_0 file, pinned to the one we tested. Needs 40 GB of memory.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/gemma-4-31B-it-Q8_0.gguf \
@@ -198,11 +217,24 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
       <tr><td class="k">gemma-4-12B-it, Q8_0</td><td class="n">16 GB</td><td class="n">12 to 16</td><td class="q">12.7 GB for the model, plus the context. Writing speed follows memory bandwidth, since each token reads the whole file: 18.4 tok/s on Graviton4 and 7.7 on Sapphire Rapids at 16 vCPU.</td></tr>
       <tr><td class="k">gemma-4-12b-it, Q4_K_M</td><td class="n">10 GB</td><td class="n">4 to 16</td><td class="q">About 7.6 GB for the model (its 6-bit matrices become 8-bit at load), plus the context. 25.1 tok/s on Graviton4, 11.9 on Sapphire Rapids, 10.4 on AMD Zen 4 at 16 vCPU.</td></tr>
       <tr><td class="k">gemma-4-31B-it, Q8_0</td><td class="n">40 GB</td><td class="n">16</td><td class="q">32.6 GB for the model, plus the context. 7.9 tok/s on Graviton4 (m8g.4xlarge), 3.0 on Sapphire Rapids (m7i.4xlarge).</td></tr>
+      <tr><td class="k">gemma-4-E2B-it, Q8_0</td><td class="n">8 GB</td><td class="n">4 to 16</td><td class="q">5.0 GB for the model (most of it the per-layer embedding table), plus the context. 82.5 tok/s on Graviton4, 38.9 on Sapphire Rapids at 16 vCPU.</td></tr>
+      <tr><td class="k">gemma-4-E4B-it, Q8_0</td><td class="n">12 GB</td><td class="n">4 to 16</td><td class="q">8.0 GB for the model, plus the context. 44.2 tok/s on Graviton4, 19.3 on Sapphire Rapids at 16 vCPU.</td></tr>
+      <tr><td class="k">gemma-4-26B-A4B-it, Q8_0</td><td class="n">32 GB</td><td class="n">16</td><td class="q">26.9 GB for the model, plus the context. Each token reads 8 of 128 experts, so it writes about as fast as a 4B dense model: 52.1 tok/s on Graviton4, 22.8 on Sapphire Rapids at 16 vCPU.</td></tr>
     </tbody>
   </table></div>
   <h3 id="sizing-tier" class="table-head">Fast enough?</h3>
   <div class="table-scroll wide"><table class="bench tiers" id="tiers-table" data-tiers>
     <thead><tr><th>Model</th><th>Where</th><th>Threads</th><th>Writing speed</th><th>Tier</th></tr></thead>
+    <tbody class="group">
+      <tr class="pick"><td class="k">gemma-4-E2B-it, Q8_0</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> AWS m8g.4xlarge (Graviton4)</td><td class="n t">16</td><td class="n v">82.5 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">gemma-4-E4B-it, Q8_0</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> AWS m8g.4xlarge (Graviton4)</td><td class="n t">16</td><td class="n v">44.2 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
+    <tbody class="group">
+      <tr class="pick"><td class="k">gemma-4-26B-A4B-it, Q8_0</td><td class="q"><span class="mark" title="Recommended: the smallest machine we measured that reaches good"><span aria-hidden="true">✓</span><span class="sr-only">Recommended:</span></span> AWS m8g.4xlarge (Graviton4)</td><td class="n t">16</td><td class="n v">52.1 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+      <tr class="more"><td class="k rep"><span class="sr-only">gemma-4-26B-A4B-it, Q8_0</span></td><td class="q">AWS m7i.4xlarge (Sapphire Rapids)</td><td class="n t">16</td><td class="n v">22.8 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
+    </tbody>
     <tbody class="group">
       <tr><td class="k">gemma-4-12B-it, Q8_0</td><td class="q">AWS m8g.4xlarge (Graviton4) <span class="mark best">best measured</span></td><td class="n t">16</td><td class="n v">18.4 tok/s</td><td class="tr"><span class="badge warn">usable</span></td></tr>
       <tr class="none"><td colspan="5">No good-tier machine measured yet for gemma-4-12B-it, Q8_0.</td></tr>
@@ -217,17 +249,19 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
       <tr class="none"><td colspan="5">No good-tier machine measured yet for gemma-4-31B-it, Q8_0.</td></tr>
     </tbody>
   </table></div>
-  <p class="tiers-more"><button type="button" class="more-toggle" aria-controls="tiers-table" aria-expanded="true" data-show="Show all 5 measurements" data-hide="Show fewer" hidden>Show fewer</button></p>
+  <p class="tiers-more"><button type="button" class="more-toggle" aria-controls="tiers-table" aria-expanded="true" data-show="Show all 9 measurements" data-hide="Show fewer" hidden>Show fewer</button></p>
   <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
   <h3 id="sizing-measured" class="table-head">What we measured</h3>
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
       <tr><td class="k">Answers, vs llama.cpp on the same 8-bit file</td><td class="n">12B: identical on 8 of 8 prompts (64 tokens each) and after a 3,539-token prompt. 31B: identical on 7 of 8, the eighth parts at a near-tie</td><td class="q">Apple M5 Max (12B), Graviton4 (31B); llama.cpp without flash attention</td></tr>
+      <tr><td class="k">Answers, vs llama.cpp on the same 8-bit file (E2B, E4B, 26B-A4B)</td><td class="n">E2B and E4B: identical on 6 of 8 each. 26B-A4B: 6 of 8 on Graviton4, 8 of 8 on Sapphire Rapids; it differs from llama.cpp by about as much as llama.cpp with and without flash attention differs from itself, since a near-even router choice picks other experts</td><td class="q">Apple M5 Max (E2B, E4B), Graviton4 and Sapphire Rapids (26B-A4B); llama.cpp without flash attention</td></tr>
       <tr><td class="k">Answers, vs llama.cpp on the 4-bit file</td><td class="n">identical on 6 of 8; the rest part after a few words, from the 6-bit matrices read as 8-bit and llama.cpp&#39;s own rounding of 4-bit matmul inputs</td><td class="q">Apple M5 Max (ARM64)</td></tr>
-      <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">12 texts and 8 chat conversations, all three files</td></tr>
+      <tr><td class="k">Text split into tokens, vs llama.cpp</td><td class="n">identical</td><td class="q">12 texts and 8 chat conversations, all six files</td></tr>
       <tr><td class="k">ARM64 vs x86-64, exact mode</td><td class="n">the same bytes, at 2 to 16 threads, the prompt read in chunks or one token at a time</td><td class="q">AWS: Graviton4, Sapphire Rapids, AMD Zen 4; GitHub runners (AVX2 and Neoverse-N2); Apple M5 Max</td></tr>
       <tr><td class="k">Writing the answer, vs llama.cpp</td><td class="n">1.01x to 1.30x on Graviton4, Sapphire Rapids, AMD Zen 4 and the M5 Max, at the same depth; level on GitHub&#39;s Neoverse-N2 runner; 1.03x on the AVX2-only x86 runner (AMD EPYC 7763)</td><td class="q">AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)</td></tr>
+      <tr><td class="k">Writing and reading, E2B, E4B, 26B-A4B vs llama.cpp</td><td class="n">Writing 1.19x to 1.36x on Graviton4, 1.23x to 1.35x on Sapphire Rapids; reading the prompt 1.09x to 2.34x on Graviton4, 1.28x to 1.43x on Sapphire Rapids</td><td class="q">AWS m8g.4xlarge and m7i.4xlarge, 16 threads</td></tr>
       <tr><td class="k">Reading the prompt, vs llama.cpp</td><td class="n">1.22x to 1.64x on Graviton4, 1.07x to 1.37x on AMD Zen 4, 1.01x to 1.06x on Sapphire Rapids (the 4-bit 12B at the same prompt length) and the M5 Max; 1.17x on the Neoverse-N2 runner; 1.20x on the AVX2-only x86 runner (AMD EPYC 7763)</td><td class="q">AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)</td></tr>
     </tbody>
   </table></div>
@@ -249,6 +283,7 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub&#39;s x86-64 and ARM64 runners.</li>
+    <li>E2B, E4B and 26B-A4B: 8-bit files only, not yet through the server; unsloth&#39;s 4-bit 26B-A4B files are refused (their experts&#39; Q5_1 down matrices).</li>
     <li>One request at a time: no batched requests or prompt sharing with this model.</li>
     <li>Thinking mode is off; the file&#39;s thinking switch isn&#39;t offered.</li>
   </ul>
