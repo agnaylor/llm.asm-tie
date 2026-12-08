@@ -1144,7 +1144,7 @@ Settled:
      "Sid": "Prune",
      "Effect": "Allow",
      "Action": ["ec2:DeregisterImage", "ec2:DeleteSnapshot"],
-     "Resource": ["arn:aws:ec2:*::image/*", "arn:aws:ec2:*:035136508051:snapshot/*"],
+     "Resource": ["arn:aws:ec2:*::image/*", "arn:aws:ec2:*::snapshot/*"],
      "Condition": {"StringEquals": {"aws:RequestedRegion": ["us-west-2", "us-east-1", "eu-west-1"]}}
    }
    ```
