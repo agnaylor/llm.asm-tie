@@ -937,6 +937,15 @@ gm_logits:
     je      .ret
 %if Q4_ON
     mov     edi, [rel g_gm_embq4]       ; the LM head: Q8_0 or Q4_K rows
+%if Q6_ON
+    cmp     dword [rel g_gg_embq6], 0   ; ... or, fast mode, Q6_K rows only
+    je      .lm_set
+    mov     edi, 3
+    mov     rax, [rbx + CTX_LMHEAD_PTR]
+    mov     [rel g_q6w], rax
+    mov     dword [rel g_q6nq8], 1
+.lm_set:
+%endif
     call    matmul_set_wq4
 %endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR]
@@ -1019,6 +1028,17 @@ gm_setwt:
 gm_emb_row:
     mov     rdx, [rbx + CTX_DIM]
     mov     eax, edi
+%if Q6_ON
+    cmp     dword [rel g_gg_embq6], 0   ; fast mode, Q6_K rows: exact mode's
+    je      .nq6                        ; values (its Q8_0 row), as transformer.asm
+    mov     rdi, rdx
+    shr     rdi, 8
+    imul    rdi, rdi, 210               ; dim / 256 * 210 bytes
+    imul    rdi, rax
+    add     rdi, [rbx + CTX_EMB_PTR]
+    jmp     q6_dequant_row
+.nq6:
+%endif
     cmp     dword [rel g_gm_embq4], 0
     jne     .q4
     mov     ecx, [rbx + CTX_SCALE_SHIFT]

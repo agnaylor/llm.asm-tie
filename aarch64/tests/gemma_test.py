@@ -11,7 +11,9 @@ graph (src/models/gemma4.cpp) and its gemma4 tokenizer (llama-vocab.cpp).
 --bin binaries run under --run, --native ones without it (the x86 engine
 beside the ARM64 builds under qemu); PATH may carry flags ("fastn=asm-llm
 --fast-native"). A binary whose NAME starts with "fast" runs in fast mode:
-checked against the reference, not byte for byte.
+checked against the reference, not byte for byte; those whose NAME starts
+with "fastn" (--fast-native on either engine) must give each other's logits
+byte for byte.
 
   synth-gm.gguf      dim 128, six layers in the pattern of the real files
                      (two sliding-window layers of heads 32 wide with 2 KV
@@ -584,6 +586,14 @@ def main():
                     got[name] = lg.tobytes()
                     if not compare("logits %s %s n=%d" % (name, key, n), ref, refnq, lg, V):
                         fails += 1
+                # every --fast-native binary (NAME fastn*, both engines): the same bytes
+                fn = {k: v for k, v in got.items() if k.startswith("fastn")}
+                if len(fn) > 1:
+                    if len(set(fn.values())) > 1:
+                        print("FAIL fast-native %s n=%d: %s differ" % (key, n, ", ".join(fn)))
+                        fails += 1
+                    else:
+                        print("ok   fast-native %s n=%d: %s byte-identical" % (key, n, ", ".join(fn)))
                 # every binary in exact mode (all but a fast build, NAME fast*): the same bytes
                 got = {k: v for k, v in got.items() if not k.startswith("fast")}
                 bad = [k for k, v in got.items() if v != next(iter(got.values()))]

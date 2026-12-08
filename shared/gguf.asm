@@ -2927,7 +2927,20 @@ gg_walk_gm:
 .emb_t:
     mov     [rel g_gm_embq4], ecx
     xor     r8d, r8d
+    test    ecx, ecx                    ; fast mode, tied, Q6_K: the file's rows
+    jnz     .emb_m                      ; (aarch64/gguf.s, as gg_walk)
+    cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0
+    jne     .emb_m
+    cmp     qword [rax + TN_EMB * TN_SIZE + TN_TYPE], GT_Q6_K
+    jne     .emb_m
+    cmp     dword [rel g_gg_q6], 0
+    je      .emb_m
+    mov     dword [rel g_gg_embq6], 1
+    call    gg_e_q6m
+    jmp     .emb_d
+.emb_m:
     call    gg_e_mat
+.emb_d:
     PAD64
     WPOS_TO [rbx + GH_OFF_LAYERS]
     ; the largest layer: each laid out once with the pass's checks, the
