@@ -47,3 +47,7 @@
   .runit .cmd.slim .copy { border-top: 0; border-left: 1px solid var(--line); min-height: 44px; }
   .runit .key { display: none; }
 }
+
+.runit-a .models-block .byom { margin: 18px 0 0; font-size: 15px; color: var(--muted); }
+.runit-a .models-block .byom a { color: var(--violet); }
+.runit-a .models-block .byom a:hover { color: var(--text); }
