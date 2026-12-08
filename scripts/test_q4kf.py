@@ -144,7 +144,7 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     if args.bench:
-        print("Q4_K shape (rows x K), tokens: exact batched ms / q4kf ms, VNNI kernels and default (AMX where present) (fastest of --reps calls, one thread)")
+        print("Q4_K shape (rows x K), tokens: exact batched ms / q4kf ms, VNNI kernels, default (AMX where present) and AVX2 (q4kf2) (fastest of --reps calls, one thread)")
         for M, K in ((2048, 1024), (1024, 3072), (2048, 2048)):
             for n in (128, 32, 16):
                 if n * M > (1 << 18):
@@ -153,9 +153,11 @@ def main():
                 w = make_rows(rng, M, K)
                 on, a, c, tm = run(args.bin, M, K, n, n, M // 2, args.reps, x, w)
                 _, a2, _, tm2 = run(args.bin, M, K, n, n | (1 << 32), M // 2, args.reps, x, w)
-                same = a.tobytes() == a2.tobytes()
+                _, a3, _, tm3 = run(args.bin, M, K, n, n | (2 << 32), M // 2, args.reps, x, w)
+                same = a.tobytes() == a2.tobytes() == a3.tobytes()
                 print(f"{M:5d} x {K:5d}, {n:3d}: VNNI {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  "
-                      f"default {tm2[0]/1e6:8.3f} / {tm2[1]/1e6:8.3f}  on={on} same={same}")
+                      f"default {tm2[0]/1e6:8.3f} / {tm2[1]/1e6:8.3f}  "
+                      f"AVX2 {tm3[0]/1e6:8.3f} / {tm3[1]/1e6:8.3f}  on={on} same={same}")
         return 0
 
     shapes = [(1, 256), (7, 256), (33, 512), (17, 1024), (5, 1280), (9, 3072), (3, 16384), (6, 768)]
@@ -171,7 +173,7 @@ def main():
         if i % 7 == 3:
             x[:, :256] = 0                       # an all-zero super-block
         w = make_rows(rng, M, K)
-        for amx in (0, 1 << 32):
+        for amx in (0, 1 << 32, 2 << 32):
             bad = check(args, M, K, n, nf, split, x, w, amx)
             if bad is None:
                 print("q4kf not available on this CPU (no AVX-512 VNNI kernels): nothing checked")
@@ -179,8 +181,8 @@ def main():
             on_seen = True
             if bad:
                 fails += 1
-                print(f"FAIL M={M} K={K} n={n} nf={nf} split={split} default={bool(amx)}: " + "; ".join(bad))
-    print(f"test_q4kf: {args.cases} cases x 2 (VNNI, default kernels), {fails} failures; on={'yes' if on_seen else 'no'}")
+                print(f"FAIL M={M} K={K} n={n} nf={nf} split={split} mode={amx >> 32}: " + "; ".join(bad))
+    print(f"test_q4kf: {args.cases} cases x 3 (VNNI, default kernels, AVX2), {fails} failures; on={'yes' if on_seen else 'no'}")
     return 1 if fails else 0
 
 

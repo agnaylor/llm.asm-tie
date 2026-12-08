@@ -1505,7 +1505,11 @@ q4_batch_range:
 .avx2:
 %endif
 .b0:
+%ifdef QWEN35
     jmp     q4b_avx2
+%else
+    jmp     q4b_any                     ; (q4kf on AVX2 where fast mode is on)
+%endif
     times 139 - ($ - .b0) int3          ; the size of the tile loop it replaces
 %endif
 
@@ -1521,7 +1525,7 @@ matmul_q4_dispatch:
     je      q8_range_rows
 .q6:
     cmp     dword [rel g_wq4], 3
-    je      q6v_range                   ; 3 = Q6_K
+    je      q6v_any                     ; 3 = Q6_K (AVX-512 or AVX2)
     jmp     q6m_range                   ; 4 = q|k Q4_K + v Q6_K
 %endif
     jmp     matmul_q4_0_range
@@ -2574,7 +2578,11 @@ q8v_quant:
     mov     rdi, [rsp]
     mov     rsi, r12
     mov     rdx, r13
+%ifdef QWEN35
     call    q4kf_quant                  ; --fast-prompt chunks: the q4kf inputs too
+%else
+    call    q4kf_quant_any              ; --fast-prompt chunks: the q4kf inputs too (VNNI or AVX2)
+%endif
 .ret:
     pop     rdi
     pop     r14
@@ -2594,6 +2602,7 @@ q8v_quant:
 %include "matmul_q8e.inc"
 %include "matmul_q4kf.inc"
 %include "matmul_q4kfa.inc"
+%include "matmul_q4kf2.inc"
 %endif
 
 ; Thread-pool entry: batched kernel while q8b_n != 0, else the 1-token kernel.
@@ -3200,10 +3209,13 @@ saxpy_f32q_avx2:
 ;   mode 2: both VNNI kernels on any CPU that has them
 ; Returns bit 0: batched kernel on, bit 1: 1-token kernel on. Builds
 ; without the VNNI kernels return 0. The output bytes are the same either way.
-; rsi = fast: 1 for fast mode (matmul_fast.inc), which needs AVX-512 VNNI
-; (and mode != 1): then bit 2 is set too, and bit 3 when the batched kernel
-; uses AMX (mode 0 on a CPU with AMX-INT8 that the kernel lets this process
-; use). Fast mode that cannot be had returns -1 and changes nothing.
+; rsi = fast: 1 for fast mode (matmul_fast.inc): then bit 2 is set too, and
+; bit 3 when the batched kernel uses AMX (mode 0 on a CPU with AMX-INT8 that
+; the kernel lets this process use). Without AVX-512 VNNI, or with mode 1,
+; fast mode is the AVX2 one: Q4_K prompt chunks on q4kf2 (matmul_q4kf2.inc,
+; q4kf's bytes), Q6_K rows on q6v2, everything else on the exact AVX2
+; kernels; it returns 4. Fast mode that cannot be had returns -1 and changes
+; nothing.
 ; rsi = 2 (--fast-prompt): the same, but the fast kernels run only between
 ; q8_prompt(1) and q8_prompt(0), while a prompt is read.
 ; ----------------------------------------------------------------------------
@@ -3260,7 +3272,25 @@ matmul_isa_init:
     jnz     .a5
     test    r11d, r11d
     jz      .store
-    jmp     .nofast                     ; fast mode needs AVX-512 VNNI
+%ifdef QWEN35
+    jmp     .nofast                     ; fast mode needs AVX-512 VNNI here
+%else
+    ; fast mode without AVX-512 VNNI (or --kernel avx2): Q4_K prompt chunks
+    ; on q4kf2 (AVX2, the same bytes as q4kf), every other matmul exact's
+    xor     eax, eax
+    mov     [rel g_q8vnni], eax
+    mov     [rel g_q8vnni1], eax
+    mov     [rel g_q8f_on], eax
+    mov     [rel g_q8prep1], eax
+    mov     [rel g_q8amx], eax
+    mov     [rel g_q8fast], r11d        ; 1 --fast, 2 --fast-prompt
+    cmp     r11d, 1
+    sete    al
+    mov     [rel g_q4f_on], eax
+    mov     dword [rel g_q4kf_ok], 1
+    mov     eax, 4                      ; fast mode on
+    jmp     .ret
+%endif
 .a5:
     or      r8d, 4                      ; Q8_0 on the VNNI/AMX A5 kernels, every mode
     cmp     r9d, 2
@@ -3273,6 +3303,7 @@ matmul_isa_init:
     mov     eax, r8d
     and     eax, 1
     mov     [rel g_q8vnni], eax
+    mov     [rel g_q4kf_ok], eax
     mov     eax, r8d
     shr     eax, 1
     and     eax, 1
@@ -3509,19 +3540,34 @@ q4b_avx2:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 8
+    sub     rsp, 24
     mov     rbx, rdi                    ; W
     mov     rbp, rdx                    ; out (token 0)
     mov     r12, rcx                    ; K
     mov     r13, r8                     ; tile start
     mov     r14, r9                     ; r1
+    xor     eax, eax                    ; first token: 0, or q4kf_nf where q4kf2
+%if Q8V                                 ; read the tokens before it (q4kf2_split)
+    cmp     dword [rel g_q4kf_on], 0
+    je      .t0
+    cmp     dword [rel g_wq4], 2
+    jne     .t0
+    cmp     dword [rel g_q8vnni], 0
+    jne     .t0
+    test    ecx, 255
+    jnz     .t0
+    mov     rax, [rel q4kf_nf]
+.t0:
+%endif
+    mov     [rsp + 8], rax
 .tile:
     cmp     r13, r14
     jae     .done
     lea     r15, [r13 + Q4B_TILE]
     cmp     r15, r14
     cmova   r15, r14                    ; tile end
-    mov     qword [rsp], 0              ; token
+    mov     rax, [rsp + 8]
+    mov     [rsp], rax                  ; token
 .tok:
     mov     rsi, [rsp]
     cmp     rsi, [rel q8b_n]
@@ -3556,7 +3602,7 @@ q4b_avx2:
     mov     r13, r15
     jmp     .tile
 .done:
-    add     rsp, 8
+    add     rsp, 24
     pop     r15
     pop     r14
     pop     r13
@@ -4061,6 +4107,7 @@ g_q8freq:       resd 1                  ; matmul_isa_init's fast argument
 g_q8prep1:      resd 1                  ; 1: quantize_x_q8_0 also writes q8v_xc1 / q8v_se1
 g_q8amx:        resd 1                  ; 1: fast batched kernel on AMX
 g_q4kf_on:      resd 1                  ; 1: Q4_K chunks through q4kf (matmul_q4kf_set)
+g_q4kf_ok:      resd 1                  ; 1: q4kf can run: the VNNI kernels, or q4kf2 in fast mode
 alignb 8
 q4kf_nf:        resq 1                  ; its tokens: 0 .. q4kf_nf - 1
 %endif

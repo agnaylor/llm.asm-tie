@@ -381,7 +381,7 @@ q6_dequant_row:
     mov     rsi, rsp
     mov     edx, 256
     mov     ecx, 1
-    call    q6c_rows
+    call    q6c_any
     mov     rdi, rsp
     mov     rsi, r12
     mov     edx, 256
@@ -444,7 +444,7 @@ q6_batch_range:
     mov     rcx, r12
     mov     r8, r13
     mov     r9, r15
-    call    q6v_range_b
+    call    q6v_b_any
     inc     qword [rsp + 8]
     jmp     .tok
 .next:
@@ -501,7 +501,7 @@ q6m_range:
     mov     r9, r15
     mov     rdx, r12
     mov     rcx, r13
-    call    q6v_range
+    call    q6v_any
 .done:
     pop     r15
     pop     r14
@@ -565,7 +565,7 @@ q6m_batch_range:
     call    matmul_q4k_range_b
     jmp     .tok_next
 .q6:
-    call    q6v_range_b
+    call    q6v_b_any
 .tok_next:
     inc     qword [rsp + 8]
     jmp     .tok

@@ -531,14 +531,15 @@ q4kf_quant:
 %if Q8V
 ; ----------------------------------------------------------------------------
 ; uint32 matmul_q4kf_set(uint32 on, uint64 nf): q4kf for the first nf tokens
-; of the following chunks (on = 1, and the CPU has the VNNI kernels), off
+; of the following chunks (on = 1, and the CPU has the VNNI kernels or fast
+; mode is on without them: q4kf2), off
 ; with on = 0. Returns whether it is on. Main thread, between pool jobs.
 ; ----------------------------------------------------------------------------
 matmul_q4kf_set:
     xor     eax, eax
     test    edi, edi
     jz      .set
-    mov     eax, [rel g_q8vnni]
+    mov     eax, [rel g_q4kf_ok]        ; the VNNI kernels, or fast mode on AVX2 (q4kf2)
 .set:
     mov     [rel g_q4kf_on], eax
     xor     ecx, ecx

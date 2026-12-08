@@ -7,7 +7,7 @@ chunks, so AMX groups of 16 tokens, partial groups and chunk ends all occur):
   2. so are the logits at every prompt position (--dump-all-logits, which
      reads the prompt one token at a time through the 1-token kernels);
   3. stdout and the logits are the same at -t 1, 2 and 3, and with --no-batch;
-  4. with --kernel vnni (no AMX), the same bytes as with AMX;
+  4. with --kernel vnni (no AMX) and --kernel avx2, the same bytes as with AMX;
   5. a two-turn --chat: the same bytes at -t 1 and 3, and with --no-batch;
   6. --exact, --fast and --fast-prompt, and --exact with the AVX2 kernels,
      generate the same tokens with the same --kv: Q8_0 matrices have one arithmetic in every
@@ -75,7 +75,8 @@ def main():
             fo, fl, _ = run(a, m, ["--fast", "-t", "2"] + base)
             ref = run(a, m, ["--fast-prompt", "-t", "2"] + base)
             same(tag + ": prompt logits are --fast's", ref[1], fl)
-            for extra in (["-t", "1"], ["-t", "3"], ["-t", "2", "--no-batch"], ["-t", "2", "--kernel", "vnni"]):
+            for extra in (["-t", "1"], ["-t", "3"], ["-t", "2", "--no-batch"], ["-t", "2", "--kernel", "vnni"],
+                          ["-t", "2", "--kernel", "avx2"]):
                 r = run(a, m, ["--fast-prompt"] + extra + base)
                 same(tag + ": %s stdout" % " ".join(extra), r[0], ref[0])
                 same(tag + ": %s logits" % " ".join(extra), r[1], ref[1])

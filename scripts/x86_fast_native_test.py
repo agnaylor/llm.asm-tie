@@ -7,7 +7,7 @@ as the file's rows. Checks, per Qwen3-family file of gguf.json ("good" and
 "mixed"; tests/gen_gguf.py) and prompt (1 token, a short one, one past two
 128-token chunks):
   1. stdout, the prompt logits and the generated tokens are the same at -t 1,
-     2 and 3, and with --kernel vnni (no AMX);
+     2 and 3, and with --kernel vnni (no AMX) and --kernel avx2;
   2. so are the logits at every prompt position (--dump-all-logits) at -t 1
      and 3;
   3. a file with no Q6_K matrix gives --fast-prompt's bytes;
@@ -80,7 +80,8 @@ def main():
             base = ["-p", p, "--raw", "-n", "12", "--print-tokens"]
             tag = "%s/%s" % (name, pn)
             ref = run(a, m, ["--fast-native", "-t", "2"] + base)
-            for extra in (["-t", "1"], ["-t", "3"], ["-t", "2", "--kernel", "vnni"]):
+            for extra in (["-t", "1"], ["-t", "3"], ["-t", "2", "--kernel", "vnni"],
+                          ["-t", "2", "--kernel", "avx2"]):
                 r = run(a, m, ["--fast-native"] + extra + base)
                 same(tag + ": %s stdout" % " ".join(extra), r[0], ref[0])
                 same(tag + ": %s logits" % " ".join(extra), r[1], ref[1])

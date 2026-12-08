@@ -6,7 +6,7 @@
 ; stdin : u64 M, u64 K, u64 n (tokens, 1..PREFILL_BATCH_MAX), u64 nf (tokens
 ;         through q4kf, 0..n), u64 split (row where a 2nd call starts),
 ;         u64 reps, n * K f32 x, M Q4_K rows (asm layout, stride K/2 + K/16)
-; stdout: u64 on (1: q4kf ran: the CPU has the VNNI kernels), then n * M f32
+; stdout: u64 on (1: q4kf ran: the VNNI kernels, or q4kf2: nf bit 33), then n * M f32
 ;         of the batched call (tokens < nf: q4kf; the rest: the exact
 ;         kernel) and n * M f32 of the exact 1-token kernel per token; then,
 ;         reps > 0: u64 ns of the exact batched kernel and of q4kf (fastest
@@ -206,14 +206,20 @@ _start:
     mov     rax, [rel hdr + 24]
     mov     edx, eax
     mov     [rel hdr + 24], rdx         ; nf (bit 32: the engine's default
-    shr     rax, 32                     ; kernels, AMX where the CPU has it)
+    shr     rax, 32                     ; kernels, AMX where the CPU has it;
+    xor     esi, esi                    ; bit 33: AVX2 with fast mode, q4kf2)
+    test    eax, 2
+    jnz     .avx2
     and     eax, 1
     mov     edi, 2                      ; both VNNI kernels, any vendor
     test    eax, eax
     jz      .mode
     xor     edi, edi
+    jmp     .mode
+.avx2:
+    mov     edi, 1                      ; --kernel avx2
+    mov     esi, 2                      ; --fast-prompt: q4kf2
 .mode:
-    xor     esi, esi                    ; exact mode
     call    matmul_isa_init
 
     ; batched: q4kf for tokens < nf, the exact kernel for the rest
