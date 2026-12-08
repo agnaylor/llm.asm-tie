@@ -291,7 +291,8 @@ az vm open-port --resource-group tie-rg --name tie --port 8080
 HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
       <li>Standard_D4ps_v5: Ampere Altra (Arm), 4 vCPU, 16 GiB. Speed not measured on Azure. A c7g.xlarge (AWS Graviton3, 4 vCPU) writes about 129 tok/s with Qwen3-0.6B.</li>
-      <li>A new subscription gets 4 vCPU per region and often can&#39;t use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.</li>
+      <li>Standard_D4ps_v5 counts against two vCPU quotas in westus2: Total Regional vCPUs (<code>cores</code>) and its family, <code>standardDPSv5Family</code>. A new subscription gets 4 of each; <code>az vm list-usage --location westus2 -o table</code> shows them. A bigger size, or a second VM, needs more: Portal, Quotas, Compute.</li>
+      <li><code>SkuNotAvailable</code> means the size isn&#39;t offered in that region: <code>az vm list-skus --location westus2 --size Standard_D4ps_v5 -o table</code> lists it where it is, and an empty Restrictions column means your subscription can use it.</li>
       <li>Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.</li>
       <li><code>az vm open-port</code> opens 8080 to the whole internet. Narrow it to your address with an NSG rule (<code>az network nsg rule update --source-address-prefixes</code>).</li>
       <li>Docker installs and pulls the image after the VM reports running; give it a few minutes.</li>
