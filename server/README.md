@@ -516,6 +516,20 @@ dropped (`client_too_slow`). Every write to a client has `WRITE_TIMEOUT` to
 reach its socket, after which the connection is dropped. Requests are also limited on the way in: 10 s for the headers, 60 s
 for the whole request, 64 kB of headers, `MAX_BODY_BYTES` of body.
 
+A body is read and decoded only while the request holds one of
+`MAX_PENDING` places (by default workers × `SLOTS` + `QUEUE_SIZE`); the
+place is given back once the request is parsed and reaches the queue.
+Without a place the request is answered 503 `server_busy` with
+`Retry-After`, its body unread. Before decoding, the body's shape is
+checked without building anything: at most 64 levels of nesting,
+`MAX_BODY_BYTES`/64 objects and arrays, `MAX_BODY_BYTES`/4 values and
+`MAX_BODY_BYTES`/256 (at least 4096) elements in one array unless they are
+all numbers; beyond them the answer is 400 `body_too_complex`. With 1 MiB
+bodies no request the API accepts comes near these, and the memory that
+requests not yet admitted can take stays bounded however many connections
+send them. When `GOMEMLIMIT` is unset and the container has a memory
+limit (cgroup), the Go heap gets a soft limit of a quarter of it.
+
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
 it exits; `/readyz` fails while it is down and requests get 503. On SIGTERM or
 SIGINT the server fails readiness, stops accepting connections, lets running
@@ -772,6 +786,7 @@ Every flag has an environment variable; the flag wins.
 | `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m | model load |
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
+| `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
 | `-default-temperature` | `DEFAULT_TEMPERATURE` | 0 | |

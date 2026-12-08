@@ -4,6 +4,7 @@ package main
 // engine), model list, health, readiness and metrics.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -32,8 +33,9 @@ type Server struct {
 	log      *slog.Logger
 	started  time.Time
 	draining atomic.Bool
-	kev      *KevHead // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
-	build    []byte   // build manifest (-build-manifest); nil: GET /v1/build answers 404
+	kev      *KevHead      // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
+	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
+	pending  chan struct{} // places for requests being read and parsed (admit.go)
 }
 
 func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
@@ -41,7 +43,8 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 	if p, ok := eng.(interface{ Slots() int }); ok {
 		slots = p.Slots()
 	}
-	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now()}
+	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
+		pending: make(chan struct{}, pendingLimit(cfg))}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -79,7 +82,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.handleChat(w, r)
+		s.admit(s.handleChat, s.busyAPI)(w, r)
 	})
 	mux.HandleFunc("/v1/decide", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -87,7 +90,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.handleDecide(w, r)
+		s.admit(s.handleDecide, s.busyAPI)(w, r)
 	})
 	mux.HandleFunc("/v1/systemone", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -95,7 +98,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.handleSystemOne(w, r)
+		s.admit(s.handleSystemOne, s.busyKev)(w, r)
 	})
 	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -103,7 +106,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.handleEmbeddings(w, r)
+		s.admit(s.handleEmbeddings, s.busyAPI)(w, r)
 	})
 	mux.HandleFunc("/v1/rerank", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -111,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 			writeError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "", "use POST")
 			return
 		}
-		s.handleRerank(w, r)
+		s.admit(s.handleRerank, s.busyAPI)(w, r)
 	})
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /v1/build", s.handleBuild)
@@ -341,7 +344,7 @@ type chatRequest struct {
 	TopLogprobs         *int64              `json:"top_logprobs"`
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"` // structured output (structured.go)
-	Think               *bool               `json:"think"` // extension: enable Qwen3 thinking
+	Think               *bool               `json:"think"`           // extension: enable Qwen3 thinking
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
 	} `json:"chat_template_kwargs"` // vLLM-style switch, same effect as think
@@ -686,9 +689,17 @@ func (u *utf8Stream) flush() string {
 // decodeBody reads the JSON request body into v; on failure the error
 // response is written and it returns false.
 func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(v); err != nil {
+	raw, err := s.readBody(w, r)
+	var se *shapeError
+	if errors.As(err, &se) {
+		s.fail(w, r, badRequest("", "body_too_complex", "request body too complex: %s", se.msg))
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err == nil {
+		err = dec.Decode(v)
+	}
+	if err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			s.fail(w, r, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "",
@@ -708,6 +719,7 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 // acquire waits for the engine. On failure the response is written (or the
 // client is gone) and release is nil.
 func (s *Server) acquire(ctx context.Context, w http.ResponseWriter, r *http.Request, info *logInfo) (release func()) {
+	admitted(r)
 	tq := time.Now()
 	release, err := s.queue.Acquire(ctx)
 	info.queueWait = time.Since(tq)

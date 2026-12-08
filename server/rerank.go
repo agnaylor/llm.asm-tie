@@ -35,12 +35,12 @@ const (
 )
 
 type rerankRequest struct {
-	Model           string            `json:"model"`
-	Query           *string           `json:"query"`
-	Documents       []json.RawMessage `json:"documents"`
-	TopN            *int              `json:"top_n"`
-	ReturnDocuments bool              `json:"return_documents"`
-	Instruction     *string           `json:"instruction"`
+	Model           string          `json:"model"`
+	Query           *string         `json:"query"`
+	Documents       json.RawMessage `json:"documents"` // counted before it is decoded
+	TopN            *int            `json:"top_n"`
+	ReturnDocuments bool            `json:"return_documents"`
+	Instruction     *string         `json:"instruction"`
 }
 
 // rerankFrames lays the documents out over as few SCORE requests as fit one
@@ -118,12 +118,23 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 		}
 		instr = *req.Instruction
 	}
-	if len(req.Documents) == 0 || len(req.Documents) > maxRerankDocs {
+	var list []json.RawMessage
+	if !isNullOrEmpty(req.Documents) {
+		if n := arrayLen(req.Documents); n > maxRerankDocs {
+			s.fail(w, r, badRequest("documents", "invalid_value", "documents must hold 1 to %d items", maxRerankDocs))
+			return
+		}
+		if err := json.Unmarshal(req.Documents, &list); err != nil {
+			s.fail(w, r, badRequest("", "invalid_json", "invalid JSON body: %v", err))
+			return
+		}
+	}
+	if len(list) == 0 || len(list) > maxRerankDocs {
 		s.fail(w, r, badRequest("documents", "invalid_value", "documents must hold 1 to %d items", maxRerankDocs))
 		return
 	}
-	docs := make([]string, len(req.Documents))
-	for i, raw := range req.Documents {
+	docs := make([]string, len(list))
+	for i, raw := range list {
 		var d string
 		var obj struct {
 			Text *string `json:"text"`

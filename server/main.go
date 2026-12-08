@@ -42,6 +42,7 @@ type Config struct {
 	Slots              int
 	CtxLen             int
 	QueueSize          int
+	MaxPending         int // requests that may be read and parsed at once; 0: Workers*Slots+QueueSize
 	RequestTimeout     time.Duration
 	ShutdownTimeout    time.Duration
 	StartupTimeout     time.Duration
@@ -137,6 +138,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
+	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
@@ -205,6 +207,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("draft-p-min must be 0..1")
 	case c.QueueSize < 0:
 		return c, false, errors.New("queue must be >= 0")
+	case c.MaxPending < 0:
+		return c, false, errors.New("max-pending must be >= 0")
 	case c.MaxBodyBytes < 1024:
 		return c, false, errors.New("max-body must be >= 1024")
 	case c.MaxMessages < 1:
@@ -410,6 +414,9 @@ func main() {
 		handler = slog.NewJSONHandler(os.Stderr, nil)
 	}
 	log := slog.New(handler)
+	if n := heapLimit(cgroupMemFiles); n > 0 {
+		log.Info("heap soft limit from the container's memory limit", "bytes", n)
+	}
 	tlsConf, reloader, err := newTLSConfig(cfg, log)
 	if err != nil {
 		log.Error("tls", "err", err)

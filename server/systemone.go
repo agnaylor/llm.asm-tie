@@ -711,13 +711,21 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 		s.kevFail(w, r, http.StatusServiceUnavailable, "shutting_down", "server is shutting down")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	doc, err := decodeOrdered(dec, 0)
+	body, err := s.readBody(w, r)
+	var se *shapeError
+	if errors.As(err, &se) {
+		s.kevFail(w, r, http.StatusUnprocessableEntity, "body_too_complex", "request body too complex: "+se.msg)
+		return
+	}
+	var doc any
 	if err == nil {
-		if _, e2 := dec.Token(); e2 != io.EOF {
-			err = errors.New("unexpected data after the JSON value")
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.UseNumber()
+		doc, err = decodeOrdered(dec, 0)
+		if err == nil {
+			if _, e2 := dec.Token(); e2 != io.EOF {
+				err = errors.New("unexpected data after the JSON value")
+			}
 		}
 	}
 	if err != nil {
@@ -739,6 +747,7 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
 	defer cancel()
+	admitted(r)
 	tq := time.Now()
 	release, err := s.queue.Acquire(ctx)
 	info.queueWait = time.Since(tq)

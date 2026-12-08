@@ -67,6 +67,17 @@ func embedInputs(raw json.RawMessage, vocab uint32) ([][]Segment, *apiError) {
 		}
 		return [][]Segment{s}, nil
 	}
+	if n := arrayLen(raw); n > maxEmbedInputs { // only one input given as token ids can be this long
+		var t []int64
+		if json.Unmarshal(raw, &t) != nil {
+			return nil, bad("input holds %d items; at most %d", n, maxEmbedInputs)
+		}
+		s, e := toks(t, 0)
+		if e != nil {
+			return nil, e
+		}
+		return [][]Segment{s}, nil
+	}
 	var arr []json.RawMessage
 	if json.Unmarshal(raw, &arr) != nil {
 		return nil, bad("input must be a string, an array of strings, an array of token ids or an array of arrays of token ids")

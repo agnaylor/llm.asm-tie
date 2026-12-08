@@ -118,6 +118,13 @@ Container (`server/`):
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
   waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
   `WRITE_TIMEOUT` per write to the client.
+- Admission before decoding: bodies are read and parsed only by
+  `MAX_PENDING` requests at once (503 beyond, body unread), and a body's
+  nesting, number of objects, values and array elements are checked
+  before anything is built from it, so many connections with small bodies
+  that would decode into large structures cannot exhaust memory. The Go
+  heap gets a soft limit from the container's memory limit unless
+  `GOMEMLIMIT` is set. Test: `TestPreAdmissionMemoryBounded`.
 - Token compared as SHA-256 digests in constant time, never logged; with
   `API_KEY` set everything but `GET /healthz` and `GET /readyz` needs it,
   `/metrics` included. Logs carry method, path, status, sizes and token
