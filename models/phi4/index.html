@@ -106,6 +106,7 @@ build/server/server -engine build/a64/asm-llm -model models/microsoft_Phi-4-mini
   <div class="platforms" data-platforms>
     <div class="platform-tabs" role="tablist" aria-label="Where to run it" hidden>
       <button type="button" role="tab" id="tab-docker" aria-controls="stand-docker" aria-selected="true" tabindex="0" data-platform="docker">Docker</button>
+      <button type="button" role="tab" id="tab-k8s" aria-controls="stand-k8s" aria-selected="false" tabindex="-1" data-platform="k8s">Kubernetes</button>
       <button type="button" role="tab" id="tab-aws" aria-controls="stand-aws" aria-selected="false" tabindex="-1" data-platform="aws">AWS</button>
       <button type="button" role="tab" id="tab-azure" aria-controls="stand-azure" aria-selected="false" tabindex="-1" data-platform="azure">Azure</button>
       <button type="button" role="tab" id="tab-gcp" aria-controls="stand-gcp" aria-selected="false" tabindex="-1" data-platform="gcp">Google Cloud</button>
@@ -124,6 +125,25 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <li>Give it at least 6 GB of memory: the model alone takes about 3.8 GB.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+    </div>
+    <div class="platform-panel" id="stand-k8s" data-platform="k8s">
+  <section class="recipe">
+    <h3 id="kubernetes" class="notoc">Kubernetes (Helm) <span class="badge warn">needs verification</span></h3>
+    <p>The Helm chart in the repository: a Deployment, a ClusterIP Service and a generated bearer token, on arm64 or x86-64 (AVX2) nodes. 4 cores and 6 GiB per pod. The pod runs as a non-root user with a read-only root filesystem.</p>
+    <div class="cmd multi"><pre class="snippet"><code>git clone --depth 1 https://github.com/jpr5/llm.asm.git
+helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
+  --set model=phi-4-mini-instruct-q8_0
+kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
+TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
+kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;
+HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li><code>--set cpu=N</code> gives each pod N cores, as both request and limit, and the engine runs N threads. Whole cores give the pod the Guaranteed QoS class.</li>
+      <li>Plain HTTP inside the cluster. To reach it from outside, <code>--set ingress.enabled=true</code> with an ingress controller that terminates TLS.</li>
+      <li>Pin a release with <code>--set image.tag=server-phi-4-mini-instruct-q8_0-v&lt;release&gt;</code>. Node selection, the NetworkPolicy, the PodDisruptionBudget and every other value: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md">docs/kubernetes.md</a>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>helm uninstall tie --namespace tie &amp;&amp; kubectl delete namespace tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
     <div class="platform-panel" id="stand-aws" data-platform="aws">
