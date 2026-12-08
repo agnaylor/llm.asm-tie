@@ -15,6 +15,9 @@
 #                  LABEL_NS.build.manifest.sha256 and in the model attestation.
 #                  scripts/tie build is the way in: it checks the model file,
 #                  records the reference answer and calls this script.
+#   ATTEST=1       a server image whose front end is built with -tags attest
+#                  (TPM attestation and receipts, docs/ATTESTATION.md); label
+#                  LABEL_NS.build.attest. Default 0: none in the image.
 #   MODEL_REVISION, EXTRA_REVISION   the commits of the upstream and of the
 #                  extra upstream the file was made from, where models.tsv
 #                  does not pin them (fetch-weights.sh sets both for a Kev row)
@@ -52,6 +55,9 @@
 [ $# -eq 2 ] || die "usage: build-push.sh [--dry-run] ROW KIND   (WEIGHTS=file)"
 row "$1"; KIND=$2
 case $KIND in server|eval) ;; *) die "KIND is server or eval" ;; esac
+: "${ATTEST:=0}"
+case $ATTEST in 0|1) ;; *) die "ATTEST is 0 or 1" ;; esac
+[ "$ATTEST" = 0 ] || [ "$KIND" = server ] || die "ATTEST=1 is for a server image"
 has_form "$KIND" || die "row $ROW has no $KIND image (forms: $R_FORMS)"
 dist_names; dist_version; dist_revision; tags "$KIND"
 need_tool docker "with the buildx plugin"
@@ -213,6 +219,7 @@ label "$LABEL_NS.model.upstream" "$R_UPSTREAM${MODEL_REVISION:+@$MODEL_REVISION}
 [ -n "$R_EXTRA" ] && label "$LABEL_NS.model.upstream.extra" "$R_EXTRA${EXTRA_REVISION:+@$EXTRA_REVISION}"
 [ -n "$RUN_URL" ] && label "$LABEL_NS.build.run" "$RUN_URL"
 [ -n "$MANIFEST_SHA" ] && label "$LABEL_NS.build.manifest.sha256" "$MANIFEST_SHA"
+[ "$KIND" = server ] && label "$LABEL_NS.build.attest" "$ATTEST"
 flag --build-context; flag "licenses=$LIC"
 flag --build-arg; flag "MODEL_ARCH=$R_ARCH"
 if [ "$R_KIND" = kev ] && [ "$KIND" = server ]; then flag --build-arg; flag "KEV_HEAD=/model/model.asmbin.kev"; fi
@@ -241,7 +248,7 @@ if [ -n "${BUILD_PLATFORMS:-}" ]; then
 	say "# only $PLATS of $R_PLATFORMS (BUILD_PLATFORMS)"
 fi
 set -- make -C "$REPO" "image-$KIND-multi" "IMAGE=$IMAGE" "WEIGHTS=$STAGE" "MODEL_NAME=$R_MODEL" \
-	"PLATFORMS=$PLATS" "DOCKER_FLAGS=$FLAGS"
+	"PLATFORMS=$PLATS" "DOCKER_FLAGS=$FLAGS" "ATTEST=$ATTEST"
 [ "$R_KIND" = fetch ] && set -- "$@" SERVER_TARGET=server-fetch
 [ -n "$OCI_OUT" ] && set -- "$@" "OCI_OUT=$OCI_OUT"
 run "$@"

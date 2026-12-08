@@ -27,20 +27,13 @@ func TestAttestConfig(t *testing.T) {
 			t.Errorf("attest-pcr %s accepted", p)
 		}
 	}
-	t.Setenv("TIE_ATTEST", "1")
-	t.Setenv("TIE_RECEIPTS", "1")
-	t.Setenv("ATTEST_PCR", "14")
-	c, _, err := parseConfig(nil, io.Discard)
-	if err != nil || !c.Attest || !c.Receipts || c.AttestPCR != 14 {
-		t.Fatalf("env: %v %+v", err, c)
-	}
 }
 
 func TestAttestationEndpointOff(t *testing.T) {
 	s, _ := newTestServer(t, newFake("Hi"), nil)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/attestation?nonce="+strings.Repeat("ab", 32), nil))
-	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "attestation is off") {
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "attestation is") {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }

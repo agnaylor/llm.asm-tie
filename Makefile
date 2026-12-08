@@ -1985,10 +1985,12 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 	LLAMA_BENCH="$(LLAMA_BENCH)" GGUFS="$(GGUFS)" OVERSUB="$(OVERSUB)" MICRO="$(A64_RDIR)/q8_bench" \
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_q4.sh
 
-# HTTP front end (server/, Go standard library; go-tpm for attestation).
+# HTTP front end (server/, Go standard library only). With -tags attest it
+# adds TPM attestation and receipts (go-tpm; docs/ATTESTATION.md).
 #   build/server/server              host build
 #   build/server/server-linux-arm64  static linux/arm64 build
 #   build/server/server-linux-amd64  static linux/amd64 build
+#   build/server/server-attest-linux-ARCH  the same with -tags attest
 # test-server: go vet + unit tests + an integration test that drives the real
 # A64 engine (under A64_RUN when cross) with a synthetic model; test-server-x86
 # the same with the x86 engine (x86_64 host).
@@ -2004,6 +2006,9 @@ $(BUILD)/server/server: $(SERVER_SRC)
 $(BUILD)/server/server-linux-%: $(SERVER_SRC)
 	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -ldflags="-s -w" -o ../$@ .
 
+$(BUILD)/server/server-attest-linux-%: $(SERVER_SRC)
+	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -tags attest -ldflags="-s -w" -o ../$@ .
+
 # tie-attest: the attestation verifier (scripts/tie verify --attest) for this host.
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
 # simulator; needs cgo and libcrypto headers, e.g. libssl-dev).
@@ -2013,9 +2018,9 @@ $(BUILD)/tie-attest: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go
 	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-attest
 
 test-attest:
-	cd server && $(GO_ENV) $(GO) vet -tags tpmsim ./...
+	cd server && $(GO_ENV) $(GO) vet -tags tpmsim,attest ./...
 	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim ./internal/... ./cmd/...
-	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim -run 'Attest|Receipt' .
+	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest -run 'Attest|Receipt' .
 
 test-server: $(A64_TARGET) $(WORKER_DEP)
 	cd server && $(GO_ENV) $(GO) vet ./...
@@ -2076,6 +2081,8 @@ test-structured-perf: $(TARGET)
 #                                      one multi-arch tag (PLATFORMS) pushed with buildx;
 #                                      OCI_OUT=file.tar writes an OCI layout archive instead
 #   make image-test                    worker + server tests inside a PLATFORM build
+# ATTEST=1: the server image's front end built with -tags attest (TPM
+# attestation and receipts, docs/ATTESTATION.md); default 0, none in the image.
 IMAGE        ?= asm-llm
 TAG          ?= latest
 WEIGHTS      ?= models/qwen3-0.6b-bf16
@@ -2086,11 +2093,12 @@ DOCKER_FLAGS ?=
 PLATFORM     ?= linux/$(if $(filter aarch64,$(HOST_ARCH)),arm64,amd64)
 PLATFORMS    ?= linux/amd64,linux/arm64
 OCI_OUT      ?=
+ATTEST       ?= 0
 # server-fetch: the image without its model, which downloads it on first start
 SERVER_TARGET ?= server
 comma        := ,
 IMAGE_BUILD_ARGS = --build-arg FAST_Q8=$(FAST_Q8) --build-arg A64_EXACT=$(A64_EXACT) \
-                --build-arg Q8_VARIANT=$(Q8_VARIANT) --build-arg HF_DOWNLOAD=$(HF_DOWNLOAD) \
+                --build-arg Q8_VARIANT=$(Q8_VARIANT) --build-arg HF_DOWNLOAD=$(HF_DOWNLOAD) --build-arg ATTEST=$(ATTEST) \
                 $(if $(HF_REPO),--build-arg HF_REPO=$(HF_REPO)) $(if $(MODEL_NAME),--build-arg MODEL_NAME=$(MODEL_NAME)) \
                 $(if $(wildcard $(WEIGHTS)),--build-context hf-weights=$(WEIGHTS)) $(DOCKER_FLAGS)
 IMAGE_ARGS    = --platform $(PLATFORM) $(IMAGE_BUILD_ARGS)

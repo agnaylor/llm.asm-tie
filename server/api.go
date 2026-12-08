@@ -24,8 +24,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"llm-asm/server/internal/attest"
 )
 
 type Server struct {
@@ -36,10 +34,10 @@ type Server struct {
 	log      *slog.Logger
 	started  time.Time
 	draining atomic.Bool
-	kev      *KevHead       // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
-	build    []byte         // build manifest (-build-manifest); nil: GET /v1/build answers 404
-	pending  chan struct{}  // places for requests being read and parsed (admit.go)
-	att      *attest.Device // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
+	kev      *KevHead      // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
+	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
+	pending  chan struct{} // places for requests being read and parsed (admit.go)
+	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
 }
 
 func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
@@ -876,7 +874,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // sseReceipt is the stream's last event before [DONE] when receipts are on.
-func sseReceipt(id string, created int64, model string, rc *attest.Receipt) []byte {
+func sseReceipt(id string, created int64, model string, rc *receiptT) []byte {
 	b, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 		"choices": []any{}, "tie_receipt": rc})
 	return append(append([]byte("data: "), b...), '\n', '\n')

@@ -1,0 +1,5 @@
+  Built with attestation (scripts/tie build --attest), it also links:
+  github.com/google/go-tpm: License: Apache-2.0 (APACHE-2.0.TXT).
+  Copyright (c) 2018, Google LLC. No NOTICE file.
+  golang.org/x/sys: License: BSD-3-Clause (GO-LICENSE.TXT, the same text).
+  Copyright 2009 The Go Authors.

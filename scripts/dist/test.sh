@@ -291,6 +291,21 @@ check "build-push: no tag: make ran" calls_have "make -C"
 check "build-push: digest of the build recorded" [ "$(cat "$WORK/server.digest" 2>/dev/null)" = "sha256:$(printf '%064d' 7)" ]
 check "build-push: model.json written" [ -s "$WORK/server.model.json" ]
 check "build-push: the run's label set" grep -q "^label io.github.jpr5.tie.build.run=$RUNURL\$" "$STUB/labels"
+check "build-push: default: no attestation in the image" calls_have "ATTEST=0"
+check "build-push: default: label build.attest=0" grep -qx "label io.github.jpr5.tie.build.attest=0" "$STUB/labels"
+check "build-push: default: the notice names no other module" sh -c '! grep -q go-tpm "$1"' - "$WORK/licenses-server/NOTICE.TXT"
+
+reset
+bp ATTEST=1
+check "build-push ATTEST=1: built" rc_is 0
+check "build-push ATTEST=1: passed to make" calls_have "ATTEST=1"
+check "build-push ATTEST=1: label build.attest=1" grep -qx "label io.github.jpr5.tie.build.attest=1" "$STUB/labels"
+check "build-push ATTEST=1: the notice names go-tpm" grep -q "go-tpm" "$WORK/licenses-server/NOTICE.TXT"
+
+reset
+bp ATTEST=yes
+check "build-push ATTEST=yes: refused" rc_not0
+check "build-push ATTEST=yes: no build" calls_lack "make -C"
 
 reset; image_json "$REV" "$RUNURL"
 bp GITHUB_RUN_ID=42 GITHUB_REPOSITORY=jpr5/llm.asm GITHUB_SERVER_URL=https://github.com

@@ -9,13 +9,15 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
   scripts/tie build MODEL.gguf|URL --name NAME --base REPO[@COMMIT] --license FILE
                     [--sha256 HEX] [--notice FILE] [--template-as FAMILY]
                     [--platforms linux/arm64,linux/amd64] [--eval] [--raw arm64,amd64]
-                    [--ami] [--push REGISTRY/OWNER/NAME] [--out DIR]
+                    [--ami] [--push REGISTRY/OWNER/NAME] [--out DIR] [--attest]
       a model of your own: checks, a reference answer in exact mode, then the
       release scripts (scripts/dist/build-push.sh, raw-image.sh,
       publish-aws.sh) with a build manifest baked into every artifact. Runs
       where you run it: nothing is uploaded unless you --push or --ami.
+      --attest: the server image can attest (TPM attestation and receipts,
+      docs/ATTESTATION.md); without it the image has no TPM code at all
 
-  scripts/tie build --row ROW --form server|eval|raw   (WEIGHTS=FILE, RAW_ARCH, STEPS)
+  scripts/tie build --row ROW --form server|eval|raw [--attest]   (WEIGHTS=FILE, RAW_ARCH, STEPS)
       a row of scripts/dist/models.tsv, as the release workflow builds it
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
@@ -654,6 +656,8 @@ def build_row(a):
     os.environ["VERSION"] = env["VERSION"]
     row = read_row(a.row)
     form = a.form
+    if a.attest and form != "server":
+        raise Refused("--attest is for a server image (--form server)")
     work = os.path.join(REPO, "build", "dist", row["row"])
     os.makedirs(work, exist_ok=True)
     weights = os.environ.get("WEIGHTS") or None
@@ -686,9 +690,12 @@ def build_row(a):
                           extra_upstream_revision=pin["commit"], file=pin["file"], sha256=pin["sha256"],
                           bytes=pin["bytes"], format="gguf")
     m["form"] = form
+    if form == "server":
+        m["attest"] = bool(a.attest)
     path = write_manifest(m, os.path.join(work, "BUILD-%s.json" % (form if form != "raw" else "raw-" + env.get("RAW_ARCH", "arm64"))))
     say("# build manifest %s (sha256 %s)" % (path, sha256_of(path)))
     env["BUILD_MANIFEST"] = path
+    env["ATTEST"] = "1" if a.attest and form == "server" else "0"
     if a.dry_run:
         env["DRY_RUN"] = "1"
     if form in ("server", "eval"):
@@ -818,8 +825,12 @@ def build_user(a):
     results = {}
     for form in ["server"] + (["eval"] if a.eval else []):
         m["form"] = form
+        if form == "server":
+            m["attest"] = bool(a.attest)
+        else:
+            m.pop("attest", None)
         path = write_manifest(m, os.path.join(out, "BUILD-%s.json" % form))
-        e = dict(env, BUILD_MANIFEST=path, WEIGHTS=weights)
+        e = dict(env, BUILD_MANIFEST=path, WEIGHTS=weights, ATTEST="1" if a.attest and form == "server" else "0")
         if not a.push:
             e["OCI_OUT"] = os.path.join(out, "%s-%s.oci.tar" % (name, form))
             e["FORCE_TAG"] = "1"
@@ -827,6 +838,7 @@ def build_user(a):
         tag = "%s/%s/%s:%s-%s-v%s" % (env["REGISTRY"] if "REGISTRY" in env else "ghcr.io", env["OWNER"],
                                       env.get("IMAGE_NAME") or env["PROJECT"], form, name, env["VERSION"])
         results[form] = ("%s (docker load -i; tag %s)" % (e["OCI_OUT"], tag)) if e.get("OCI_OUT") else "pushed as " + tag
+    m.pop("attest", None)
     for r in raws:
         m["form"] = "raw-" + r
         path = write_manifest(m, os.path.join(out, "BUILD-raw-%s.json" % r))
@@ -839,7 +851,7 @@ def build_user(a):
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():
-        say("  %s image: %s" % (f, where))
+        say("  %s image: %s%s" % (f, where, " (attestation: TIE_ATTEST=1)" if a.attest and f == "server" else ""))
     for r in raws:
         say("  raw image (%s): build/dist/%s/raw/" % (r, name))
     if ref.get("chat"):
@@ -990,6 +1002,8 @@ def main(argv):
     b.add_argument("--ami", action="store_true")
     b.add_argument("--push")
     b.add_argument("--out")
+    b.add_argument("--attest", action="store_true",
+                   help="build the server with TPM attestation and receipts (docs/ATTESTATION.md); off: none in the image")
     b.add_argument("--llama-cpp", help="the llama.cpp commit the file was converted with (recorded)")
     b.add_argument("--emulated-check", action="store_true",
                    help="also load the file with the other platform's engine under emulation (slow; Docker Desktop's "

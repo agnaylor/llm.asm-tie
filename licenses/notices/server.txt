@@ -2,4 +2,4 @@ HTTP server (/server)
   License: MIT (MIT-LLMASM.TXT). @COPYRIGHT_NOTICE@
   The binary is linked statically with the Go runtime and standard library:
   License: BSD-3-Clause (GO-LICENSE.TXT). Copyright 2009 The Go Authors.
-  No other Go module is linked (server/go.mod has no requirements).
+  No other Go module is linked, unless named below.

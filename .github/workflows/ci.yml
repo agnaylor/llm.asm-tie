@@ -67,9 +67,11 @@ jobs:
           grub-file --is-x86-multiboot 06-zero-app-os/build/zero-app-os.elf
           echo "multiboot headers OK"
 
-  # Attestation (server/internal/attest): measurement, quote, receipt key and
-  # receipts against the TCG reference TPM (go-tpm-tools' simulator), the
-  # verifier against evidence recorded on an Azure SEV-SNP confidential VM.
+  # Attestation (server/internal/attest; the server with -tags attest):
+  # measurement, quote, receipt key and receipts against the TCG reference TPM
+  # (go-tpm-tools' simulator), the verifier against evidence recorded on an
+  # Azure SEV-SNP confidential VM. The default server (no tag) must link no
+  # TPM code and no module outside the standard library.
   attest:
     name: attestation (TPM simulator)
     runs-on: ubuntu-latest
@@ -86,10 +88,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends libssl-dev
       - name: make test-attest
         run: make test-attest
-      - name: The server and the verifier build without cgo
+      - name: The server (both builds) and the verifier build without cgo
         run: |
-          make build/server/server-linux-amd64 build/server/server-linux-arm64 tie-attest
-          cd server && CGO_ENABLED=0 go vet ./...
+          make build/server/server-linux-amd64 build/server/server-linux-arm64 \
+            build/server/server-attest-linux-amd64 build/server/server-attest-linux-arm64 tie-attest
+          cd server && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go vet -tags attest ./...
+      - name: The default server is standard library only; -tags attest adds go-tpm
+        run: |
+          set -e
+          cd build/server
+          for a in amd64 arm64; do
+            file server-linux-$a server-attest-linux-$a | tee /dev/stderr | grep -c "statically linked" | grep -qx 2
+            if go version -m server-linux-$a | grep -E '^\s+dep\s'; then echo "server-linux-$a links modules" >&2; exit 1; fi
+            go version -m server-attest-linux-$a | grep -qE '^\s+dep\s+github.com/google/go-tpm\s'
+            if go version -m server-attest-linux-$a | grep -E 'go-sev-guest'; then echo "verifier code in the server" >&2; exit 1; fi
+            ls -l server-linux-$a server-attest-linux-$a
+          done
+          cd ../../server
+          CGO_ENABLED=0 go build -trimpath -o /tmp/server-sym .
+          n=$(go tool nm /tmp/server-sym | grep -c -E 'go-tpm|internal/attest' || true)
+          echo "go-tpm / internal/attest symbols in the default server: $n"
+          test "$n" = 0
+          CGO_ENABLED=0 go test -count=1 -run 'Attest|Receipt|Stdlib' .
 
   # Boot the bare-metal OS in QEMU with KVM and check the serial output.
   # Default: Qwen3-0.6B. Qwen3-1.7B is added only for a manual workflow_dispatch run.

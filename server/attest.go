@@ -1,6 +1,9 @@
+//go:build attest
+
 package main
 
-// Attestation (TIE_ATTEST=1, off by default): at start the server hashes the
+// Attestation (TIE_ATTEST=1, off by default; in the binary only when built
+// with -tags attest: scripts/tie build --attest, attest_off.go otherwise): at start the server hashes the
 // engine, itself, the build manifest and the model and extends a TPM PCR
 // with each, then serves GET /v1/attestation?nonce=HEX: a TPM quote over the
 // nonce, the measurements, and on an Azure confidential VM the platform
@@ -27,6 +30,14 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
+// attestBuilt: this binary can attest (built with -tags attest).
+const attestBuilt = true
+
+type (
+	attDevice = attest.Device
+	receiptT  = attest.Receipt
+)
+
 func attestFiles(cfg Config) []attest.File {
 	exe, err := os.Executable()
 	if err != nil {
@@ -49,7 +60,7 @@ func attestFiles(cfg Config) []attest.File {
 
 // startAttestation measures and opens the TPM; any failure stops the server
 // (a server asked to attest does not run unattested).
-func startAttestation(cfg Config, log *slog.Logger) (*attest.Device, error) {
+func startAttestation(cfg Config, log *slog.Logger) (*attDevice, error) {
 	t, err := linuxtpm.Open(cfg.AttestTPM)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %v", cfg.AttestTPM, err)
@@ -113,7 +124,7 @@ func (t teeBody) Read(p []byte) (int, error) {
 func (t teeBody) Close() error { return t.body.Close() }
 
 // receipt signs the facts of one answer; nil, nil when receipts are off.
-func (s *Server) receipt(reqHash hash.Hash, id string, created int64, model, content string, done *Done) (*attest.Receipt, error) {
+func (s *Server) receipt(reqHash hash.Hash, id string, created int64, model, content string, done *Done) (*receiptT, error) {
 	if reqHash == nil {
 		return nil, nil
 	}
@@ -132,5 +143,5 @@ func (s *Server) receipt(reqHash hash.Hash, id string, created int64, model, con
 	if err != nil {
 		return nil, err
 	}
-	return &attest.Receipt{Body: body, Signature: sig}, nil
+	return &receiptT{Body: body, Signature: sig}, nil
 }

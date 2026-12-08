@@ -1,6 +1,7 @@
 // Command server is the HTTP front end for the asm-llm engine: it runs
 // `asm-llm --worker` as a supervised child and serves an OpenAI-compatible
-// chat completions API. Standard library only, except go-tpm for attestation (attest.go, off unless TIE_ATTEST=1).
+// chat completions API. Standard library only; built with -tags attest it adds go-tpm
+// for attestation (attest.go, off unless TIE_ATTEST=1).
 package main
 
 import (
@@ -21,8 +22,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"llm-asm/server/internal/attest"
 )
 
 // Config: every flag also reads an environment variable (flag wins).
@@ -77,6 +76,9 @@ func env(name, def string) string {
 	}
 	return def
 }
+
+// errNoAttest: TIE_ATTEST or TIE_RECEIPTS on a server built without -tags attest.
+var errNoAttest = errors.New("this image was built without attestation; build with tie build --attest")
 
 func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	var c Config
@@ -241,6 +243,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("tls-reload must be >= 1s")
 	case c.APIKey != "" && c.APIKeyFile != "":
 		return c, false, errors.New("api-key and api-key-file must not be given together")
+	case (c.Attest || c.Receipts) && !attestBuilt:
+		return c, false, errNoAttest
 	case c.Receipts && !c.Attest:
 		return c, false, errors.New("receipts need attest (TIE_ATTEST=1)")
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
@@ -450,7 +454,7 @@ func main() {
 	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
 
 	// measured before the engine reads the model
-	var att *attest.Device
+	var att *attDevice
 	if cfg.Attest {
 		if att, err = startAttestation(cfg, log); err != nil {
 			log.Error("attestation", "err", err)

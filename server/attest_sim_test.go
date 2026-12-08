@@ -1,4 +1,4 @@
-//go:build tpmsim
+//go:build tpmsim && attest
 
 package main
 

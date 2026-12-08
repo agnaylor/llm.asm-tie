@@ -89,13 +89,18 @@ FROM scratch AS engine-bin
 COPY --from=engine /out/asm-llm /asm-llm
 
 # ---- (c) front end: static Go binary, cross-compiled on the build platform ----
+# ATTEST=1 builds it with -tags attest: TPM attestation and receipts
+# (docs/ATTESTATION.md, scripts/tie build --attest). Default 0: standard
+# library only, no TPM code in the image.
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS frontend
 ARG TARGETOS
 ARG TARGETARCH
+ARG ATTEST=0
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src/server
 COPY server/ /src/server/
-RUN GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w" -o /out/server .
+RUN case "$ATTEST" in 0) tags= ;; 1) tags=attest ;; *) echo "ATTEST is 0 or 1" >&2; exit 1 ;; esac \
+ && GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -tags "$tags" -ldflags="-s -w" -o /out/server .
 
 # ---- test: worker and front-end tests on the target platform (make image-test) ----
 FROM golang:${GO_VERSION}-bookworm AS gotoolchain

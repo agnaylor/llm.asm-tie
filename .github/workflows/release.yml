@@ -243,7 +243,8 @@ jobs:
         # and writes the build manifest (/licenses/BUILD.JSON), then
         # build-push.sh. On a re-run the tag may exist: build-push.sh takes it
         # up when an earlier attempt of this run pushed it or this ref's
-        # workflow signed it
+        # workflow signed it. No --attest: published server images carry no
+        # TPM code (docs/ATTESTATION.md; users build with --attest)
         run: |
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
