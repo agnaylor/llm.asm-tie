@@ -63,8 +63,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from gen_gguf import (ARR, BOOL, F32, STR, T_F32, T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
-                      kv, q4k_tensor, q5k_tensor, q6k_tensor, q8_tensor, s)
+from gen_gguf import (ARR, BOOL, F32, STR, T_BF16, T_F32, T_Q4_K, T_Q5_K, T_Q6_K, T_Q8_0, U32,  # noqa: E402
+                      float_tensor, kv, q4k_tensor, q5k_tensor, q6k_tensor, q8_tensor, s)
 
 ESC = "▁"
 SPECIALS = ["<pad>", "<eos>", "<bos>", "<unk>", "<mask>", "<|turn>", "<turn|>", "<|channel>", "<channel|>",
@@ -214,9 +214,12 @@ def arr(key, et, items):
 
 def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, hds=32, kvg=1, hdg=64,
           window=5, softcap=3.0, vocab=None, merges=None, template=TEMPLATE, types=None, drop_key=None,
-          extra=(), kvg_override=None, no_v_global=True, ctx=4096):
-    """A gemma4 GGUF file in bytes. types: {kind: GGUF type} for the matrices (default Q8_0)."""
+          extra=(), kvg_override=None, no_v_global=True, ctx=4096, ple=0, shared=0, moe=None, drop_tensor=None):
+    """A gemma4 GGUF file in bytes. types: {kind: GGUF type} for the matrices (default Q8_0).
+    hidden: one width or one per layer; ple: per-layer embedding width (E2B / E4B), shared: layers
+    at the end that read another layer's KV; moe: (experts, used, width) for 26B-A4B's layers."""
     types = types or {}
+    hid = list(hidden) if isinstance(hidden, (list, tuple)) else [hidden] * len(pattern)
     if vocab is None:
         vocab, merges = vocabulary()
     L = len(pattern)
@@ -224,13 +227,13 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
     keys = [
         (b"general.architecture", STR, b"gemma4"),
         (b"gemma4.block_count", U32, L), (b"gemma4.context_length", U32, ctx),
-        (b"gemma4.embedding_length", U32, dim), (b"gemma4.feed_forward_length", U32, hidden),
+        (b"gemma4.embedding_length", U32, dim),
         (b"gemma4.attention.head_count", U32, heads),
         (b"gemma4.rope.freq_base", F32, 1000000.0), (b"gemma4.rope.freq_base_swa", F32, 10000.0),
         (b"gemma4.attention.layer_norm_rms_epsilon", F32, 1e-6),
         (b"gemma4.attention.key_length", U32, hdg), (b"gemma4.attention.value_length", U32, hdg),
         (b"gemma4.final_logit_softcapping", F32, softcap), (b"gemma4.attention.sliding_window", U32, window),
-        (b"gemma4.attention.shared_kv_layers", U32, 0), (b"gemma4.embedding_length_per_layer_input", U32, 0),
+        (b"gemma4.attention.shared_kv_layers", U32, shared), (b"gemma4.embedding_length_per_layer_input", U32, ple),
         (b"gemma4.attention.key_length_swa", U32, hds), (b"gemma4.attention.value_length_swa", U32, hds),
         (b"gemma4.rope.dimension_count", U32, hdg), (b"gemma4.rope.dimension_count_swa", U32, hds),
         (b"tokenizer.ggml.model", STR, b"gemma4"),
@@ -238,11 +241,18 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
         (b"tokenizer.chat_template", STR, template),
         (b"tokenizer.ggml.add_space_prefix", BOOL, False), (b"tokenizer.ggml.add_bos_token", BOOL, True),
     ] + list(extra)
+    if moe:
+        keys += [(b"gemma4.expert_count", U32, moe[0]), (b"gemma4.expert_used_count", U32, moe[1]),
+                 (b"gemma4.expert_feed_forward_length", U32, moe[2])]
     blobs = []
     for k, t, v in keys:
         if k == drop_key:
             continue
         blobs.append(kv(k.decode(), t, v))
+    if len(set(hid)) == 1:
+        blobs.append(kv("gemma4.feed_forward_length", U32, hid[0]))
+    else:
+        blobs.append(arr("gemma4.feed_forward_length", U32, hid))
     if drop_key != b"gemma4.attention.head_count_kv":
         blobs.append(arr("gemma4.attention.head_count_kv", U32, kvh))
     if drop_key != b"gemma4.attention.sliding_window_pattern":
@@ -254,15 +264,27 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
 
     tensors = []                                    # (name, dims, type, bytes)
 
-    def mat(name, M, K, kind):
-        t = types.get(kind, T_Q8_0)
-        mk = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_K: q5k_tensor}[t]
-        tensors.append((name, (K, M), t, mk(rng, M, K)))
+    def mat(name, M, K, kind, E=0):
+        if name == drop_tensor:
+            return
+        t = types.get(kind, {"router": T_F32, "ple_proj": T_BF16}.get(kind, T_Q8_0))
+        mk = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_K: q5k_tensor,
+              T_F32: float_tensor("<f4"), T_BF16: float_tensor("bf16")}[t]
+        if E:
+            tensors.append((name, (K, M, E), t, mk(rng, M * E, K)))
+        else:
+            tensors.append((name, (K, M), t, mk(rng, M, K)))
 
     def vec(name, n, lo=0.6, hi=1.4):
+        if name == drop_tensor:
+            return
         tensors.append((name, (n,), T_F32, rng.uniform(lo, hi, n).astype("<f4").tobytes()))
     V = len(vocab)
     mat("token_embd.weight", V, dim, "emb")
+    if ple:
+        mat("per_layer_token_embd.weight", V, ple * L, "ple_emb")
+        mat("per_layer_model_proj.weight", ple * L, dim, "ple_proj")
+        vec("per_layer_proj_norm.weight", ple)
     vec("output_norm.weight", dim)
     nrot = int(hdg * 0.25 / 2)
     ff = np.array([1.0] * nrot + [1e30] * (hdg // 2 - nrot), dtype="<f4")
@@ -284,9 +306,23 @@ def build(rng, dim=128, hidden=256, pattern=(1, 1, 0, 1, 1, 0), heads=4, kvs=2, 
         if p or not no_v_global:
             mat(b + "attn_v.weight", kv_n * hd, dim, "v")
         mat(b + "attn_output.weight", dim, heads * hd, "o")
-        mat(b + "ffn_gate.weight", hidden, dim, "gate")
-        mat(b + "ffn_up.weight", hidden, dim, "up")
-        mat(b + "ffn_down.weight", dim, hidden, "down")
+        mat(b + "ffn_gate.weight", hid[l], dim, "gate")
+        mat(b + "ffn_up.weight", hid[l], dim, "up")
+        mat(b + "ffn_down.weight", dim, hid[l], "down")
+        if moe:
+            E, _, F = moe
+            vec(b + "pre_ffw_norm_2.weight", dim)
+            vec(b + "post_ffw_norm_1.weight", dim)
+            vec(b + "post_ffw_norm_2.weight", dim)
+            vec(b + "ffn_gate_inp.scale", dim)
+            mat(b + "ffn_gate_inp.weight", E, dim, "router")
+            mat(b + "ffn_gate_up_exps.weight", 2 * F, dim, "gu_exps", E)
+            mat(b + "ffn_down_exps.weight", dim, F, "down_exps", E)
+            vec(b + "ffn_down_exps.scale", E, 0.5, 1.5)
+        if ple:
+            mat(b + "inp_gate.weight", ple, dim, "ple_gate")
+            mat(b + "proj.weight", dim, ple, "ple_out")
+            vec(b + "post_norm.weight", dim)
     head = struct.pack("<IIQQ", 0x46554747, 3, len(tensors), len(blobs)) + b"".join(blobs)
     off = 0
     tinfo = b""
@@ -324,7 +360,7 @@ class G:
         group = {"attn_q": ("attn_q", "attn_k", "attn_v"), "attn_k": ("attn_q", "attn_k", "attn_v"),
                  "attn_v": ("attn_q", "attn_k", "attn_v"), "ffn_gate": ("ffn_gate", "ffn_up"),
                  "ffn_up": ("ffn_gate", "ffn_up"), "attn_output": ("attn_output",), "ffn_down": ("ffn_down",)}
-        if name == "token_embd.weight":
+        if name == "token_embd.weight" or name.endswith("_exps.weight"):
             return self.t[name][1] == T_Q4_K
         parts = name.split(".")
         if len(parts) != 4 or parts[0] != "blk" or parts[2] not in group:
@@ -336,9 +372,18 @@ class G:
         if name in self.cache:
             return self.cache[name]
         dims, ty, off = self.t[name]
-        if ty == T_F32:
+        if ty == T_F32 and len(dims) == 1:
             n = int(np.prod(dims))
             w = np.frombuffer(bytes(self.g.raw(name, 4 * n)), "<f4").astype(np.float64)
+        elif len(dims) == 3:                        # stacked experts: [E, rows, K]
+            K, M, E = dims
+            self.g.tensors[name] = ([K, M * E], ty, off)
+            rows, wt = self.ga.rows_for(self.g, name, M * E, K, q4k_to_q8=not self.native(name))
+            self.g.tensors[name] = (dims, ty, off)
+            w = self.ga.dequant(rows, wt, K).astype(np.float64).reshape(E, M, K)
+        elif ty == T_F32 and name.endswith("ffn_gate_inp.weight"):   # the router: float32 as it is
+            K, M = dims
+            w = np.frombuffer(bytes(self.g.raw(name, 4 * K * M)), "<f4").astype(np.float64).reshape(M, K)
         else:
             K, M = dims
             rows, wt = self.ga.rows_for(self.g, name, M, K, q4k_to_q8=not self.native(name))
@@ -395,6 +440,17 @@ def forward(g, ids, quant=True):
     ff = g.get("rope_freqs.weight")
     n = len(ids)
     x = E[ids] * float(np.float32(np.sqrt(np.float32(dim))))
+    ple = kv.get("gemma4.embedding_length_per_layer_input", 0)
+    S = L - kv.get("gemma4.attention.shared_kv_layers", 0)
+    nexp = kv.get("gemma4.expert_count", 0)
+    if ple:
+        # llama.cpp project_per_layer_inputs: rmsnorm(W x, eps * dim) * (w / sqrt 2) + row * sqrt(ple) / sqrt 2
+        pp = (aq(x) @ g.get("per_layer_model_proj.weight").T).reshape(n, L, ple)
+        pw = g.get("per_layer_proj_norm.weight") * float(np.float32(1) / np.sqrt(np.float32(2)))
+        pp = rms(pp, pw, eps * dim)
+        tsc = float(np.float32(np.sqrt(np.float32(ple))) / np.sqrt(np.float32(2)))
+        pin = pp + g.get("per_layer_token_embd.weight")[ids].reshape(n, L, ple) * tsc
+    kvs = {}
     for l in range(L):
         b = "blk.%d." % l
         swa = bool(pat[l])
@@ -402,15 +458,19 @@ def forward(g, ids, quant=True):
         nk = kvh[l] if isinstance(kvh, list) else kvh
         h = rms(x, g.get(b + "attn_norm.weight"), eps)
         q = aq(h) @ g.get(b + "attn_q.weight").T
-        k = aq(h) @ g.get(b + "attn_k.weight").T
-        v = aq(h) @ g.get(b + "attn_v.weight").T if (b + "attn_v.weight") in g.t else k.copy()
         q = rms(q.reshape(n, heads, hd), g.get(b + "attn_q_norm.weight"), eps)
-        k = rms(k.reshape(n, nk, hd), g.get(b + "attn_k_norm.weight"), eps)
-        v = rms(v.reshape(n, nk, hd), None, eps)
         theta = kv["gemma4.rope.freq_base_swa"] if swa else kv["gemma4.rope.freq_base"]
         pos = np.arange(n)[:, None, None]
         q = rope(q, pos, theta, None if swa else ff)
-        k = rope(k, pos, theta, None if swa else ff)
+        if l < S:
+            k = aq(h) @ g.get(b + "attn_k.weight").T
+            v = aq(h) @ g.get(b + "attn_v.weight").T if (b + "attn_v.weight") in g.t else k.copy()
+            k = rms(k.reshape(n, nk, hd), g.get(b + "attn_k_norm.weight"), eps)
+            v = rms(v.reshape(n, nk, hd), None, eps)
+            k = rope(k, pos, theta, None if swa else ff)
+            kvs[l] = (k, v)
+        else:                                       # the KV of layer S - 2 (sliding) or S - 1 (global)
+            k, v = kvs[S - (2 if swa else 1)]
         att = np.zeros((n, heads, hd))
         g_ = heads // nk
         for p in range(n):
@@ -426,7 +486,30 @@ def forward(g, ids, quant=True):
         gt = aq(h2) @ g.get(b + "ffn_gate.weight").T
         up = aq(h2) @ g.get(b + "ffn_up.weight").T
         d = aq(gelu_tanh(gt) * up) @ g.get(b + "ffn_down.weight").T
+        if nexp:
+            d = rms(d, g.get(b + "post_ffw_norm_1.weight"), eps)
+            K_ = kv["gemma4.expert_used_count"]
+            F = kv["gemma4.expert_feed_forward_length"]
+            xr = rms(x, None, eps) * float(np.float32(1) / np.sqrt(np.float32(dim))) * g.get(b + "ffn_gate_inp.scale")
+            lg = xr @ g.get(b + "ffn_gate_inp.weight").T            # [n, E], float32 router
+            xe = aq(rms(x, g.get(b + "pre_ffw_norm_2.weight"), eps))
+            gu, dn = g.get(b + "ffn_gate_up_exps.weight"), g.get(b + "ffn_down_exps.weight")
+            dsc = g.get(b + "ffn_down_exps.scale")
+            mo = np.zeros((n, dim))
+            for p in range(n):
+                sel = sorted(range(nexp), key=lambda e: (-lg[p, e], e))[:K_]
+                w = np.exp(lg[p, sel] - lg[p].max())
+                w = w / w.sum()
+                for j, e in enumerate(sel):
+                    a2 = gu[e] @ xe[p]
+                    he = aq(gelu_tanh(a2[:F]) * a2[F:])
+                    mo[p] += (dn[e] @ he) * dsc[e] * w[j]
+            d = d + rms(mo, g.get(b + "post_ffw_norm_2.weight"), eps)
         x = x + rms(d, g.get(b + "post_ffw_norm.weight"), eps)
+        if ple:
+            gp = aq(x) @ g.get(b + "inp_gate.weight").T
+            gp = aq(gelu_tanh(gp) * pin[:, l])
+            x = x + rms(gp @ g.get(b + "proj.weight").T, g.get(b + "post_norm.weight"), eps)
         x = x * g.get(b + "layer_output_scale.weight")[0]
     z = aq(rms(x, g.get("output_norm.weight"), eps)) @ E.T
     if cap:
@@ -538,6 +621,35 @@ def main():
                               types={"q": T_Q4_K, "k": T_Q4_K, "v": T_Q6_K, "o": T_Q4_K, "gate": T_Q4_K,
                                      "up": T_Q4_K, "down": T_Q6_K, "emb": T_Q4_K}))
     files["gm-k3"] = p
+    # E2B / E4B in small: per-layer embeddings, global KV rows wider than the sliding ones, v in
+    # every layer, the last three layers on the KV of layers 3 (sliding) and 4 (global), the
+    # shared layers' feed-forward twice as wide
+    ple_kw = dict(pattern=(1, 0, 1, 1, 0, 1, 1, 0), heads=4, kvs=1, hds=32, kvg=1, hdg=64, no_v_global=False,
+                  hidden=[256] * 5 + [512] * 3, ple=64, shared=3)
+    p = os.path.join(a.out, "synth-gm-ple.gguf")
+    open(p, "wb").write(build(rng, vocab=vocab, merges=merges, **ple_kw))
+    files["gm-ple"] = p
+    # 26B-A4B in small: 8 experts of width 96 (three Q8_0 blocks), 2 per token, beside the dense
+    # feed-forward (the shared expert)
+    moe_kw = dict(hidden=160, moe=(8, 2, 96))
+    p = os.path.join(a.out, "synth-gm-moe.gguf")
+    open(p, "wb").write(build(rng, vocab=vocab, merges=merges, **moe_kw))
+    files["gm-moe"] = p
+    # the 4-bit files' mixes: experts' gate | up Q4_K (kept), down Q8_0, dense Q4_K; and an E4B
+    # Q4_K_M file's: Q4_K embedding, Q5_K per-layer embeddings, BF16 projection, F32 inp_gate /
+    # proj, attn_v and ffn_down Q6_K beside Q4_K
+    p = os.path.join(a.out, "synth-gm-moek.gguf")
+    open(p, "wb").write(build(rng, dim=256, hidden=256, heads=8, vocab=vocab, merges=merges, softcap=30.0,
+                              moe=(8, 2, 96), types={"q": T_Q4_K, "k": T_Q4_K, "o": T_Q4_K, "gate": T_Q4_K,
+                                                     "up": T_Q4_K, "gu_exps": T_Q4_K, "emb": T_Q4_K}))
+    files["gm-moek"] = p
+    plk = dict(ple_kw, hidden=[512] * 5 + [1024] * 3, heads=8)
+    p = os.path.join(a.out, "synth-gm-plek.gguf")
+    open(p, "wb").write(build(rng, dim=256, vocab=vocab, merges=merges, softcap=30.0, **plk,
+                              types={"q": T_Q4_K, "k": T_Q4_K, "v": T_Q6_K, "o": T_Q4_K, "gate": T_Q4_K,
+                                     "up": T_Q4_K, "down": T_Q6_K, "emb": T_Q4_K, "ple_emb": T_Q5_K,
+                                     "ple_gate": T_F32, "ple_out": T_F32}))
+    files["gm-plek"] = p
     tok = Tok(vocab, merges)
     V = len(vocab)
     fails = 0
@@ -570,10 +682,10 @@ def main():
             else:
                 print("ok   chat %s" % name)
     if want("logits"):
-        for key in ("gm", "gm-k", "gm-k2", "gm-k3"):
+        for key in ("gm", "gm-k", "gm-k2", "gm-k3", "gm-ple", "gm-moe", "gm-moek", "gm-plek"):
             g = G(files[key])
             prng = np.random.default_rng(11)
-            for n in ((24, a.long) if key in ("gm", "gm-k") else (24,)):
+            for n in ((24, a.long) if key in ("gm", "gm-k", "gm-ple") else (24, 200) if key == "gm-moe" else (24,)):
                 if n <= 0:
                     continue
                 ids = [2] + list(prng.integers(266, 400, n - 1))
@@ -623,8 +735,8 @@ def main():
         # a prompt read in chunks (1 and 3 threads) against one token at a time
         # (--no-batch-prompt): the same final logits and tokens; the exact
         # binaries also with each other
-        for key in ("gm", "gm-k", "gm-k2", "gm-k3"):
-            for n in ((2, 33, 129, 600) if key in ("gm", "gm-k") else (33, 129)):
+        for key in ("gm", "gm-k", "gm-k2", "gm-k3", "gm-ple", "gm-moe", "gm-moek", "gm-plek"):
+            for n in ((2, 33, 129, 600) if key in ("gm", "gm-k", "gm-ple") else (33, 129)):
                 prng = np.random.default_rng(100 + n)
                 ids = ",".join(map(str, [2] + list(prng.integers(266, 400, n - 1))))
                 res = {}
@@ -650,19 +762,19 @@ def main():
                     print("ok   chunk %s n=%d: %d runs, the same logits and tokens" % (key, n, len(res)))
     if want("refuse"):
         cases = [
-            ("ple", dict(extra=[(b"gemma4.embedding_length_per_layer_input", U32, 256)]),
-             "per-layer embeddings"),
-            ("moe", dict(extra=[(b"gemma4.expert_count", U32, 8)]), "experts"),
+            ("ple", dict(ple=48), "per-layer embeddings"),
+            ("moe", dict(moe=(8, 9, 96)), "experts"),
+            ("moe-w", dict(moe=(8, 2, 100)), "experts"),
+            ("moe-nokey", dict(moe=(8, 2, 96), drop_key=b"gemma4.expert_used_count"), "expert_used_count"),
+            ("moe-split", dict(moe=(8, 2, 96), drop_tensor="blk.0.ffn_gate_up_exps.weight"), "ffn_gate_up_exps"),
+            ("ple-t", dict(ple=64, drop_tensor="blk.1.inp_gate.weight"), "inp_gate"),
+            ("shared", dict(shared=2), "layer shapes"),
             ("nokey", dict(drop_key=b"gemma4.attention.sliding_window"), "sliding_window"),
-            ("fit", dict(kvg_override=4), "layer shapes"),
+            ("fit", dict(kvg_override=3), "layer shapes"),
         ]
         for tag, kw, needle in cases:
             p = os.path.join(a.out, "bad-gm-%s.gguf" % tag)
-            kw2 = dict(kw)
-            data = build(rng, vocab=vocab, merges=merges, **kw2)
-            if tag == "ple":                    # (the key appears twice otherwise)
-                data = data.replace(b"gemma4.embedding_length_per_layer_input\x04\x00\x00\x00\x00\x00\x00\x00",
-                                    b"gemma4.embedding_length_per_layer_input\x04\x00\x00\x00\x00\x01\x00\x00", 1)
+            data = build(rng, vocab=vocab, merges=merges, **kw)
             open(p, "wb").write(data)
             for name, eng in bins:
                 rc, so, se = run(eng + ["-m", p, "-p", "x", "-n", "1"])

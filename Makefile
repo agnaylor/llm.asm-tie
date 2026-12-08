@@ -2504,8 +2504,8 @@ test-gemma-x86: $(TARGET)
 test-gemma-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-cross --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
-		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
+		--native x86=$(TARGET) --bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
 		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
