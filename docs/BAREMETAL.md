@@ -100,7 +100,8 @@ exists even if the platform's own console does not come up.
 
 HTTP routes: `GET /healthz`, `GET /readyz`, `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
-same request fields and answers as `server/`), `GET /v1/internal/boot`,
+same request fields and answers as `server/`, structured output with
+`response_format` included: [STRUCTURED.md](STRUCTURED.md)), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
 route is answered while they do ([Requests at once](#requests-at-once)).

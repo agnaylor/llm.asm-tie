@@ -30,6 +30,8 @@
         .equ    WF_RESET,       1
         .equ    WF_THINK,       2
         .equ    WF_SEED,        4
+        .equ    WF_GRAMMAR,     32
+        .equ    WE_SCHEMA,      14
         .equ    SEG_TOKENS,     1
         .equ    SEG_TEXT,       2
         .equ    WE_PROMPT_LEN,  8
@@ -506,7 +508,24 @@ build_generate:
         cbz     w9, 6f
         TOK     T_THINK_START
         TOK     T_NL
-6:      // frame header and the fixed part of the request
+6:      ldr     w9, [x19, #GR_GKIND]            // structured output: the grammar block
+        cbz     w9, 61f
+        mov     w10, #0
+        cmp     w9, #2
+        b.ne    62f
+        ldr     w10, [x19, #GR_SCHEMA_LEN]
+62:     add     x11, x20, #8
+        add     x11, x11, x10
+        cmp     x11, x21
+        b.hi    .Ltoo_long
+        stp     w9, w10, [x20], #8
+        mov     x0, x20
+        ldr     x1, [x19, #GR_SCHEMA]
+        mov     x2, x10
+        add     x20, x20, x10
+        cbz     x2, 61f
+        bl      k_memcpy
+61:     // frame header and the fixed part of the request
         sub     x9, x20, x24
         sub     x9, x9, #8
         str     w9, [x24]                       // payload length
@@ -518,7 +537,10 @@ build_generate:
         ldr     x10, [x19, #GR_FLAGS]
         tbz     x10, #0, 7f
         orr     w9, w9, #WF_THINK
-7:      str     w9, [x24, #8]
+7:      ldr     w10, [x19, #GR_GKIND]
+        cbz     w10, 71f
+        orr     w9, w9, #WF_GRAMMAR
+71:     str     w9, [x24, #8]
         ldr     x9, [x19, #GR_MAX_TOKENS]
         str     w9, [x24, #12]
         ldr     x9, [x19, #GR_TEMP]             // temperature, top_p
@@ -863,21 +885,33 @@ guest_stdout:
         mov     w9, #GEN_OK
         b       .Lended
 .Lerror:                                        // a refused request: its message, kept
-        cbz     x26, 1b                         // per slot
-        ldr     w2, [x25, #4]
-        cmp     w2, #127
-        mov     w9, #127
-        csel    w2, w2, w9, lo
-        ADRL    x0, g_errmsg
-        add     x0, x0, x27, lsl #7
+        cbz     x26, 1b                         // per slot (a refused schema's after
+        ADRL    x0, g_errmsg                    // "response_format: ")
+        add     x0, x0, x27, lsl #8
+        mov     x28, #0
+        mov     w3, #255
+        ldr     w10, [x25, #0]
+        cmp     w10, #WE_SCHEMA
+        b.ne    12f
+        ADRL    x1, s_rf_prefix
+        mov     x2, #17
+        mov     x28, #17
+        bl      k_memcpy
+        mov     w3, #255 - 17
+12:     ldr     w2, [x25, #4]
+        cmp     w2, w3
+        csel    w2, w2, w3, lo
         add     x1, x25, #8
-        mov     x28, x2
+        add     x28, x28, x2
         bl      k_memcpy
         ADRL    x9, g_errmsg
-        add     x9, x9, x27, lsl #7
+        add     x9, x9, x27, lsl #8
         strb    wzr, [x9, x28]
         str     x9, [x26, #GR_ERRMSG]
         ldr     w10, [x25, #0]
+        mov     w9, #GEN_BAD_SCHEMA
+        cmp     w10, #WE_SCHEMA
+        b.eq    .Lended
         mov     w9, #GEN_BAD_REQUEST
         cmp     w10, #WE_PROMPT_LEN
         b.ne    .Lended
@@ -900,6 +934,7 @@ guest_stdout:
         .size guest_stdout, . - guest_stdout
 
         .section .rodata
+s_rf_prefix:    .ascii "response_format: "
 s_arg0:         .asciz "asm-llm"
 s_m:            .asciz "-m"
 s_t:            .asciz "-t"
@@ -942,6 +977,6 @@ g_sl_cancel:    .skip 8 * MAX_SLOTS             // its CANCEL is queued
 g_tx_len:       .quad 0                         // frames for the guest: g_tx[pos, len)
 g_tx_pos:       .quad 0
 g_rx_len:       .quad 0
-g_errmsg:       .skip 128 * MAX_SLOTS
+g_errmsg:       .skip 256 * MAX_SLOTS
 g_tx:           .skip 8 + W_MAX_PAYLOAD + 8 * MAX_SLOTS + 64
 g_rx:           .skip RX_SIZE

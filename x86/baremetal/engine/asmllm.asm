@@ -30,6 +30,8 @@
 %define WF_RESET        1
 %define WF_THINK        2
 %define WF_SEED         4
+%define WF_GRAMMAR      32
+%define WE_SCHEMA       14
 %define SEG_TOKENS      1
 %define SEG_TEXT        2
 %define WE_PROMPT_LEN   8
@@ -400,6 +402,24 @@ build_generate:
     TOK     T_THINK_START
     TOK     T_NL
 .frame:
+    mov     eax, [rbx + GR_GKIND]       ; structured output: the grammar block
+    test    eax, eax
+    jz      .header
+    xor     edx, edx
+    cmp     eax, 2
+    jne     .glen
+    mov     edx, [rbx + GR_SCHEMA_LEN]
+.glen:
+    lea     rcx, [r12 + 8 + rdx]
+    cmp     rcx, r13
+    ja      .too_long
+    mov     [r12], eax
+    mov     [r12 + 4], edx
+    lea     rdi, [r12 + 8]
+    mov     rsi, [rbx + GR_SCHEMA]
+    call    k_memcpy
+    mov     r12, rax
+.header:
     ; frame header and the fixed part of the request
     mov     rax, r12
     sub     rax, rbp
@@ -413,6 +433,10 @@ build_generate:
     jz      .flags
     or      eax, WF_THINK
 .flags:
+    cmp     dword [rbx + GR_GKIND], 0
+    je      .flags2
+    or      eax, WF_GRAMMAR
+.flags2:
     mov     [rbp + 8], eax
     mov     rax, [rbx + GR_MAX_TOKENS]
     mov     [rbp + 12], eax
@@ -786,20 +810,30 @@ guest_stdout:
 .error:                                 ; a refused request: its message, kept
     cmp     qword [rsp], 0              ; per slot
     je      .frame
-    mov     edx, [r14 + 4]
-    mov     eax, 127
-    cmp     edx, eax
-    cmovae  edx, eax
-    mov     rdi, rbp
-    shl     rdi, 7
+    mov     rdi, rbp                    ; (a refused schema's after "response_format: ")
+    shl     rdi, 8
     lea     rax, [rel g_errmsg]
     add     rdi, rax
-    mov     byte [rdi + rdx], 0
     mov     rcx, [rsp]
     mov     [rcx + GR_ERRMSG], rdi
+    mov     r8d, 255
+    cmp     dword [r14], WE_SCHEMA
+    jne     .emsg
+    lea     rsi, [rel s_rf_prefix]
+    mov     edx, 17
+    call    k_memcpy
+    mov     r8d, 255 - 17
+.emsg:
+    mov     edx, [r14 + 4]
+    cmp     edx, r8d
+    cmovae  edx, r8d
+    mov     byte [rdi + rdx], 0
     lea     rsi, [r14 + 8]
     call    k_memcpy
     mov     rcx, [rsp]
+    mov     eax, GEN_BAD_SCHEMA
+    cmp     dword [r14], WE_SCHEMA
+    je      .ended
     mov     eax, GEN_BAD_REQUEST
     cmp     dword [r14], WE_PROMPT_LEN
     jne     .ended
@@ -831,6 +865,7 @@ guest_stdout:
     ret
 
 section .rodata
+s_rf_prefix:    db "response_format: "
 s_arg0:         db "asm-llm", 0
 s_m:            db "-m", 0
 s_t:            db "-t", 0
@@ -866,6 +901,6 @@ g_sl_cancel:    resq MAX_SLOTS          ; its CANCEL is queued
 g_tx_len:       resq 1                  ; frames for the guest: g_tx[pos, len)
 g_tx_pos:       resq 1
 g_rx_len:       resq 1
-g_errmsg:       resb 128 * MAX_SLOTS
+g_errmsg:       resb 256 * MAX_SLOTS
 g_tx:           resb 8 + W_MAX_PAYLOAD + 8 * MAX_SLOTS + 64
 g_rx:           resb RX_SIZE

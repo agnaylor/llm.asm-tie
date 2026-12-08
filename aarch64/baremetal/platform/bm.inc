@@ -195,7 +195,10 @@
 .equ    GR_ERRMSG,      112             // out: text for status 1, or 0
 .equ    GR_DONE,        120             // out, engine_start: u32 1 once the request has ended
 .equ    GR_STATUS,      124             // out, engine_start: u32 GEN_* (or -1: the engine is gone)
-.equ    GR_SIZE,        128
+.equ    GR_GKIND,       128             // u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema
+.equ    GR_SCHEMA_LEN,  132             // u32 its length
+.equ    GR_SCHEMA,      136             // the schema text (kind 2)
+.equ    GR_SIZE,        144
 .equ    GRF_THINK,      1
 .equ    MSG_ROLE,       0               // ROLE_*
 .equ    MSG_TEXT,       8
@@ -212,6 +215,7 @@
 .equ    GEN_BAD_REQUEST, 1
 .equ    GEN_TOO_LONG,   2
 .equ    START_AGAIN,    3               // engine_start: not now, call again after engine_step
+.equ    GEN_BAD_SCHEMA, 4               // the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 .equ    MAX_SLOTS,      16
 .equ    BM_DEF_SLOTS,   4               // slots= absent (DEF_SLOTS of the engines)
 .equ    MEM_PER_SLOT,   0x900000        // 2 answer buffers of api.s (OUT_SIZE + CONTENT_SIZE)

@@ -6,7 +6,9 @@
 //   an array of {"type":"text","text":...}), max_tokens,
 //   max_completion_tokens, temperature, top_p, seed, stream,
 //   stream_options.include_usage, think, chat_template_kwargs.enable_thinking,
-//   model; n must be 1; stop, tools and logprobs are refused.
+//   model, response_format (structured output: text, json_object or
+//   json_schema; the engine compiles the schema); n must be 1; stop, tools
+//   and logprobs are refused.
 //
 // The request is parsed in place (strings are unescaped where they lie in the
 // body) and becomes a job of its connection (below), started in an engine
@@ -122,6 +124,7 @@ api_chat:
         KEY     "tools", .Lk_tools
         KEY     "logprobs", .Lk_logprobs
         KEY     "model", .Lk_model
+        KEY     "response_format", .Lk_rfmt
         bl      js_skip
         cbnz    x0, .Lbad_json
 .Lnext: WS
@@ -280,6 +283,156 @@ api_chat:
         cmp     w9, #'}'
         b.ne    .Lbad_json
         b       .Lnext
+
+        // ---- response_format: checked in .Lcheck, as server/structured.go ----
+.Lk_rfmt:
+        add     x9, x26, #2                     // [] and "" are as if absent
+        cmp     x9, x27
+        b.hi    1f
+        ldrh    w9, [x26]
+        mov     w10, #0x5D5B
+        cmp     w9, w10
+        mov     w10, #0x2222
+        ccmp    w9, w10, #4, ne
+        b.ne    1f
+        add     x26, x26, #2
+        b       .Lnext
+1:      mov     x9, #1
+        STG     x9, c_rf_on
+        ldrb    w9, [x26]
+        cmp     w9, #'{'
+        b.eq    2f
+        STG     x9, c_rf_bad                    // not an object
+        bl      js_skip
+        cbnz    x0, .Lbad_json
+        b       .Lnext
+2:      add     x26, x26, #1
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'}'
+        b.ne    .Lrf_key
+        add     x26, x26, #1
+        b       .Lnext
+.Lrf_key:
+        WS
+        bl      js_str
+        cbz     x0, .Lbad_json
+        mov     x20, x0
+        mov     x21, x1
+        WS
+        EXPECT  ':'
+        WS
+        KEY     "type", .Lrf_type
+        KEY     "json_schema", .Lrf_js
+        bl      js_skip
+        cbnz    x0, .Lbad_json
+.Lrf_next:
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26], #1
+        cmp     w9, #','
+        b.eq    .Lrf_key
+        cmp     w9, #'}'
+        b.ne    .Lbad_json
+        b       .Lnext
+.Lrf_type:
+        STG     xzr, c_rf_type
+        bl      js_null
+        cbnz    x0, .Lrf_next
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'"'
+        b.eq    3f
+        mov     x9, #1                          // not a string
+        STG     x9, c_rf_bad
+        bl      js_skip
+        cbnz    x0, .Lbad_json
+        b       .Lrf_next
+3:      bl      js_str
+        cbz     x0, .Lbad_json
+        STG     x0, c_rf_type
+        STG     x1, c_rf_type_len
+        b       .Lrf_next
+.Lrf_js:                                        // {"name": "...", "schema": {...}, "strict": b}
+        STG     xzr, c_rf_schema
+        STG     xzr, c_rf_js_ok
+        bl      js_null
+        cbnz    x0, .Lrf_next
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'{'
+        b.eq    4f
+        bl      js_skip
+        cbnz    x0, .Lbad_json
+        b       .Lrf_next
+4:      mov     x9, #1
+        STG     x9, c_rf_js_ok
+        add     x26, x26, #1
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'}'
+        b.ne    .Ljs_key
+        add     x26, x26, #1
+        b       .Lrf_next
+.Ljs_key:
+        WS
+        bl      js_str
+        cbz     x0, .Lbad_json
+        mov     x20, x0
+        mov     x21, x1
+        WS
+        EXPECT  ':'
+        WS
+        bl      js_null
+        cbnz    x0, .Ljs_null
+        KEY     "name", .Ljs_name
+        KEY     "strict", .Ljs_strict
+        KEY     "schema", .Ljs_schema
+.Ljs_skip:
+        bl      js_skip
+        cbnz    x0, .Lbad_json
+.Ljs_next:
+        WS
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26], #1
+        cmp     w9, #','
+        b.eq    .Ljs_key
+        cmp     w9, #'}'
+        b.ne    .Lbad_json
+        b       .Lrf_next
+.Ljs_null:                                      // "schema": null is no schema
+        KEY     "schema", 5f
+        b       .Ljs_next
+5:      STG     xzr, c_rf_schema
+        b       .Ljs_next
+.Ljs_name:
+        cmp     x26, x27
+        b.hs    .Lbad_json
+        ldrb    w9, [x26]
+        cmp     w9, #'"'
+        b.eq    .Ljs_skip
+6:      STG     xzr, c_rf_js_ok
+        b       .Ljs_skip
+.Ljs_strict:
+        bl      js_bool
+        cbz     x1, 6b
+        b       .Ljs_next
+.Ljs_schema:                                    // kept as it is: escapes stay escaped
+        mov     x20, x26
+        bl      js_raw
+        cbnz    x0, .Lbad_json
+        STG     x20, c_rf_schema
+        sub     x9, x26, x20
+        STG     x9, c_rf_schema_len
+        b       .Ljs_next
 
         // ---- messages: [ {"role":..,"content":..}, ... ] ----
 .Lk_messages:
@@ -546,7 +699,34 @@ api_chat:
 6:      LDG     x9, c_logprobs
         cbz     x9, 7f
         FAIL    "unsupported_parameter", "logprobs", "logprobs are not supported"
-7:      ADRL    x22, g_gen
+7:      bl      rf_check                        // x0 = 0 or a FAIL below, x1 grammar kind
+        cbz     x0, 76f
+        cmp     x0, #2
+        b.eq    72f
+        cmp     x0, #3
+        b.eq    73f
+        cmp     x0, #4
+        b.eq    74f
+        cmp     x0, #5
+        b.eq    75f
+        FAIL    "invalid_value", "response_format", "response_format must be an object with a type"
+72:     FAIL    "invalid_value", "response_format.type", "response_format.type must be text, json_object or json_schema"
+73:     FAIL    "invalid_value", "response_format.json_schema", "response_format.json_schema must be an object with a schema"
+74:     FAIL    "invalid_value", "response_format.json_schema.schema", "response_format.json_schema.schema is required"
+75:     FAIL    "invalid_schema", "response_format", "response_format: schema too large (at most 16384 bytes)"
+77:     FAIL    "unsupported_parameter", "response_format", "response_format cannot be combined with thinking (think / enable_thinking)"
+76:     ADRL    x22, g_gen
+        str     w1, [x22, #GR_GKIND]
+        cbz     w1, 78f
+        LDG     x9, c_think
+        LDG     x10, c_think_kw
+        cmn     x10, #1
+        csel    x9, x9, x10, eq
+        tbnz    x9, #0, 77b
+78:     LDG     x9, c_rf_schema_len
+        str     w9, [x22, #GR_SCHEMA_LEN]
+        LDG     x9, c_rf_schema
+        str     x9, [x22, #GR_SCHEMA]
         // max_tokens: 1 .. the engine's limit; default from LLM.CFG or 512
         ldr     x23, [x28, #EI_MAX_TOKENS]
         ADRL    x9, s_max_ctokens
@@ -697,7 +877,7 @@ api_chat:
         .equ    J_AB,           96              // which answer buffer pair
         .equ    J_ID,           104             // 32 bytes
         .equ    J_GR,           136             // the engine request (GR_SIZE)
-        .equ    J_MSGS,         264             // MAX_MESSAGES * MSG_SIZE
+        .equ    J_MSGS,         280             // MAX_MESSAGES * MSG_SIZE
         .equ    J_SIZE,         8192
         .if     J_MSGS + MAX_MESSAGES * MSG_SIZE > J_SIZE
         .error  "J_SIZE"
@@ -713,6 +893,7 @@ api_chat:
         .equ    JF_USAGE,       2
         .equ    JF_GONE,        4               // the client left or stalled: cancelled, no answer
         .equ    JF_OVER,        8               // its answer buffer filled, or it stalled: reset
+        .equ    JF_DEFER,       16              // a structured stream: its head waits for the first token
         .equ    OUT_SIZE,       4194304         // the largest answer (as RESP_SIZE of http.s)
         .equ    DEF_QUEUE,      16              // half the connections; a one-slot model still takes 6 at once
         .equ    SEND_STALL_NS,  10000000000     // a client may leave its send buffer full this long
@@ -871,6 +1052,12 @@ job_new:
         and     x9, x9, #1
         and     x10, x10, #1
         orr     x9, x9, x10, lsl #1
+        ldr     w10, [x20, #J_GR + GR_GKIND]    // a schema may yet be refused: a 400,
+        cmp     w10, #0                         // not a stream, until the first token
+        ccmp    x9, #0, #4, ne
+        and     x10, x9, #1
+        orr     x10, x9, x10, lsl #4
+        csel    x9, x10, x9, ne
         str     x9, [x20, #J_FLAGS]
         add     x0, x20, #J_ID
         ADRL    x1, c_id
@@ -1072,8 +1259,21 @@ job_start:
         str     w9, [x19, #J_GR + GR_DONE]
 2:      ldr     x9, [x19, #J_FLAGS]
         tbz     x9, #0, 3f                      // a stream: its head and first chunk now
+        tbnz    x9, #4, 3f                      // (JF_DEFER: at its first token)
         mov     x0, x19
         bl      job_enter
+        bl      stream_head
+        mov     x0, x19
+        bl      job_leave
+3:      mov     x0, #0
+        b       9f
+8:      mov     x0, #1
+9:      LEAVE
+
+// stream_head(): the stream's head and first chunk, for the entered job
+stream_head:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
         mov     w0, #200
         bl      http_log
         ADRL    x0, s_sse_head
@@ -1088,12 +1288,8 @@ job_start:
         ADRL    x0, s_c_end
         bl      ob_s
         bl      sse_send
-        mov     x0, x19
-        bl      job_leave
-3:      mov     x0, #0
-        b       9f
-8:      mov     x0, #1
-9:      LEAVE
+        ldp     x29, x30, [sp], #16
+        ret
 
 // api_sched(): waiting jobs into free engine slots, oldest first
         .type api_sched, %function
@@ -1275,7 +1471,12 @@ api_emit:
         mov     x20, x1
         mov     x21, x2
         bl      job_enter
-        mov     x0, x19
+        ldr     x9, [x19, #J_FLAGS]
+        tbz     x9, #4, 3f
+        and     x9, x9, #~JF_DEFER
+        str     x9, [x19, #J_FLAGS]
+        bl      stream_head
+3:      mov     x0, x19
         mov     x1, x20
         mov     x2, x21
         ldr     x9, [x19, #J_FLAGS]
@@ -1370,7 +1571,14 @@ job_finalize:
         b       .Ljf_sent
         // ---- server-sent events: head and first chunk went out at the start ----
 .Ljf_stream:
-        cbz     x0, 1f
+        ldr     x9, [x28, #J_FLAGS]
+        tbz     x9, #4, 0f                      // its head has not gone out:
+        cbnz    x0, .Ljf_failed                 // a plain error, or the head now
+        and     x9, x9, #~JF_DEFER
+        str     x9, [x28, #J_FLAGS]
+        bl      stream_head
+        mov     x0, #0
+0:      cbz     x0, 1f
         // failed after the stream began: an error event, then [DONE]
         bl      gen_error                       // x21..x24 = type, code, param, message
         bl      ob_reset
@@ -1543,7 +1751,14 @@ gen_error:
         ADRL    x24, s_m_too_long
         mov     w0, #400
         ret
-1:      cmp     x0, #GEN_BAD_REQUEST
+1:      cmp     x0, #GEN_BAD_SCHEMA
+        b.ne    4f
+        ldr     x24, [x22, #GR_ERRMSG]
+        ADRL    x22, s_invalid_schema
+        ADRL    x23, s_response_format
+        mov     w0, #400
+        ret
+4:      cmp     x0, #GEN_BAD_REQUEST
         b.ne    2f
         ldr     x24, [x22, #GR_ERRMSG]
         ADRL    x22, s_invalid_value
@@ -1721,6 +1936,135 @@ emit_stream:
         cbz     x9, 1f
         bl      sse_content
 1:      ldp     x29, x30, [sp], #16
+        ret
+
+// rf_check() -> x0 = 0, or which response_format refusal (1 .. 5, api_chat);
+// x1 = GR_GKIND. A schema is compacted in place (as json.Compact).
+rf_check:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        mov     x1, #0
+        mov     x0, #0
+        LDG     x9, c_rf_on
+        cbz     x9, 9f
+        mov     x0, #1
+        LDG     x9, c_rf_bad
+        cbnz    x9, 9f
+        mov     x0, #2
+        LDG     x20, c_rf_type
+        cbz     x20, 9f
+        LDG     x21, c_rf_type_len
+        KEY     "text", 7f
+        KEY     "json_object", 6f
+        KEY     "json_schema", 1f
+        mov     x0, #2
+        b       9f
+7:      mov     x0, #0
+        mov     x1, #0
+        b       9f
+6:      mov     x0, #0
+        mov     x1, #1
+        b       9f
+1:      mov     x0, #3
+        LDG     x9, c_rf_js_ok
+        cbz     x9, 9f
+        mov     x0, #4
+        LDG     x10, c_rf_schema
+        cbz     x10, 9f
+        LDG     x11, c_rf_schema_len
+        add     x11, x11, x10                   // end
+        mov     x12, x10                        // write
+        mov     w13, #0                         // in a string
+2:      cmp     x10, x11
+        b.hs    5f
+        ldrb    w9, [x10], #1
+        cbnz    w13, 3f
+        cmp     w9, #' '
+        b.ls    2b                              // blanks between tokens
+        cmp     w9, #'"'
+        cset    w13, eq
+        strb    w9, [x12], #1
+        b       2b
+3:      strb    w9, [x12], #1
+        cmp     w9, #'"'
+        b.eq    4f
+        cmp     w9, #'\\'
+        b.ne    2b
+        cmp     x10, x11
+        b.hs    5f
+        ldrb    w9, [x10], #1
+        strb    w9, [x12], #1
+        b       2b
+4:      mov     w13, #0
+        b       2b
+5:      LDG     x10, c_rf_schema
+        sub     x12, x12, x10
+        STG     x12, c_rf_schema_len
+        mov     x0, #5
+        cmp     x12, #16384
+        b.hi    9f
+        mov     x0, #0
+        mov     x1, #2
+9:      ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// js_raw -> x0 = 0 once the cursor is past one value, 1 if it is malformed;
+// unlike js_skip it leaves strings as they are
+js_raw:
+        mov     x10, #0                         // nesting depth
+1:      cmp     x26, x27
+        b.hs    8f
+        ldrb    w9, [x26]
+        cmp     w9, #'"'
+        b.ne    3f
+        add     x26, x26, #1
+2:      cmp     x26, x27
+        b.hs    8f
+        ldrb    w9, [x26], #1
+        cmp     w9, #'\\'
+        cinc    x26, x26, eq
+        cmp     w9, #'"'
+        b.ne    2b
+        cbz     x10, 7f
+        b       1b
+3:      orr     w11, w9, #0x20                  // '[' -> '{', ']' -> '}'
+        cmp     w11, #'{'
+        b.ne    4f
+        add     x26, x26, #1
+        add     x10, x10, #1
+        b       1b
+4:      cmp     w11, #'}'
+        b.ne    5f
+        cbz     x10, 8f
+        add     x26, x26, #1
+        subs    x10, x10, #1
+        b.eq    7f
+        b       1b
+5:      cbnz    x10, 6f                         // a scalar at the top: to its end
+        mov     x11, x26
+51:     cmp     x26, x27
+        b.hs    52f
+        ldrb    w9, [x26]
+        cmp     w9, #','
+        b.eq    52f
+        cmp     w9, #'}'
+        b.eq    52f
+        cmp     w9, #']'
+        b.eq    52f
+        cmp     w9, #' '
+        b.ls    52f
+        add     x26, x26, #1
+        b       51b
+52:     cmp     x26, x11
+        b.eq    8f
+        b       7f
+6:      add     x26, x26, #1                    // inside: anything else is passed over
+        b       1b
+7:      mov     x0, #0
+        ret
+8:      mov     x0, #1
         ret
 
 // ---- JSON reader -----------------------------------------------------------
@@ -2126,6 +2470,8 @@ s_m_part:       .asciz "only text content parts are supported"
 s_m_nocontent:  .asciz "content is required"
 s_m_role:       .asciz "role is not supported (system, developer, user, assistant)"
 s_messages:     .asciz "messages"
+s_invalid_schema: .asciz "invalid_schema"
+s_response_format: .asciz "response_format"
 s_invalid_value: .asciz "invalid_value"
 s_m_max_tokens: .asciz "out of range (1 to the engine's largest completion)"
 s_ctx_exceeded: .asciz "context_length_exceeded"
@@ -2197,6 +2543,13 @@ c_stop_bad:     .quad 0
 c_tools_bad:    .quad 0
 c_model:        .quad 0
 c_model_len:    .quad 0
+c_rf_on:        .quad 0                         // response_format: present
+c_rf_bad:       .quad 0                         // not an object, or its type not a string
+c_rf_type:      .quad 0
+c_rf_type_len:  .quad 0
+c_rf_js_ok:     .quad 0                         // json_schema: an object; name, strict of their types
+c_rf_schema:    .quad 0                         // the schema's JSON text in the body, or 0
+c_rf_schema_len: .quad 0
         .equ    C_SIZE, . - c_state
 c_created:      .quad 0
 c_rng:          .quad 0

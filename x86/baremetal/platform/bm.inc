@@ -171,7 +171,10 @@ default rel
 %define GR_ERRMSG       112
 %define GR_DONE         120             ; out, engine_start: u32 1 once the request has ended
 %define GR_STATUS       124             ; out, engine_start: u32 GEN_* (or -1: the engine is gone)
-%define GR_SIZE         128
+%define GR_GKIND        128             ; u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema
+%define GR_SCHEMA_LEN   132             ; u32 its length
+%define GR_SCHEMA       136             ; the schema text (kind 2)
+%define GR_SIZE         144
 %define GRF_THINK       1
 %define MSG_ROLE        0
 %define MSG_TEXT        8
@@ -186,6 +189,7 @@ default rel
 %define GEN_OK          0
 %define GEN_BAD_REQUEST 1
 %define GEN_TOO_LONG    2
+%define GEN_BAD_SCHEMA  4               ; the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 %define START_AGAIN     3               ; engine_start: not now, call again after engine_step
 %define MAX_SLOTS       16
 

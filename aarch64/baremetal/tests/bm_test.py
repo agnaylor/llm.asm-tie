@@ -452,6 +452,8 @@ def digest(status, hdrs, data, stream):
     if status != 200:
         try:
             e = json.loads(data)["error"]
+            if (e.get("param") or "").startswith("response_format"):    # the schema's messages too
+                return (status, e.get("type"), e.get("code"), e.get("param"), e.get("message"))
             return (status, e.get("type"), e.get("code"), e.get("param"))
         except Exception:
             return (status, data[:200])
@@ -485,6 +487,21 @@ def digest(status, hdrs, data, stream):
 def U(text):
     return {"role": "user", "content": text}
 
+
+def RF(schema):
+    return {"type": "json_schema", "json_schema": {"name": "x", "strict": True, "schema": schema}}
+
+
+RF_INVOICE = RF({"type": "object", "properties": {
+    "invoice_number": {"type": "string", "maxLength": 12},
+    "date": {"type": "string", "format": "date"},
+    "total": {"type": "number", "minimum": 0},
+    "currency": {"enum": ["USD", "EUR", "GBP"]},
+    "paid": {"type": "boolean"},
+    "lines": {"type": "array", "maxItems": 2, "items": {"type": "object", "properties": {
+        "sku": {"type": "string", "pattern": "^[A-Z]{2}-\\d{3}$"}, "qty": {"type": "integer", "minimum": 1}},
+        "required": ["sku", "qty"]}}},
+    "required": ["invoice_number", "total", "currency"], "additionalProperties": False})
 
 LONG = " ".join("word%d and more," % i for i in range(12))
 REQUESTS = [
@@ -533,6 +550,44 @@ REQUESTS = [
     ("other model", {"model": "gpt-4", "messages": [U("a")]}),
     ("prompt longer than the context", {"messages": [U("x " * 3000)], "max_tokens": 4}),
     ("prompt longer than the context, stream", {"messages": [U("x " * 3000)], "max_tokens": 4, "stream": True}),
+] + [
+    # structured output (response_format): the engine's grammar on both sides
+    ("json_object", {"messages": [U("an object")], "max_tokens": 24, "response_format": {"type": "json_object"}}),
+    ("json_schema", {"messages": [U("the invoice")], "max_tokens": 48, "response_format": RF_INVOICE}),
+    ("json_schema, sampling", {"messages": [U("the invoice")], "max_tokens": 48, "temperature": 0.9, "seed": 5,
+                               "response_format": RF_INVOICE}),
+    ("json_schema, stream", {"messages": [U("the invoice")], "max_tokens": 48, "stream": True,
+                             "stream_options": {"include_usage": True}, "response_format": RF_INVOICE}),
+    ("json_schema, escapes and blanks", '{"messages":[{"role":"user","content":"x"}],"max_tokens":40,'
+     '"response_format":{"type":"json_schema","json_schema":{"name":"n","strict":true,"schema":\n'
+     '{ "type" : "object", "properties" : { "caf\\u00e9" : {"type":"string","pattern":"^\\\\d+$"},'
+     ' "q\\"" : {"enum" : ["a b", "\\u4e2d"]} } , "required" : ["caf\\u00e9"] }}}}'),
+    ("text format", {"messages": [U("hello")], "max_tokens": 8, "response_format": {"type": "text"}}),
+    ("response_format []", {"messages": [U("hello")], "max_tokens": 8, "response_format": []}),
+    ("json_object, json_schema ignored", {"messages": [U("hello")], "max_tokens": 8,
+                                          "response_format": {"type": "json_object", "json_schema": 5}}),
+    ("schema refused", {"messages": [U("a")], "response_format": RF({"type": "object", "properties": {
+        "a": {"type": "string", "pattern": "(?=x)"}}})}),
+    ("schema refused, stream", {"messages": [U("a")], "stream": True, "response_format": RF({"type": "string",
+                                                                                              "format": "ipv9"})}),
+    ("schema keyword refused", {"messages": [U("a")], "response_format": RF({"type": "object",
+                                                                              "patternProperties": {}})}),
+    ("response_format a number", {"messages": [U("a")], "response_format": 5}),
+    ("response_format type missing", {"messages": [U("a")], "response_format": {}}),
+    ("response_format type a number", {"messages": [U("a")], "response_format": {"type": 5}}),
+    ("response_format type unknown", {"messages": [U("a")], "response_format": {"type": "yaml"}}),
+    ("json_schema missing", {"messages": [U("a")], "response_format": {"type": "json_schema"}}),
+    ("json_schema []", {"messages": [U("a")], "response_format": {"type": "json_schema", "json_schema": []}}),
+    ("json_schema name a number", {"messages": [U("a")], "response_format": {
+        "type": "json_schema", "json_schema": {"name": 5, "schema": {"type": "object"}}}}),
+    ("json_schema strict a string", {"messages": [U("a")], "response_format": {
+        "type": "json_schema", "json_schema": {"strict": "yes", "schema": {"type": "object"}}}}),
+    ("schema missing", {"messages": [U("a")], "response_format": {"type": "json_schema",
+                                                                  "json_schema": {"name": "x"}}}),
+    ("schema null", {"messages": [U("a")], "response_format": {"type": "json_schema",
+                                                               "json_schema": {"schema": None}}}),
+    ("schema too large", {"messages": [U("a")], "response_format": RF({"type": "object", "description": "x" * 17000})}),
+    ("json_object with think", {"messages": [U("a")], "think": True, "response_format": {"type": "json_object"}}),
 ]
 
 
