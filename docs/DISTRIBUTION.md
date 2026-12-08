@@ -639,11 +639,17 @@ What the clouds' documents say:
   to them. Microsoft gives no support for community images. The gallery,
   the definition and the version must be created in the same region for
   sharing. Limits per subscription and region: 100 galleries, 1000
-  definitions; 100 replicas per version [7].
+  definitions; 100 replicas per version [7]. The x86 image
+  (`RAW_ARCH=amd64`) gets its own image definition, `<project>-<row>-amd64`
+  (an image definition has one architecture); for the NVMe-only v6 and v7
+  sizes, `IMAGE_FEATURES=DiskControllerTypes=SCSI,NVMe`.
 - **Google Cloud.** A custom image is shared with everyone by granting
   `allAuthenticatedUsers` the Compute Image User role on it; an instance
   can then be created from the family in the image's project, which gives
-  the newest image that is not deprecated [8].
+  the newest image that is not deprecated [8]. The x86 image has no gVNIC
+  driver yet, so it is made without the `GVNIC` feature and runs on the
+  machine types whose card is virtio-net (N1, N2, N2D, E2, C2), not on C3
+  and later.
 
 To be checked before the first publication, because no document was found
 or read for it here:
@@ -1001,7 +1007,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
-| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image (AWS only) |
+| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64`, an `X86_64` Compute Engine image without the gVNIC feature (virtio-net machine types), named and in a family ending in `-amd64` |
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
 | `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (2) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
 | `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |

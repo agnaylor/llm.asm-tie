@@ -70,6 +70,9 @@ baremetal:
   # x86-64 AMI: the instance type the release's boot test launches for amd64
   instance_x86: c7i.large
   x86_status: tested
+  # Azure and Google Cloud x86-64: run from main, not yet from a released file
+  azure_x86_note: "these scripts booted Qwen3-0.6B, built from main, on Standard_D2s_v7 (Intel) and D2as_v7 (AMD): listening 38 s after the VM was created (most of it reading the model from disk), 401 without the token, a chat answer, and `az vm stop` seen by the image. The released files predate the Azure driver: use a release made after it."
+  gcp_x86_note: "the driver for these machine types runs under QEMU but has not been run on Google Cloud yet, and the released files predate it."
 source:
   text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (`build-essential` on Ubuntu), and Go 1.22 or newer for the server (`golang-go`). On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
@@ -399,7 +402,7 @@ licence:
 limits:
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
-  - "The x86-64 bare-metal image runs on AWS only (Intel c7i, AMD c7a); it doesn't run on Azure or Google Cloud yet, so their recipes use the ARM64 image."
+  - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a) and, built from main, on Azure's v7 sizes (Intel and AMD); not on Google Cloud yet. The released x86-64 files run on AWS only."
   - "Qwen3-8B, 14B and 32B: run from Qwen's GGUF files with the engine; not yet through the server. On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance's disk, 2 to 7 s once it is in the page cache."
   - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:

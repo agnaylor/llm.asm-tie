@@ -853,7 +853,11 @@ Run from a workstation with the Azure CLI signed in (`AZURE_CONFIG_DIR`,
 names the subscription; the profile's default is not changed. Everything is
 created in one resource group, tagged as this rig's, and `6-cleanup.sh`
 deletes that group. Names of what exists are kept in `.state/`, results in
-`out/`.
+`out/`. `ARCH=x64` does the same with the x86-64 image
+([BAREMETAL-X86.md](BAREMETAL-X86.md#phase-8-hyper-v-azure)): built with
+`make baremetal-image-x86`, an x64 disk, the sizes `Standard_D2s_v7`,
+`D2as_v7`, `D2s_v5`, `D2as_v5` (the v6 and v7 sizes get the NVMe disk
+controller).
 
     cd scripts/baremetal/azure
     ./0-check.sh                               # read-only: account, resource providers, sizes offered in the region, vCPU quota
@@ -1071,6 +1075,9 @@ re-arms, restarts.
 Run from a workstation with `gcloud`; defaults in `config.sh`
 (`ZONE`, `BUCKET`, `NETWORK`, `HELPER_TYPE`).
 Names of what exists are kept in `.state/`, results in `out/`.
+`ARCH=x86_64` takes the x86-64 image: an `X86_64` image without the gVNIC
+feature, on a machine type whose card is virtio-net (`n2-standard-2`,
+`e2-standard-2`; [BAREMETAL-X86.md](BAREMETAL-X86.md#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types)).
 
     cd scripts/baremetal/gcp
     ./0-check.sh c4a-standard-4                        # changes nothing: account, APIs, network, machine type, quota

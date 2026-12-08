@@ -89,7 +89,7 @@ class Page
     id = h(rc['id'] || slug(rc['title']))
     each = arch_statuses(rc).size > 1
     tabs = rc['arch'].each_with_index.map do |a, i|
-      %(<button type="button" role="tab" id="#{id}-#{a['id']}-tab" aria-controls="#{id}-#{a['id']}" aria-selected="#{i.zero?}" tabindex="#{i.zero? ? 0 : -1}" data-arch="#{a['id']}">#{h ARCH_TAB.fetch(a['id'], a['id'])}</button>)
+      %(<button type="button" role="tab" id="#{id}-#{a['id']}-tab" aria-controls="#{id}-#{a['id']}" aria-selected="#{i.zero?}" tabindex="#{i.zero? ? 0 : -1}" data-arch="#{a['id']}">#{h(a['tab'] || ARCH_TAB.fetch(a['id'], a['id']))}</button>)
     end
     panels = rc['arch'].map do |a|
       label = md(a['label']) + (each ? " #{badge(a['status'])}" : '')
@@ -396,10 +396,12 @@ class Page
   def baremetal_recipes(b)
     row = b['rows'].first
     # The newest release's file, found without a release number in the page.
-    fetch = "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
-            "F=tie-#{row}-$V-arm64.img.gz\n" \
-            "curl -LO #{r['release_url']}/download/$V/$F -LO #{r['release_url']}/download/$V/$F.sha256\n" \
-            "shasum -a 256 -c $F.sha256 && gunzip $F\n"
+    fetch = lambda do |arch|
+      "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+      "F=tie-#{row}-$V-#{arch}.img.gz\n" \
+      "curl -LO #{r['release_url']}/download/$V/$F -LO #{r['release_url']}/download/$V/$F.sha256\n" \
+      "shasum -a 256 -c $F.sha256 && gunzip $F\n"
+    end
     out = []
     limited = public_amis_limited?
     ami_text = if limited
@@ -435,35 +437,53 @@ class Page
       'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX'
     }
     out << aws_import_recipe(row, b) if limited
+    azure_code = lambda do |arch, env|
+      fetch.call(arch) + \
+        "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
+        "export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv\n#{env}" \
+        "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
+        "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
+        "./5-http-test.sh     # /healthz, /v1/models, a chat"
+    end
     out << {
-      'id' => 'azure-bm', 'title' => 'Azure, bare-metal image', 'status' => b['azure_status'] || 'untested',
-      'text' => "There is no Azure Marketplace image. The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot an Arm64 generation-2 VM from it. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
-      'code' => fetch + \
-                "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \
-                "export SUBSCRIPTION=your-subscription-id   # az account show --query id -o tsv\n" \
-                "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-                "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
-                "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
-                "./5-http-test.sh     # /healthz, /v1/models, a chat",
+      'id' => 'azure-bm', 'title' => 'Azure, bare-metal image',
+      'text' => "There is no Azure Marketplace image. The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
+      'arch' => [
+        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b['azure_status'] || 'untested',
+          'label' => 'Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100):', 'code' => azure_code.call('arm64', '') },
+        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['azure_x86_status'] || 'untested',
+          'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export ARCH=x64\n") }
+      ],
       'gotchas' => [
-        "We booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
+        "Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
+        "x86-64: #{b['azure_x86_note'] || 'not run on Azure yet.'}",
         "Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.",
-        "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group."
+        "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group. A size counts against the region's vCPU quota and its family's (4 each on a new subscription)."
       ],
       'teardown' => './6-cleanup.sh     # deletes the resource group'
     }
+    gcp_code = lambda do |arch, env, type|
+      fetch.call(arch) + \
+        "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/gcp\n" \
+        "export PROJECT=your-project\n#{env}" \
+        "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "./0-check.sh #{type} && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
+        "USERDATA=$PWD/ud.txt ./3-launch.sh #{type}\n" \
+        "TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel"
+    end
     out << {
-      'id' => 'gcp-bm', 'title' => 'Google Cloud, bare-metal image', 'status' => 'untested',
-      'text' => "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it on an Axion (C4A) instance. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
-      'code' => fetch + \
-                "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/gcp\n" \
-                "export PROJECT=your-project\n" \
-                "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
-                "./0-check.sh c4a-standard-4 && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
-                "USERDATA=$PWD/ud.txt ./3-launch.sh c4a-standard-4\n" \
-                "TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel",
+      'id' => 'gcp-bm', 'title' => 'Google Cloud, bare-metal image',
+      'text' => "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2 or E2 instance (virtio-net). The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
+      'arch' => [
+        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => 'untested',
+          'label' => 'Arm64, on a c4a-standard-4 (Axion):', 'code' => gcp_code.call('arm64', '', 'c4a-standard-4') },
+        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['gcp_x86_status'] || 'untested',
+          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => gcp_code.call('amd64', "export ARCH=x86_64\n", 'n2-standard-2') }
+      ],
       'gotchas' => [
-        "The image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.",
+        "The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.",
+        "x86-64: #{b['gcp_x86_note'] || 'not run on Google Cloud yet.'} It has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.",
         "`3-launch.sh` gives the instance no external address; the test script reaches it through an IAP tunnel.",
         "Metadata is readable by anyone with read access to the instance."
       ],
