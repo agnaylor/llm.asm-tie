@@ -1157,6 +1157,15 @@ model_init:
     imul    rax, [rbx + CTX_KV_MAX_BLOCKS]
 %endif
     mov     [rbx + CTX_KV_HEAD_BYTES], rax
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4: a layer's place holds a global
+    je      .kv_lb                      ; layer's wider rows too (g_gm_kva), and
+    imul    rax, [rel g_gm_kva]         ; only layers 0 .. S - 1 have one (the
+    mov     [rbx + CTX_KV_LAYER_BYTES], rax ; rest read theirs: gemma.inc)
+    imul    rax, [rel g_gm_s]
+    jmp     .kv_vo
+.kv_lb:
+%endif
     imul    rax, [rbx + CTX_N_KV_HEADS]
     mov     [rbx + CTX_KV_LAYER_BYTES], rax
 %ifdef QWEN35
@@ -1164,6 +1173,7 @@ model_init:
 %else
     imul    rax, [rbx + CTX_N_LAYERS]
 %endif
+.kv_vo:
     mov     [rbx + CTX_KV_V_OFF], rax
     shl     rax, 1
 %ifndef BARE_METAL

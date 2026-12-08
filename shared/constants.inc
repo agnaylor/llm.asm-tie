@@ -259,10 +259,26 @@
 %define GM_WO               64          ; attn_output
 %define GM_WG               72          ; ffn_gate | ffn_up rows
 %define GM_WD               80          ; ffn_down
-%define GM_FL               88          ; GMF_*
-%define GM_WT               96          ; engine weight types (0 Q8_0, 2 Q4_K): bytes q|k|v, o, gate|up, down
-%define GM_LT_SZ            104
+%define GM_P2               88          ; 26B-A4B: pre_ffw_norm_2 [dim] (the experts' input norm)
+%define GM_P1               96          ;   post_ffw_norm_1 [dim] (the shared expert's output norm)
+%define GM_PO2              104         ;   post_ffw_norm_2 [dim] (the experts' output norm)
+%define GM_RS               112         ;   ffn_gate_inp.scale [dim] (the router's input scale)
+%define GM_DS               120         ;   ffn_down_exps.scale [E] (an expert's output scale)
+%define GM_RT               128         ;   the router: f32 [E][dim]
+%define GM_EGU              136         ;   the experts' gate | up rows (E x 2F, expert-major: F gate rows, F up rows)
+%define GM_EDN              144         ;   the experts' down rows (E x dim, K = F)
+%define GM_PG               152         ; E2B / E4B: inp_gate rows (ple x dim)
+%define GM_PP               160         ;   proj rows (dim x ple)
+%define GM_PN               168         ;   post_norm [dim]
+%define GM_FL               176         ; GMF_* (the fields before it are addresses)
+%define GM_WT               184         ; engine weight types (0 Q8_0, 2 Q4_K): bytes q|k|v, o, gate|up, down,
+                                        ; 4, 5 --fast-native's copies, 6 the experts' gate | up, 7 their down
+%define GM_HID              192         ; the layer's feed-forward width
+%define GM_KVL              200         ; the layer whose KV cache it reads (itself, or S - 2 / S - 1)
+%define GM_LT_SZ            208
 %define GMF_SWA             1           ; sliding-window layer (its head_dim, KV heads, RoPE)
+%define GMF_SH              4           ; reads another layer's KV (no k, v of its own)
+%define GMF_MOE             8           ; experts beside the dense feed-forward
 %define GMF_V               2           ; attn_v present (else v is the raw k projection)
 %ifdef BARE_METAL
 %define GM_CB_SHIFT 5                   ; gemma_chunk (gemma.inc): up to GM_CB prompt tokens
@@ -276,6 +292,13 @@
 %define GMP_GE 4
 %define GMP_PS 5
 %define GMP_RP 6
+%define GMP_XQ 7                        ; (E2B / E4B: x quantized; gelu(gate) * input quantized;
+%define GMP_PG 8                        ; the layer's last step with its per-layer embedding;
+%define GMP_PL 9                        ; a row's per-layer inputs; post_ffw_norm and the
+%define GMP_PF 10                       ; residual without layer_output_scale)
+%define GMP_PA 11
+%define GMP_MR 12                       ; (26B-A4B: a row's route; its experts' sum)
+%define GMP_MC 13
 %define TPL_ITEMS           12          ; items per chat template sequence (g_tpl_seq)
 %define TPL_SEQS            5           ; sequences per template: start, user prefix, generation
                                         ; prompt, end of an assistant turn, more tokens (READY)

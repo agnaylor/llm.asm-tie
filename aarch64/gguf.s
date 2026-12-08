@@ -137,13 +137,16 @@
                                                 // expert_feed_forward_length, expert_shared_feed_forward_length
         .equ    GG_MOEHAVE,     584             // bit i: value i of GG_MOEV was read
         .equ    GG_D2,          592             // gg_tensor: the third dimension wanted (0: none)
-        .equ    GG_GM,          600             // gemma4: values of keys 113..124 (u32, or float bits)
-        .equ    GG_GMHAVE,      696             // bit i: value i of GG_GM was read
-        .equ    GG_GM4,         704             // 1: tokenizer.ggml.model gemma4
-        .equ    GG_GM_NKVH,     712             // entries of gg_gm_kvh (0: head_count_kv was one number)
-        .equ    GG_GM_NSWA,     720             // entries of gg_gm_swa
-        .equ    GG_GM_KVG,      728             // KV heads of the global layers (gg_parse's header)
-        .equ    GG_SIZE,        736
+        .equ    GG_GM,          600             // gemma4: values of keys 113..126 (u32, or float bits)
+        .equ    GG_GMHAVE,      712             // bit i: value i of GG_GM was read
+        .equ    GG_GM4,         720             // 1: tokenizer.ggml.model gemma4
+        .equ    GG_GM_NKVH,     728             // entries of gg_gm_kvh (0: head_count_kv was one number)
+        .equ    GG_GM_NSWA,     736             // entries of gg_gm_swa
+        .equ    GG_GM_KVG,      744             // KV heads of the global layers (gg_parse's header)
+        .equ    GG_GM_NFF,      752             // entries of gg_gm_ffa (0: feed_forward_length was one number)
+        .equ    GG_GM_S,        760             // layers with a KV cache of their own (the rest read S - 2 / S - 1)
+        .equ    GG_GM_KVA,      768             // a layer's KV place: sliding layers' KV heads
+        .equ    GG_SIZE,        776
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -152,13 +155,16 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   34
+        .equ    TN_PER_LAYER,   43
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
         .equ    TN_ROPEF,       TN_EMB + 3      // rope_freqs.weight (Llama 3 frequency divisors)
         .equ    TN_ROPES,       TN_EMB + 4      // rope_factors_short.weight (phi3 LongRoPE, short context)
-        .equ    TN_COUNT,       TN_EMB + 5
+        .equ    TN_PLE,         TN_EMB + 5      // gemma4 E2B / E4B: per_layer_token_embd.weight,
+        .equ    TN_PLEP,        TN_EMB + 6      // per_layer_model_proj.weight, per_layer_proj_norm.weight
+        .equ    TN_PLEN,        TN_EMB + 7
+        .equ    TN_COUNT,       TN_EMB + 8
         .equ    KEY_REQUIRED,   0x7FFF          // keys 0..14
         .equ    KEY_Q35_FIRST,  16              // keys 16..22: qwen35 only
         .equ    KEY_ALIAS,      22              // key 22 + i is key i (1..9) under the qwen35 prefix
@@ -182,11 +188,24 @@
         .equ    KEY_MOE,        84              // 84..90: keys 16..22, 91..99: keys 1..9 under the qwen35moe prefix
         .equ    KEY_MOE_X,      100             // 100..103: the qwen35moe expert keys (GG_MOEV)
         .equ    KEY_GEMMA,      103             // key 103 + i is key i (1..9) under the gemma4 prefix
-        .equ    KEY_GEMMAX,     113             // 113..124: gemma4's own keys (GG_GM)
-        .equ    GA_GEMMA4,      7               // gemma4 (dense text: Gemma 4 12B, 31B)
+        .equ    KEY_GEMMAX,     113             // 113..126: gemma4's own keys (GG_GM)
+        .equ    GA_GEMMA4,      7               // gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
+        .equ    GM_MAX_E,       256             // gemma4 experts: at most, and per token (gemma.inc)
+        .equ    GM_MAX_K,       16
         .equ    K_POST_NORM,    11              // gemma4's tensor kinds (gg_suffixes)
+        .equ    K_GROUTER,      24              // 26B-A4B: ffn_gate_inp (F32 [dim, E]), the experts' down
+        .equ    K_DN_EXPS,      27              // rows (as qwen35moe's)
         .equ    K_POST_FFW,     32
         .equ    K_OSCALE,       33
+        .equ    K_GRSCALE,      34              // ffn_gate_inp.scale, ffn_gate_up_exps [dim, 2F, E],
+        .equ    K_GU_EXPS,      35              // ffn_down_exps.scale
+        .equ    K_DSCALE,       36
+        .equ    K_PRE2,         37              // pre_ffw_norm_2, post_ffw_norm_1, post_ffw_norm_2
+        .equ    K_POST1,        38
+        .equ    K_POST2,        39
+        .equ    K_PGATE,        40              // E2B / E4B: inp_gate [dim, ple], proj [ple, dim], post_norm
+        .equ    K_PPROJ,        41
+        .equ    K_PNORM,        42
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
         .equ    GA_QWEN2,       4
         .equ    GA_GRANITE,     5
@@ -640,6 +659,8 @@ gg_parse:
         cmp     x27, #KEY_GEMMAX
         b.hs    .Lkv_gm
         sub     x27, x27, #KEY_GEMMA
+        cmp     x27, #4                         // feed_forward_length: one per layer (an array:
+        b.eq    .Lkv_gm_ff                      // E2B), or one number for every layer
         cmp     x27, #6                         // head_count_kv: KV heads per layer (an array),
         b.ne    78f                             // or one number for every layer
         ldr     x9, [x20, #GG_HAVE]
@@ -1101,6 +1122,40 @@ gg_parse:
         add     x9, x20, x27, lsl #3
         str     x0, [x9, #GG_GM]
         b       .Lkv
+.Lkv_gm_ff:
+        ldr     x9, [x20, #GG_HAVE]
+        orr     x9, x9, #(1 << 4)
+        str     x9, [x20, #GG_HAVE]
+        bl      gg_u32                          // value type
+        mov     x28, x0
+        cmp     x28, #4
+        b.eq    .Lkv_u32
+        cmp     x28, #9
+        b.ne    .Lkv_type
+        bl      gg_u32                          // element type: UINT32 or INT32
+        and     x9, x0, #~1
+        cmp     x9, #4
+        b.ne    .Lkv_type
+        bl      gg_u64                          // count
+        cmp     x0, #MODEL_MAX_LAYERS
+        b.hi    .Lkv_type
+        str     x0, [x20, #GG_GM_NFF]
+        mov     x24, x0
+        mov     x25, #0
+        str     xzr, [x20, #GG_FF]          // the largest (the header's hidden_dim)
+1:
+        cmp     x25, x24
+        b.hs    .Lkv
+        bl      gg_u32
+        ADDR    x9, gg_gm_ffa
+        str     w0, [x9, x25, lsl #2]
+        ldr     x9, [x20, #GG_FF]
+        cmp     x0, x9
+        b.ls    2f
+        str     x0, [x20, #GG_FF]
+2:
+        add     x25, x25, #1
+        b       1b
 .Lkv_gm_arr:                                    // x27 6: KV heads (UINT32 / INT32), 7: pattern (BOOL)
         cmp     x28, #9
         b.ne    .Lkv_type
@@ -1564,12 +1619,53 @@ gg_header_gm:
         add     x0, x0, #KEY_GEMMAX
         b       gg_fail_key
 1:
-        ldr     x10, [x20, #GG_GM + 9*8]        // per-layer embeddings: E2B / E4B
-        cbnz    x10, 91f
-        ldr     x10, [x20, #GG_GM + 10*8]       // layers that read another layer's KV
-        cbnz    x10, 91f
-        ldr     x10, [x20, #GG_GM + 11*8]       // experts: 26B-A4B
-        cbnz    x10, 92f
+        ldr     x10, [x20, #GG_GM + 9*8]        // per-layer embeddings (E2B / E4B): a width
+        tst     x10, #31                        // of whole Q8_0 blocks
+        b.ne    91f
+        cmp     x10, #MODEL_MAX_K
+        b.hi    91f
+        ldr     x10, [x20, #GG_GM + 11*8]       // experts (26B-A4B): their count, how many a
+        cbz     x10, 15f                        // token takes, their width
+        mov     x11, #0x3000
+        bic     x13, x11, x9
+        cbz     x13, 14f
+        rbit    x13, x13
+        clz     x0, x13
+        add     x0, x0, #KEY_GEMMAX
+        b       gg_fail_key
+14:
+        cmp     x10, #GM_MAX_E
+        b.hi    92f
+        ldr     x11, [x20, #GG_GM + 12*8]
+        cbz     x11, 92f
+        cmp     x11, #GM_MAX_K
+        b.hi    92f
+        cmp     x11, x10
+        b.hi    92f
+        ldr     x11, [x20, #GG_GM + 13*8]
+        cbz     x11, 92f
+        tst     x11, #31
+        b.ne    92f
+        cmp     x11, #(MODEL_MAX_K / 2)
+        b.hi    92f
+15:
+        ldr     x13, [x20, #GG_BLOCKS]          // feed_forward_length per layer: one for each,
+        ldr     x10, [x20, #GG_GM_NFF]          // whole Q8_0 blocks (the header: the largest)
+        cbz     x10, 17f
+        cmp     x10, x13
+        b.ne    93f
+        ADDR    x14, gg_gm_ffa
+        mov     x10, #0
+16:
+        cmp     x10, x13
+        b.hs    17f
+        ldr     w11, [x14, x10, lsl #2]
+        cbz     w11, 93f
+        tst     w11, #31
+        b.ne    93f
+        add     x10, x10, #1
+        b       16b
+17:
         ldr     x11, [x20, #GG_KEY_LEN]         // the global head
         ldr     x12, [x20, #GG_GM]              // key_length_swa
         tbz     x9, #2, 2f                      // value_length = key_length
@@ -1658,10 +1754,27 @@ gg_header_gm:
         mul     x0, x0, x11                     // the global q rows: at most MODEL_MAX_K
         cmp     x0, #MODEL_MAX_K
         b.hi    93f
-        mul     x0, x15, x11                    // a global layer's KV rows fit in a sliding one's
-        mul     x1, x14, x12
-        cmp     x0, x1
-        b.hi    93f
+        mul     x0, x15, x11                    // a layer's KV place: the sliding layers' KV heads,
+        udiv    x1, x0, x12                     // or as many of their rows as a global layer's
+        msub    x2, x1, x12, x0                 // KV rows take (wider: E2B, E4B)
+        cbnz    x2, 93f
+        cmp     x1, x14
+        csel    x1, x1, x14, hi
+        str     x1, [x20, #GG_GM_KVA]
+        ldr     x0, [x20, #GG_GM + 10*8]        // layers with their own KV cache: S = layers -
+        subs    x0, x13, x0                     // shared_kv_layers, at least 2; the others read
+        b.lo    93f                             // layer S - 2 (sliding) or S - 1 (global):
+        cmp     x0, #2                          // those must be of that kind
+        b.lo    93f
+        str     x0, [x20, #GG_GM_S]
+        cmp     x0, x13
+        b.eq    18f
+        add     x1, x17, x0
+        ldurb   w2, [x1, #-2]
+        cbz     w2, 93f
+        ldurb   w2, [x1, #-1]
+        cbnz    w2, 93f
+18:
         str     w14, [x23, #HDR_N_KV_HEADS]
         str     w12, [x23, #HDR_HEAD_DIM]
         ldr     x0, [x20, #GG_GM + 3*8]         // freq_base_swa
@@ -1740,6 +1853,27 @@ gg_classify:
         mov     x3, #25
         bl      gg_eq
         mov     x9, #TN_ROPES
+        cbnz    x0, 8f
+        mov     x0, x19
+        mov     x1, x20
+        ADDR    x2, gg_n_ple
+        mov     x3, #27
+        bl      gg_eq
+        mov     x9, #TN_PLE
+        cbnz    x0, 8f
+        mov     x0, x19
+        mov     x1, x20
+        ADDR    x2, gg_n_plep
+        mov     x3, #27
+        bl      gg_eq
+        mov     x9, #TN_PLEP
+        cbnz    x0, 8f
+        mov     x0, x19
+        mov     x1, x20
+        ADDR    x2, gg_n_plen
+        mov     x3, #26
+        bl      gg_eq
+        mov     x9, #TN_PLEN
         cbnz    x0, 8f
         cmp     x20, #6                         // "blk.N.x"
         b.lo    7f
@@ -2014,6 +2148,21 @@ gg_tname:
         mov     x9, #TN_ROPES
         cmp     x19, x9
         b.eq    9f
+        ADDR    x1, gg_n_ple
+        mov     x2, #27
+        mov     x9, #TN_PLE
+        cmp     x19, x9
+        b.eq    9f
+        ADDR    x1, gg_n_plep
+        mov     x2, #27
+        mov     x9, #TN_PLEP
+        cmp     x19, x9
+        b.eq    9f
+        ADDR    x1, gg_n_plen
+        mov     x2, #26
+        mov     x9, #TN_PLEN
+        cmp     x19, x9
+        b.eq    9f
         mov     x9, #TN_PER_LAYER
         udiv    x10, x19, x9                    // layer
         msub    x11, x10, x9, x19               // kind
@@ -2070,6 +2219,19 @@ gg_tname:
         bl      gg_tensor
         lsl     x1, \nreg, #2
         add     x2, x24, #LT_SLOT + \slot * 8
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+.endm
+// one F32 vector of \nreg floats for the layer table field \off
+.macro  PLAN_VECF kind, nreg, off
+        add     x0, x23, #\kind
+        mov     x1, #GG_TYPE_F32
+        mov     x2, \nreg
+        mov     x3, #0
+        lsl     x4, \nreg, #2
+        bl      gg_tensor
+        lsl     x1, \nreg, #2
+        add     x2, x24, #\off
         bl      ld_add_item
         cbnz    x0, .Lgp_range
 .endm
@@ -2640,10 +2802,30 @@ gg_plan:
         // gg_walk_gm); post_attention_norm, post_ffw_norm, layer_output_scale
         // in slots 9, 10, 11; LT_GM_FL ----
 .Lgp_gm:
+        ldr     x26, [x19, #CTX_HIDDEN_DIM]     // the layer's feed-forward width
+        ldr     x9, [x20, #GG_GM_NFF]
+        cbz     x9, 1f
+        ADDR    x9, gg_gm_ffa
+        ldr     w26, [x9, x22, lsl #2]
+1:
+        str     x26, [x24, #LT_GM_HID]
         ADDR    x9, gg_gm_swa
         ldrb    w10, [x9, x22]                  // GMF_SWA
+        str     x22, [x24, #LT_GM_KVL]          // the KV cache it reads: its own, or layer
+        ldr     x11, [x20, #GG_GM_S]            // S - 2 (sliding) / S - 1 (global)
+        cmp     x22, x11
+        b.lo    1f
+        sub     x11, x11, #1
+        sub     x11, x11, x10
+        str     x11, [x24, #LT_GM_KVL]
+        orr     x10, x10, #GMF_SH
+1:
+        ldr     x11, [x20, #GG_GM + 11*8]
+        cbz     x11, 1f
+        orr     x10, x10, #GMF_MOE
+1:
         ldr     x21, [x20, #GG_KEY_LEN]         // head width: key_length, or key_length_swa
-        cbz     w10, 1f
+        tbz     x10, #0, 1f
         ldr     x21, [x20, #GG_GM]
 1:
         ADDR    x9, gg_gm_kvh
@@ -2651,6 +2833,7 @@ gg_plan:
         mul     x28, x11, x21                   // KV rows
         ldr     x9, [x19, #CTX_N_HEADS]
         mul     x27, x9, x21                    // q rows
+        tbnz    x10, #2, 2f                     // (GMF_SH: no k, v of its own)
         ADDR    x11, gg_tens                    // attn_v?
         add     x12, x23, #6
         mov     x13, #TN_SIZE
@@ -2662,7 +2845,9 @@ gg_plan:
         str     x10, [x24, #LT_GM_FL]
         str     xzr, [x24, #LT_TYPE]
         str     xzr, [x24, #LT_NPC]
-        add     x9, x27, x28
+        mov     x9, x27
+        tbnz    x10, #2, 3f
+        add     x9, x9, x28
         tbz     x10, #1, 3f
         add     x9, x9, x28
 3:
@@ -2670,11 +2855,33 @@ gg_plan:
         str     x27, [x24, #LT_OUT_K]
         PLAN_VEC 0, x25, 0                      // attn_norm
         PLAN_VEC 1, x21, 6                      // attn_q_norm
+        ldr     x9, [x24, #LT_GM_FL]
+        tbnz    x9, #2, 1f
         PLAN_VEC 2, x21, 7                      // attn_k_norm
+1:
         PLAN_VEC 3, x25, 1                      // ffn_norm
         PLAN_VEC K_POST_NORM, x25, 9            // post_attention_norm
         PLAN_VEC K_POST_FFW, x25, 10            // post_ffw_norm
+        ldr     x9, [x24, #LT_GM_FL]
+        tbz     x9, #3, 1f
+        PLAN_VECF K_PRE2, x25, LT_GM_P2         // 26B-A4B: the experts' norms and scales
+        PLAN_VECF K_POST1, x25, LT_GM_P1
+        PLAN_VECF K_POST2, x25, LT_GM_PO2
+        PLAN_VECF K_GRSCALE, x25, LT_GM_RS
+        ldr     x21, [x20, #GG_GM + 11*8]
+        PLAN_VECF K_DSCALE, x21, LT_GM_DS
+1:
+        ldr     x9, [x20, #GG_GM + 9*8]
+        cbz     x9, 1f
+        PLAN_VECF K_PNORM, x25, LT_GM_PN        // E2B / E4B: post_norm
+1:
         PLAN_RUN 0, 4, x27, x25                 // q | k | v: one matrix
+        ldr     x9, [x24, #LT_GM_FL]
+        tbz     x9, #2, 2f
+        GM_QT   1                               // (q alone)
+        mov     x3, #1
+        b       5f
+2:
         PLAN_RUN 1, 5, x28, x25
         ldr     x9, [x24, #LT_GM_FL]
         tbz     x9, #1, 4f
@@ -2701,6 +2908,8 @@ gg_plan:
         cbz     x9, 6f
         ldr     x9, [x24, #LT_GM_FL]
         tbz     x9, #1, 6f
+        tbz     x9, #0, 6f                      // (sliding-window layers with their own KV only:
+        tbnz    x9, #2, 6f                      // the copy has their shape; as x86's gg_layer_mix)
         ldr     x9, [sp, #PL_RUNS + 16]
         cmp     x9, #MF_GG_Q4K_Q8
         b.ne    6f
@@ -2766,6 +2975,81 @@ gg_plan:
         PLAN_Q6 3, 1
         mov     x21, #1
         PLAN_VEC K_OSCALE, x21, 11              // layer_output_scale (one float)
+        ldr     x9, [x24, #LT_GM_FL]
+        tbz     x9, #3, 7f
+        // 26B-A4B: the router (F32 [dim, E], as it is) and the experts: [dim, 2F, E]
+        // and [F, dim, E], plain rows the engine addresses by expert (never
+        // repacked): Q4_K kept where the file has it, else Q8_0 rows
+        ldr     x21, [x20, #GG_GM + 11*8]
+        add     x0, x23, #K_GROUTER
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x25
+        mov     x3, x21
+        mul     x4, x25, x21
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_MOE_ROUTER
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        str     x21, [x20, #GG_D2]
+        ldr     x9, [x20, #GG_GM + 13*8]
+        lsl     x9, x9, #1
+        mul     x26, x9, x21                    // rows: E x 2F
+        PLAN_RUN 0, K_GU_EXPS, x26, x25
+        ldr     x9, [sp, #PL_RT]
+        cmp     x9, #2                          // 4: Q4_K rows, 5: Q8_0 rows, neither repacked
+        mov     x10, #4
+        mov     x11, #5
+        csel    x9, x10, x11, eq
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x26
+        mov     x1, x25
+        add     x2, x24, #LT_MOE_GU
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_GU]
+        ldr     x21, [x20, #GG_GM + 11*8]
+        mul     x26, x25, x21                   // rows: E x dim, of F
+        ldr     x9, [x20, #GG_GM + 13*8]
+        PLAN_RUN 0, K_DN_EXPS, x26, x9
+        str     xzr, [x20, #GG_D2]
+        ldr     x9, [sp, #PL_RT]
+        cmp     x9, #2
+        mov     x10, #4
+        mov     x11, #5
+        csel    x9, x10, x11, eq
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x26
+        ldr     x1, [x20, #GG_GM + 13*8]
+        add     x2, x24, #LT_MOE_DOWN
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_DOWN]
+7:
+        ldr     x9, [x20, #GG_GM + 9*8]
+        cbz     x9, 8f
+        // E2B / E4B: inp_gate [dim, ple], proj [ple, dim], Q8_0 rows
+        ldr     x21, [x20, #GG_GM + 9*8]
+        PLAN_RUN 0, K_PGATE, x21, x25
+        GM_Q8   1
+        mov     x0, x21
+        mov     x1, x25
+        add     x2, x24, #LT_GM_PG
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_GM_WT_PG]
+        ldr     x21, [x20, #GG_GM + 9*8]
+        PLAN_RUN 0, K_PPROJ, x25, x21
+        GM_Q8   1
+        mov     x0, x25
+        mov     x1, x21
+        add     x2, x24, #LT_GM_PP
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_GM_WT_PP]
+8:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
         add     x22, x22, #1
@@ -2817,6 +3101,57 @@ gg_plan:
         fsqrt   s0, s0
         ADDR    x9, g_gm_emb
         str     s0, [x9]
+        ADDR    x9, g_gm_s                      // shared KV layers, the KV place, the experts
+        ldr     x10, [x20, #GG_GM_S]
+        str     x10, [x9]
+        ldr     x10, [x20, #GG_GM_KVA]
+        str     x10, [x9, #8]                   // g_gm_kva
+        ldr     x10, [x20, #GG_GM + 11*8]
+        str     x10, [x9, #16]                  // g_gm_ne
+        ldr     x10, [x20, #GG_GM + 12*8]
+        str     x10, [x9, #24]                  // g_gm_nk
+        ldr     x10, [x20, #GG_GM + 13*8]
+        str     x10, [x9, #32]                  // g_gm_nf
+        ldr     x21, [x20, #GG_GM + 9*8]
+        str     x21, [x9, #40]                  // g_gm_ple
+        cbz     x21, 1f
+        // E2B / E4B: per_layer_token_embd (plain Q8_0 rows of layers * ple: a token's
+        // row is read), per_layer_model_proj (layers * ple Q8_0 rows of dim), its norm
+        ldr     x9, [x19, #CTX_N_LAYERS]
+        mul     x21, x21, x9
+        ldr     x26, [x19, #CTX_VOCAB_SIZE]
+        mov     x23, #TN_PLE
+        PLAN_RUN 0, 0, x26, x21
+        GM_Q8   1
+        mov     x9, #5
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x26
+        mov     x1, x21
+        ADDR    x2, g_gm_plemb
+        mov     x3, #1
+        bl      gg_add_mat
+        mov     x23, #TN_PLEP
+        PLAN_RUN 0, 0, x21, x25
+        GM_Q8   1
+        mov     x0, x21
+        mov     x1, x25
+        ADDR    x2, g_gm_plprj
+        mov     x3, #1
+        bl      gg_add_mat
+        ADDR    x9, g_gm_plwt
+        str     w0, [x9]
+        ldr     x21, [x20, #GG_GM + 9*8]
+        mov     x0, #TN_PLEN
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x21
+        mov     x3, #0
+        lsl     x4, x21, #2
+        bl      gg_tensor
+        lsl     x1, x21, #2
+        ADDR    x2, g_gm_plnrm
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+1:
         ADDR    x9, g_gm_ready
         str     wzr, [x9]
         ADDR    x9, g_gm_on
@@ -5257,6 +5592,9 @@ gg_s_refact:    .ascii  "refact"
 gg_s_phi3:      .ascii  "phi3"
 gg_s_gpt4o:     .ascii  "gpt-4o"
 gg_n_ropes:     .asciz  "rope_factors_short.weight"
+gg_n_ple:       .asciz  "per_layer_token_embd.weight"
+gg_n_plep:      .asciz  "per_layer_model_proj.weight"
+gg_n_plen:      .asciz  "per_layer_proj_norm.weight"
 gg_k0:          .asciz  "general.architecture"
 gg_k1:          .asciz  "qwen3.block_count"
 gg_k2:          .asciz  "qwen3.context_length"
@@ -5383,6 +5721,8 @@ gg_k121:        .asciz  "gemma4.final_logit_softcapping"
 gg_k122:        .asciz  "gemma4.embedding_length_per_layer_input"
 gg_k123:        .asciz  "gemma4.attention.shared_kv_layers"
 gg_k124:        .asciz  "gemma4.expert_count"
+gg_k125:        .asciz  "gemma4.expert_used_count"
+gg_k126:        .asciz  "gemma4.expert_feed_forward_length"
 gg_s_gemma4:    .ascii  "gemma4"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
 // header fields: 16 bytes each, the length first
@@ -5447,6 +5787,15 @@ gg_x30:         .asciz  "ffn_down_shexp.weight"
 gg_x31:         .asciz  "ffn_gate_inp_shexp.weight"     // its output gate
 gg_x32:         .asciz  "post_ffw_norm.weight"          // gemma4
 gg_x33:         .asciz  "layer_output_scale.weight"
+gg_x34:         .asciz  "ffn_gate_inp.scale"            // 26B-A4B
+gg_x35:         .asciz  "ffn_gate_up_exps.weight"
+gg_x36:         .asciz  "ffn_down_exps.scale"
+gg_x37:         .asciz  "pre_ffw_norm_2.weight"
+gg_x38:         .asciz  "post_ffw_norm_1.weight"
+gg_x39:         .asciz  "post_ffw_norm_2.weight"
+gg_x40:         .asciz  "inp_gate.weight"               // E2B / E4B
+gg_x41:         .asciz  "proj.weight"
+gg_x42:         .asciz  "post_norm.weight"
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
@@ -5493,8 +5842,8 @@ gg_e_mem:       .asciz  "error: not enough memory for the model\n"
 gg_e_untied:    .asciz  "error: model stores an untied lm_head (output.weight), which is not supported\n"
 gg_e_arch:      .asciz  "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)\n"
 gg_e_tokmodel:  .asciz  "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)\n"
-gg_e_gmple:     .asciz  "error: Gemma 4 with per-layer embeddings or shared KV layers (E2B, E4B) is not supported yet\n"
-gg_e_gmmoe:     .asciz  "error: Gemma 4 with experts (26B-A4B) is not supported yet\n"
+gg_e_gmple:     .asciz  "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)\n"
+gg_e_gmmoe:     .asciz  "error: Gemma 4 experts the engine does not run (at most 256, 16 per token, width in blocks of 32)\n"
 gg_e_gmshape:   .asciz  "error: Gemma 4 layer shapes the engine does not run (head widths, KV heads per layer, sliding-window pattern)\n"
 gg_e_gmrank:    .asciz  "error: Gemma 4 merges: a merge names a text that is no token, or too many merges\n"
 gg_e_spmarch:   .asciz  "error: GGUF file with a SentencePiece tokenizer (tokenizer.ggml.model llama) that is not a llama file\n"
@@ -5556,11 +5905,12 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k90, gg_k91, gg_k92, gg_k93, gg_k94, gg_k95, gg_k96, gg_k97, gg_k98, gg_k99
                 .quad   gg_k100, gg_k101, gg_k102, gg_k103, gg_k104, gg_k105, gg_k106, gg_k107, gg_k108, gg_k109
                 .quad   gg_k110, gg_k111, gg_k112, gg_k113, gg_k114, gg_k115, gg_k116, gg_k117, gg_k118, gg_k119
-                .quad   gg_k120, gg_k121, gg_k122, gg_k123, gg_k124, 0
+                .quad   gg_k120, gg_k121, gg_k122, gg_k123, gg_k124, gg_k125, gg_k126, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
-                .quad   gg_x31, gg_x32, gg_x33, 0
+                .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
+                .quad   gg_x41, gg_x42, 0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)
@@ -5630,6 +5980,9 @@ gg_gm_kvh:                                      // gemma4: KV heads per layer
         .skip   MODEL_MAX_LAYERS + 1
 gg_gm_swa:                                      // gemma4: 1 for a sliding-window layer
         .skip   MODEL_MAX_LAYERS + 1
+        .balign 4
+gg_gm_ffa:                                      // gemma4: feed_forward_length per layer
+        .skip   MODEL_MAX_LAYERS * 4
         .balign 16
 gg_tens:
         .skip   TN_COUNT * TN_SIZE

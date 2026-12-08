@@ -527,6 +527,18 @@ ctx_alloc_arena:
         ldr     x10, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x10
         ldr     x10, [x19, #CTX_KV_DIM]
+        ADDR    x11, g_gm_on                    // Gemma 4: layers 0 .. S - 1 only (the rest
+        ldr     x11, [x11]                      // read theirs), each place holding a global
+        cbz     x11, 1f                         // layer's wider rows too (gemma.inc)
+        ADDR    x11, g_gm_s
+        ldr     x9, [x11]
+        ldr     x11, [x19, #CTX_MAX_SEQ]
+        mul     x9, x9, x11
+        ADDR    x11, g_gm_kva
+        ldr     x10, [x11]
+        ldr     x11, [x19, #CTX_HEAD_DIM]
+        mul     x10, x10, x11
+1:
         mul     x9, x9, x10
         lsl     x9, x9, #2
         KVHALF  x9, x10
@@ -3892,6 +3904,8 @@ gqa_attn_range:
         b.eq    tfb_phase_range
         cmp     x2, #2                          // packed 2: a mixture-of-experts job (moe.inc;
         b.eq    moe_range                       // attention's is (gqa_ratio << 32) | scale)
+        cmp     x2, #3                          // packed 3: a Gemma 4 experts job (gemma.inc)
+        b.eq    gm_range
         stp     x29, x30, [sp, #-GA_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -6167,8 +6181,8 @@ wt_LT_WT_DOWN:
 // pf_q4_sel (tfb_setup, x19 = ctx) -> x0: 1 without Q4 matrices, else
 // q8b_pf_q4(CTX_Q4_TYPE). --fast-native's Q6_K rows count too (their kernel
 // reads each vector's plain codes, as the Q4 kernels do), and so do a
-// mixture's experts (never copied: q8_miss_xfn reads the plain codes).
-// Clobbers x9, x10.
+// mixture's experts (never copied: q8_miss_xfn reads the plain codes), Gemma
+// 4 26B-A4B's too. Clobbers x9, x10.
         .type pf_q4_sel, %function
 pf_q4_sel:
         ldr     w9, [x19, #CTX_Q4_LAYERS]
@@ -6176,6 +6190,9 @@ pf_q4_sel:
         orr     w9, w9, w10
         ldr     w10, [x19, #CTX_MOE_E]
         orr     w9, w9, w10
+        ADDR    x10, g_gm_ne
+        ldr     x10, [x10]
+        orr     x9, x9, x10
         ADDR    x10, g_gg_q6any
         ldr     x10, [x10]
         orr     x9, x9, x10

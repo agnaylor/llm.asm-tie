@@ -86,6 +86,15 @@ extern g_gm_ropeff
 extern g_gm_emb
 extern g_gm_embq4
 extern g_gm_ready
+extern g_gm_s
+extern g_gm_kva
+extern g_gm_ne
+extern g_gm_nk
+extern g_gm_nf
+extern g_gm_ple
+extern g_gm_plemb
+extern g_gm_plprj
+extern g_gm_plnrm
 %endif
 
 global gguf_load
@@ -145,15 +154,24 @@ extern q35_tiled
 %define TN_SIZE         64
 %define TN_PER_LAYER    32
 %else
-%define TN_SIZE         56
-%define TN_PER_LAYER    26
+%define TN_D2           56              ; third dimension (gemma4 26B-A4B's stacked experts), 0: none
+%define TN_SIZE         64
+%define TN_PER_LAYER    37
+%endif
+%ifdef QWEN35
+%define GG_D2           1               ; stacked matrices (TN_D2): qwen35moe, gemma4 26B-A4B
+%else
+%define GG_D2           ARCH_GG
 %endif
 %define TN_EMB          (MODEL_MAX_LAYERS * TN_PER_LAYER)
 %define TN_ONORM        (TN_EMB + 1)
 %define TN_OUT          (TN_EMB + 2)    ; output.weight (qwen3, llama, qwen2: an untied LM head)
 %define TN_ROPEF        (TN_EMB + 3)    ; rope_freqs.weight (Llama 3 frequency divisors)
 %define TN_ROPES        (TN_EMB + 4)    ; rope_factors_short.weight (phi3 LongRoPE, short context)
-%define TN_COUNT        (TN_EMB + 5)
+%define TN_PLE          (TN_EMB + 5)    ; gemma4 E2B / E4B: per_layer_token_embd.weight,
+%define TN_PLEP         (TN_EMB + 6)    ; per_layer_model_proj.weight, per_layer_proj_norm.weight
+%define TN_PLEN         (TN_EMB + 7)
+%define TN_COUNT        (TN_EMB + 8)
 %define K_ATTN_NORM     0
 %define K_Q_NORM        1
 %define K_K_NORM        2
@@ -195,9 +213,20 @@ extern q35_tiled
 %else
 %define K_POST_FFW      24              ; gemma4: post_ffw_norm, layer_output_scale
 %define K_OSCALE        25              ; (post_attention_norm is K_POST_NORM)
+%define K_GROUTER       26              ; 26B-A4B: ffn_gate_inp (F32 [dim, E]) and its input scale
+%define K_GRSCALE       27
+%define K_GU_EXPS       28              ; the experts, stacked: gate | up [dim, 2F, E], down [F, dim, E]
+%define K_DN_EXPS       29
+%define K_DSCALE        30              ; ffn_down_exps.scale [E]
+%define K_PRE2          31              ; pre_ffw_norm_2, post_ffw_norm_1, post_ffw_norm_2
+%define K_POST1         32
+%define K_POST2         33
+%define K_PGATE         34              ; E2B / E4B: inp_gate [dim, ple], proj [ple, dim], post_norm
+%define K_PPROJ         35
+%define K_PNORM         36
 %define KEY_GEMMA       83              ; key 83 + i is key i (1..9) under the gemma4 prefix
-%define KEY_GEMMAX      93              ; 93..104: gemma4's own keys (gg_gm)
-%define GG_NGM          12
+%define KEY_GEMMAX      93              ; 93..106: gemma4's own keys (gg_gm)
+%define GG_NGM          14
 %endif
 
 %define KEY_REQUIRED    0x7FFF          ; keys 0..14
@@ -223,7 +252,9 @@ extern q35_tiled
 %define GA_QWEN2        4
 %define GA_GRANITE      5
 %define GA_PHI3         6
-%define GA_GEMMA4       7               ; gemma4 (dense text: Gemma 4 12B, 31B)
+%define GA_GEMMA4       7               ; gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
+%define GM_MAX_E        256             ; gemma4 experts: at most, and per token (gemma.inc)
+%define GM_MAX_K        16
 
 ; header fields (the build's constants.inc defines some of them for one build only)
 %define GH_MAGIC        0
@@ -762,6 +793,8 @@ gg_parse:
     cmp     ebp, KEY_GEMMAX
     jae     .kv_gm
     sub     ebp, KEY_GEMMA
+    cmp     ebp, 4                      ; feed_forward_length: one per layer (an array:
+    je      .kv_gm_ff                   ; E2B), or one number for every layer
     cmp     ebp, 6                      ; head_count_kv: KV heads per layer (an array),
     jne     .pfx                        ; or one number for every layer
     or      [rel gg_pfx], rcx
@@ -826,6 +859,38 @@ gg_parse:
 .gm_kvh_n:
     inc     r14
     jmp     .gm_kvh
+.kv_gm_ff:
+    or      [rel gg_pfx], rcx
+    bts     qword [rel gg_have], rbp
+    call    gg_u32                      ; value type
+    mov     r15d, eax
+    cmp     eax, 4
+    je      .kv_u32
+    cmp     eax, 9
+    jne     .kv_type
+    call    gg_u32                      ; element type: UINT32 or INT32
+    and     eax, ~1
+    cmp     eax, 4
+    jne     .kv_type
+    call    gg_u64                      ; count
+    cmp     rax, MODEL_MAX_LAYERS
+    ja      .kv_type
+    mov     [rel gg_gm_nff], rax
+    mov     r13, rax
+    xor     r14d, r14d
+    mov     qword [rel gg_val + 4*8], 0 ; the largest (the header's hidden_dim)
+.gm_ff_lp:
+    cmp     r14, r13
+    jae     .kv
+    call    gg_u32
+    lea     rcx, [rel gg_gm_ffa]
+    mov     [rcx + r14*4], eax
+    cmp     rax, [rel gg_val + 4*8]
+    jbe     .gm_ff_n
+    mov     [rel gg_val + 4*8], rax
+.gm_ff_n:
+    inc     r14
+    jmp     .gm_ff_lp
 .gm_swa:
     mov     [rel gg_gm_nswa], r13
     cmp     r15d, 7                     ; BOOL
@@ -1429,7 +1494,7 @@ gg_parse:
     xor     ebx, ebx                    ; d0
     xor     ebp, ebp                    ; d1
     xor     r15d, r15d
-%ifdef QWEN35
+%if GG_D2
     mov     qword [rel gg_d2], 0        ; (the third dimension, until the record is written)
 %endif
 .dims:
@@ -1440,7 +1505,7 @@ gg_parse:
     cmovz   rbx, rax
     cmp     r15d, 1
     cmove   rbp, rax
-%ifdef QWEN35
+%if GG_D2
     cmp     r15d, 2
     jne     .dims_n2
     mov     [rel gg_d2], rax
@@ -1465,7 +1530,7 @@ gg_parse:
     mov     [rcx + TN_D1], rbp
     lea     eax, [r14 + 1]
     mov     [rcx + TN_SEEN], rax
-%ifdef QWEN35
+%if GG_D2
     mov     rax, [rel gg_d2]
     mov     [rcx + TN_D2], rax
 %endif
@@ -1596,6 +1661,32 @@ gg_classify:
     mov     r12d, TN_ROPES
     test    eax, eax
     jnz     .ret
+%if ARCH_GG
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_ple]
+    mov     ecx, gg_n_ple_e - gg_n_ple
+    call    gg_eq
+    mov     r12d, TN_PLE
+    test    eax, eax
+    jnz     .ret
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_plep]
+    mov     ecx, gg_n_plep_e - gg_n_plep
+    call    gg_eq
+    mov     r12d, TN_PLEP
+    test    eax, eax
+    jnz     .ret
+    mov     rdi, rbx
+    mov     rsi, rbp
+    lea     rdx, [rel gg_n_plen]
+    mov     ecx, gg_n_plen_e - gg_n_plen
+    call    gg_eq
+    mov     r12d, TN_PLEN
+    test    eax, eax
+    jnz     .ret
+%endif
 .blk:
     mov     r12, -1
     cmp     rbp, 6                      ; "blk.N.x"
@@ -1677,6 +1768,18 @@ gg_tname:
     lea     rsi, [rel gg_n_ropes]
     mov     edx, gg_n_ropes_e - gg_n_ropes
     cmp     edi, TN_ROPES
+    je      .ret
+    lea     rsi, [rel gg_n_ple]
+    mov     edx, gg_n_ple_e - gg_n_ple
+    cmp     edi, TN_PLE
+    je      .ret
+    lea     rsi, [rel gg_n_plep]
+    mov     edx, gg_n_plep_e - gg_n_plep
+    cmp     edi, TN_PLEP
+    je      .ret
+    lea     rsi, [rel gg_n_plen]
+    mov     edx, gg_n_plen_e - gg_n_plen
+    cmp     edi, TN_PLEN
     je      .ret
     mov     eax, edi
     xor     edx, edx
@@ -1782,7 +1885,7 @@ gg_tensor:
     lea     rbp, [rel gg_m_shape]
     cmp     [r12 + TN_D0], r13
     jne     .named
-%ifdef QWEN35
+%if GG_D2
     mov     rax, [rel gg_d2]            ; a stack of gg_d2 matrices: [K, M / gg_d2, gg_d2]
     test    rax, rax
     jz      .shape2
@@ -2168,15 +2271,58 @@ gg_header_gm:
     and     eax, 0xC9                   ; sliding_window, sliding_window_pattern
     cmp     eax, 0xC9
     jne     .missing
-    mov     rcx, [rel gg_gm + 9*8]      ; per-layer embeddings: E2B / E4B
-    test    rcx, rcx
+    mov     rcx, [rel gg_gm + 9*8]      ; per-layer embeddings (E2B / E4B): a width
+    test    ecx, 31                     ; of whole Q8_0 blocks
     jnz     .ple
-    mov     rcx, [rel gg_gm + 10*8]     ; layers that read another layer's KV
-    test    rcx, rcx
-    jnz     .ple
-    mov     rcx, [rel gg_gm + 11*8]     ; experts: 26B-A4B
-    test    rcx, rcx
+    cmp     rcx, MODEL_MAX_K
+    ja      .ple
+    mov     rcx, [rel gg_gm + 11*8]     ; experts (26B-A4B): their count, how many a
+    test    rcx, rcx                    ; token takes, their width
+    jz      .no_moe
+    mov     rax, [rel gg_gmhave]
+    not     eax
+    and     eax, 0x3000
+    jz      .moe_keys
+    bsf     eax, eax
+    add     eax, KEY_GEMMAX
+    jmp     gg_fail_key
+.moe_keys:
+    cmp     rcx, GM_MAX_E
+    ja      .moe
+    mov     rax, [rel gg_gm + 12*8]
+    test    rax, rax
+    jz      .moe
+    cmp     rax, GM_MAX_K
+    ja      .moe
+    cmp     rax, rcx
+    ja      .moe
+    mov     rax, [rel gg_gm + 13*8]
+    test    rax, rax
+    jz      .moe
+    test    eax, 31
     jnz     .moe
+    cmp     rax, MODEL_MAX_K / 2
+    ja      .moe
+.no_moe:
+    mov     r8d, [rbx + GH_LAYERS]      ; feed_forward_length per layer: one for each,
+    mov     rcx, [rel gg_gm_nff]        ; whole Q8_0 blocks (the header: the largest)
+    test    rcx, rcx
+    jz      .ff_ok
+    cmp     rcx, r8
+    jne     .shape
+    xor     r9d, r9d
+.ff_lp:
+    cmp     r9, r8
+    jae     .ff_ok
+    lea     rax, [rel gg_gm_ffa]
+    mov     eax, [rax + r9*4]
+    test    eax, eax
+    jz      .shape
+    test    eax, 31
+    jnz     .shape
+    inc     r9
+    jmp     .ff_lp
+.ff_ok:
     mov     rcx, [rel gg_val + 7*8]     ; key_length: the global head
     mov     rdx, [rel gg_gm]            ; key_length_swa
     bt      qword [rel gg_gmhave], 2    ; value_length = key_length
@@ -2273,12 +2419,30 @@ gg_header_gm:
     imul    rax, rcx
     cmp     rax, MODEL_MAX_K
     ja      .shape
-    mov     rax, r11                    ; a global layer's KV rows fit in a sliding one's
-    imul    rax, rcx
-    mov     rsi, r10
-    imul    rsi, [rel gg_gm]
-    cmp     rax, rsi
-    ja      .shape
+    mov     rax, r11                    ; a layer's KV place: the sliding layers' KV heads,
+    imul    rax, rcx                    ; or as many of their rows as a global layer's
+    xor     edx, edx                    ; KV rows take (wider: E2B, E4B)
+    div     qword [rel gg_gm]
+    test    rdx, rdx
+    jnz     .shape
+    cmp     rax, r10
+    cmovb   rax, r10
+    mov     [rel gg_gm_kva], rax
+    mov     rax, r8                     ; layers with their own KV cache: S = layers -
+    sub     rax, [rel gg_gm + 10*8]     ; shared_kv_layers, at least 2; the others read
+    jb      .shape                      ; layer S - 2 (sliding) or S - 1 (global):
+    cmp     rax, 2                      ; those must be of that kind
+    jb      .shape
+    mov     [rel gg_gm_s], rax
+    cmp     rax, r8
+    je      .sh_ok
+    lea     rsi, [rel gg_gm_swa]
+    cmp     byte [rsi + rax - 2], 0
+    je      .shape
+    cmp     byte [rsi + rax - 1], 0
+    jne     .shape
+.sh_ok:
+    mov     rcx, [rel gg_val + 7*8]
     mov     [rbx + GH_KV_HEADS], r10d
     mov     rax, [rel gg_gm]
     mov     [rbx + GH_HEAD_DIM], eax
@@ -2502,6 +2666,16 @@ gg_layer_mix:
     cmp     qword [rel gg_arch], 6      ; (GA_PHI3: fused tensors)
     je      .ret
     push    rax
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_GEMMA4 ; gemma4: sliding-window layers with a KV
+    jne     .mix_t                      ; cache of their own only (the copy has
+    cmp     rdi, [rel gg_gm_s]          ; their shape)
+    jae     .no
+    lea     r10, [rel gg_gm_swa]
+    cmp     byte [r10 + rdi], 0
+    je      .no
+.mix_t:
+%endif
     imul    eax, edi, TN_PER_LAYER * TN_SIZE
     lea     r10, [rel gg_tens]
     add     r10, rax
@@ -2998,6 +3172,32 @@ gg_walk_gm:
     shr     esi, 1
     call    gg_e_vec
     PAD64
+    cmp     qword [rel gg_gm + 9*8], 0  ; E2B / E4B: the per-layer embeddings (Q8_0
+    je      .no_ple                     ; rows of layers * ple), their projection
+    WPOS_TO [rel gg_x_ple]              ; (layers * ple rows of dim), its norm
+    mov     edi, TN_PLE
+    mov     esi, [rbx + GH_VOCAB]
+    mov     edx, [rel gg_gm + 9*8]
+    imul    edx, [rbx + GH_LAYERS]
+    xor     ecx, ecx
+    mov     r8d, 1
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [rel gg_x_plep]
+    mov     edi, TN_PLEP
+    mov     esi, [rel gg_gm + 9*8]
+    imul    esi, [rbx + GH_LAYERS]
+    mov     edx, r14d
+    xor     ecx, ecx
+    mov     r8d, 1
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [rel gg_x_plen]
+    mov     edi, TN_PLEN
+    mov     esi, [rel gg_gm + 9*8]
+    call    gg_e_vec
+    PAD64
+.no_ple:
     WPOS_TO [rel gg_x_spm]
     xor     eax, eax
     call    gg_spm_addrs                ; -> rax = their size
@@ -3044,16 +3244,36 @@ gg_walk_gm:
 %endmacro
 gg_gm_layer:
     push    r12
+    push    r15
     imul    r12d, ebp, TN_PER_LAYER
     mov     eax, ebp
     imul    eax, eax, GM_LT_SZ
     lea     rcx, [rel gg_gm_lt]
     add     rax, rcx
     mov     [rel gg_gm_cur], rax        ; the layer's entry
-    lea     rcx, [rel gg_gm_swa]
+    cmp     qword [rel gg_gm_nff], 0    ; its feed-forward width
+    je      .hid
+    lea     rcx, [rel gg_gm_ffa]
+    mov     r15d, [rcx + rbp*4]
+.hid:
+    mov     [rax + GM_HID], r15
+    mov     [rax + GM_KVL], rbp         ; the KV cache it reads: its own, or layer
+    lea     rcx, [rel gg_gm_swa]        ; S - 2 (sliding) / S - 1 (global)
     movzx   edx, byte [rcx + rbp]       ; GMF_SWA
+    cmp     rbp, [rel gg_gm_s]
+    jb      .own
+    mov     rcx, [rel gg_gm_s]
+    dec     rcx
+    sub     rcx, rdx
+    mov     [rax + GM_KVL], rcx
+    or      edx, GMF_SH
+.own:
+    cmp     qword [rel gg_gm + 11*8], 0
+    je      .dense
+    or      edx, GMF_MOE
+.dense:
     mov     rcx, [rel gg_val + 7*8]     ; head width: key_length, or key_length_swa
-    test    edx, edx
+    test    edx, GMF_SWA
     jz      .hd
     mov     rcx, [rel gg_gm]
 .hd:
@@ -3064,6 +3284,8 @@ gg_gm_layer:
     mov     [rel gg_gm_kvd], rsi        ; KV rows
     lea     rsi, [rel gg_tens]
     imul    edi, r12d, TN_SIZE
+    test    edx, GMF_SH
+    jnz     .flags
     cmp     qword [rsi + rdi + K_V * TN_SIZE + TN_SEEN], 0
     je      .flags
     or      edx, GMF_V
@@ -3078,9 +3300,13 @@ gg_gm_layer:
     mov     esi, [rel gg_gm_hd]
     call    gg_e_vec
     GM_AT   GM_KN
+    mov     rax, [rel gg_gm_cur]
+    test    qword [rax + GM_FL], GMF_SH
+    jnz     .no_kn
     REC     K_K_NORM
     mov     esi, [rel gg_gm_hd]
     call    gg_e_vec
+.no_kn:
     GM_AT   GM_FN
     REC     K_FFN_NORM
     mov     esi, r14d
@@ -3097,6 +3323,37 @@ gg_gm_layer:
     REC     K_OSCALE
     mov     esi, 1
     call    gg_e_vec
+    mov     rax, [rel gg_gm_cur]
+    test    qword [rax + GM_FL], GMF_MOE
+    jz      .v_moe
+    GM_AT   GM_P2                       ; 26B-A4B: the experts' norms and scales
+    REC     K_PRE2
+    mov     esi, r14d
+    call    gg_e_vec
+    GM_AT   GM_P1
+    REC     K_POST1
+    mov     esi, r14d
+    call    gg_e_vec
+    GM_AT   GM_PO2
+    REC     K_POST2
+    mov     esi, r14d
+    call    gg_e_vec
+    GM_AT   GM_RS
+    REC     K_GRSCALE
+    mov     esi, r14d
+    call    gg_e_vec
+    GM_AT   GM_DS
+    REC     K_DSCALE
+    mov     esi, [rel gg_gm + 11*8]
+    call    gg_e_vec
+.v_moe:
+    cmp     qword [rel gg_gm + 9*8], 0
+    je      .v_ple
+    GM_AT   GM_PN                       ; E2B / E4B: post_norm
+    REC     K_PNORM
+    mov     esi, r14d
+    call    gg_e_vec
+.v_ple:
     PAD64
     ; weight types: a matrix stays Q4_K where all its tensors are Q4_K
     mov     rax, [rel gg_gm_cur]
@@ -3105,7 +3362,12 @@ gg_gm_layer:
     GM_ET   0, K_Q, K_K, K_V
     jmp     .et_o
 .et_qk:
+    test    qword [rax + GM_FL], GMF_SH
+    jnz     .et_q
     GM_ET   0, K_Q, K_K
+    jmp     .et_o
+.et_q:
+    GM_ET   0, K_Q
 .et_o:
     GM_ET   1, K_O
     GM_ET   2, K_GATE, K_UP
@@ -3114,6 +3376,9 @@ gg_gm_layer:
     mov     eax, [rbx + GH_HEADS]
     imul    eax, [rel gg_gm_hd]
     GM_MAT  K_Q, eax, r14d, 0
+    mov     rax, [rel gg_gm_cur]
+    test    qword [rax + GM_FL], GMF_SH
+    jnz     .no_v
     GM_MAT  K_K, [rel gg_gm_kvd], r14d, 0
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_V
@@ -3133,6 +3398,43 @@ gg_gm_layer:
     GM_AT   GM_WD
     GM_MAT  K_DOWN, r14d, r15d, 3
     PAD64
+    mov     rax, [rel gg_gm_cur]
+    test    qword [rax + GM_FL], GMF_MOE
+    jz      .m_moe
+    GM_AT   GM_RT                       ; the router: f32 [E][dim]
+    REC     K_GROUTER
+    mov     esi, r14d
+    mov     edx, [rel gg_gm + 11*8]
+    call    gg_e_f32m
+    PAD64
+    mov     rax, [rel gg_gm + 11*8]     ; the experts: [dim, 2F, E] and [F, dim, E],
+    mov     [rel gg_d2], rax            ; Q4_K kept where the file has it, else Q8_0 rows
+    GM_ET   6, K_GU_EXPS
+    GM_ET   7, K_DN_EXPS
+    GM_AT   GM_EGU
+    mov     esi, [rel gg_gm + 13*8]
+    add     esi, esi
+    imul    esi, [rel gg_gm + 11*8]
+    GM_MAT  K_GU_EXPS, esi, r14d, 6
+    PAD64
+    GM_AT   GM_EDN
+    mov     esi, r14d
+    imul    esi, [rel gg_gm + 11*8]
+    GM_MAT  K_DN_EXPS, esi, [rel gg_gm + 13*8], 7
+    mov     qword [rel gg_d2], 0
+    PAD64
+.m_moe:
+    cmp     qword [rel gg_gm + 9*8], 0
+    je      .m_ple
+    mov     rax, [rel gg_gm_cur]        ; E2B / E4B: inp_gate, proj (Q8_0 rows)
+    mov     byte [rax + GM_WT + 6], 0
+    GM_AT   GM_PG
+    GM_MAT  K_PGATE, [rel gg_gm + 9*8], r14d, 6
+    PAD64
+    GM_AT   GM_PP
+    GM_MAT  K_PPROJ, r14d, [rel gg_gm + 9*8], 6
+    PAD64
+.m_ple:
     ; --fast-native's copies (gg_prescan): GM_WT bytes 4 (q|k Q4_K + v Q6_K)
     ; and 5 (ffn_down Q6_K) say where the layer has them
     mov     edi, ebp
@@ -3148,6 +3450,7 @@ gg_gm_layer:
     call    gg_e_qkvmix
     mov     ecx, GQ_DOWN
     call    gg_e_q6reg
+    pop     r15
     pop     r12
     ret
 %endif
@@ -3824,7 +4127,7 @@ gg_e_vec:
     pop     rbx
     ret
 
-%ifdef QWEN35
+%if GG_D2
 ; gg_e_f32m(edi = record, esi = K, edx = rows): an F32 matrix [rows][K], as it is
 gg_e_f32m:
     push    rbx
@@ -3859,6 +4162,8 @@ gg_e_f32m:
     pop     rbp
     pop     rbx
     ret
+%endif
+%ifdef QWEN35
 
 ; gg_et35(edi = record) -> ecx = its weight type in the engine (Qwen3.5): Q4_K
 ; rows stay Q4_K, every other type becomes Q8_0, as on aarch64
@@ -4032,7 +4337,7 @@ gg_unmap:
     mov     rdi, [rax + TN_PTR]
     mov     rsi, [rax + TN_SRS]
     imul    rsi, [rax + TN_D1]
-%ifdef QWEN35
+%if GG_D2
     cmp     qword [rax + TN_SEEN], 4    ; a stack of matrices: all of them
     jne     .nd2
     imul    rsi, [rax + TN_D2]
@@ -6395,6 +6700,30 @@ gg_publish:
     cvtsi2ss xmm0, dword [rel gg_hdr + GH_DIM] ; sqrtf(dim), as llama.cpp scales
     sqrtss  xmm0, xmm0                  ; the embedding
     movd    [rel g_gm_emb], xmm0
+    mov     rax, [rel gg_gm_s]          ; shared KV layers, the KV place
+    mov     [rel g_gm_s], rax
+    mov     rax, [rel gg_gm_kva]
+    mov     [rel g_gm_kva], rax
+    mov     rax, [rel gg_gm + 11*8]     ; experts: count, per token, width
+    mov     [rel g_gm_ne], rax
+    mov     rax, [rel gg_gm + 12*8]
+    mov     [rel g_gm_nk], rax
+    mov     rax, [rel gg_gm + 13*8]
+    mov     [rel g_gm_nf], rax
+    mov     rax, [rel gg_gm + 9*8]      ; per-layer embeddings: width, tables
+    mov     [rel g_gm_ple], rax
+    test    rax, rax
+    jz      .gm_np
+    mov     rax, [rel gg_x_ple]
+    add     rax, rcx
+    mov     [rel g_gm_plemb], rax
+    mov     rax, [rel gg_x_plep]
+    add     rax, rcx
+    mov     [rel g_gm_plprj], rax
+    mov     rax, [rel gg_x_plen]
+    add     rax, rcx
+    mov     [rel g_gm_plnrm], rax
+.gm_np:
     mov     dword [rel g_gm_ready], 0
     mov     qword [rel g_gm_on], 1
 .done:
@@ -6581,6 +6910,12 @@ gg_s_phi3:      db "phi3"
 gg_s_gpt4o:     db "gpt-4o"
 gg_n_ropes:     db "rope_factors_short.weight"
 gg_n_ropes_e:
+gg_n_ple:       db "per_layer_token_embd.weight"
+gg_n_ple_e:
+gg_n_plep:      db "per_layer_model_proj.weight"
+gg_n_plep_e:
+gg_n_plen:      db "per_layer_proj_norm.weight"
+gg_n_plen_e:
 
 %macro KS 2
 %1: db %2
@@ -6748,11 +7083,24 @@ KS gk101, "gemma4.final_logit_softcapping"
 KS gk102, "gemma4.embedding_length_per_layer_input"
 KS gk103, "gemma4.attention.shared_kv_layers"
 KS gk104, "gemma4.expert_count"
+KS gk105, "gemma4.expert_used_count"
+KS gk106, "gemma4.expert_feed_forward_length"
 KS gx24, "post_ffw_norm.weight"         ; gemma4
 KS gx25, "layer_output_scale.weight"
+KS gx26, "ffn_gate_inp.weight"          ; 26B-A4B
+KS gx27, "ffn_gate_inp.scale"
+KS gx28, "ffn_gate_up_exps.weight"
+KS gx29, "ffn_down_exps.weight"
+KS gx30, "ffn_down_exps.scale"
+KS gx31, "pre_ffw_norm_2.weight"
+KS gx32, "post_ffw_norm_1.weight"
+KS gx33, "post_ffw_norm_2.weight"
+KS gx34, "inp_gate.weight"              ; E2B / E4B
+KS gx35, "proj.weight"
+KS gx36, "post_norm.weight"
 gg_s_gemma4:    db "gemma4"
-%define GG_NKEYS 105
-%define GG_NSFX  26
+%define GG_NKEYS 107
+%define GG_NSFX  37
 %endif
 
 align 8
@@ -6905,8 +7253,8 @@ gg_e_range:     db "error: a tensor in the model header lies outside the file", 
 gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
 gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
 gg_e_tokmodel:  db "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)", 10, 0
-gg_e_gmple:     db "error: Gemma 4 with per-layer embeddings or shared KV layers (E2B, E4B) is not supported yet", 10, 0
-gg_e_gmmoe:     db "error: Gemma 4 with experts (26B-A4B) is not supported yet", 10, 0
+gg_e_gmple:     db "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)", 10, 0
+gg_e_gmmoe:     db "error: Gemma 4 experts the engine does not run (at most 256, 16 per token, width in blocks of 32)", 10, 0
 gg_e_gmshape:   db "error: Gemma 4 layer shapes the engine does not run (head widths, KV heads per layer, sliding-window pattern)", 10, 0
 gg_e_gmrank:    db "error: Gemma 4 merges: a merge names a text that is no token, or too many merges", 10, 0
 gg_e_spmarch:   db "error: GGUF file with a SentencePiece tokenizer (tokenizer.ggml.model llama) that is not a llama file", 10, 0
@@ -7013,7 +7361,15 @@ gg_moev:        resq 4                  ; its expert_count, expert_used_count,
 gg_moehave:     resq 1                  ; bit i: value i of gg_moev was read
 gg_d2:          resq 1                  ; gg_tensor: the third dimension wanted (0: none)
 %else
-gg_gm:          resq GG_NGM             ; gemma4: values of keys 93..104 (u32, or float bits)
+gg_d2:          resq 1
+gg_gm_nff:      resq 1                  ; gemma4: entries of gg_gm_ffa (0: feed_forward_length was one number)
+gg_gm_ffa:      resd MODEL_MAX_LAYERS   ; feed_forward_length per layer
+gg_gm_s:        resq 1                  ; layers with a KV cache of their own (the rest read layer S - 2 / S - 1)
+gg_gm_kva:      resq 1                  ; a layer's KV place: sliding layers' KV heads (rows of their width)
+gg_x_ple:       resq 1                  ; image offsets of per_layer_token_embd, per_layer_model_proj,
+gg_x_plep:      resq 1                  ; per_layer_proj_norm (E2B / E4B)
+gg_x_plen:      resq 1
+gg_gm:          resq GG_NGM             ; gemma4: values of keys 93..106 (u32, or float bits)
 gg_gmhave:      resq 1                  ; bit i: value i of gg_gm was read
 gg_gm4:         resq 1                  ; 1: tokenizer.ggml.model gemma4 (merges over SentencePiece texts)
 gg_gm_nkvh:     resq 1                  ; entries of gg_gm_kvh (0: head_count_kv was one number)

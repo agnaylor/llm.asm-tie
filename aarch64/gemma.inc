@@ -14,6 +14,8 @@
 // ============================================================================
         .global g_gm_on, g_gm_hdg, g_gm_kvg, g_gm_win, g_gm_softcap
         .global g_gm_thetag, g_gm_ropeff, g_gm_emb, g_gm_embq4, g_gm_ready
+        .global g_gm_s, g_gm_plemb, g_gm_plprj, g_gm_plnrm, g_gm_plwt
+        .equ    GM_MAX_KX, 16                   // experts per token at most (gguf.s GM_MAX_K)
 
         .text
 // gm_scale(x0 x, x1 n, w2 f32 bits): x[i] *= that, n a multiple of 8.
@@ -265,6 +267,555 @@ gm_softcap:
         ret
         .size gm_softcap, . - gm_softcap
 
+// gm_vmul(x0 x, x1 w, x2 n): x[i] *= w[i], n a multiple of 8. Leaf.
+        .type gm_vmul, %function
+gm_vmul:
+        cbz     x2, 2f
+1:
+        ldp     q0, q1, [x0]
+        ldp     q2, q3, [x1], #32
+        fmul    v0.4s, v0.4s, v2.4s
+        fmul    v1.4s, v1.4s, v3.4s
+        stp     q0, q1, [x0], #32
+        subs    x2, x2, #8
+        b.hi    1b
+2:
+        ret
+        .size gm_vmul, . - gm_vmul
+
+// gm_kvrows -> x9 = the larger of a sliding and a global layer's KV rows
+// (g_ctx's header shape: x19 = g_ctx). Clobbers x9-x11.
+        .type gm_kvrows, %function
+gm_kvrows:
+        ldr     x9, [x19, #CTX_N_KV_HEADS]
+        ldr     x10, [x19, #CTX_HEAD_DIM]
+        mul     x9, x9, x10
+        ADDR    x10, g_gm_hdg
+        ldp     x10, x11, [x10]                 // g_gm_hdg, g_gm_kvg
+        mul     x10, x10, x11
+        cmp     x10, x9
+        csel    x9, x10, x9, hi
+        ret
+        .size gm_kvrows, . - gm_kvrows
+
+// ----------------------------------------------------------------------------
+// gm_ple_fin(x0 pin, x1 tmp, w2 token): the layers' per-layer inputs of a
+// token (E2B, E4B), from pin = per_layer_model_proj x (layers * ple floats):
+// per layer pin_l = rmsnorm(pin_l, eps / (1 / sqrtf(dim))^2) * (proj_norm /
+// sqrtf(2)); then pin += row * (sqrtf(ple) / sqrtf(2)), the token's row of
+// per_layer_token_embd dequantized into tmp (x86 gm_ple_fin). x19 = g_ctx.
+// Thread-safe (chunk rows on the pool).
+// ----------------------------------------------------------------------------
+        .type gm_ple_fin, %function
+gm_ple_fin:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        mov     x20, x0
+        mov     x21, x1
+        ldr     x22, [x19, #CTX_N_LAYERS]
+        ADDR    x9, g_gm_ple
+        ldr     x23, [x9]
+        mul     x22, x22, x23                   // layers * ple
+        add     x9, x22, x22, lsr #4            // a Q8_0 row: K + K / 16 bytes
+        ADDR    x10, g_gm_plemb
+        ldr     x10, [x10]
+        mov     w2, w2
+        madd    x0, x2, x9, x10
+        mov     x1, x21
+        mov     x2, x22
+        bl      dequant_row_q8_0
+        mov     x0, x21
+        mov     x1, x22
+        ADDR    x9, gm_ptsc
+        ldr     w2, [x9]
+        bl      gm_scale
+        mov     x9, #0
+        str     x9, [sp, #48]
+1:
+        ldr     x9, [sp, #48]
+        cmp     x9, x22
+        b.hs    2f
+        add     x0, x20, x9, lsl #2
+        mov     x1, x0
+        ADDR    x2, gm_plw
+        ldr     x2, [x2]
+        mov     x3, x23
+        ADDR    x10, gm_peps
+        ldr     s0, [x10]
+        bl      rmsnorm_avx2
+        ldr     x9, [sp, #48]
+        add     x9, x9, x23
+        str     x9, [sp, #48]
+        b       1b
+2:
+        mov     x0, x20
+        mov     x1, x21
+        mov     x2, x22
+        bl      vec_add_avx2
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size gm_ple_fin, . - gm_ple_fin
+
+// ----------------------------------------------------------------------------
+// gm_ple_layer(x0 x, x1 pin_l, x2 xb, x3 layer-table entry): x += rmsnorm(
+// W_proj (gelu(W_gate x) * pin_l), post_norm), one token (gemma_forward);
+// gm_pg the gate. x19 = g_ctx.
+// ----------------------------------------------------------------------------
+        .type gm_ple_layer, %function
+gm_ple_layer:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        mov     x20, x0
+        mov     x21, x1
+        mov     x22, x2
+        mov     x23, x3
+        ADDR    x24, g_gm_ple
+        ldr     x24, [x24]
+        ADDR    x25, gm_pg
+        ldr     x25, [x25]
+        ldrb    w0, [x23, #LT_GM_WT_PG]
+        bl      matmul_set_wq4
+        ldr     x0, [x23, #LT_GM_PG]
+        mov     x1, x20
+        mov     x2, x25
+        mov     x3, x24
+        ldr     x4, [x19, #CTX_DIM]
+        bl      tp_matmul_q8_0
+        mov     x0, x25
+        mov     x1, x21
+        mov     x2, x24
+        bl      gm_gelu_mul
+        ldrb    w0, [x23, #LT_GM_WT_PP]
+        bl      matmul_set_wq4
+        ldr     x0, [x23, #LT_GM_PP]
+        mov     x1, x25
+        mov     x2, x22
+        ldr     x3, [x19, #CTX_DIM]
+        mov     x4, x24
+        bl      tp_matmul_q8_0
+        mov     w0, #0
+        bl      matmul_set_wq4
+        mov     x0, x22
+        mov     x1, x22
+        ldr     x2, [x23, #LT_GM_PN]
+        ldr     x3, [x19, #CTX_DIM]
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        mov     x0, x20
+        mov     x1, x22
+        ldr     x2, [x19, #CTX_DIM]
+        bl      vec_add_avx2
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size gm_ple_layer, . - gm_ple_layer
+
+// ----------------------------------------------------------------------------
+// gm_route(x0 logits, x1 sel, x2 w, x3 lv): the experts a token takes
+// (26B-A4B), x86 gm_route: the g_gm_nk largest logits (larger first; an equal
+// logit keeps the lower id; NaN as -inf, -0 as +0) into sel (u32) / lv, their
+// weights w_j = e_j / S, e_j = (float)exp_f64(l_j - l_max), S their float sum
+// in rank order, into w. Thread-safe.
+// ----------------------------------------------------------------------------
+        .type gm_route, %function
+gm_route:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x12, x3                         // lv
+        mov     x13, x1                         // sel
+        mov     x22, x2                         // w
+        mov     x21, x3
+        ADDR    x9, g_gm_ne
+        ldp     x14, x15, [x9]                  // experts, per token
+        mov     x16, #0                         // e
+        mov     x17, #0                         // entries
+        movi    v3.2s, #0
+        mov     w9, #0xFF800000
+        fmov    s4, w9                          // -inf
+1:
+        cmp     x16, x14
+        b.hs    6f
+        ldr     s0, [x0, x16, lsl #2]
+        fcmp    s0, s0
+        fcsel   s0, s4, s0, vs                  // NaN -> -inf
+        fadd    s0, s0, s3                      // -0 -> +0
+        cmp     x17, x15
+        b.lo    2f
+        sub     x9, x15, #1
+        ldr     s1, [x12, x9, lsl #2]
+        fcmp    s0, s1
+        b.ls    5f                              // not above the last: out
+        mov     x11, x9                         // full: the last one drops out
+        b       3f
+2:
+        mov     x11, x17
+        add     x17, x17, #1
+3:
+        cbz     x11, 4f
+        sub     x9, x11, #1
+        ldr     s1, [x12, x9, lsl #2]
+        fcmp    s1, s0
+        b.ge    4f                              // stays ahead (larger, or equal with a lower id)
+        str     s1, [x12, x11, lsl #2]
+        ldr     w10, [x13, x9, lsl #2]
+        str     w10, [x13, x11, lsl #2]
+        mov     x11, x9
+        b       3b
+4:
+        str     s0, [x12, x11, lsl #2]
+        str     w16, [x13, x11, lsl #2]
+5:
+        add     x16, x16, #1
+        b       1b
+6:
+        mov     x19, x15                        // weights: exp(l_j - l_max) in f64, as f32
+        mov     x20, #0
+        str     wzr, [sp, #48]                  // S (exp_f64 clobbers v0-v3, x9, x10)
+7:
+        ldr     s0, [x21, x20, lsl #2]
+        ldr     s1, [x21]
+        fsub    s0, s0, s1
+        fcvt    d0, s0
+        bl      exp_f64
+        fcvt    s0, d0
+        str     s0, [x22, x20, lsl #2]
+        ldr     s5, [sp, #48]
+        fadd    s5, s5, s0
+        str     s5, [sp, #48]
+        add     x20, x20, #1
+        cmp     x20, x19
+        b.lo    7b
+        ldr     s5, [sp, #48]
+        mov     x20, #0
+8:
+        ldr     s0, [x22, x20, lsl #2]
+        fdiv    s0, s0, s5
+        str     s0, [x22, x20, lsl #2]
+        add     x20, x20, #1
+        cmp     x20, x19
+        b.lo    8b
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size gm_route, . - gm_route
+
+// ----------------------------------------------------------------------------
+// gm_moe_rt(x0 layer-table entry, x1 x, x2 xr, x3 logits, x4 sel, x5 w, x6
+// lv, x7 xe): a token's route (26B-A4B), x86 gm_moe_rt: xr = rmsnorm(x) *
+// (1 / sqrtf(dim)) * ffn_gate_inp.scale; logits[e] = router[e] . xr
+// (dot_f32_avx2); gm_route; xe = rmsnorm(x, pre_ffw_norm_2). x19 = g_ctx.
+// Thread-safe.
+// ----------------------------------------------------------------------------
+        .type gm_moe_rt, %function
+gm_moe_rt:
+        stp     x29, x30, [sp, #-112]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        stp     x26, x27, [sp, #64]
+        str     x28, [sp, #80]
+        mov     x27, x0
+        mov     x26, x1
+        mov     x24, x2
+        mov     x23, x3
+        stp     x4, x5, [sp, #88]
+        mov     x28, x6
+        mov     x22, x7
+        ldr     x25, [x19, #CTX_DIM]
+        mov     x0, x24
+        mov     x1, x26
+        ADDR    x2, gm_onesd
+        ldr     x2, [x2]
+        mov     x3, x25
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x9, gm_rdim
+        ldr     w2, [x9]
+        bl      gm_scale
+        mov     x0, x24
+        ldr     x1, [x27, #LT_GM_RS]
+        mov     x2, x25
+        bl      gm_vmul
+        mov     x20, #0                         // e
+        ldr     x21, [x27, #LT_MOE_ROUTER]
+1:
+        ADDR    x9, g_gm_ne
+        ldr     x9, [x9]
+        cmp     x20, x9
+        b.hs    2f
+        mul     x0, x20, x25
+        add     x0, x21, x0, lsl #2
+        mov     x1, x24
+        mov     x2, x25
+        bl      dot_f32_avx2
+        str     s0, [x23, x20, lsl #2]
+        add     x20, x20, #1
+        b       1b
+2:
+        mov     x0, x23
+        ldp     x1, x2, [sp, #88]
+        mov     x3, x28
+        bl      gm_route
+        mov     x0, x22
+        mov     x1, x26
+        ldr     x2, [x27, #LT_GM_P2]
+        mov     x3, x25
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x26, x27, [sp, #64]
+        ldr     x28, [sp, #80]
+        ldp     x29, x30, [sp], #112
+        ret
+        .size gm_moe_rt, . - gm_moe_rt
+
+// ----------------------------------------------------------------------------
+// gm_range(x0 kind, x3 i0, x4 i1): gm_moe's pool jobs (gqa_attn_range, packed
+// argument 3). Kind 0: router logits of experts [i0, i1) (dot_f32_avx2 on
+// gm_xr); kind 1: row blocks [i0, i1) of the k experts' gate | up rows: block
+// b is rows 4 (b mod F/2) .. of [gate F | up F] of the expert of rank b /
+// (F / 2) (matmul_q8_0_range on the quantized xe), into gm_hall + its rank's
+// 2F floats. Thread-safe (items write their own outputs).
+// ----------------------------------------------------------------------------
+        .type gm_range, %function
+gm_range:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        mov     x20, x3
+        mov     x21, x4
+        ADDR    x19, g_ctx
+        cbnz    x0, 3f
+1:
+        cmp     x20, x21
+        b.hs    9f
+        ADDR    x9, gmj_rt
+        ldr     x9, [x9]
+        ldr     x2, [x19, #CTX_DIM]
+        mul     x10, x20, x2
+        add     x0, x9, x10, lsl #2
+        ADDR    x1, gm_xr
+        ldr     x1, [x1]
+        bl      dot_f32_avx2
+        ADDR    x9, gm_lg
+        ldr     x9, [x9]
+        str     s0, [x9, x20, lsl #2]
+        add     x20, x20, #1
+        b       1b
+3:
+        ADDR    x9, g_gm_nf
+        ldr     x22, [x9]
+        lsr     x23, x22, #1                    // blocks per expert
+4:
+        cmp     x20, x21
+        b.hs    9f
+        udiv    x9, x20, x23                    // rank
+        msub    x10, x9, x23, x20               // block in the expert
+        sub     x11, x21, x20                   // blocks left in the job
+        sub     x12, x23, x10                   // ... in this expert
+        cmp     x11, x12
+        csel    x11, x11, x12, lo
+        ADDR    x12, gm_sel
+        ldr     w12, [x12, x9, lsl #2]          // e
+        ADDR    x13, gmj_egu
+        ldp     x13, x14, [x13]                 // gmj_egu, gmj_rsgu
+        madd    x0, x12, x14, x13
+        ADDR    x2, gm_hall
+        ldr     x2, [x2]
+        mul     x15, x9, x22
+        add     x2, x2, x15, lsl #3             // gm_hall + rank * 2F
+        mov     x1, #0
+        ldr     x3, [x19, #CTX_DIM]
+        lsl     x4, x10, #2
+        add     x5, x10, x11
+        lsl     x5, x5, #2
+        add     x20, x20, x11
+        bl      matmul_q8_0_range
+        b       4b
+9:
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size gm_range, . - gm_range
+
+// ----------------------------------------------------------------------------
+// gm_moe(x0 layer-table entry, x1 x): the experts of a 26B-A4B layer for one
+// token (x86 gm_moe): router input xr = rmsnorm(x) * (1 / sqrtf(dim)) *
+// ffn_gate_inp.scale; logits[e] = router[e] . xr (dot_f32_avx2); gm_route;
+// xe = rmsnorm(x, pre_ffw_norm_2); per selected expert j (rank order): h =
+// gelu(gate_e xe) * (up_e xe); y = (down_e h) * scale[e] * w_j; gm_mo = y_0 +
+// y_1 + ... (rank order). x19 = g_ctx.
+// ----------------------------------------------------------------------------
+        .type gm_moe, %function
+gm_moe:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        stp     x26, x27, [sp, #64]
+        str     x28, [sp, #80]
+        mov     x27, x0
+        mov     x26, x1
+        ldr     x25, [x19, #CTX_DIM]
+        ADDR    x0, gm_xr                       // router input: rmsnorm(x) * (1 / sqrtf(dim))
+        ldr     x0, [x0]                        // * ffn_gate_inp.scale
+        mov     x1, x26
+        ADDR    x2, gm_onesd
+        ldr     x2, [x2]
+        mov     x3, x25
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        ADDR    x0, gm_xr
+        ldr     x0, [x0]
+        mov     x1, x25
+        ADDR    x9, gm_rdim
+        ldr     w2, [x9]
+        bl      gm_scale
+        ADDR    x0, gm_xr
+        ldr     x0, [x0]
+        ldr     x1, [x27, #LT_GM_RS]
+        mov     x2, x25
+        bl      gm_vmul
+        ldr     x9, [x27, #LT_MOE_ROUTER]       // the logits: a pool job over the experts
+        ADDR    x10, gmj_rt
+        str     x9, [x10]
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #3
+        ADDR    x3, g_gm_ne
+        ldr     x3, [x3]
+        bl      tp_gqa_attn
+        ADDR    x0, gm_lg
+        ldr     x0, [x0]
+        ADDR    x1, gm_sel
+        ADDR    x2, gm_w
+        ADDR    x3, gm_lv
+        bl      gm_route
+        ADDR    x0, gm_xe
+        ldr     x0, [x0]
+        mov     x1, x26
+        ldr     x2, [x27, #LT_GM_P2]
+        mov     x3, x25
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        // bytes of an expert's gate | up rows (2F of dim) and down rows (dim of F)
+        ADDR    x9, g_gm_nf
+        ldr     x24, [x9]                       // F
+        ldrb    w10, [x27, #LT_MOE_WT_GU]
+        cmp     w10, #2
+        lsr     x11, x25, #1
+        csel    x11, x11, x25, eq
+        add     x11, x11, x25, lsr #4
+        mul     x22, x11, x24
+        lsl     x22, x22, #1
+        ldrb    w10, [x27, #LT_MOE_WT_DOWN]
+        cmp     w10, #2
+        lsr     x11, x24, #1
+        csel    x11, x11, x24, eq
+        add     x11, x11, x24, lsr #4
+        mul     x23, x11, x25
+        // gate | up of the k experts: xe quantized once, one pool job (gm_range kind 1)
+        ADDR    x0, gm_xe
+        ldr     x0, [x0]
+        mov     x1, x25
+        bl      quantize_x_q8_0
+        ldrb    w0, [x27, #LT_MOE_WT_GU]
+        bl      matmul_set_wq4
+        ldr     x9, [x27, #LT_MOE_GU]
+        ADDR    x10, gmj_egu
+        stp     x9, x22, [x10]                  // gmj_egu, gmj_rsgu
+        mov     x0, #1
+        mov     x1, #0
+        mov     x2, #3
+        ADDR    x3, g_gm_nk
+        ldr     x3, [x3]
+        mul     x3, x3, x24
+        lsr     x3, x3, #1                      // k * 2F / 4 row blocks
+        bl      tp_gqa_attn
+        mov     x20, #0                         // j
+3:
+        ADDR    x9, g_gm_nk
+        ldr     x9, [x9]
+        cmp     x20, x9
+        b.hs    6f
+        ADDR    x9, gm_sel
+        ldr     w21, [x9, x20, lsl #2]          // e
+        ADDR    x0, gm_hall
+        ldr     x0, [x0]
+        mul     x9, x20, x24
+        add     x0, x0, x9, lsl #3              // its gate | up
+        mov     x28, x0
+        add     x1, x0, x24, lsl #2
+        mov     x2, x24
+        bl      gm_gelu_mul
+        ldrb    w0, [x27, #LT_MOE_WT_DOWN]
+        bl      matmul_set_wq4
+        mov     x1, x28                         // h
+        ADDR    x9, gm_y
+        ldr     x28, [x9]
+        cbnz    x20, 4f
+        ADDR    x9, gm_mo                       // the first expert's straight into the sum
+        ldr     x28, [x9]
+4:
+        ldr     x0, [x27, #LT_MOE_DOWN]
+        madd    x0, x21, x23, x0
+        mov     x2, x28
+        mov     x3, x25
+        mov     x4, x24
+        bl      tp_matmul_q8_0
+        ldr     x9, [x27, #LT_GM_DS]
+        ldr     w2, [x9, x21, lsl #2]
+        mov     x0, x28
+        mov     x1, x25
+        bl      gm_scale
+        ADDR    x9, gm_w
+        ldr     w2, [x9, x20, lsl #2]
+        mov     x0, x28
+        mov     x1, x25
+        bl      gm_scale
+        cbz     x20, 5f
+        ADDR    x0, gm_mo
+        ldr     x0, [x0]
+        mov     x1, x28
+        mov     x2, x25
+        bl      vec_add_avx2
+5:
+        add     x20, x20, #1
+        b       3b
+6:
+        mov     w0, #0
+        bl      matmul_set_wq4
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x26, x27, [sp, #64]
+        ldr     x28, [sp, #80]
+        ldp     x29, x30, [sp], #96
+        ret
+        .size gm_moe, . - gm_moe
+
 // gm_setup: once per model (g_gm_ready): the global layers' q | k | v,
 // attention output and score / merge buffers, their RoPE inverse frequencies
 // (base g_gm_thetag over g_gm_hdg dims, divided by rope_freqs.weight) and
@@ -278,11 +829,10 @@ gm_setup:
         ADDR    x19, g_ctx
         ADDR    x20, g_gm_hdg
         ldr     x20, [x20]
+        bl      gm_kvrows
+        mov     x11, x9                         // KV rows (the larger kind)
         ldr     x9, [x19, #CTX_N_HEADS]
         mul     x10, x9, x20                    // q rows
-        ldr     x11, [x19, #CTX_N_KV_HEADS]
-        ldr     x12, [x19, #CTX_HEAD_DIM]
-        mul     x11, x11, x12                   // KV rows (the larger)
         add     x12, x10, x11, lsl #1
         lsl     x12, x12, #2
         add     x12, x12, #4095
@@ -349,11 +899,11 @@ gm_setup:
         b.ne    1b
 2:
         // gemma_chunk's rows: x, xb, q | k | v, attention, gate | up, cos | sin
+        bl      gm_kvrows
+        mov     x11, x9
+        ldr     x12, [x19, #CTX_HEAD_DIM]
         ldr     x9, [x19, #CTX_N_HEADS]
         mul     x10, x9, x20                    // q rows
-        ldr     x11, [x19, #CTX_N_KV_HEADS]
-        ldr     x12, [x19, #CTX_HEAD_DIM]
-        mul     x11, x11, x12
         add     x13, x10, x11, lsl #1
         lsl     x13, x13, #2 + GM_CB_SHIFT      // q | k | v
         lsl     x14, x10, #2 + GM_CB_SHIFT      // attention
@@ -388,6 +938,14 @@ gm_setup:
         str     x0, [x10, #32]                  // gmc_gu
         add     x0, x0, x16
         str     x0, [x10, #40]                  // gmc_rope
+        ADDR    x9, g_gm_kva                    // a layer's KV place: rows of max_seq
+        ldr     x9, [x9]
+        ldr     x10, [x19, #CTX_HEAD_DIM]
+        mul     x9, x9, x10
+        ADDR    x10, gm_kvlr
+        str     x9, [x10]
+        bl      gm_setup2
+        cbnz    x0, 9f
         ADDR    x9, g_gm_ready
         mov     w10, #1
         str     w10, [x9]
@@ -401,6 +959,180 @@ gm_setup:
         ldp     x29, x30, [sp], #48
         ret
         .size gm_setup, . - gm_setup
+
+// gm_setup2 (gm_setup): the buffers of the per-layer embeddings (E2B, E4B:
+// the layers' inputs, a dequantized row, the gate, per chunk row;
+// proj_norm / sqrtf(2)) and of the experts (26B-A4B: ones, the router's input
+// and logits, the experts' input, gate | up, an expert's output, their sum);
+// x86 gm_setup2. -> x0 = 0, or -1: no memory. x19 = g_ctx.
+        .type gm_setup2, %function
+gm_setup2:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        ADDR    x9, g_gm_ple
+        ldr     x20, [x9]                       // ple
+        ldr     x21, [x19, #CTX_N_LAYERS]
+        mul     x21, x21, x20
+        lsl     x21, x21, #GM_CB_SHIFT          // layers * ple per chunk row
+        lsl     x22, x20, #GM_CB_SHIFT          // the gate per chunk row
+        add     x0, x22, x21, lsl #1
+        add     x0, x0, x20
+        mov     x23, #0
+        ADDR    x9, g_gm_ne
+        ldr     x10, [x9]
+        cbz     x10, 1f
+        ldr     x11, [x19, #CTX_DIM]
+        mov     x12, #5
+        mul     x23, x11, x12                   // ones, router input, experts' input, output, sum
+        add     x23, x23, x10                   // logits
+        ldr     x10, [x9, #16]                  // g_gm_nf
+        add     x23, x23, x10, lsl #1           // gate | up
+        ldr     x14, [x9, #8]                   // decode: the k experts' gate | up
+        lsl     x15, x10, #1
+        madd    x23, x14, x15, x23
+        // chunk rows (GM_CB each): router input, logits, experts' input, sel | w | lv
+        // (16 each), gate | up, the k outputs; the list (16); counts, cursors
+        mov     x12, #3
+        mul     x13, x11, x12
+        ldr     x12, [x9]                       // E
+        add     x13, x13, x12
+        add     x13, x13, #64
+        add     x13, x13, x10, lsl #1
+        ldr     x14, [x9, #8]                   // k
+        madd    x13, x11, x14, x13
+        add     x23, x23, x13, lsl #GM_CB_SHIFT
+        add     x23, x23, x12, lsl #1
+        add     x23, x23, #16
+1:
+        add     x0, x0, x23
+        cbz     x0, 7f
+        lsl     x0, x0, #2
+        add     x0, x0, #4095
+        add     x0, x0, #4096
+        and     x0, x0, #~4095
+        bl      sys_mmap_anon
+        tbnz    x0, #63, 9f
+        cbz     x0, 9f
+        cbz     x20, 4f
+        ADDR    x9, gm_pin
+        str     x0, [x9]
+        add     x0, x0, x21, lsl #2
+        str     x0, [x9, #8]                    // gm_ptmp
+        add     x0, x0, x21, lsl #2
+        str     x0, [x9, #16]                   // gm_plw
+        ADDR    x10, g_gm_plnrm                 // plw = proj_norm * (1 / sqrtf(2))
+        ldr     x10, [x10]
+        fmov    s1, #1.0
+        fmov    s2, #2.0
+        fsqrt   s2, s2
+        fdiv    s1, s1, s2
+        mov     x11, #0
+2:
+        ldr     s0, [x10, x11, lsl #2]
+        fmul    s0, s1, s0
+        str     s0, [x0, x11, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, x20
+        b.lo    2b
+        add     x0, x0, x20, lsl #2
+        str     x0, [x9, #24]                   // gm_pg
+        add     x0, x0, x22, lsl #2
+        // eps / (1 / sqrtf(dim))^2; sqrtf(ple) / sqrtf(2) (llama.cpp's float operations)
+        ldr     x10, [x19, #CTX_DIM]
+        scvtf   s3, x10
+        fsqrt   s3, s3
+        fmov    s1, #1.0
+        fdiv    s1, s1, s3
+        fmul    s1, s1, s1
+        ldr     s3, [x19, #CTX_RMS_EPS]
+        fdiv    s3, s3, s1
+        ADDR    x10, gm_peps
+        str     s3, [x10]
+        scvtf   s3, x20
+        fsqrt   s3, s3
+        fdiv    s3, s3, s2
+        ADDR    x10, gm_ptsc
+        str     s3, [x10]
+4:
+        cbz     x23, 7f
+        ldr     x11, [x19, #CTX_DIM]
+        ADDR    x9, gm_onesd
+        str     x0, [x9]
+        fmov    s0, #1.0
+        mov     x12, #0
+5:
+        str     s0, [x0, x12, lsl #2]
+        add     x12, x12, #1
+        cmp     x12, x11
+        b.lo    5b
+        add     x0, x0, x11, lsl #2
+        str     x0, [x9, #8]                    // gm_xr
+        add     x0, x0, x11, lsl #2
+        str     x0, [x9, #16]                   // gm_xe
+        add     x0, x0, x11, lsl #2
+        str     x0, [x9, #24]                   // gm_y
+        add     x0, x0, x11, lsl #2
+        str     x0, [x9, #32]                   // gm_mo
+        add     x0, x0, x11, lsl #2
+        str     x0, [x9, #40]                   // gm_lg
+        ADDR    x10, g_gm_ne
+        ldr     x10, [x10]
+        add     x0, x0, x10, lsl #2
+        str     x0, [x9, #48]                   // gm_hb
+        ADDR    x12, g_gm_nf
+        ldr     x12, [x12]
+        add     x0, x0, x12, lsl #3
+        ADDR    x9, gm_hall                     // decode: the k experts' gate | up
+        str     x0, [x9]
+        ADDR    x14, g_gm_nk
+        ldr     x14, [x14]
+        mul     x15, x14, x12
+        add     x0, x0, x15, lsl #3
+        ADDR    x9, gmc_mxr                     // chunk rows
+        lsl     x13, x11, #(GM_CB_SHIFT + 2)
+        str     x0, [x9]                        // gmc_mxr
+        add     x0, x0, x13
+        str     x0, [x9, #8]                    // gmc_mxe
+        add     x0, x0, x13
+        str     x0, [x9, #16]                   // gmc_mys
+        ADDR    x14, g_gm_nk
+        ldr     x14, [x14]
+        madd    x0, x13, x14, x0
+        str     x0, [x9, #24]                   // gmc_mlg
+        add     x0, x0, x10, lsl #(GM_CB_SHIFT + 2)
+        str     x0, [x9, #32]                   // gmc_msel
+        add     x0, x0, #(64 << GM_CB_SHIFT)
+        str     x0, [x9, #40]                   // gmc_mw
+        add     x0, x0, #(64 << GM_CB_SHIFT)
+        str     x0, [x9, #48]                   // gmc_mlv
+        add     x0, x0, #(64 << GM_CB_SHIFT)
+        str     x0, [x9, #56]                   // gmc_mh
+        add     x0, x0, x12, lsl #(GM_CB_SHIFT + 3)
+        str     x0, [x9, #64]                   // gmc_mlst
+        add     x0, x0, #(64 << GM_CB_SHIFT)
+        str     x0, [x9, #72]                   // gmc_mcnt
+        add     x0, x0, x10, lsl #2
+        add     x0, x0, #4
+        str     x0, [x9, #80]                   // gmc_mcur
+        scvtf   s3, x11                         // the router's input scale 1 / sqrtf(dim)
+        fsqrt   s3, s3
+        fmov    s1, #1.0
+        fdiv    s1, s1, s3
+        ADDR    x10, gm_rdim
+        str     s1, [x10]
+7:
+        mov     x0, #0
+        b       8f
+9:
+        mov     x0, #-1
+8:
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size gm_setup2, . - gm_setup2
 
 // ----------------------------------------------------------------------------
 // void gemma_forward(x0 token, x1 pos, x2 compute_logits): transformer_forward
@@ -509,6 +1241,30 @@ gemma_forward:
         ADDR    x9, g_gm_emb
         ldr     w2, [x9]
         bl      gm_scale
+        ADDR    x9, g_gm_ple                    // E2B / E4B: the layers' per-layer inputs
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        ADDR    x9, g_gm_plwt
+        ldr     w0, [x9]
+        bl      matmul_set_wq4
+        ADDR    x0, g_gm_plprj
+        ldr     x0, [x0]
+        ldr     x1, [x19, #CTX_BUF_X]
+        ADDR    x2, gm_pin
+        ldr     x2, [x2]
+        ADDR    x9, g_gm_ple
+        ldr     x3, [x9]
+        ldr     x9, [x19, #CTX_N_LAYERS]
+        mul     x3, x3, x9
+        ldr     x4, [x19, #CTX_DIM]
+        bl      tp_matmul_q8_0
+        mov     w0, #0
+        bl      matmul_set_wq4
+        ADDR    x0, gm_pin
+        ldp     x0, x1, [x0]                    // gm_pin, gm_ptmp
+        mov     w2, w28
+        bl      gm_ple_fin
+1:
 
         // RoPE tables at pos: the sliding layers' (g_ctx's), the global layers'
         ldr     x0, [x20, #GMS_COS]
@@ -541,6 +1297,13 @@ gemma_forward:
         ldr     x10, [x19, #CTX_N_LAYERS]
         cmp     x9, x10
         b.hs    .Lgf_layers_done
+        ldr     x10, [sp, #GF_CL]               // no logits wanted: layers from S on write
+        cbnz    x10, 1f                         // no KV, nothing after them is read
+        ADDR    x10, g_gm_s
+        ldr     x10, [x10]
+        cmp     x9, x10
+        b.hs    .Lgf_layers_done
+1:
         ldr     x9, [x27, #LT_GM_FL]
         tbz     x9, #0, 2f                      // GMF_SWA
         ldr     x10, [x20, #GMS_HD]
@@ -625,21 +1388,45 @@ gemma_forward:
         ldr     x0, [x27, #LT_SLOT + 4*8]
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_BUF_GATE]
-        ldr     x3, [x19, #CTX_HIDDEN_DIM]
+        ldr     x3, [x27, #LT_GM_HID]
         add     x3, x3, x3
         ldr     x4, [x19, #CTX_DIM]
         bl      tp_matmul_q8_0
         ldr     x0, [x19, #CTX_BUF_GATE]
-        ldr     x1, [x19, #CTX_BUF_UP]
-        ldr     x2, [x19, #CTX_HIDDEN_DIM]
+        ldr     x2, [x27, #LT_GM_HID]
+        add     x1, x0, x2, lsl #2
         bl      gm_gelu_mul
         SET_WT  LT_WT_DOWN                       // Q8_0 or Q4_K rows
         ldr     x0, [x27, #LT_SLOT + 5*8]
         ldr     x1, [x19, #CTX_BUF_GATE]
         ldr     x2, [x19, #CTX_BUF_XB]
         ldr     x3, [x19, #CTX_DIM]
-        ldr     x4, [x19, #CTX_HIDDEN_DIM]
+        ldr     x4, [x27, #LT_GM_HID]
         bl      tp_matmul_q8_0
+        ldr     x9, [x27, #LT_GM_FL]            // 26B-A4B: xb = rmsnorm(xb, post_ffw_norm_1)
+        tbz     x9, #3, 1f                      // + rmsnorm(experts, post_ffw_norm_2)
+        ldr     x0, [x19, #CTX_BUF_XB]
+        mov     x1, x0
+        ldr     x2, [x27, #LT_GM_P1]
+        ldr     x3, [x19, #CTX_DIM]
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        mov     x0, x27
+        ldr     x1, [x19, #CTX_BUF_X]
+        bl      gm_moe
+        ADDR    x0, gm_mo
+        ldr     x0, [x0]
+        mov     x1, x0
+        ldr     x2, [x27, #LT_GM_PO2]
+        ldr     x3, [x19, #CTX_DIM]
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        ldr     x0, [x19, #CTX_BUF_XB]
+        ADDR    x1, gm_mo
+        ldr     x1, [x1]
+        ldr     x2, [x19, #CTX_DIM]
+        bl      vec_add_avx2
+1:
         ldr     x0, [x19, #CTX_BUF_XB]
         mov     x1, x0
         ldr     x2, [x27, #LT_SLOT + 10*8]
@@ -650,6 +1437,19 @@ gemma_forward:
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
+        ADDR    x9, g_gm_ple                    // E2B / E4B: x += the layer's per-layer embedding
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        ldr     x10, [sp, #GF_L]
+        mul     x10, x10, x9
+        ADDR    x1, gm_pin
+        ldr     x1, [x1]
+        add     x1, x1, x10, lsl #2
+        ldr     x0, [x19, #CTX_BUF_X]
+        ldr     x2, [x19, #CTX_BUF_XB]
+        mov     x3, x27
+        bl      gm_ple_layer
+1:
         // x *= layer_output_scale
         ldr     x9, [x27, #LT_SLOT + 11*8]
         ldr     w2, [x9]
@@ -751,6 +1551,7 @@ gm_prep:
         ldr     x9, [x19, #CTX_N_KV_HEADS]
         str     x9, [sp, #GF_KV]
         ldr     x9, [x27, #LT_GM_FL]
+        tbnz    x9, #2, .Lgpr_q                 // GMF_SH: q's norm and RoPE only
         tbnz    x9, #1, 4f                      // GMF_V
         ldr     x0, [sp, #GP_K]                 // v = the raw k rows
         ldr     x1, [sp, #GP_V]
@@ -788,11 +1589,12 @@ gm_prep:
         ldr     x4, [sp, #GF_HD]
         bl      rope_apply_avx2
 
-        // K, V at cache[l, kv_h, pos]: layer place l * max_seq * header KV rows
+        // K, V at cache[l, kv_h, pos]: layer place l * max_seq * gm_kvlr rows
         ldr     x9, [sp, #GF_L]
         ldr     x10, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x10
-        ldr     x10, [x20, #GMS_KVD]
+        ADDR    x10, gm_kvlr
+        ldr     x10, [x10]
         mul     x9, x9, x10
         lsl     x9, x9, #2
         KVHALF  x9, x10
@@ -839,6 +1641,18 @@ gm_prep:
         b       .Lgpr_kv_done
 .Lgpr_kvh:
         KV_STORE_H
+        b       .Lgpr_kv_done
+.Lgpr_q:
+        ldr     x21, [sp, #GP_Q]
+        ldr     x22, [x19, #CTX_N_HEADS]
+        ldr     x23, [x27, #LT_SLOT + 6*8]
+        GM_HEADS
+        ldr     x0, [sp, #GP_Q]
+        ldr     x1, [sp, #GP_COS]
+        ldr     x2, [sp, #GP_SIN]
+        ldr     x3, [x19, #CTX_N_HEADS]
+        ldr     x4, [sp, #GF_HD]
+        bl      rope_apply_avx2
 .Lgpr_kv_done:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -897,10 +1711,11 @@ gm_attn:
         str     x9, [x10]
         ADDR    x10, ga_pair
         str     xzr, [x10]
+        ldr     x2, [x0, #LT_GM_KVL]            // the KV of this layer, or of the one it reads
         ldr     x10, [x19, #CTX_MAX_SEQ]        // the layer's place in the cache:
-        mul     x0, x2, x10                     // l * max_seq * header KV rows
-        ADDR    x10, gm_save
-        ldr     x10, [x10, #GMS_KVD]
+        mul     x0, x2, x10                     // l * max_seq * gm_kvlr rows
+        ADDR    x10, gm_kvlr
+        ldr     x10, [x10]
         mul     x0, x0, x10
         lsl     x0, x0, #2
         KVHALF  x0, x10
@@ -999,9 +1814,13 @@ gemma_chunk:
         mul     x10, x10, x9                    // q rows of the global layers
         lsl     x11, x10, #2
         str     x11, [sp, #GC_ATT]
-        ldr     x11, [x19, #CTX_N_KV_HEADS]
+        mov     x13, x9
+        mov     x14, x10
+        bl      gm_kvrows                       // KV rows (the larger kind)
+        mov     x11, x9
+        mov     x9, x13
+        mov     x10, x14
         ldr     x12, [x19, #CTX_HEAD_DIM]
-        mul     x11, x11, x12                   // KV rows of the sliding ones
         add     x10, x10, x11, lsl #1
         lsl     x10, x10, #2
         str     x10, [sp, #GC_QKV]
@@ -1054,12 +1873,41 @@ gemma_chunk:
         ldr     x9, [sp, #GC_N]
         cmp     x21, x9
         b.lo    .Lgc_emb
+        ADDR    x9, g_gm_ple                    // E2B / E4B: per_layer_model_proj x_b for every
+        ldr     x9, [x9]                        // row, then each row's per-layer inputs
+        cbz     x9, 1f
+        GC_RUN  GMP_XQ
+        ADDR    x9, g_gm_plwt
+        ldr     w0, [x9]
+        bl      matmul_set_wq4
+        ADDR    x0, g_gm_plprj
+        ldr     x0, [x0]
+        ADDR    x9, g_gm_ple
+        ldr     x3, [x9]
+        ldr     x9, [x19, #CTX_N_LAYERS]
+        mul     x3, x3, x9
+        ldr     x4, [x19, #CTX_DIM]
+        ADDR    x9, gm_pin
+        ldr     x5, [x9]
+        lsl     x6, x3, #2
+        bl      .Lgc_mm
+        mov     w0, #0
+        bl      matmul_set_wq4
+        ldr     x9, [sp, #GC_TOK]
+        ADDR    x10, gmp_tok
+        str     x9, [x10]
+        GC_RUN  GMP_PF
+1:
 
         str     xzr, [sp, #GC_L]
         ldr     x27, [x19, #CTX_LAYER_TAB]
 .Lgc_layer:
         ldr     x9, [sp, #GC_L]
         ldr     x10, [x19, #CTX_N_LAYERS]
+        cmp     x9, x10
+        b.hs    .Lgc_layers_done
+        ADDR    x10, g_gm_s                     // layers from S on write no KV and a chunk
+        ldr     x10, [x10]                      // takes no logits: nothing after is read
         cmp     x9, x10
         b.hs    .Lgc_layers_done
         ldr     x9, [x27, #LT_GM_FL]
@@ -1152,27 +2000,85 @@ gemma_chunk:
         GC_RUN  GMP_PN
         // x_b += rmsnorm(W_down (gelu(W_gate h'_b) * W_up h'_b), post_ffw_norm),
         // then x_b *= layer_output_scale
+        ldr     x9, [x27, #LT_GM_HID]           // (rows HIDDEN_DIM * 2 apart: the widest layer's)
+        ADDR    x10, gmp_hid
+        str     x9, [x10]
         SET_WT  LT_WT_GU                       // Q8_0 or Q4_K rows
         ldr     x0, [x27, #LT_SLOT + 4*8]
-        ldr     x3, [x19, #CTX_HIDDEN_DIM]
+        ldr     x3, [x27, #LT_GM_HID]
         add     x3, x3, x3
         ldr     x4, [x19, #CTX_DIM]
         ADDR    x9, gmc_gu
         ldr     x5, [x9]
-        lsl     x6, x3, #2
+        ldr     x6, [x19, #CTX_HIDDEN_DIM]
+        lsl     x6, x6, #3
         bl      .Lgc_mm
         GC_RUN  GMP_GE
         SET_WT  LT_WT_DOWN                       // Q8_0 or Q4_K rows
         ldr     x0, [x27, #LT_SLOT + 5*8]
         ldr     x3, [x19, #CTX_DIM]
-        ldr     x4, [x19, #CTX_HIDDEN_DIM]
+        ldr     x4, [x27, #LT_GM_HID]
         ADDR    x9, gmc_xb
         ldr     x5, [x9]
         lsl     x6, x3, #2
         bl      .Lgc_mm
+        ldr     x9, [x27, #LT_GM_FL]            // 26B-A4B: each row's route on the pool, the
+        tbz     x9, #3, .Lgc_no_moe             // experts by expert (each read once for its rows),
+        ADDR    x10, gmp_ent                    // then each row's xb = rmsnorm(xb, post_ffw_norm_1)
+        str     x27, [x10]                      // + rmsnorm(sum, post_ffw_norm_2) on the pool
+        GC_RUN  GMP_MR
+        mov     x0, x27
+        ldr     x1, [sp, #GC_N]
+        bl      gm_xchunk
+        ldr     x9, [x27, #LT_GM_P1]
+        ADDR    x10, gmp_w1
+        str     x9, [x10]
+        ldr     x9, [x27, #LT_GM_PO2]
+        ADDR    x10, gmp_w2
+        str     x9, [x10]
+        GC_RUN  GMP_MC
+.Lgc_no_moe:
         GC_W1   10
         GC_W2   11
+        ADDR    x9, g_gm_ple
+        ldr     x9, [x9]
+        cbnz    x9, .Lgc_ple
         GC_RUN  GMP_PS
+        b       .Lgc_next
+.Lgc_ple:                                       // E2B / E4B: x_b += rmsnorm(xb_b, post_ffw_norm),
+        GC_RUN  GMP_PA                          // then x_b += rmsnorm(W_proj (gelu(W_gate x_b) *
+        GC_RUN  GMP_XQ                          // pin_b), post_norm), x_b *= layer_output_scale
+        ldrb    w0, [x27, #LT_GM_WT_PG]
+        bl      matmul_set_wq4
+        ldr     x0, [x27, #LT_GM_PG]
+        ADDR    x9, g_gm_ple
+        ldr     x3, [x9]
+        ldr     x4, [x19, #CTX_DIM]
+        ADDR    x9, gm_pg
+        ldr     x5, [x9]
+        lsl     x6, x3, #2
+        bl      .Lgc_mm
+        ldr     x9, [sp, #GC_L]
+        ADDR    x10, gmp_lay
+        str     x9, [x10]
+        GC_RUN  GMP_PG
+        ldrb    w0, [x27, #LT_GM_WT_PP]
+        bl      matmul_set_wq4
+        ldr     x0, [x27, #LT_GM_PP]
+        ldr     x3, [x19, #CTX_DIM]
+        ADDR    x9, g_gm_ple
+        ldr     x4, [x9]
+        ADDR    x9, gmc_xb
+        ldr     x5, [x9]
+        lsl     x6, x3, #2
+        bl      .Lgc_mm
+        mov     w0, #0
+        bl      matmul_set_wq4
+        ldr     x9, [x27, #LT_GM_PN]
+        ADDR    x10, gmp_w1
+        str     x9, [x10]
+        GC_RUN  GMP_PL
+.Lgc_next:
         ldr     x9, [sp, #GC_L]
         add     x9, x9, #1
         str     x9, [sp, #GC_L]
@@ -1228,6 +2134,276 @@ gemma_chunk:
         .size gemma_chunk, . - gemma_chunk
 
 // ----------------------------------------------------------------------------
+// gm_xchunk(x0 layer-table entry, x1 n): the experts of a 26B-A4B layer for a
+// chunk's n rows, routed (GMP_MR): each expert with rows once, its rows'
+// inputs as batch vectors 0 .. n_e - 1: h = gelu(gate xe) * (up xe), y =
+// (down h) * scale[e] * w, written into the row's slot of its rank in
+// gmc_mys (gm_moe's operations: each row gets decode's bytes); x86
+// gemma_chunk .experts. x19 = g_ctx.
+// ----------------------------------------------------------------------------
+        .type gm_xchunk, %function
+gm_xchunk:
+        stp     x29, x30, [sp, #-112]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        stp     x22, x23, [sp, #32]
+        stp     x24, x25, [sp, #48]
+        stp     x26, x27, [sp, #64]
+        str     x28, [sp, #80]
+        mov     x27, x0
+        mov     x26, x1                         // n
+        ADDR    x9, g_gm_ne
+        ldp     x20, x21, [x9]                  // E, k
+        ldr     x22, [x9, #16]                  // F
+        ldr     x25, [x19, #CTX_DIM]
+        // rows by expert: counts, offsets, the list of (row << 4 | rank)
+        ADDR    x9, gmc_mcnt
+        ldr     x12, [x9]
+        ldr     x13, [x9, #8]                   // gmc_mcur
+        ADDR    x9, gmc_msel
+        ldr     x14, [x9]
+        mov     x10, #0
+1:
+        str     wzr, [x12, x10, lsl #2]
+        add     x10, x10, #1
+        cmp     x10, x20
+        b.ls    1b
+        mov     x10, #0                         // b
+2:
+        cmp     x10, x26
+        b.hs    4f
+        mov     x11, #0                         // j
+3:
+        add     x15, x11, x10, lsl #4
+        ldr     w15, [x14, x15, lsl #2]
+        add     x15, x15, #1
+        ldr     w16, [x12, x15, lsl #2]
+        add     w16, w16, #1
+        str     w16, [x12, x15, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, x21
+        b.lo    3b
+        add     x10, x10, #1
+        b       2b
+4:
+        mov     x10, #0                         // offsets; cursors = offsets
+5:
+        ldr     w15, [x12, x10, lsl #2]
+        str     w15, [x13, x10, lsl #2]
+        add     x16, x10, #1
+        ldr     w17, [x12, x16, lsl #2]
+        add     w17, w17, w15
+        str     w17, [x12, x16, lsl #2]
+        add     x10, x10, #1
+        cmp     x10, x20
+        b.lo    5b
+        ADDR    x9, gmc_mlst
+        ldr     x9, [x9]
+        mov     x10, #0
+6:
+        cmp     x10, x26
+        b.hs    8f
+        mov     x11, #0
+7:
+        add     x15, x11, x10, lsl #4
+        ldr     w15, [x14, x15, lsl #2]         // e
+        ldr     w16, [x13, x15, lsl #2]
+        add     w17, w16, #1
+        str     w17, [x13, x15, lsl #2]
+        orr     x17, x11, x10, lsl #4
+        str     w17, [x9, x16, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, x21
+        b.lo    7b
+        add     x10, x10, #1
+        b       6b
+8:
+        // bytes of an expert's gate | up rows (2F of dim) and down rows (dim of F)
+        ldrb    w10, [x27, #LT_MOE_WT_GU]
+        cmp     w10, #2
+        lsr     x11, x25, #1
+        csel    x11, x11, x25, eq
+        add     x11, x11, x25, lsr #4
+        mul     x23, x11, x22
+        lsl     x23, x23, #1
+        ldrb    w10, [x27, #LT_MOE_WT_DOWN]
+        cmp     w10, #2
+        lsr     x11, x22, #1
+        csel    x11, x11, x22, eq
+        add     x11, x11, x22, lsr #4
+        mul     x24, x11, x25
+        mov     x28, #0                         // e
+.Lgx_e:
+        cmp     x28, x20
+        b.hs    .Lgx_done
+        ADDR    x9, gmc_mcnt
+        ldr     x9, [x9]
+        ldr     w10, [x9, x28, lsl #2]          // first entry
+        add     x11, x28, #1
+        ldr     w11, [x9, x11, lsl #2]
+        subs    x11, x11, x10
+        b.eq    .Lgx_next
+        stp     x10, x11, [sp, #88]             // first, n_e
+        // the rows' xe as vectors 0 .. n_e - 1
+        mov     x21, #0
+9:
+        ldr     x10, [sp, #88]
+        ADDR    x9, gmc_mlst
+        ldr     x9, [x9]
+        add     x10, x10, x21
+        ldr     w10, [x9, x10, lsl #2]
+        lsr     x10, x10, #4                    // b
+        mul     x10, x10, x25
+        ADDR    x9, gmc_mxe
+        ldr     x9, [x9]
+        add     x0, x9, x10, lsl #2
+        mov     x1, x25
+        mov     x2, x21
+        ldr     x3, [sp, #96]
+        bl      q8b_quant
+        add     x21, x21, #1
+        ldr     x9, [sp, #96]
+        cmp     x21, x9
+        b.lo    9b
+        ldrb    w0, [x27, #LT_MOE_WT_GU]
+        bl      matmul_set_wq4
+        ADDR    x9, q8b_out                     // gate | up of slot i at gmc_mh + i 2F
+        ADDR    x10, gmc_mh
+        ldr     x10, [x10]
+        lsl     x11, x22, #3
+        mov     x12, #0
+        ldr     x13, [sp, #96]
+10:
+        madd    x14, x12, x11, x10
+        str     x14, [x9, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, x13
+        b.lo    10b
+        ADDR    x9, q8b_n
+        str     x13, [x9]
+        ldr     x0, [x27, #LT_MOE_GU]
+        madd    x0, x28, x23, x0
+        mov     x1, #0
+        mov     x2, x10
+        lsl     x3, x22, #1
+        mov     x4, x25
+        bl      tp_matmul_q8_0
+        ADDR    x9, q8b_n
+        str     xzr, [x9]
+        // h_i = gelu(gate_i) * up_i, quantized as vector i
+        mov     x21, #0
+11:
+        ADDR    x9, gmc_mh
+        ldr     x9, [x9]
+        mul     x10, x21, x22
+        add     x0, x9, x10, lsl #3
+        add     x1, x0, x22, lsl #2
+        mov     x2, x22
+        bl      gm_gelu_mul
+        ADDR    x9, gmc_mh
+        ldr     x9, [x9]
+        mul     x10, x21, x22
+        add     x0, x9, x10, lsl #3
+        mov     x1, x22
+        mov     x2, x21
+        ldr     x3, [sp, #96]
+        bl      q8b_quant
+        add     x21, x21, #1
+        ldr     x9, [sp, #96]
+        cmp     x21, x9
+        b.lo    11b
+        ldrb    w0, [x27, #LT_MOE_WT_DOWN]
+        bl      matmul_set_wq4
+        // y of slot i straight into its row's rank slot b * k + j of gmc_mys
+        ADDR    x9, q8b_out
+        ADDR    x10, gmc_mlst
+        ldr     x10, [x10]
+        ldr     x11, [sp, #88]
+        ADDR    x12, gmc_mys
+        ldr     x12, [x12]
+        ADDR    x13, g_gm_nk
+        ldr     x13, [x13]
+        mov     x14, #0
+12:
+        add     x15, x11, x14
+        ldr     w15, [x10, x15, lsl #2]
+        lsr     x16, x15, #4
+        and     x15, x15, #15
+        madd    x16, x16, x13, x15
+        mul     x16, x16, x25
+        add     x16, x12, x16, lsl #2
+        str     x16, [x9, x14, lsl #3]
+        add     x14, x14, #1
+        ldr     x15, [sp, #96]
+        cmp     x14, x15
+        b.lo    12b
+        ADDR    x9, q8b_n
+        ldr     x10, [sp, #96]
+        str     x10, [x9]
+        ldr     x0, [x27, #LT_MOE_DOWN]
+        madd    x0, x28, x24, x0
+        mov     x1, #0
+        ADDR    x9, q8b_out
+        ldr     x2, [x9]
+        mov     x3, x25
+        mov     x4, x22
+        bl      tp_matmul_q8_0
+        ADDR    x9, q8b_n
+        str     xzr, [x9]
+        // y *= scale[e], then w of its (row, rank)
+        mov     x21, #0
+13:
+        ldr     x10, [sp, #88]
+        ADDR    x9, gmc_mlst
+        ldr     x9, [x9]
+        add     x10, x10, x21
+        ldr     w10, [x9, x10, lsl #2]
+        str     x10, [sp, #104]
+        lsr     x11, x10, #4
+        and     x10, x10, #15
+        ADDR    x12, g_gm_nk
+        ldr     x12, [x12]
+        madd    x11, x11, x12, x10
+        mul     x11, x11, x25
+        ADDR    x9, gmc_mys
+        ldr     x9, [x9]
+        add     x0, x9, x11, lsl #2
+        str     x0, [sp, #88 + 8 + 8]           // (reuses slot +104 after the read)
+        ldr     x9, [x27, #LT_GM_DS]
+        ldr     w2, [x9, x28, lsl #2]
+        mov     x1, x25
+        bl      gm_scale
+        ldr     x0, [sp, #104]
+        ldr     x10, [sp, #88]
+        ADDR    x9, gmc_mlst
+        ldr     x9, [x9]
+        add     x10, x10, x21
+        ldr     w10, [x9, x10, lsl #2]
+        ADDR    x9, gmc_mw
+        ldr     x9, [x9]
+        ldr     w2, [x9, x10, lsl #2]
+        mov     x1, x25
+        bl      gm_scale
+        add     x21, x21, #1
+        ldr     x9, [sp, #96]
+        cmp     x21, x9
+        b.lo    13b
+.Lgx_next:
+        add     x28, x28, #1
+        b       .Lgx_e
+.Lgx_done:
+        mov     w0, #0
+        bl      matmul_set_wq4
+        ldp     x20, x21, [sp, #16]
+        ldp     x22, x23, [sp, #32]
+        ldp     x24, x25, [sp, #48]
+        ldp     x26, x27, [sp, #64]
+        ldr     x28, [sp, #80]
+        ldp     x29, x30, [sp], #112
+        ret
+        .size gm_xchunk, . - gm_xchunk
+
+// ----------------------------------------------------------------------------
 // gm_phase(x0 row b): one row's work between gemma_chunk's matmuls, as
 // gemma_forward does it for one token (x86 gm_phase; gmp_op, gmp_w1, gmp_w2):
 //   GMP_NQ  xb = rmsnorm(x, w1), quantized
@@ -1260,11 +2436,21 @@ gm_phase:
         b.eq    .Lgp_ao
         cmp     w9, #GMP_GE
         b.eq    .Lgp_ge
+        cmp     w9, #GMP_XQ
+        b.eq    .Lgp_xq
+        cmp     w9, #GMP_PG
+        b.eq    .Lgp_pg
+        cmp     w9, #GMP_PF
+        b.eq    .Lgp_pf
+        cmp     w9, #GMP_MR
+        b.eq    .Lgp_mr
+        cmp     w9, #GMP_MC
+        b.eq    .Lgp_mc
         ADDR    x10, gmp_w1
         ldr     x2, [x10]
         cmp     w9, #GMP_NQ
         b.eq    .Lgp_nq
-        mov     x0, x22                         // GMP_PN, GMP_PS
+        mov     x0, x22                         // GMP_PN, GMP_PS, GMP_PA, GMP_PL
         mov     x1, x22
         ldr     x3, [x19, #CTX_DIM]
         ldr     s0, [x19, #CTX_RMS_EPS]
@@ -1279,6 +2465,10 @@ gm_phase:
         ldr     w9, [x9]
         cmp     w9, #GMP_PS
         b.eq    .Lgp_ps
+        cmp     w9, #GMP_PL
+        b.eq    .Lgp_ps
+        cmp     w9, #GMP_PA
+        b.eq    .Lgp_ret
 .Lgp_nq:
         mov     x0, x22
         mov     x1, x21
@@ -1331,12 +2521,134 @@ gm_phase:
         ADDR    x11, gmc_gu
         ldr     x11, [x11]
         add     x21, x11, x10, lsl #3           // the row's gate | up
+        ADDR    x9, gmp_hid
+        ldr     x9, [x9]
         mov     x0, x21
         add     x1, x21, x9, lsl #2
         mov     x2, x9
         bl      gm_gelu_mul
         mov     x0, x21
-        ldr     x1, [x19, #CTX_HIDDEN_DIM]
+        ADDR    x9, gmp_hid
+        ldr     x1, [x9]
+        b       .Lgp_quant
+.Lgp_xq:                                        // x quantized as it is
+        mov     x0, x21
+        ldr     x1, [x19, #CTX_DIM]
+        b       .Lgp_quant
+.Lgp_pg:                                        // g = gelu(g) * pin_l, quantized
+        ADDR    x9, g_gm_ple
+        ldr     x9, [x9]
+        mul     x10, x9, x20
+        ADDR    x11, gm_pg
+        ldr     x11, [x11]
+        add     x21, x11, x10, lsl #2
+        ldr     x10, [x19, #CTX_N_LAYERS]
+        mul     x10, x10, x20
+        ADDR    x11, gmp_lay
+        ldr     x11, [x11]
+        add     x10, x10, x11
+        mul     x10, x10, x9
+        ADDR    x11, gm_pin
+        ldr     x11, [x11]
+        add     x1, x11, x10, lsl #2
+        mov     x0, x21
+        mov     x2, x9
+        bl      gm_gelu_mul
+        mov     x0, x21
+        ADDR    x9, g_gm_ple
+        ldr     x1, [x9]
+        b       .Lgp_quant
+.Lgp_pf:                                        // the row's per-layer inputs
+        ADDR    x9, g_gm_ple
+        ldr     x9, [x9]
+        ldr     x10, [x19, #CTX_N_LAYERS]
+        mul     x10, x10, x9
+        mul     x10, x10, x20
+        ADDR    x11, gm_pin
+        ldp     x0, x1, [x11]                   // gm_pin, gm_ptmp
+        add     x0, x0, x10, lsl #2
+        add     x1, x1, x10, lsl #2
+        ADDR    x9, gmp_tok
+        ldr     x9, [x9]
+        ldr     w2, [x9, x20, lsl #2]
+        bl      gm_ple_fin
+        b       .Lgp_ret
+.Lgp_mr:                                        // the row's route and experts' input
+        ldr     x10, [x19, #CTX_DIM]
+        mul     x10, x10, x20
+        lsl     x10, x10, #2
+        ADDR    x9, gmc_mxr
+        ldr     x2, [x9]
+        add     x2, x2, x10                     // xr
+        ldr     x7, [x9, #8]
+        add     x7, x7, x10                     // xe
+        ldr     x3, [x9, #24]                   // gmc_mlg
+        ADDR    x11, g_gm_ne
+        ldr     x11, [x11]
+        mul     x11, x11, x20
+        add     x3, x3, x11, lsl #2
+        lsl     x11, x20, #6
+        ldr     x4, [x9, #32]
+        add     x4, x4, x11                     // sel
+        ldr     x5, [x9, #40]
+        add     x5, x5, x11                     // w
+        ldr     x6, [x9, #48]
+        add     x6, x6, x11                     // lv
+        mov     x1, x21
+        ADDR    x9, gmp_ent
+        ldr     x0, [x9]
+        bl      gm_moe_rt
+        b       .Lgp_ret
+.Lgp_mc:                                        // xb += rmsnorm(sum of the k outputs, w2),
+        ADDR    x9, g_gm_nk                     // xb = rmsnorm(xb, w1) first
+        ldr     x9, [x9]
+        ldr     x10, [x19, #CTX_DIM]
+        mul     x11, x10, x20
+        mul     x11, x11, x9
+        ADDR    x12, gmc_mys
+        ldr     x12, [x12]
+        add     x21, x12, x11, lsl #2           // the row's rank-0 output: the sum
+        mov     x11, #1
+1:
+        ADDR    x9, g_gm_nk
+        ldr     x9, [x9]
+        cmp     x11, x9
+        b.hs    2f
+        mov     x22, x11                        // (x22 is set again below)
+        ldr     x10, [x19, #CTX_DIM]
+        mul     x12, x10, x11
+        mov     x0, x21
+        add     x1, x21, x12, lsl #2
+        mov     x2, x10
+        bl      vec_add_avx2
+        mov     x11, x22
+        add     x11, x11, #1
+        b       1b
+2:
+        mov     x0, x21
+        mov     x1, x21
+        ADDR    x9, gmp_w2
+        ldr     x2, [x9]
+        ldr     x3, [x19, #CTX_DIM]
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        ldr     x10, [x19, #CTX_DIM]            // xb_b again (x22 was overwritten)
+        mul     x10, x10, x20
+        ADDR    x9, gmc_xb
+        ldr     x22, [x9]
+        add     x22, x22, x10, lsl #2
+        mov     x0, x22
+        mov     x1, x22
+        ADDR    x9, gmp_w1
+        ldr     x2, [x9]
+        ldr     x3, [x19, #CTX_DIM]
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        bl      rmsnorm_avx2
+        mov     x0, x22
+        mov     x1, x21
+        ldr     x2, [x19, #CTX_DIM]
+        bl      vec_add_avx2
+        b       .Lgp_ret
 .Lgp_quant:
         mov     x2, x20
         ADDR    x9, tfb_n
@@ -1390,4 +2702,51 @@ gmp_ent:      .skip 48                          // gm_phase GMP_RP: layer entry,
 gmp_op:       .skip 8                           // gm_phase: the step, its weights
 gmp_w1:       .skip 8
 gmp_w2:       .skip 8
+gmp_hid:      .skip 8                           // gm_phase: the layer's feed-forward width, the layer
+gmp_lay:      .skip 8
+gmp_tok:      .skip 8                           // the chunk's tokens
+g_gm_s:       .skip 8                           // layers with a KV cache of their own (S; the rest: GMF_SH)
+g_gm_kva:     .skip 8                           // a layer's KV place, in sliding-layer KV heads (these six
+g_gm_ne:      .skip 8                           // in this order: gguf.s): experts (0: none), per token,
+g_gm_nk:      .skip 8                           // their width (26B-A4B)
+g_gm_nf:      .skip 8
+g_gm_ple:     .skip 8                           // per-layer embedding width (0: none; E2B, E4B)
+g_gm_plemb:   .skip 8                           // per_layer_token_embd: plain Q8_0 rows of layers * ple
+g_gm_plprj:   .skip 8                           // per_layer_model_proj: layers * ple rows of dim
+g_gm_plnrm:   .skip 8                           // per_layer_proj_norm [ple]
+g_gm_plwt:    .skip 8                           // per_layer_model_proj's weight type
+gm_kvlr:      .skip 8                           // a layer's KV place: rows of max_seq (g_gm_kva * head_dim)
+gm_pin:       .skip 8                           // E2B / E4B (gm_setup2): the layers' inputs (layers * ple, per row)
+gm_ptmp:      .skip 8                           //   a row of per_layer_token_embd (per row)
+gm_plw:       .skip 8                           //   per_layer_proj_norm / sqrtf(2)
+gm_pg:        .skip 8                           //   a layer's gate (ple, per row)
+gm_peps:      .skip 4                           //   eps / (1 / sqrtf(dim))^2
+gm_ptsc:      .skip 4                           //   sqrtf(ple) / sqrtf(2)
+gm_rdim:      .skip 4                           // 26B-A4B: 1 / sqrtf(dim)
+gm_ws:        .skip 4                           //   S, gm_route's sum
+gm_onesd:     .skip 8                           //   dim ones (the router's RMSNorm has no weight)
+gm_xr:        .skip 8                           //   the router's input
+gm_xe:        .skip 8                           //   the experts' input
+gm_y:         .skip 8                           //   an expert's output
+gm_mo:        .skip 8                           //   their weighted sum
+gm_lg:        .skip 8                           //   the router's logits
+gm_hb:        .skip 8                           //   an expert's gate | up (2F)
+gm_sel:       .skip 4 * GM_MAX_KX               //   the selected experts in rank order, their
+gm_lv:        .skip 4 * GM_MAX_KX               //   logits, their weights
+gm_w:         .skip 4 * GM_MAX_KX
+gm_hall:      .skip 8                           // decode: the k experts' gate | up (gm_setup2)
+gmj_rt:       .skip 8                           // gm_range's jobs: the router, the experts' gate | up
+gmj_egu:      .skip 8                           // rows, bytes of an expert's (these two in this order)
+gmj_rsgu:     .skip 8
+gmc_mxr:      .skip 8                           // chunks (per row; gm_setup2, these eleven in
+gmc_mxe:      .skip 8                           // this order): the router's input, the experts'
+gmc_mys:      .skip 8                           // input, the k outputs (rank order), the logits,
+gmc_mlg:      .skip 8                           // the route (sel, w, lv: 16 each), gate | up (per
+gmc_msel:     .skip 8                           // slot), the list of (row, rank) by expert, its
+gmc_mw:       .skip 8                           // offsets, cursors
+gmc_mlv:      .skip 8
+gmc_mh:       .skip 8
+gmc_mlst:     .skip 8
+gmc_mcnt:     .skip 8
+gmc_mcur:     .skip 8
         .text

@@ -1532,7 +1532,7 @@ matmul_q4_dispatch:
 %endif
     jmp     matmul_q4_0_range
 
-%ifdef QWEN35
+%if 1 ; Qwen3.5 build: moe.inc; default build: gemma.inc (26B-A4B's experts)
 ; ----------------------------------------------------------------------------
 ; void q35_rows_xp(const void *W, const uint64 *xp, float *out, uint64 K,
 ;                  uint64 r0, uint64 r1)

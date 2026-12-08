@@ -433,7 +433,7 @@
 
 // Layer table entry (built by model_init for every file version): absolute
 // pointers of the layer's tensors and the two shapes that depend on its type.
-.equ LT_STRIDE,             320
+.equ LT_STRIDE,             400
 .equ LT_TYPE,               0           // LAYER_TYPE_*
 .equ LT_SLOT,               8           // 12 pointers, descriptor slot order
 .equ LT_PROJ_M,             104         // rows of W_proj
@@ -469,6 +469,22 @@
 .equ LT_GM_FL,              296         // Gemma 4 (gemma.inc): GMF_* of the layer
 .equ GMF_SWA,               1           //   a sliding-window layer (its head_dim, KV heads, RoPE)
 .equ GMF_V,                 2           //   attn_v present (else v is the raw k projection)
+.equ GMF_SH,                4           //   reads another layer's KV (no k, v of its own)
+.equ GMF_MOE,               8           //   experts beside the dense feed-forward (26B-A4B:
+                                        //   LT_MOE_ROUTER, LT_MOE_GU (E x 2F: an expert's F gate
+                                        //   rows, then its F up rows), LT_MOE_DOWN, their types)
+.equ LT_GM_HID,             304         // the layer's feed-forward width
+.equ LT_GM_KVL,             312         // the layer whose KV cache it reads (itself, or S - 2 / S - 1)
+.equ LT_GM_P2,              320         // 26B-A4B: pre_ffw_norm_2 [dim] (the experts' input norm)
+.equ LT_GM_P1,              328         //   post_ffw_norm_1 [dim] (the shared expert's output norm)
+.equ LT_GM_PO2,             336         //   post_ffw_norm_2 [dim] (the experts' output norm)
+.equ LT_GM_RS,              344         //   ffn_gate_inp.scale [dim] (the router's input scale)
+.equ LT_GM_DS,              352         //   ffn_down_exps.scale [E] (an expert's output scale)
+.equ LT_GM_PG,              360         // E2B / E4B: inp_gate rows (ple x dim)
+.equ LT_GM_PP,              368         //   proj rows (dim x ple)
+.equ LT_GM_PN,              376         //   post_norm [dim]
+.equ LT_GM_WT_PG,           384         //   bytes: the weight types of inp_gate, proj
+.equ LT_GM_WT_PP,           385
 .equ GM_CB_SHIFT,           7           // gemma_chunk (gemma.inc): up to GM_CB prompt tokens
 .equ GM_CB,                 128
 .equ GMP_NQ,                1           // gm_phase steps (gemma.inc)
@@ -477,3 +493,10 @@
 .equ GMP_GE,                4
 .equ GMP_PS,                5
 .equ GMP_RP,                6
+.equ GMP_XQ,                7           // (E2B / E4B: x quantized; gelu(gate) * input quantized;
+.equ GMP_PG,                8           // the layer's last step with its per-layer embedding;
+.equ GMP_PL,                9           // a row's per-layer inputs; post_ffw_norm and the
+.equ GMP_PF,                10          // residual without layer_output_scale)
+.equ GMP_PA,                11
+.equ GMP_MR,                12          // (26B-A4B: a row's route; its experts' sum)
+.equ GMP_MC,                13

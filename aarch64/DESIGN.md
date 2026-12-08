@@ -3893,10 +3893,9 @@ following llama.cpp's `phi3` graph:
 ## Gemma 4 (gemma4)
 
 `general.architecture` = `gemma4`, `tokenizer.ggml.model` = `gemma4`: Google's
-Gemma 4 dense text models (12B, 31B), text only. Files with per-layer
-embeddings or shared KV layers (E2B, E4B: `embedding_length_per_layer_input`,
-`shared_kv_layers`) and with experts (26B-A4B: `expert_count`) are refused
-with one line each. The forward pass is llama.cpp's `gemma4` graph
+Gemma 4 text models: dense (12B, 31B), with per-layer embeddings and shared KV
+layers (E2B, E4B), and with experts beside the dense feed-forward (26B-A4B),
+text only. The forward pass is llama.cpp's `gemma4` graph
 (`src/models/gemma4.cpp`), in `aarch64/gemma.inc` and `shared/gemma.inc`
 (the x86 engine's default build), step for step the same on both.
 
@@ -3905,11 +3904,15 @@ with one line each. The forward pass is llama.cpp's `gemma4` graph
   `attention.sliding_window_pattern` (a BOOL array: 1 for a sliding-window
   layer), `attention.key_length` / `key_length_swa`, `rope.freq_base` /
   `freq_base_swa`, `attention.sliding_window` and
-  `final_logit_softcapping`. `gg_header_gm` checks the shape the engine
-  runs: two head widths (the sliding layers' in the header, the global
-  layers' in `g_gm_hdg`), one KV head count per layer type, every global
-  layer's K and V rows inside a sliding layer's place in the KV cache, and
-  a pattern that has both types.
+  `final_logit_softcapping`, `feed_forward_length` as a number or an array,
+  `embedding_length_per_layer_input`, `attention.shared_kv_layers`,
+  `expert_count`, `expert_used_count`, `expert_feed_forward_length`.
+  `gg_header_gm` checks the shape the engine runs: two head widths (the
+  sliding layers' in the header, the global layers' in `g_gm_hdg`), one KV
+  head count per layer type, a global layer's KV rows a whole number of
+  sliding heads' rows, a pattern that has both types, shared KV layers
+  that read a sliding and a global layer, widths in whole blocks of 32, at
+  most 256 experts and 16 per token.
 - `gg_plan` (`.Lgp_gm`): per layer the slots of a Qwen3 layer (norms,
   q | k | v as one matrix, W_o, gate | up, down, q / k norms) plus
   `post_attention_norm` (9), `post_ffw_norm` (10) and `layer_output_scale`
@@ -3971,6 +3974,64 @@ with one line each. The forward pass is llama.cpp's `gemma4` graph
   the engines' own expf. Attention items are single heads on the generic
   path (no pairs), so the bytes are the same on both engines and at any
   thread count.
+- Per-layer embeddings (E2B, E4B: `embedding_length_per_layer_input` = ple,
+  256): `per_layer_token_embd` (Q8_0 rows of layers * ple values, whatever
+  the file's type; a token's row is read), `per_layer_model_proj` (layers *
+  ple Q8_0 rows of dim; BF16 in the files) and `per_layer_proj_norm` lie past
+  the image (x86 `gg_x_ple`), each layer's `inp_gate` (ple rows of dim),
+  `proj` (dim rows of ple, both Q8_0 rows) and `post_norm` in its entry
+  (x86 `GM_PG`, `GM_PP`, `GM_PN`; ARM `LT_GM_*`). Per token, llama.cpp's
+  `project_per_layer_inputs` (`gm_ple_fin`): pin = W_proj x (x the scaled
+  embedding row), per layer rmsnorm(pin_l, eps / (1 / sqrtf(dim))^2) *
+  (proj_norm / sqrtf(2)) (the weight scaled once, `gm_plw`), plus the
+  token's row times sqrtf(ple) / sqrtf(2); after a layer's feed-forward
+  (`gm_ple_layer`): x += rmsnorm(W_proj (gelu(W_gate x) * pin_l),
+  post_norm), before `layer_output_scale`. `feed_forward_length` may be an
+  array (E2B's shared layers are twice as wide): `GM_HID` / `LT_GM_HID` per
+  layer, the header's hidden_dim the largest.
+- Shared KV layers (`attention.shared_kv_layers`: layers S .. L - 1, S = L -
+  shared): they compute q only (their `attn_k` / `attn_v` are not read) and
+  attend over the cache of layer S - 2 (sliding) or S - 1 (global), as
+  llama.cpp's `kv_source` (`GM_KVL` / `LT_GM_KVL`; `GMF_SH`); `gg_header_gm`
+  checks that those two layers are of those kinds. Only layers 0 .. S - 1
+  get a place in the KV cache. A layer's place holds `g_gm_kva` sliding
+  heads' rows: the sliding layers' KV heads, or as many as a global layer's
+  KV rows take where those are wider (E2B, E4B: one KV head of 512 against
+  one of 256), `gm_kvrows` sizes the q | k | v rows for the wider kind. A
+  token whose logits are not wanted stops at layer S (nothing after it is
+  read); a prompt chunk goes on with its last row only, or stops
+  (llama.cpp prunes those rows the same way).
+- Experts (26B-A4B: `expert_count` E, `expert_used_count` k,
+  `expert_feed_forward_length` F): the layer's dense FFN is the shared
+  expert, `ffn_gate_inp` (the router, F32 [dim, E]) stays F32,
+  `ffn_gate_up_exps` (an expert's F gate rows, then its F up rows) and
+  `ffn_down_exps` are plain rows addressed by expert (Q4_K kept where the
+  file has it, else Q8_0 rows; never repacked), `ffn_gate_inp.scale`,
+  `ffn_down_exps.scale`, `pre_ffw_norm_2`, `post_ffw_norm_1` and
+  `post_ffw_norm_2` as vectors. llama.cpp's graph (`gm_moe`): the router
+  reads rmsnorm(x) * (1 / sqrtf(dim)) * ffn_gate_inp.scale (x the residual
+  after attention), one float32 dot per expert (`dot_f32_avx2`); the k
+  largest logits (larger first, an equal logit keeps the lower id) with
+  weights exp(l_j - l_max) / S (`exp_f64`, S their float sum in rank order:
+  llama.cpp's softmax over all experts, divided by the selected ones' sum);
+  each selected expert reads rmsnorm(x, pre_ffw_norm_2): y_j = (down_j
+  (gelu(gate_j xe) * up_j xe)) * scale[e_j] * w_j, summed in rank order;
+  the FFN's output is rmsnorm(shared, post_ffw_norm_1) + rmsnorm(sum,
+  post_ffw_norm_2), then post_ffw_norm as for a dense layer. Generating, as
+  llama.cpp's `mul_mat_id`: one pool job for the router, one for every
+  selected expert's gate | up rows (x86 `gm_gu_range` through
+  `q35_rows_xp`, ARM `gm_range` kind 1 through `matmul_q8_0_range`), and on
+  x86 one for their down rows with the combine per output row
+  (`gm_dn_range`; ARM: a matmul per expert). A prompt chunk routes each row
+  on the pool (`GMP_MR`), then runs each expert once for the rows that chose
+  it (their inputs in batch slots 0 .. n_e - 1, x86 `.experts` /
+  `bb_matmul`, ARM `gm_xchunk` / `q8b_out`), each output into its row's slot
+  of its rank, and sums each row on the pool (`GMP_MC`): every row the bytes
+  it gets one token at a time. The experts are plain rows, never copies, so
+  a chunk reads them through the kernel's one-vector entry for any W
+  (`q8_miss_xfn`); il8mmla has none, so with experts `pf_q4_sel` counts the
+  layer as it counts Qwen's (`q8b_pf_q4`: inputs one vector at a time, the
+  copies through `q8b_range_q4`), as for Q4 matrices.
 - Prompt chunks (`gemma_chunk`): up to `GM_CB` (128, the batched
   kernels' token slots; 32 in the x86 bare-metal build) prompt tokens at
   a time. Each matrix is read once for the chunk (`q8b_quant`, then
@@ -3979,9 +4040,16 @@ with one line each. The forward pass is llama.cpp's `gemma4` graph
   through `tp_run`). Between q | k | v and W_o a row runs the two halves of
   `gm_row`, the functions `gemma_forward` calls: `gm_prep` (v, head norms,
   RoPE, K and V into the cache), which reads no per-row field of g_ctx and
-  so runs on the pool, a row each (`GMP_RP`), then `gm_attn` (attention, a
-  pool job per row, after every row's K and V are stored: a row reads only
-  positions up to its own). Every row gets the bytes it gets one token at
+  so runs on the pool, a row each (`GMP_RP`), then attention, after every
+  row's K and V are stored (a row reads only positions up to its own). On
+  x86 the chunk's first rows whose attention is one chunk of `ATT_CHUNK`
+  positions from position 0 (below 512 and, on a sliding layer, the window)
+  take one pool job over their (row, head) items (`gm_attr_job`: each the
+  `gqa_attn_ctx` item `ga_attend` runs for that row, on a copy of g_ctx with
+  the row's q, output and a score buffer of its own); the rest, and every
+  row on ARM64, take `gm_attn`, a pool job per row. With 8 query heads a
+  job per row leaves half of 16 threads idle at each of the prompt's rows
+  times layers joins (7,460 for E2B's 496-token prompt). Every row gets the bytes it gets one token at
   a time (`make test-gemma-a64`: final logits and tokens against
   `--no-batch-prompt`). In fast mode a chunk's Q4_K matrices take the fast
   prompt kernels, inputs rounded per 256 values as llama.cpp's q8_K (ARM64
