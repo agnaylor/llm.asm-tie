@@ -5,9 +5,9 @@
 ; (matmul_q8_0_range: AVX2, and q8v_range where the CPU has VNNI) per token. Driven by scripts/test_q8b.py, which
 ; compares the three byte for byte.
 ;
-; stdin : u64 M, u64 K, u64 n (tokens, 1..PREFILL_BATCH_MAX), u64 fp16 (2: Q4_K weights, asm layout; 1: v2 fp16 scales,
-;         0: v1 fp32), u64 split (row where a 2nd call starts), u64 reps,
-;         n * K f32 x, M rows of Q8_0 (row stride K + K/16 or K + K/8)
+; stdin : u64 M, u64 K, u64 n (tokens, 1..PREFILL_BATCH_MAX), u64 fp16 (3: Q4_0 weights; 2: Q4_K weights, asm layout;
+;         1: v2 fp16 scales, 0: v1 fp32), u64 split (row where a 2nd call starts), u64 reps,
+;         n * K f32 x, M rows (row stride K + K/16 or K + K/8; Q4: K/2 + K/16)
 ; stdout: u64 vnni (1: the VNNI kernels ran), then n * M f32 each of
 ;         AVX2 batch, VNNI batch, 1-token AVX2 kernel, 1-token VNNI kernel
 ;         (the AVX2 outputs again without VNNI); then, reps > 0: u64 ns of
@@ -229,12 +229,13 @@ _start:
     call    read_all
     mov     rax, r13
     shr     rax, 3
-    cmp     qword [rel hdr + 24], 0
-    je      .rs
+    movzx   ecx, byte [rel hdr + 24]
+    test    ecx, ecx
+    jz      .rs
     shr     rax, 1
-    cmp     qword [rel hdr + 24], 2
-    jne     .rs
-    mov     rcx, r13                    ; Q4_K: K/2 codes + K/16 headers
+    cmp     ecx, 2
+    jb      .rs
+    mov     rcx, r13                    ; Q4_K: K/2 codes + K/16 headers; Q4_0: + K/32 scales
     shr     rcx, 1
     add     rax, rcx
     jmp     .rs2
@@ -257,9 +258,12 @@ _start:
     mov     rdi, rax
     xor     eax, eax
     cmp     rdi, 2
-    jne     .wt
-    mov     edi, 1
+    jb      .wt
     mov     eax, 2                      ; Q4_K weights (asm layout)
+    je      .wt4
+    mov     eax, 1                      ; 3: Q4_0
+.wt4:
+    mov     edi, 1
 .wt:
     push    rax
     call    matmul_set_fp16

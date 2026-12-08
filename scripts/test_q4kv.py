@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Q4_K batched prefill of the x86 engine (build/test_q8b, weight mode 2), byte for byte.
+"""Q4_K and Q4_0 batched prefill of the x86 engine (build/test_q8b, weight modes 2 and 3), byte for byte.
 
 For random Q4_K rows (asm layout: K/2 packed codes, then K/256 headers of
 fp16 d, fp16 dmin, 8 x (sc_lo | m_lo << 4), u32 high bits), token counts and
 row splits, the driver runs the AVX2 batched path (q4_batch_range: the
-1-token kernel per row tile and token), the AVX-512 VNNI batched kernel
+1-token kernel's rows, two tokens a pass), the AVX-512 VNNI batched kernel
 (q4kv_batch_range, where the CPU has it) and the 1-token kernel per token.
-All must give the same bytes.
+All must give the same bytes. Q4_0 rows (K/2 packed codes, then K/32 fp16
+scales) the same way; they have no VNNI kernel.
 
 --bench prints the fastest call of each batched kernel per shape.
 --need-vnni fails when the CPU has no VNNI kernel (for hardware runs).
@@ -37,6 +38,17 @@ def make_rows(rng, M, K, scale=0.02):
     return bytes(out)
 
 
+def make_rows_q40(rng, M, K, scale=0.02):
+    out = bytearray()
+    for _ in range(M):
+        out += rng.integers(0, 256, size=K // 2, dtype=np.uint8).tobytes()
+        d = (np.abs(rng.standard_normal(K // 32)) * scale + 1e-4).astype(np.float16)
+        d[rng.random(K // 32) < 0.05] = 0
+        out += d.tobytes()
+    assert len(out) == M * (K // 2 + K // 16)
+    return bytes(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default="build/test_q8b")
@@ -49,18 +61,19 @@ def main():
     rng = np.random.default_rng(args.seed)
 
     if args.bench:
-        print("Q4_K shape (rows x K), tokens: batched AVX2 ms / VNNI ms, default kernel (AMX where present) ms (fastest of --reps calls, one thread)")
-        for M, K in ((2048, 1024), (1024, 3072), (2048, 2048)):
-            for n in (128, 32, 8):
-                if n * M > (1 << 18):
-                    continue
-                x = make_x(rng, n, K)
-                w = make_rows(rng, M, K)
-                vnni, a, b, c, d, tm = run(args.bin, M, K, n, 2, M // 2, args.reps, x, w)
-                _, _, e, _, _, tm2 = run(args.bin, M, K, n, 2 | 0x100, M // 2, args.reps, x, w)
-                ok = a == b == c == d == e
-                sp = tm[0] / tm[1] if tm[1] else 0
-                print(f"{M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}  default {tm2[1]/1e6:8.3f}  vnni={vnni} same={ok}")
+        print("shape (rows x K), tokens: batched AVX2 ms / VNNI ms, default kernel (AMX where present) ms (fastest of --reps calls, one thread)")
+        for name, mode, mk in (("Q4_K", 2, make_rows), ("Q4_0", 3, make_rows_q40)):
+            for M, K in ((2048, 1024), (1024, 3072), (2048, 2048), (2048, 6144), (512, 2048), (2048, 512)):
+                for n in (128, 32, 8, 3, 2):
+                    if n * M > (1 << 18):
+                        continue
+                    x = make_x(rng, n, K)
+                    w = mk(rng, M, K)
+                    vnni, a, b, c, d, tm = run(args.bin, M, K, n, mode, M // 2, args.reps, x, w)
+                    _, _, e, _, _, tm2 = run(args.bin, M, K, n, mode | 0x100, M // 2, args.reps, x, w)
+                    ok = a == b == c == d == e
+                    sp = tm[0] / tm[1] if tm[1] else 0
+                    print(f"{name} {M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}  default {tm2[1]/1e6:8.3f}  vnni={vnni} same={ok}")
         return 0
 
     shapes = [(1, 256), (7, 256), (33, 512), (64, 1024), (37, 1280), (65, 3072),
@@ -85,7 +98,26 @@ def main():
                 j, va, vb = first_diff(a, p)
                 print(f"FAIL case {i} M={M} K={K} n={n} split={split}: avx2 batch != {name} at {j}: {va!r} vs {vb!r}")
                 break
-    print(f"test_q4kv: {runs} cases, {fails} failures; vnni={'yes' if vnni_seen else 'no'}")
+    shapes = [(1, 64), (6, 192), (33, 512), (64, 1024), (37, 1344), (65, 3072),
+              (16, 16384), (5, 6144)]
+    for i in range(args.cases):
+        M, K = shapes[i % len(shapes)]
+        n = int(rng.choice([1, 2, 3, 4, 5, 7, 8, 13, 31, 32, 33, 77, 128]))
+        if n * M > (1 << 18):
+            n = max(1, (1 << 18) // M)
+        split = int(rng.integers(0, M + 1))
+        x = make_x(rng, n, K, zero_tok=(i % 5 == 0), big=(i % 11 == 7))
+        w = make_rows_q40(rng, M, K)
+        _, a, b, c, d, _ = run(args.bin, M, K, n, 3, split, 0, x, w)
+        _, _, e, _, _, _ = run(args.bin, M, K, n, 3 | 0x100, split, 0, x, w)
+        runs += 1
+        for name, p in (("batch", b), ("default batch", e), ("1-token", c), ("1-token vnni", d)):
+            if p != a:
+                fails += 1
+                j, va, vb = first_diff(a, p)
+                print(f"FAIL Q4_0 case {i} M={M} K={K} n={n} split={split}: avx2 batch != {name} at {j}: {va!r} vs {vb!r}")
+                break
+    print(f"test_q4kv: {runs} cases (Q4_K, Q4_0), {fails} failures; vnni={'yes' if vnni_seen else 'no'}")
     if args.need_vnni and not vnni_seen:
         print("FAIL: no VNNI kernel on this CPU")
         return 1
