@@ -1809,6 +1809,40 @@ GitHub runner with AMD EPYC 7763 (Zen 3: AVX2, no AVX-512), 4 vCPU, 4 threads, r
 
 Exact mode's bytes and speed did not change (the same logits and tokens as main for both Qwen3 files). The AVX2 fast mode reads prompts at 1.19 to 1.25x llama.cpp's speed (with the longer prompt) and 1.6 to 1.7x exact mode's, and writes at 1.01 to 1.03x at the same depth. Most of the writing gain is the 16-bit KV cache at depth 852 to 898 (exact mode keeps 32 bits); reading the Q6_K matrices as 6-bit rows adds 0 to 2% on this runner. The earlier 0.85x for writing compared the engine after its prompt with llama.cpp's empty context; at the same depth exact mode was 0.93x.
 
+## Gemma 4 E2B, E4B and 26B-A4B
+
+ggml-org's Q8_0 files. llama.cpp b12855 (9a278b0) built on the same machine (`-DGGML_NATIVE=ON`), `llama-bench -p` with the engine's prompt length, `-n 64 -r 1`, flash attention off and on. The engine: `scripts/bench/prompt.txt` (497 tokens; 501 with 26B-A4B's template) and 64 tokens written after a short prompt, its own prefill and decode lines. Rounds interleaved, median of 3. AWS, us-west-2, Spot, Ubuntu 24.04, 16 vCPU.
+
+m8g.4xlarge (Graviton4, Neoverse-V2), 16 threads; 26B-A4B on the build with the prompt-chunk fix of December 8 (the run before it read the experts of a chunk wrongly under il8mmla, and fast: its 273 tok/s are void):
+
+| File | | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|
+| gemma-4-E2B-it Q8_0 | prompt | 1237.2 | 1216.0 | 520.0 | 401.4 |
+| | decode | 82.69 | 82.50 | 57.68 | 60.78 |
+| gemma-4-E4B-it Q8_0 | prompt | 419.6 | 419.2 | 220.9 | 185.4 |
+| | decode | 43.58 | 44.22 | 33.66 | 34.82 |
+| gemma-4-26B-A4B-it Q8_0 | prompt | 149.6 | 149.3 | 136.5 | 106.1 |
+| | decode | 51.57 | 52.11 | 40.40 | 43.70 |
+
+m7i.4xlarge (Intel Xeon Platinum 8488C, Sapphire Rapids: AVX-512, AMX), 8 and 16 threads:
+
+| File | threads | | `--exact` | `--fast-prompt` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---:|---|---:|---:|---:|---:|
+| gemma-4-E2B-it Q8_0 | 8 | prompt | 1650.5 | 1731.0 | 1095.7 | 1153.2 |
+| | | decode | 34.27 | 34.59 | 30.19 | 30.86 |
+| | 16 | prompt | 1602.2 | 1707.6 | 1228.4 | 1336.2 |
+| | | decode | 38.83 | 38.91 | 28.51 | 28.90 |
+| gemma-4-E4B-it Q8_0 | 8 | prompt | 580.1 | 596.3 | 346.0 | 394.2 |
+| | | decode | 18.43 | 18.49 | 15.80 | 16.10 |
+| | 16 | prompt | 569.6 | 597.7 | 396.8 | 462.0 |
+| | | decode | 19.35 | 19.33 | 15.43 | 15.49 |
+| gemma-4-26B-A4B-it Q8_0 | 8 | prompt | 171.8 | 182.1 | 106.2 | 110.4 |
+| | | decode | 21.11 | 21.22 | 16.54 | 16.89 |
+| | 16 | prompt | 173.7 | 183.3 | 121.9 | 127.9 |
+| | | decode | 22.53 | 22.82 | 18.05 | 18.53 |
+
+The first x86 run (before the attention change below) read E2B's prompt at 1222 tok/s (`--fast-prompt`) and 1142 (`--exact`) against llama.cpp's 1364 at 16 threads: 0.90x and 0.84x; E4B 497.5 and 478.9 against 475.6, 26B-A4B 142.1 and 136.9 against 95.7 (llama.cpp's numbers there from that instance; the table's from a second m7i.4xlarge). The pool's job timings (a `-DTP_PROF` build) showed why: the matmuls took the same time at 8 and 16 threads, but the attention of a prompt chunk ran as one pool job per row and layer (7,460 for this prompt), each of E2B's 8 query heads one item, so at 16 threads half the pool waited at every join, and those jobs got slower with more threads (371 against 443 million cycles in all). llama.cpp's `flash_attn_ext_tiled` takes every row and head of the batch in one operation. The engine now runs the attention of a chunk's rows below position 512 (and inside the window) as one pool job over (row, head) items, each the item it ran before, so the bytes are unchanged (the same md5 on every file, both runs): E2B's prompt went from 1222 to 1708 tok/s at 16 threads and from 1322 to 1731 at 8.
+
 ## Method
 
 - Both engines built on the machine they ran on.

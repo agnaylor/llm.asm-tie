@@ -1,26 +1,32 @@
 slug: gemma4
 order: 7
 name: Gemma 4
-title: Gemma 4 12B and 31B (GGUF)
-summary: Google's Gemma 4 12B and 31B chat models, text only, from the standard GGUF files on both engines. Their answers match llama.cpp's on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.
-card: 12B 4-bit ships as a server image from release 0.6.2. 12B and 31B from GGUF files. Both engines.
+title: Gemma 4 (GGUF)
+summary: "Google's Gemma 4 chat models, text only, from the standard GGUF files on both engines: the dense 12B and 31B, the small E2B and E4B, and the 26B-A4B mixture of experts. Their answers match llama.cpp's on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode."
+card: 12B 4-bit ships as a server image from release 0.6.2. E2B, E4B, 12B, 26B-A4B and 31B from GGUF files. Both engines.
 lede: >-
-  Gemma 4 12B and 31B run on both TIE engines straight from the published GGUF files: ggml-org's 8-bit files
-  and unsloth's 4-bit Q4_K_M. On the 8-bit files their answers match llama.cpp's word for word on 8 of 8 (12B)
-  and 7 of 8 (31B) prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. From
-  release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the file and point the
-  server at it.
+  Gemma 4 runs on both TIE engines straight from the published GGUF files: the dense 12B and 31B, the small
+  E2B and E4B (per-layer embeddings, layers that share another layer's cache) and the 26B-A4B mixture of
+  experts, from ggml-org's 8-bit files and unsloth's 4-bit 12B. On the 8-bit files their answers match
+  llama.cpp's word for word on 6 to 8 of 8 prompts, and ARM64 and x86-64 give the same output, byte for byte,
+  in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the
+  file and point the server at it.
 glance:
-  What it is: 12- and 31-billion-parameter chat models from Google, text only (the image and audio parts are separate files TIE doesn't read). Apache-2.0.
-  Good for: "A stronger chat model than the 7B and 8B families: 12B on a 16 vCPU machine with 16 GB of memory or more, 31B with 40 GB."
+  What it is: "Chat models from Google, text only (the image and audio parts are separate files TIE doesn't read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0."
+  Good for: "E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense."
   Shipped: "From release 0.6.2, the 4-bit 12B file as a server image: `server-gemma-4-12b-it-q4_k_m` (linux/amd64 and linux/arm64). For the 8-bit and 31B files, download the file and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 what:
   - >-
     The chat format is Gemma 4's: `<|turn>user` text `<turn|>`, then `<|turn>model`, with thinking off (the
-    empty thought channel the file's template writes). Five of every six layers look back over the last 1,024
-    tokens only; every sixth looks at the whole context.
+    empty thought channel the file's template writes). Most layers look back over a window of recent tokens
+    only (the last 1,024 on the 12B and 31B); the rest look at the whole context.
+  - >-
+    E2B and E4B add 256 values per layer and token from a table of their own to each layer's input, and their
+    last 20 of 35 (18 of 42) layers read the cache of an earlier layer instead of writing one. 26B-A4B runs a
+    dense feed-forward beside 8 of its 128 experts, chosen per token. Their chat template has no empty thought
+    channel (E2B, E4B); TIE writes the file's.
   - >-
     The server runs one request at a time with this model: no batching of requests yet.
 variants:
@@ -39,10 +45,25 @@ variants:
     status: source
     size: 32.6 GB
     notes: "Graviton4 (ARM64): the answers to 7 of 8 prompts equal llama.cpp's on the same file, the eighth parts at a near-tie; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes."
-  - name: Gemma 4 E2B, E4B and 26B-A4B
+  - name: "[gemma-4-E2B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF), Q8_0"
+    recipe: gemma4-e2b
+    status: source
+    size: 4.97 GB
+    notes: "Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+  - name: "[gemma-4-E4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF), Q8_0"
+    recipe: gemma4-e4b
+    status: source
+    size: 8.03 GB
+    notes: "Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+  - name: "[gemma-4-26B-A4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF), Q8_0"
+    recipe: gemma4-26b
+    status: source
+    size: 26.9 GB
+    notes: "Graviton4 and Sapphire Rapids: 6 and 8 of 8 answers equal llama.cpp's on the same file; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes."
+  - name: Gemma 4 26B-A4B, unsloth's 4-bit files
     status: unshipped
     size: "-"
-    notes: Refused. E2B and E4B add per-layer embeddings, 26B-A4B is a mixture of experts.
+    notes: Refused with one line. Their experts' down matrices are Q5_1, a type TIE doesn't read.
 source:
   text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker, and Go 1.22 or newer for the server. On x86-64, run `make inference server` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
@@ -65,6 +86,30 @@ source:
         curl -L --create-dirs -o models/gemma-4-12b-it-Q4_K_M.gguf \
           https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/gemma-4-12b-it-Q4_K_M.gguf
         build/server/server -engine build/a64/asm-llm -model models/gemma-4-12b-it-Q4_K_M.gguf
+    - id: gemma4-e2b
+      title: "gemma-4-E2B-it, 8-bit"
+      status: untested
+      text: "ggml-org's Q8_0 file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/gemma-4-E2B-it-Q8_0.gguf \
+          https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/gemma-4-E2B-it-Q8_0.gguf
+    - id: gemma4-e4b
+      title: "gemma-4-E4B-it, 8-bit"
+      status: untested
+      text: "ggml-org's Q8_0 file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/gemma-4-E4B-it-Q8_0.gguf \
+          https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/gemma-4-E4B-it-Q8_0.gguf
+    - id: gemma4-26b
+      title: "gemma-4-26B-A4B-it, 8-bit"
+      status: untested
+      text: "ggml-org's Q8_0 file, pinned to the one we tested. Needs 32 GB of memory."
+      code: |-
+        curl -L --create-dirs -o models/gemma-4-26B-A4B-it-Q8_0.gguf \
+          https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF/resolve/1ca99aae748b4b01f609fa51eb23682ee5f00b85/gemma-4-26B-A4B-it-Q8_0.gguf
+        build/server/server -engine build/a64/asm-llm -model models/gemma-4-26B-A4B-it-Q8_0.gguf
     - id: gemma4-31b
       title: "gemma-4-31B-it, 8-bit"
       status: untested
@@ -121,7 +166,35 @@ sizing:
     memory: 40 GB
     cpus: 16
     notes: "32.6 GB for the model, plus the context. 7.9 tok/s on Graviton4 (m8g.4xlarge), 3.0 on Sapphire Rapids (m7i.4xlarge)."
+  - model: gemma-4-E2B-it, Q8_0
+    memory: 8 GB
+    cpus: 4 to 16
+    notes: "5.0 GB for the model (most of it the per-layer embedding table), plus the context. 82.5 tok/s on Graviton4, 38.9 on Sapphire Rapids at 16 vCPU."
+  - model: gemma-4-E4B-it, Q8_0
+    memory: 12 GB
+    cpus: 4 to 16
+    notes: "8.0 GB for the model, plus the context. 44.2 tok/s on Graviton4, 19.3 on Sapphire Rapids at 16 vCPU."
+  - model: gemma-4-26B-A4B-it, Q8_0
+    memory: 32 GB
+    cpus: 16
+    notes: "26.9 GB for the model, plus the context. Each token reads 8 of 128 experts, so it writes about as fast as a 4B dense model: 52.1 tok/s on Graviton4, 22.8 on Sapphire Rapids at 16 vCPU."
 speed:
+  - model: gemma-4-E2B-it, Q8_0
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 82.5
+  - model: gemma-4-E4B-it, Q8_0
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 44.2
+  - model: gemma-4-26B-A4B-it, Q8_0
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 52.1
+  - model: gemma-4-26B-A4B-it, Q8_0
+    where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 22.8
   - model: gemma-4-12B-it, Q8_0
     where: AWS m8g.4xlarge (Graviton4), 16 threads
     vcpu: 16
@@ -146,18 +219,24 @@ numbers:
   - what: Answers, vs llama.cpp on the same 8-bit file
     value: "12B: identical on 8 of 8 prompts (64 tokens each) and after a 3,539-token prompt. 31B: identical on 7 of 8, the eighth parts at a near-tie"
     where: Apple M5 Max (12B), Graviton4 (31B); llama.cpp without flash attention
+  - what: Answers, vs llama.cpp on the same 8-bit file (E2B, E4B, 26B-A4B)
+    value: "E2B and E4B: identical on 6 of 8 each. 26B-A4B: 6 of 8 on Graviton4, 8 of 8 on Sapphire Rapids; it differs from llama.cpp by about as much as llama.cpp with and without flash attention differs from itself, since a near-even router choice picks other experts"
+    where: Apple M5 Max (E2B, E4B), Graviton4 and Sapphire Rapids (26B-A4B); llama.cpp without flash attention
   - what: Answers, vs llama.cpp on the 4-bit file
     value: identical on 6 of 8; the rest part after a few words, from the 6-bit matrices read as 8-bit and llama.cpp's own rounding of 4-bit matmul inputs
     where: Apple M5 Max (ARM64)
   - what: Text split into tokens, vs llama.cpp
     value: identical
-    where: 12 texts and 8 chat conversations, all three files
+    where: 12 texts and 8 chat conversations, all six files
   - what: ARM64 vs x86-64, exact mode
     value: the same bytes, at 2 to 16 threads, the prompt read in chunks or one token at a time
     where: "AWS: Graviton4, Sapphire Rapids, AMD Zen 4; GitHub runners (AVX2 and Neoverse-N2); Apple M5 Max"
   - what: Writing the answer, vs llama.cpp
     value: "1.01x to 1.30x on Graviton4, Sapphire Rapids, AMD Zen 4 and the M5 Max, at the same depth; level on GitHub's Neoverse-N2 runner; 1.03x on the AVX2-only x86 runner (AMD EPYC 7763)"
     where: AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)
+  - what: Writing and reading, E2B, E4B, 26B-A4B vs llama.cpp
+    value: "Writing 1.19x to 1.36x on Graviton4, 1.23x to 1.35x on Sapphire Rapids; reading the prompt 1.09x to 2.34x on Graviton4, 1.28x to 1.43x on Sapphire Rapids"
+    where: AWS m8g.4xlarge and m7i.4xlarge, 16 threads
   - what: Reading the prompt, vs llama.cpp
     value: "1.22x to 1.64x on Graviton4, 1.07x to 1.37x on AMD Zen 4, 1.01x to 1.06x on Sapphire Rapids (the 4-bit 12B at the same prompt length) and the M5 Max; 1.17x on the Neoverse-N2 runner; 1.20x on the AVX2-only x86 runner (AMD EPYC 7763)"
     where: AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)
@@ -167,6 +246,7 @@ licence:
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub's x86-64 and ARM64 runners."
+  - "E2B, E4B and 26B-A4B: 8-bit files only, not yet through the server; unsloth's 4-bit 26B-A4B files are refused (their experts' Q5_1 down matrices)."
   - "One request at a time: no batched requests or prompt sharing with this model."
   - "Thinking mode is off; the file's thinking switch isn't offered."
 docs:
