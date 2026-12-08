@@ -18,14 +18,24 @@ for p in Microsoft.Compute Microsoft.Storage Microsoft.Network; do
 		echo "  Register it once:  az provider register --namespace $p --subscription $SUBSCRIPTION --wait"
 	fi
 done
-echo "---- ARM64 D-series sizes in $LOCATION (a Restrictions entry means: not available to this subscription)"
-az vm list-skus -l "$LOCATION" --resource-type virtualMachines --size Standard_D2p --all \
-   --query "[].{size:name, restrictions:join(',', restrictions[].reasonCode)}" -o table
-echo "---- vCPU usage in $LOCATION"
-az vm list-usage -l "$LOCATION" \
-   --query "[?contains(name.value, 'cores') || contains(name.value, 'pls') || contains(name.value, 'DPS') || contains(name.value, 'Dps')].{name:name.localizedValue, used:currentValue, limit:limit}" -o table
+if [ "$ARCH" = x64 ]; then
+	echo "---- x64 sizes of \$VM_SIZES in $LOCATION (a Restrictions entry means: not available to this subscription)"
+	for _s in $VM_SIZES; do
+		az vm list-skus -l "$LOCATION" --resource-type virtualMachines --size "$_s" --all \
+		   --query "[?name=='$_s'].{size:name, restrictions:join(',', restrictions[].reasonCode)}" -o tsv
+	done
+	echo "---- vCPU usage in $LOCATION"
+	az vm list-usage -l "$LOCATION" \
+	   --query "[?name.value=='cores' || contains(name.value, 'Dsv7') || contains(name.value, 'Dasv7') || contains(name.value, 'DSv5') || contains(name.value, 'DASv5')].{name:name.localizedValue, used:currentValue, limit:limit}" -o table
+else
+	echo "---- ARM64 D-series sizes in $LOCATION (a Restrictions entry means: not available to this subscription)"
+	az vm list-skus -l "$LOCATION" --resource-type virtualMachines --size Standard_D2p --all \
+	   --query "[].{size:name, restrictions:join(',', restrictions[].reasonCode)}" -o table
+	echo "---- vCPU usage in $LOCATION"
+	az vm list-usage -l "$LOCATION" \
+	   --query "[?contains(name.value, 'cores') || contains(name.value, 'pls') || contains(name.value, 'DPS') || contains(name.value, 'Dps')].{name:name.localizedValue, used:currentValue, limit:limit}" -o table
+fi
 echo "---- 3-launch.sh would take: $(pick_size || true)"
-echo "     (sizes of the v7 generation may be listed above; the rig has not been tried on them)"
 case $(rg_ours && echo 0 || echo $?) in
 0) echo "---- resource group $RG exists (this rig's):"; az resource list -g "$RG" --query '[].{name:name, type:type}' -o table ;;
 1) echo "---- resource group $RG does not exist yet" ;;

@@ -3,6 +3,7 @@
 #
 # Order of use (docs/BAREMETAL.md, "Azure scripts"):
 #   0-check.sh        1-make-vhd.sh   2-upload.sh   3-launch.sh [SIZE]
+# ARCH=x64 for the x86-64 image (default arm64).
 #   4-console.sh      5-http-test.sh  6-cleanup.sh
 # Stop and restart requests: 7-stop-test.sh (stoptest.py)
 #
@@ -17,8 +18,14 @@ set -eu
 : "${SUBSCRIPTION:?set SUBSCRIPTION: the Azure subscription id (environment or config.local.sh)}"
 : "${LOCATION:=westus2}"
 : "${RG:=llm-asm-baremetal}"
+: "${ARCH:=arm64}"                              # arm64 or x64: which image, which VM sizes
 : "${VM_SIZE:=}"                                # empty: the first of $VM_SIZES offered to the subscription
-: "${VM_SIZES:=Standard_D2pls_v6 Standard_D2pls_v5}"   # Cobalt 100, then Ampere: 2 vCPU, 4 GiB each
+case $ARCH in
+arm64) : "${VM_SIZES:=Standard_D2pls_v6 Standard_D2pls_v5}" ;;   # Cobalt 100, then Ampere: 2 vCPU, 4 GiB each
+x64)   : "${VM_SIZES:=Standard_D2s_v7 Standard_D2as_v7 Standard_D2s_v5 Standard_D2as_v5}" ;;  # Intel, then AMD: 2 vCPU, 8 GiB each
+*)     echo "ARCH is arm64 or x64" >&2; exit 1 ;;
+esac
+[ "$ARCH" = x64 ] && AZ_ARCH=x64 || AZ_ARCH=Arm64
 : "${SECURITY_TYPE:=Standard}"                  # not Trusted Launch: the image is not signed for Secure Boot
 : "${HTTP_PORT:=8080}"
 : "${ENGINE:=asmllm}"                           # asmllm (needs MODEL=file.asmbin) or echo (no model)

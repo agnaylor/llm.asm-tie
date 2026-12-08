@@ -1,6 +1,7 @@
 #!/bin/sh
 # 3-launch.sh TYPE -- start one instance of TYPE (e.g. c4a-standard-4,
-# n4a-standard-4, t2a-standard-4) from the image. No SSH key, no service
+# n4a-standard-4, t2a-standard-4; with ARCH=x86_64 n2-standard-2, e2-standard-2)
+# from the image. No SSH key, no service
 # account: the image has neither SSH nor a use for credentials. Secure Boot
 # stays off (the image is not signed).
 # The instance has no external address; its HTTP port is reached through IAP
@@ -20,9 +21,9 @@ if [ -n "$OLD" ] && [ "$OLD" != "$INST" ]; then
 	echo "instance $OLD of this run still exists: ./6-cleanup.sh --keep-image first" >&2; exit 1
 fi
 if [ -n "$EXTERNAL_IP" ]; then
-	NIC="network=$NETWORK,nic-type=GVNIC"
+	NIC="network=$NETWORK,nic-type=$NIC_TYPE"
 else
-	NIC="network=$NETWORK,nic-type=GVNIC,no-address"
+	NIC="network=$NETWORK,nic-type=$NIC_TYPE,no-address"
 fi
 if ! exists firewall "$NAME"; then
 	if [ -n "$EXTERNAL_IP" ]; then FROM="${MYIP:-$(curl -fsS https://checkip.amazonaws.com)}/32"; else FROM=$IAP_RANGE; fi

@@ -14,13 +14,15 @@
 #     PUBLIC_PREFIX (default $PROJECT), PUBLISHER_URI (default $SOURCE_URL),
 #     PUBLISHER_EMAIL, EULA_URL
 #   IMAGE_FEATURES    --features of the image definition (default none), e.g.
-#                     "DiskControllerTypes=SCSI,NVMe" for the NVMe-only v6 sizes
+#                     "DiskControllerTypes=SCSI,NVMe" for the NVMe-only v6 and v7 sizes
+#   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images;
+#                     amd64 makes an x64 image definition named <project>-<row>-amd64
 #   IMG               the image file (default: what raw-image.sh built)
 #
 # It reuses the test rig's pieces (scripts/baremetal/azure/): vhd.py makes
 # the fixed VHD, the upload is 2-upload.sh's page blob in a storage account
 # without public blob access. Where the rig attaches the VHD as a managed
-# disk, this makes a gallery image version from it: generation 2, Arm64,
+# disk, this makes a gallery image version from it: generation 2, Arm64 or x64,
 # "Specialized" (the image has no guest agent, so Azure must not wait for
 # one). VERSION must be three numbers (Azure's rule for image versions).
 . "$(dirname "$0")/config.sh"
@@ -38,8 +40,8 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${PUBLIC_PREFIX:=$(safe "$PROJECT")}"
 : "${PUBLISHER_URI:=$SOURCE_URL}"
 : "${IMAGE_FEATURES:=}"
-[ "${RAW_ARCH:-arm64}" = arm64 ] || die "the x86 image has not run on this cloud yet: arm64 only (RAW_ARCH)"
 raw_image
+if [ "$RAW_ARCH" = amd64 ]; then AZ_ARCH=x64; else AZ_ARCH=Arm64; fi
 if [ "$VISIBILITY" = public ]; then
 	need_var PUBLISHER_EMAIL "the support address shown publicly on the community gallery"
 	need_var EULA_URL "the legal agreement URL shown publicly (for example the licence notes of the release)"
@@ -47,6 +49,7 @@ fi
 need_tool az "the Azure CLI"
 need_tool python3
 DEF="$(safe "$PROJECT")-$(safe "$ROW")"
+[ "$RAW_ARCH" = arm64 ] || DEF="$DEF-$RAW_ARCH"
 STATE="$WORK/publish"
 VHD="$STATE/${RAWNAME%.img}.vhd"
 SA=$(cat "$STATE/azure-storage" 2>/dev/null || true)
@@ -60,7 +63,7 @@ say "Would create (kept unless noted):"
 say "  - resource group $RG in $LOCATION, if it does not exist                       [free]"
 say "  - storage account $SA with the VHD as a page blob ($GIB GiB), both deleted at the end   [one-time: blob storage]"
 say "  - gallery $GALLERY$([ "$VISIBILITY" = public ] && echo ", shared as a community gallery with the public prefix '$PUBLIC_PREFIX'")"
-say "  - image definition $DEF (publisher $OWNER, offer $PROJECT, sku $ROW; Linux, V2, Arm64, Specialized)"
+say "  - image definition $DEF (publisher $OWNER, offer $PROJECT, sku $ROW$([ "$RAW_ARCH" = arm64 ] || echo "-$RAW_ARCH"); Linux, V2, $AZ_ARCH, Specialized)"
 say "  - image version $VERSION with $REPLICAS replica(s) in each of: $TARGET_REGIONS"
 say "                                              [recurring: charged as snapshot storage, per replica and per region ($NREG region(s))]"
 if [ "$VISIBILITY" = public ]; then
@@ -95,8 +98,8 @@ else
 	az_ sig create -g "$RG" --gallery-name "$GALLERY" -l "$LOCATION" -o none
 fi
 set -- sig image-definition create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" -l "$LOCATION" \
-	--publisher "$OWNER" --offer "$PROJECT" --sku "$ROW" --os-type Linux --os-state Specialized \
-	--hyper-v-generation V2 --architecture Arm64 \
+	--publisher "$OWNER" --offer "$PROJECT" --sku "$ROW$([ "$RAW_ARCH" = arm64 ] || echo "-$RAW_ARCH")" --os-type Linux --os-state Specialized \
+	--hyper-v-generation V2 --architecture "$AZ_ARCH" \
 	--description "$PROJECT, $R_MODEL $R_QUANT, no operating system" -o none
 [ -n "$IMAGE_FEATURES" ] && set -- "$@" --features "$IMAGE_FEATURES"
 az_ "$@"

@@ -3,7 +3,7 @@
 # APIs on, does the network exist, do the zone and the quota allow the
 # machine types. Prints the command for whatever is missing.
 . "$(dirname "$0")/config.sh"
-TYPE=${1:-c4a-standard-4}
+if [ "$ARCH" = x86_64 ]; then TYPE=${1:-n2-standard-2}; else TYPE=${1:-c4a-standard-4}; fi
 bad=0
 say() { echo "MISSING: $1"; echo "   $2"; bad=1; }
 
@@ -25,7 +25,7 @@ gcloud services list --enabled --filter="config.name=iap.googleapis.com" --forma
 echo "quota in $REGION:"
 gcloud compute regions describe "$REGION" --format=json 2>/dev/null | python3 -c '
 import json, sys
-want = ("CPUS", "C4A_CPUS", "N4A_CPUS", "T2A_CPUS", "INSTANCES", "IN_USE_ADDRESSES")
+want = ("CPUS", "C4A_CPUS", "N4A_CPUS", "T2A_CPUS", "N2_CPUS", "E2_CPUS", "INSTANCES", "IN_USE_ADDRESSES")
 for q in json.load(sys.stdin).get("quotas", []):
     if q["metric"] in want:
         print("   %-18s limit %-8s in use %s" % (q["metric"], q["limit"], q["usage"]))' || true

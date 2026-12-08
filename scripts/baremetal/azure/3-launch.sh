@@ -1,5 +1,5 @@
 #!/bin/sh
-# 3-launch.sh [SIZE] -- a generation 2 ARM64 managed disk from the uploaded
+# 3-launch.sh [SIZE] -- a generation 2 managed disk (ARM64, or x64 with ARCH=x64) from the uploaded
 # VHD, and one VM of SIZE booting from it (default: $VM_SIZE, or the first of
 # $VM_SIZES the region offers to the subscription), with:
 #   - the HTTP port open to this machine's public address only
@@ -7,7 +7,7 @@
 #   - boot diagnostics in the rig's storage account (serial log, screenshot)
 #   - no SSH key, no agent: the disk is attached as it is ("specialized"), so
 #     Azure does not wait for a guest agent to report
-# The v6 sizes are NVMe-only: the disk is marked as supporting NVMe and the
+# The v6 and v7 sizes are NVMe-only: the disk is marked as supporting NVMe and the
 # VM gets the NVMe disk controller. The firmware reads the disk; the image
 # has no disk driver. Does nothing if a VM is already up.
 # User data: USERDATA=file passes that file as it is; otherwise an image built
@@ -21,7 +21,7 @@ if [ -n "$(get vm)" ]; then
 fi
 SIZE=${1:-$(pick_size)}
 case $SIZE in
-*_v6) : "${DISK_CONTROLLER:=NVMe}" ;;
+*_v6|*_v7) : "${DISK_CONTROLLER:=NVMe}" ;;
 *)    : "${DISK_CONTROLLER:=SCSI}" ;;
 esac
 VM="llm-asm-bm-$RUN"
@@ -30,12 +30,12 @@ NSG=llm-asm-bm-nsg
 MYIP=${MYIP:-$(curl -fsS https://checkip.amazonaws.com)}
 
 az disk create -g "$RG" -n "$DISK" -l "$LOCATION" --source "$(get blob)" --os-type Linux \
-   --hyper-v-generation V2 --architecture Arm64 --sku StandardSSD_LRS -o none
+   --hyper-v-generation V2 --architecture "$AZ_ARCH" --sku StandardSSD_LRS -o none
 put disk "$DISK"
 if [ "$DISK_CONTROLLER" = NVMe ]; then
 	az rest --method patch \
 	   --url "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.Compute/disks/$DISK?api-version=2023-10-02" \
-	   --body '{"properties":{"supportedCapabilities":{"diskControllerTypes":"SCSI, NVMe","architecture":"Arm64"}}}' -o none
+	   --body '{"properties":{"supportedCapabilities":{"diskControllerTypes":"SCSI, NVMe","architecture":"'"$AZ_ARCH"'"}}}' -o none
 fi
 az network nsg create -g "$RG" -n "$NSG" -l "$LOCATION" -o none
 az network nsg rule create -g "$RG" --nsg-name "$NSG" -n http --priority 1000 --direction Inbound --access Allow \

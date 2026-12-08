@@ -13,7 +13,7 @@ AUTH="Authorization: Bearer $TOKEN"
 fail=0
 
 if ! tunnel_open; then
-	"$HERE/4-console.sh" 1 | grep -aE 'gvnic:|net:|dhcp:|http:|serial console' | tail -n 40
+	"$HERE/4-console.sh" 1 | grep -aE 'gvnic:|virtio-net:|net:|dhcp:|http:|serial console' | tail -n 40
 	exit 1
 fi
 trap tunnel_close EXIT
@@ -69,6 +69,6 @@ else
 fi
 if [ "$fail" != 0 ]; then
 	echo "---- the console on the network card:"
-	"$HERE/4-console.sh" 1 | grep -aE 'gvnic:|net:|dhcp:|http:|serial console' | tail -n 40
+	"$HERE/4-console.sh" 1 | grep -aE 'gvnic:|virtio-net:|net:|dhcp:|http:|serial console' | tail -n 40
 fi
 exit $fail

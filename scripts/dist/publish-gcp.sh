@@ -10,12 +10,16 @@
 #   FAMILY            image family (default <project>-<model>-<quant>)
 #   VISIBILITY        public (default) or private
 #   IMG               the image file (default: what raw-image.sh built)
+#   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images;
+#                     amd64 is an X86_64 image without the gVNIC feature, so its
+#                     instances get virtio-net (N1, N2, N2D, E2, C2), named and
+#                     in a family ending in -amd64
 #   CLOUDSDK_CONFIG   gcloud's configuration directory (default: gcloud's own)
 #
 # It reuses the test rig's pieces (scripts/baremetal/gcp/): pack.py packs the
 # image as Compute Engine imports one (disk.raw in a tar.gz, whole GiB, backup
 # GPT at the new end), and the image is created with the rig's parameters:
-# ARM64, UEFI_COMPATIBLE, GVNIC. Public means the role Compute Image User
+# ARM64, UEFI_COMPATIBLE, GVNIC (amd64: X86_64, UEFI_COMPATIBLE). Public means the role Compute Image User
 # for allAuthenticatedUsers on this one image. An organisation policy that
 # restricts sharing to its own domain makes that step fail.
 . "$(dirname "$0")/config.sh"
@@ -26,13 +30,17 @@ dist_names; dist_version
 need_var GCP_PROJECT "the Google Cloud project id that holds the images"
 : "${GCP_LOCATION:=us}"
 : "${BUCKET:=$(safe "$PROJECT")-images-$GCP_PROJECT}"
-: "${FAMILY:=$(safe "$PROJECT-$R_MODEL-$R_QUANT")}"
-[ "${RAW_ARCH:-arm64}" = arm64 ] || die "the x86 image has not run on this cloud yet: arm64 only (RAW_ARCH)"
 raw_image
+if [ "$RAW_ARCH" = amd64 ]; then
+	GCP_ARCH=X86_64 GCP_FEATURES=UEFI_COMPATIBLE SUFFIX=-amd64
+else
+	GCP_ARCH=ARM64 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC SUFFIX=
+fi
+: "${FAMILY:=$(safe "$PROJECT-$R_MODEL-$R_QUANT$SUFFIX")}"
 need_tool gcloud "the Google Cloud CLI"
 need_tool python3
 export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT" CLOUDSDK_CORE_DISABLE_PROMPTS=1
-NAME=$(safe "$PROJECT-$ROW-v$VERSION")
+NAME=$(safe "$PROJECT-$ROW-v$VERSION$SUFFIX")
 [ "${#NAME}" -le 63 ] || die "image name $NAME is longer than 63 characters"
 STATE="$WORK/publish"
 TAR="$STATE/$NAME.tar.gz"
@@ -69,8 +77,8 @@ fi
 g storage cp "$TAR" "$OBJ"
 
 # 3. image (rig: make_image of gcp/config.sh, plus the family)
-g compute images create "$NAME" --source-uri "$OBJ" --architecture ARM64 \
-	--guest-os-features UEFI_COMPATIBLE,GVNIC --family "$FAMILY" --storage-location "$GCP_LOCATION" \
+g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
+	--guest-os-features "$GCP_FEATURES" --family "$FAMILY" --storage-location "$GCP_LOCATION" \
 	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system" \
 	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION")"
 g storage rm "$OBJ"

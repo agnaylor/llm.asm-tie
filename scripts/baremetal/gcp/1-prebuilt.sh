@@ -1,7 +1,8 @@
 #!/bin/sh
 # 1-prebuilt.sh [DISK.img] -- the run's image without a helper instance: a
 # disk image is packed as Compute Engine imports one (pack.py), uploaded,
-# and made an arm64 UEFI image with the gVNIC feature. Needs python3.
+# and made an arm64 UEFI image with the gVNIC feature (ARCH=x86_64: an
+# x86-64 UEFI image, virtio-net). Needs python3.
 #
 # Without an argument the disk image is built from the checked-out tree:
 #   ENGINE=echo ./1-prebuilt.sh                    no model: platform and network only
@@ -67,7 +68,21 @@ else
 	OUT_REL=${OUT#"$REPO"/}
 	PKGS="make binutils mtools dosfstools gdisk"
 	: "${BUILD:=$([ "$(uname -s)" = Darwin ] && echo docker || echo make)}"
-	if [ "$ENGINE" = echo ]; then
+	if [ "$ARCH" = x86_64 ]; then
+		# the x86 image; the Linux binary's answer is not recorded (it would
+		# need an x86-64 host or emulator): 5-http-test.sh only asks for one
+		# (with docker in a linux/amd64 container: the x86 engine's objects
+		# are built on an x86-64 host only)
+		PKGS="make nasm binutils mtools dosfstools gdisk"
+		if [ "$ENGINE" = echo ]; then
+			STEPS="make baremetal-image-x86 BMX_ENGINE=echo BMX_CFG=$CFG_REL"
+			MDIR=$OUT
+		else
+			MDIR=$(cd "$(dirname "$MODEL")" && pwd)
+			STEPS="make baremetal-image-x86 BMX_ENGINE=asmllm BMX_CFG=$CFG_REL MODEL=@MODEL@/$(basename "$MODEL")"
+			TAGDIR=asmllm
+		fi
+	elif [ "$ENGINE" = echo ]; then
 		STEPS="make baremetal-image-a64 BM_ENGINE=echo BM_CFG=$CFG_REL"
 		MDIR=$OUT
 	else
@@ -77,12 +92,13 @@ else
 		       build/a64/fast/asm-llm -m $M -p \"\$(cat $OUT_REL/prompt.txt)\" -n $MAX_TOKENS > $OUT_REL/expected.txt"
 	fi
 	if [ "$BUILD" = docker ]; then
-		docker run --rm --platform linux/arm64 -v "$REPO:/src" -v "$MDIR:/model:ro" -w /src "$DOCKER_IMAGE" sh -c \
+		if [ "$ARCH" = x86_64 ]; then PLATFORM=linux/amd64; else PLATFORM=linux/arm64; fi
+		docker run --rm --platform "$PLATFORM" -v "$REPO:/src" -v "$MDIR:/model:ro" -w /src "$DOCKER_IMAGE" sh -c \
 		  "apt-get -qq update && apt-get -qq install -y $PKGS >/dev/null && $(printf '%s' "$STEPS" | sed 's|@MODEL@|/model|g')"
 	else
 		( cd "$REPO" && sh -c "$(printf '%s' "$STEPS" | sed "s|@MODEL@|$MDIR|g")" )
 	fi
-	IMG="$REPO/build/a64/bm/$TAGDIR/disk.img"
+	if [ "$ARCH" = x86_64 ]; then IMG="$REPO/build/x86/bm/$TAGDIR/disk.img"; else IMG="$REPO/build/a64/bm/$TAGDIR/disk.img"; fi
 fi
 
 python3 "$HERE/pack.py" "$IMG" "$OUT/image.tar.gz"

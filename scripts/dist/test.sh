@@ -41,6 +41,9 @@ cp -R "$HERE" "$R/scripts/dist"
 rm -f "$R/scripts/dist/config.local.sh"
 cp -R "$SRC/licenses" "$R/licenses"
 cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
+mkdir -p "$R/scripts/baremetal/azure" "$R/scripts/baremetal/gcp"
+cp "$SRC/scripts/baremetal/azure/vhd.py" "$R/scripts/baremetal/azure/"
+cp "$SRC/scripts/baremetal/gcp/pack.py" "$R/scripts/baremetal/gcp/"
 mkdir -p "$R/scripts/site/families"
 cp "$SRC/scripts/site/families/release.yml" "$R/scripts/site/families/"
 git -C "$R" init -q
@@ -152,6 +155,18 @@ case "$1 $2" in
 "service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
 "iam get-role") echo '{}' ;;
 esac
+exit 0
+EOF
+# az, gcloud: every call recorded; a storage key, a gallery's public name
+cat > "$T/bin/az" <<'EOF'
+#!/bin/sh
+echo "az $*" >> "$STUB/calls"
+case "$1 $2" in "storage account") case "$3" in keys) echo key ;; esac ;; "sig show") echo pub-name ;; esac
+exit 0
+EOF
+cat > "$T/bin/gcloud" <<'EOF'
+#!/bin/sh
+echo "gcloud $*" >> "$STUB/calls"
 exit 0
 EOF
 # gh: release view answers from $STUB/gh.release (first line isDraft, then
@@ -552,9 +567,16 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws amd64: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
 	check "publish-aws amd64: AMI named amd64" calls_have "--name tie-$ROW-v0.5.0-amd64"
 	check "publish-aws amd64: uploads the amd64 image" calls_have "s3 cp $RX "
-	reset; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
-	check "publish-azure: amd64 refused" rc_not0
-	check "publish-azure: amd64: no cloud call" calls_lack "az "
+	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure amd64: published" rc_is 0
+	check "publish-azure amd64: x64 generation 2 definition" calls_re "sig image-definition create .*--gallery-image-definition tie-[a-z0-9-]*-amd64 .*--hyper-v-generation V2 --architecture x64"
+	check "publish-azure amd64: its own sku" calls_have "--sku $ROW-amd64 "
+	reset; ri RAW_ARCH=amd64 STEPS="build pack"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
+	check "publish-gcp amd64: published" rc_is 0
+	check "publish-gcp amd64: X86_64 UEFI image, no gVNIC feature" calls_re "compute images create tie-[a-z0-9-]*-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE --family"
+	check "publish-gcp amd64: family ends in -amd64" calls_re "--family [^ ]*-amd64 "
 
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
