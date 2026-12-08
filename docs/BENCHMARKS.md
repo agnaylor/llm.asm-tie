@@ -4,6 +4,67 @@ Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says 
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
 
+## Speculative decoding, December 2026
+
+Greedy decode with a draft model ([server/README.md](../server/README.md#speculative-decoding)): tok/s from the first written token to the last, the target alone (GENERATE) / with Qwen3-0.6B Q8_0 as draft (SPEC steps, `aarch64/tests/spec_test.py`), 3 chat and extraction prompts, 48 to 96 tokens, the same tokens in both. GitHub runners with 4 vCPUs at 4 threads; the x86 runner's CPU differed from run to run (runs 47967911325, 47969747158, 47971813117, 47975631161).
+
+| runner | target | k = 4 | measured k (`--adapt`, up to 4) | acceptance (k = 4) |
+|---|---|---:|---:|---:|
+| x86, Xeon 6975P-C | Qwen3-8B Q4_K_M | 5.07 / 7.78 (1.53×) | | 51% |
+| x86, EPYC 9V74 (Zen 4) | Qwen3-8B Q4_K_M | 5.52 / 6.56 (1.19×) | | 51% |
+| x86, EPYC 9V45 (Zen 5) | Qwen3-8B Q4_K_M | 7.61 / 8.40 (1.10×) | | 51% |
+| x86, EPYC 7763 (Zen 3, no AVX-512) | Qwen3-8B Q4_K_M | 5.67 / 3.89 (0.69×) | 5.61 / 5.46 (0.97×) | 50% |
+| x86, EPYC 7763 | Qwen3-1.7B Q8_0 | 20.15 / 14.14 (0.70×) | 19.93 / 16.97 (0.85×) | 55% |
+| arm64, Neoverse N2 | Qwen3-8B Q4_K_M | 7.46 / 5.21 (0.70×) | 7.44 / 7.29 (0.98×) | 50% |
+| arm64, Neoverse N2 | Qwen3-1.7B Q8_0 | 25.21 / 20.08 (0.80×) | 25.33 / 22.33 (0.88×) | 55% |
+
+What a verify pass costs decides it: the time of a pass over g and k drafts, as a multiple of one step (one token), 4 threads, median of 9:
+
+| runner | target | k = 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| x86, EPYC 9V74 (Zen 4) | Qwen3-8B Q4_K_M | 1.93 | 2.01 | 2.19 | 2.20 | 2.41 | 2.40 | 2.52 |
+| x86, EPYC 9V74 (Zen 4) | Qwen3-1.7B Q8_0 | 2.62 | 2.62 | 2.63 | 2.65 | 2.64 | 2.67 | 2.67 |
+| arm64, Neoverse N2 | Qwen3-8B Q4_K_M | 1.79 | 2.50 | 3.22 | 4.00 | 4.70 | 5.43 | 6.17 |
+| arm64, Neoverse N2 | Qwen3-1.7B Q8_0 | 1.36 | 1.69 | 2.05 | 2.43 | 2.75 | 3.06 | 3.37 |
+
+- On ARM a Q4_K pass costs nearly one step per token: the exact Q4_K kernels for several tokens (one vector at a time below 4 tokens, `q4cm` in groups of 8 from 4 on) are bound by their arithmetic at this size, so drafts barely pay there; Q8_0 passes share the weight reads. A cheaper exact Q4_K kernel for 2 to 8 tokens is what would make speculation pay for Q4_K_M targets on ARM.
+- On x86 with AVX-512 a pass costs about two steps from 2 tokens on, whatever k, so k of 4 to 7 pays when the draft's tokens are often right; without AVX-512 (Zen 3) it did not pay at k = 4.
+- With measured k the server never falls far below the target alone: where drafts do not pay it settles on 0 (the target alone) and tries a neighbour now and then.
+
+16 vCPUs, us-west-2 Spot, December 7: Graviton4 m8g.4xlarge and Xeon Platinum 8488C c7i.4xlarge, target and draft workers at 16 threads each. 6 chat, extraction and code prompts, up to 128 tokens; per prompt the median of 3 interleaved runs (target alone, then with draft); the table gives all tokens over all median times, target alone / with draft. Every row gave the target's own tokens. Draft Qwen3-0.6B Q8_0 unless noted; p = `--pmin` (the server's `DRAFT_P_MIN`).
+
+| target | k | Graviton4 | Xeon 8488C | acceptance |
+|---|---|---:|---:|---:|
+| Qwen3-8B Q4_K_M | 2 | 40.08 / 38.38 (0.96×) | 18.18 / 21.64 (1.19×) | 68% |
+| Qwen3-8B Q4_K_M | 3 | 40.07 / 36.59 (0.91×) | 18.18 / 23.79 (1.31×) | 62% |
+| Qwen3-8B Q4_K_M | 4 | 39.99 / 35.65 (0.89×) | 18.04 / 22.78 (1.26×) | 54% |
+| Qwen3-8B Q4_K_M | 7 | 40.05 / 37.91 (0.95×) | 17.86 / 22.31 (1.25×) | 42% |
+| Qwen3-8B Q4_K_M | 6, p 0.6 | 40.11 / 43.89 (1.09×) | 18.13 / 26.46 (1.46×) | 76% |
+| Qwen3-8B Q4_K_M | 8, p 0.6 | 40.04 / 40.77 (1.02×) | 18.09 / 26.02 (1.44×) | 73% |
+| Qwen3-8B Q4_K_M | measured, up to 6, p 0.6 | 40.05 / 41.66 (1.04×) | 18.19 / 21.30 (1.17×) | |
+| Qwen3-8B Q4_K_M | 4, draft Qwen3-1.7B Q8_0 | 40.13 / 31.11 (0.78×) | 17.67 / 17.85 (1.01×) | 62% |
+| Qwen3-14B Q4_K_M | 2 | 22.62 / 22.30 (0.99×) | 10.13 / 14.49 (1.43×) | 69% |
+| Qwen3-14B Q4_K_M | 3 | 22.62 / 20.71 (0.92×) | 10.07 / 15.02 (1.49×) | 59% |
+| Qwen3-14B Q4_K_M | 4 | 22.68 / 21.08 (0.93×) | 9.98 / 15.73 (1.58×) | 53% |
+| Qwen3-14B Q4_K_M | 7 | 22.61 / 22.02 (0.97×) | 10.12 / 15.33 (1.51×) | 40% |
+| Qwen3-14B Q4_K_M | 6, p 0.6 | 22.69 / 26.46 (1.17×) | 10.11 / 17.32 (1.71×) | 74% |
+| Qwen3-14B Q4_K_M | 8, p 0.6 | 22.67 / 24.25 (1.07×) | 10.14 / 17.65 (1.74×) | 71% |
+| Qwen3-14B Q4_K_M | measured, up to 6, p 0.6 | 22.61 / 23.49 (1.04×) | 10.13 / 13.08 (1.29×) | |
+| Qwen3-14B Q4_K_M | 4, draft Qwen3-1.7B Q8_0 | 22.62 / 19.71 (0.87×) | 10.15 / 13.82 (1.36×) | 61% |
+| Qwen3-8B Q8_0 | 4 | 29.94 / 41.85 (1.40×) | 12.44 / 18.99 (1.53×) | 52% |
+| Qwen3-8B Q8_0 | 6 | 29.97 / 39.09 (1.30×) | 12.44 / 19.71 (1.59×) | 42% |
+| Qwen3-8B Q8_0 | 6, p 0.6 | 29.97 / 47.07 (1.57×) | 12.44 / 20.66 (1.66×) | 75% |
+| Qwen3-8B Q8_0 | 8, p 0.6 | 29.88 / 46.88 (1.57×) | 12.45 / 21.11 (1.70×) | 71% |
+| Qwen3-8B Q8_0 | measured, up to 6, p 0.6 | 29.94 / 42.83 (1.43×) | 12.45 / 16.98 (1.36×) | |
+| Qwen3.6-35B-A3B UD-Q4_K_M, draft Qwen3.5-0.8B Q8_0 | 3 | 61.09 / 56.45 (0.92×) | | 64% |
+| Qwen3.6-35B-A3B UD-Q4_K_M, draft Qwen3.5-0.8B Q8_0 | 4, p 0.6 | 61.26 / 58.70 (0.96×) | | 90% |
+
+- k = 6 with p 0.6 was the best or near-best fixed setting on both instances: drafting stops at the first token the draft gives less than 0.6, so long runs are tried where the draft is sure and wasted passes are few. These are the server's defaults (`DRAFT_K=6`, `DRAFT_P_MIN=0.6`).
+- Measured k stayed at or above the target alone but well under the best fixed k, so it stays opt-in (`DRAFT_ADAPT=1`).
+- Qwen3.6-35B-A3B decodes at about 61 tok/s alone; slower with a draft at both settings tried, even at 90% acceptance. Not broken down further; the likely causes are that a 0.8B draft step is large next to a 3B-active target step, and that a pass over several tokens reads more experts than one step.
+- The x86 build does not draft for Qwen3.5 / Qwen3.6 targets (no DeltaNet rollback there; the target reports k = 0), so that row has no x86 number.
+- Not measured: an EPYC instance at 16 threads (no c7a Spot capacity that day; EPYC only on the 4-vCPU runners above), against llama.cpp's speculative decoding.
+
 ## AMD `--fast-native`, December 2026
 
 `--fast-native` ([USAGE.md](USAGE.md#exact-and-fast-mode)) is `--fast-prompt`, and while generating it reads a GGUF file's Q6_K matrices, and the q|k|v groups whose attn_v is Q6_K next to Q4_K attn_q and attn_k, as the file's rows (6.56 and 4.5 bits a weight) instead of the 8.5-bit rows they become at load. A Q4_K_M file has them in half its layers (attn_v, ffn_down) and as its LM head, so each generated token reads about as many bytes as llama.cpp's. The server turns it on by itself on AMD CPUs with AVX-512 VNNI. Decode tok/s writing 64 tokens after a one-word prompt and after one of about 2,300 tokens (`-c 8192`), all 16 vCPUs, best of 5 interleaved rounds: main's server mode (`--fast-prompt`) / `--fast-native` / llama.cpp b12855 `llama-bench -t 16` at depth 0 or 2,048, the faster of `-fa 0` and `-fa 1`, on the same instance:

@@ -325,6 +325,21 @@ Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
 | x86 attention on AVX-512: `test-arch-parity`, `test-fast-prompt-x86`, `test-fast-e2e-x86`, `test-slots-x86`, `test-worker-x86`, `test-threads-x86`, `test-long-prompt-x86`, `test-phi3-x86`, `test-server-x86`; the AVX1, SSE2, Qwen3.5, FAST_Q8=0, `os` and `os-qwen35` builds | development host (2 vCPUs, AVX-512) | pass; all build |
 | Kernel choice with and without the `il8mmla` preference, through the `--midr` hook (`test-rt-sel-a64`) | development host | the table's kernel with `--no-batch-prompt`; `il8mmla` in place of `il16sdot` by default where i8mm is there |
 
+## Speculative decoding
+
+Greedy generation with a draft model must give the target's own tokens: every check runs the target alone (GENERATE, temperature 0) and the target checking a draft's tokens (SPEC steps, `aarch64/tests/spec_test.py`) and compares token ids and stop reasons ([aarch64/DESIGN.md](../aarch64/DESIGN.md#speculative-decoding-spec-frames)).
+
+| Check | Where | Result |
+|---|---|---|
+| `test-spec-a64`, `test-spec-x86`: synthetic Q8_0 (v1, v2), Q4_0, Q4_K and mixed files, `--exact` and `--fast`, the target as its own draft (every draft kept), every third draft changed, another model of the vocabulary as draft (none kept), p_min 0.5; ARM also the Qwen3.5 fixtures (DeltaNet state ring) | GitHub runners (x86 with AVX-512 VNNI, arm64 Neoverse N2), development host, Apple silicon Mac (Linux arm64 container) | the same tokens and stops in every case |
+| The same tests forced wrong: Q4_K verify passes left on q4kb in `--fast` | development host (ARM under qemu) | caught (mismatch) |
+| Real files, 3 chat / extraction prompts, 64 tokens: Qwen3-1.7B Q8_0 with Qwen3-0.6B Q8_0 as draft at 1, 2, 4 and 16 threads; Qwen3-8B Q4_K_M with Qwen3-0.6B at 4 and 16 threads and with `--fast`; Qwen3.5-2B Q8_0 with Qwen3.5-0.8B Q8_0 at 1 and 4 threads (ARM: verify passes and the state ring; the x86 Qwen3.5 build generates alone) | GitHub runners, x86 and arm64 (run 47969747158) | the same tokens as the target alone everywhere; the token ids hash the same on both architectures and at every thread count (1.7B `ac19323d...`, 8B `6211e101...`, 3.5-2B `eda367a1...`) |
+| Qwen3-8B Q4_K_M with Qwen3-0.6B, 6 prompts, 64 tokens, `--exact` and `--fast` | Apple silicon Mac (Linux arm64 container) | the same tokens |
+| Qwen3.5-2B Q8_0 with Qwen3.5-0.8B, 6 prompts, 96 tokens | Apple silicon Mac (Linux arm64 container) | the same tokens |
+| Real files, 2 prompts, 48 tokens, k 4 (k 3 for Qwen3.6): Qwen3-8B Q4_K_M with Qwen3-0.6B Q8_0 at 1, 2, 4 and 16 threads and with `--fast` at 16; Qwen3-14B Q4_K_M at 16 threads; Qwen3.6-35B-A3B UD-Q4_K_M with Qwen3.5-0.8B Q8_0 at 4 and 16 threads (ARM only) | Graviton4 m8g.4xlarge and Xeon 8488C c7i.4xlarge, 16 vCPUs (December 7) | the same tokens as the target alone everywhere; the token ids hash the same on both architectures and at every thread count (8B `d1e74527...`, `--fast` included; 14B `e4e11311...`; 3.6 `0f5eefdb...`) |
+| Speed runs on the same instances, 6 prompts, 128 tokens, 3 runs each: 8B and 14B Q4_K_M and 8B Q8_0 at k 2 to 8, with and without p_min 0.6, measured k, Qwen3-1.7B as draft; Qwen3.6 at k 3 and 4 (ARM) ([BENCHMARKS.md](BENCHMARKS.md#speculative-decoding-december-2026)) | Graviton4, Xeon 8488C | the same tokens in every run |
+| Server: greedy answers and usage with a draft (k 1, 4, 15, and 8 with p_min 0.6) against the server without one; sampling requests (`server/spec_test.go`) | GitHub runners, development host | the same text, usage and finish reason |
+
 ## Worker slots
 
 | Check | Where | Result |
