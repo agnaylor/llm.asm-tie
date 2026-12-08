@@ -136,10 +136,10 @@ numbers:
     value: the same bytes, at 2 to 16 threads, the prompt read in chunks or one token at a time
     where: "AWS: Graviton4, Sapphire Rapids, AMD Zen 4; GitHub runners (AVX2 and Neoverse-N2); Apple M5 Max"
   - what: Writing the answer, vs llama.cpp
-    value: "1.01x to 1.30x on Graviton4, Sapphire Rapids, AMD Zen 4 and the M5 Max, at the same depth; level on GitHub's Neoverse-N2 runner; 0.85x on the AVX2-only x86 runner"
+    value: "1.01x to 1.30x on Graviton4, Sapphire Rapids, AMD Zen 4 and the M5 Max, at the same depth; level on GitHub's Neoverse-N2 runner; 1.03x on the AVX2-only x86 runner (AMD EPYC 7763)"
     where: AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)
   - what: Reading the prompt, vs llama.cpp
-    value: "1.22x to 1.64x on Graviton4, 1.07x to 1.37x on AMD Zen 4, 1.03x to 1.06x on Sapphire Rapids (8-bit, 31B) and the M5 Max; 0.95x for the 4-bit 12B on Sapphire Rapids; 1.17x on the Neoverse-N2 runner; 0.60x on the AVX2-only x86 runner"
+    value: "1.22x to 1.64x on Graviton4, 1.07x to 1.37x on AMD Zen 4, 1.01x to 1.06x on Sapphire Rapids (the 4-bit 12B at the same prompt length) and the M5 Max; 1.17x on the Neoverse-N2 runner; 1.20x on the AVX2-only x86 runner (AMD EPYC 7763)"
     where: AWS 16 vCPU instances, Apple M5 Max (12 threads), GitHub runners (4 vCPU)
 how: [terms, threads, context, decide, tiers]
 licence:
