@@ -1,0 +1,5 @@
+Model weights: @MODEL_UPSTREAM@ (Google)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: Apache License 2.0 (APACHE-2.0.TXT), as the GGUF file's metadata
+  (general.license "apache-2.0") and Google's Gemma 4 release state. Earlier
+  Gemma generations are under the Gemma Terms of Use, which do not apply here.

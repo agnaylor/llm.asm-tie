@@ -3889,6 +3889,109 @@ following llama.cpp's `phi3` graph:
   lists for a front end: Phi-4-mini's `<|system|>` (empty for the others,
   whose READY frames are unchanged).
 
+## Gemma 4 (gemma4)
+
+`general.architecture` = `gemma4`, `tokenizer.ggml.model` = `gemma4`: Google's
+Gemma 4 dense text models (12B, 31B), text only. Files with per-layer
+embeddings or shared KV layers (E2B, E4B: `embedding_length_per_layer_input`,
+`shared_kv_layers`) and with experts (26B-A4B: `expert_count`) are refused
+with one line each. The forward pass is llama.cpp's `gemma4` graph
+(`src/models/gemma4.cpp`), in `aarch64/gemma.inc` and `shared/gemma.inc`
+(the x86 engine's default build), step for step the same on both.
+
+- `gg_parse`: keys under `gemma4.` (`KEY_GEMMA` ..), with
+  `attention.head_count_kv` as a number or an array (one per layer),
+  `attention.sliding_window_pattern` (a BOOL array: 1 for a sliding-window
+  layer), `attention.key_length` / `key_length_swa`, `rope.freq_base` /
+  `freq_base_swa`, `attention.sliding_window` and
+  `final_logit_softcapping`. `gg_header_gm` checks the shape the engine
+  runs: two head widths (the sliding layers' in the header, the global
+  layers' in `g_gm_hdg`), one KV head count per layer type, every global
+  layer's K and V rows inside a sliding layer's place in the KV cache, and
+  a pattern that has both types.
+- `gg_plan` (`.Lgp_gm`): per layer the slots of a Qwen3 layer (norms,
+  q | k | v as one matrix, W_o, gate | up, down, q / k norms) plus
+  `post_attention_norm` (9), `post_ffw_norm` (10) and `layer_output_scale`
+  (11, one float), and `LT_GM_FL` (`GMF_SWA`, `GMF_V`: a global layer has
+  no `attn_v`, its v is the raw k projection). A matrix whose tensors are all
+  Q4_K stays Q4_K rows (`GM_QT`; `LT_WT_*` name the type, `SET_WT` sets it
+  before each matmul); every other one becomes Q8_0 rows (`GM_Q8`: Q4_K
+  through float32, Q5_K / Q6_K / BF16 as for any file). The embedding
+  (the LM head) follows the same rule: a Q4_K one stays Q4_K rows
+  (`g_gm_embq4`), the LM head is a Q4_K matmul and a token's row comes from
+  `gm_dq4k_row` (llama.cpp's `dequantize_row_q4_K`: (d sc) q - dmin m, each
+  operation rounded; through `q4_unpack_row_k` when the run-time build's
+  interleaved Q4_K kernel holds the matrix). The x86 loader follows the
+  same rule (`GM_ET`, a layer's `GM_WT` bytes, `g_gm_embq4`), so both
+  engines run the same kernels on the same rows. With `--fast-native`
+  (`g_gg_q6`) a layer whose ffn_down is Q6_K also gets the file's Q6_K
+  rows (`PLAN_Q6`, x86 `gg_e_q6reg`), and one whose q and k are Q4_K and
+  v Q6_K (a Q4_K_M file) a copy of q | k as Q4_K and v as Q6_K (`LT_QKM`,
+  x86 `gg_e_qkvmix`), as Qwen3's files get: generating reads the copies
+  (`WT_STUB`, x86 `gm_setwt`: weight types 3 and 4), a prompt the Q8_0
+  rows. `rope_freqs.weight` (the global
+  layers' frequency divisors: 1 for the first 64 pairs of a 512-wide head,
+  1e30 for the rest) is kept for `gm_setup`. Norm weights are used as the
+  file has them (the Gemma 4 converter adds no 1).
+- Tokenizer (`gemma4`): spaces become U+2581, no space in front, `<bos>`
+  first. The text is cut into runs of newlines and of everything else; a
+  run of newlines that is one token is that token. Otherwise BPE by merge
+  rank over UTF-8 characters (lowest rank first, then leftmost), and what
+  is left without a token becomes `<0xNN>` byte tokens. The merges are
+  looked up by pair (`gg_gm_ranks`: a 2^20-slot table of the 514,667
+  merges of the real file, `SPM_RANK`); `tok_spm_pair` takes the rank
+  path when the table is there.
+- Chat templates 11 and 12 (`arch.s`): `<bos><|turn>user\n...<turn|>\n<|turn>model\n`,
+  with the empty thought channel `<|channel>thought\n<channel|>` after it
+  when the file's template writes one with thinking off (11, every Gemma 4
+  file seen), or without it (12). End of turn `<turn|>`, `<eos>`.
+- Forward pass (`gemma_forward`): the embedding row times sqrt(dim); per
+  layer h = rmsnorm(x), q | k | v = W h, per-head RMSNorm of q and k (their
+  weights) and of v (no weight), NeoX RoPE (the sliding layers' table from
+  the header's base, the global layers' from theirs divided by
+  `rope_freqs`), attention with scale 1 over positions pos - window + 1 ..
+  pos on sliding layers (`g_att_lo`, `g_att_c0` in `ga_attend`: the chunks
+  from the one holding the first position) and 0 .. pos on global ones,
+  x += rmsnorm(W_o a, post_attention_norm), x += rmsnorm(W_down
+  (gelu_tanh(W_gate h') * W_up h'), post_ffw_norm), x *= layer_output_scale;
+  logits = c tanh(E rmsnorm(x) / c), c = 30. g_ctx's shape fields (head
+  width, KV heads, q and KV rows, the buffers and RoPE table) are set at
+  the top of each layer and put back at the end (`GM_XFER`), so the shared
+  kernels run unchanged. The KV cache and its buffers have the sliding
+  layers' shape; a global layer's rows (fewer heads, wider) lie in the same
+  place of its layer, at a kv-head stride of max_seq rows of its own width
+  (on x86 through a block table of their own, `gm_tab`). `gm_setup` maps
+  the wider q, attention, score and merge buffers and the global RoPE
+  table once.
+- Exact arithmetic: GELU as x2 = x x; t = x2 k2; t = t + k1; u = x t;
+  e = expf(-|u|); g = (x (u < 0 ? e : 1)) / (1 + e) * up, k1 = 2 sqrt(2/pi),
+  k2 = 0.044715 k1; softcapping as v = z (1/c); e = expf(-2|v|);
+  t = (1 - e) / (1 + e) with v's sign; z = t c; no fused multiply-add,
+  the engines' own expf. Attention items are single heads on the generic
+  path (no pairs), so the bytes are the same on both engines and at any
+  thread count.
+- Prompt chunks (`gemma_chunk`): up to `GM_CB` (128, the batched
+  kernels' token slots; 32 in the x86 bare-metal build) prompt tokens at
+  a time. Each matrix is read once for the chunk (`q8b_quant`, then
+  `tp_matmul_q8_0` with `q8b_n`); the work between the matmuls runs row by
+  row on the pool (`gm_phase` through `tfb_run`, `PH_GM`; on x86 `gm_job`
+  through `tp_run`). Between q | k | v and W_o a row runs the two halves of
+  `gm_row`, the functions `gemma_forward` calls: `gm_prep` (v, head norms,
+  RoPE, K and V into the cache), which reads no per-row field of g_ctx and
+  so runs on the pool, a row each (`GMP_RP`), then `gm_attn` (attention, a
+  pool job per row, after every row's K and V are stored: a row reads only
+  positions up to its own). Every row gets the bytes it gets one token at
+  a time (`make test-gemma-a64`: final logits and tokens against
+  `--no-batch-prompt`). In fast mode a chunk's Q4_K matrices take the fast
+  prompt kernels, inputs rounded per 256 values as llama.cpp's q8_K (ARM64
+  `q4kb`; x86 `q4kf`, on AMX where the CPU has it, for every row but the
+  one whose logits are taken, as `transformer_forward_batch`), so there
+  chunks agree with each other at any thread count, not with one token at
+  a time. `tfb_setup` reports prompt chunks where the kernel reads them
+  (`q8b_pf_supported`) and nothing else: one sequence, no `--batch` and no
+  `--slots` for these files, and no draft checking for speculative
+  decoding (the SPEC frame's prompt step reports 0 drafts per pass).
+
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
 
 The reference tokenizer splits text with

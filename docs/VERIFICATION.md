@@ -219,6 +219,22 @@ Every file loaded on its instances and answered `-p "What is the capital of Fran
 - Gate on the same tree: `make test-a64-native` on c7g.4xlarge passes 25 of 26 suites; the GGUF suite failed two checks that main's Q4_K prompt chunks (q4kb) broke for these files (q4kb_ref.py read the embedding where an untied file has `output.weight`; the wide file was compared byte for byte with q4kb on). Both are fixed in the test files, after which `test-gguf-a64` alone passes (0 failures) on c7g.4xlarge. The full native run was not repeated after that fix. On c7i.4xlarge `test-q8b`, `test-gguf-x86`, `test-worker-x86`, `test-slots-x86`, `test-threads-x86`, `test-long-prompt-x86` and the Go tests pass; `test-q8f` could not build there (no aarch64 cross-assembler on Amazon Linux 2023) and passes on the development host.
 - Not run: the server with these files, Qwen3-32B on x86, 4-bit files of these models, contexts past 2,048, Llama 3.0, 3.2-3B and 3.3, Qwen2.5-14B.
 
+## Gemma 4: real files
+
+`gemma-4-12B-it-Q8_0.gguf` (ggml-org/gemma-4-12B-it-GGUF at 501d13d, 12,669,641,920 B, sha256 `3730903965b3e57bcad0a387110322ce66409559c356a1ae1b61701024e5ce60`), `gemma-4-12b-it-Q4_K_M.gguf` (unsloth/gemma-4-12b-it-GGUF at fc034cf, 7,121,861,440 B, sha256 `0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42`) and `gemma-4-31B-it-Q8_0.gguf` (ggml-org/gemma-4-31B-it-GGUF at f39d380, 32,635,676,896 B, sha256 `fcd52cebacb165a98df5abe6fb70dbf076835f4a06e064ffb33dd739b8835c9c`); llama.cpp at commit aa16847 built on the same machine. Results and how they were taken: [MODELS.md](MODELS.md#gemma-4-gguf).
+
+| Check | Where | Result |
+|---|---|---|
+| Prompt ids of 12 raw texts and 8 chat prompts against llama.cpp's tokenizer, all three files | Apple M5 Max, Linux arm64 container, ARM64 exact and run-time builds (12B); Graviton4 m8g.4xlarge, ARM64 exact build (31B) | equal |
+| 64 greedy tokens after 8 chat prompts against llama.cpp (flash attention off), 12B Q8_0 | Apple M5 Max | equal on 8 of 8, exact and fast; mean KL per prompt 6e-4 to 1.2e-2 |
+| 48 greedy tokens after a 3,539-token chat prompt, 12B Q8_0 | the same | equal; KL 1.8e-4 (exact), 2.6e-3 (fast) after the prompt |
+| The same 8 prompts, 12B Q4_K_M | the same | equal on 6 of 8 in exact mode (5 of 8 with `--fast-native`); mean KL per prompt 8.6e-3 to 9.3e-2; the rest is the Q6_K matrices and llama.cpp's rounding per 256 inputs ([MODELS.md](MODELS.md#gemma-4-gguf)) |
+| The same 8 prompts, 31B Q8_0 | Graviton4 m8g.4xlarge, ARM64 exact build, 16 threads | equal on 7 of 8; mean KL per prompt 5.0e-4 to 3.1e-3; the eighth parts at token 27 of 48 at a near-tie |
+| Exact mode, 12B Q4_K_M: 642 prompt tokens and 16 written, 2 and 4 threads, prompt in chunks and one token at a time; the x86 engine and both ARM64 builds | GitHub runners (run 48006174234): x86 AMD EPYC 7763 (AVX2, 4 vCPU), ARM64 Neoverse-N2 (4 vCPU) | one md5 of the logits and one of the tokens over all 12 runs |
+| Exact mode: 1,026 prompt tokens and 16 written, chunks and one token at a time | x86: c7a.4xlarge (4 and 16 threads, 12B), m7i.4xlarge and c7i.4xlarge (16 threads); ARM64: m8g.4xlarge (exact and run-time builds, 16 threads), Apple M5 Max (4 and 12 threads, 12B) | one md5 per file on every machine: 12B Q8_0 `82bdccf58c77312f`, 12B Q4_K_M `61709c5c7d0a265d`, 31B Q8_0 `e140a7a7fc8a249f` (the first 64 bits); c7i.4xlarge on this build, the others on the build before its last two prompt changes |
+| Gemma 4 on generated files, `make test-gemma-cross` (logits, chunks, threads, x86 against ARM64) | development host; GitHub runners (x86 natively and ARM64 under qemu; ARM64 natively) | pass; the 44 logits files of the x86 runner (AVX-512) equal the ARM64 runner's byte for byte (run 48006174234) |
+| Existing families after the change: `e2e.py compare` of the 391 Qwen3 cases and the 202 Qwen3.5 cases against recordings of main | development host (x86 default and Qwen3.5 builds; ARM64 exact and run-time builds under qemu) | byte-identical (x86: usage banners aside); the run-time build's status lines (kernel names) differ from the x86 recordings in the same 329 cases as main's own run-time build, and nowhere else |
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |

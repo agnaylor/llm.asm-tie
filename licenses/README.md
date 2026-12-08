@@ -9,7 +9,7 @@ FORM OUTDIR` assembles them from this directory for one row of
 | File here | Shipped as | Covers |
 |---|---|---|
 | `MIT-llm.asm.txt` | `MIT-LLMASM.TXT` | the engine, the bare-metal platform, the server: a copy of the repository's `LICENSE` |
-| `Apache-2.0.txt` | `APACHE-2.0.TXT` | Qwen3 and Qwen3.5 weights, Kev adapters and heads: the Apache License 2.0 text as Debian ships it in `/usr/share/common-licenses` |
+| `Apache-2.0.txt` | `APACHE-2.0.TXT` | Qwen3 and Qwen3.5 weights, Gemma 4 weights, Kev adapters and heads: the Apache License 2.0 text as Debian ships it in `/usr/share/common-licenses` |
 | `BSD-3-Clause-Go.txt` | `GO-LICENSE.TXT` | the Go runtime and standard library linked into `/server`: the `LICENSE` file of the Go distribution |
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
 
@@ -34,6 +34,13 @@ What the fragments state, and where it was read:
   attributions of the CC BY 4.0 ones, and the statement that no training
   or evaluation data is in the image. Nothing from Kev's `evals/` is
   shipped.
+- Gemma 4 (`google/gemma-4-12B-it`, GGUF file from
+  `ggml-org/gemma-4-12B-it-GGUF`; the 31B is under the same terms):
+  `general.license` in the GGUF file is `apache-2.0` with a link to
+  Google's Gemma 4 licence page, and Google released Gemma 4 under Apache
+  2.0. The model pages themselves were not read here.
+  Gemma 3 and older are under the Gemma Terms of Use (use restrictions
+  passed on to recipients); they are not supported and not shipped.
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte

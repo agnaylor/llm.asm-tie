@@ -1720,6 +1720,77 @@ The same machines, 8 threads, Qwen3-0.6B, 0 and about 2,000 tokens of context, m
 | c7i | 0 | 80.8 | 107.3 (one per core) | 103.5 |
 | c7i | 2048 | 57.6 | 58.3 | 57.6 |
 
+## Gemma 4 12B and 31B
+
+llama.cpp at commit aa16847 (December 2026; a later tree than the b12855 of the sections above, since b12855 predates Gemma 4) built on the same machine (`-DGGML_NATIVE=ON`: AMX on Sapphire Rapids), `llama-bench -p 512 -n 64 -r 1`, flash attention off and on. The engine: a raw prompt of 841 tokens (898 on the runners) and 64 tokens written, its own prefill and decode lines. Rounds interleaved, median.
+
+The engine's decode lines come after its prompt, llama-bench's `tg64` with an empty context, so the decode rows favour llama.cpp by the attention over the prompt. The "same depth" rows compare like with like: the engine after a 9-token prompt against `tg64`, and after its 841-token prompt against `tg64 -d 841`.
+
+AWS, us-west-2, Spot, Ubuntu 24.04, 16 vCPU, 16 threads.
+
+c7i.4xlarge (Intel Xeon, Sapphire Rapids: AVX-512, AMX), this build, 2 rounds:
+
+| File | | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|---:|
+| gemma-4-12B-it Q8_0 | prompt | 106.3 | 119.0 | 119.3 | 107.4 | 115.6 |
+| | decode | 7.30 | 7.70 | 7.69 | 6.89 | 6.99 |
+| gemma-4-12b-it Q4_K_M | prompt | 100.2 | 121.4 | 121.1 | 123.8 | 133.0 |
+| | decode | 10.85 | 11.59 | 11.90 | 9.00 | 9.16 |
+
+At 8 threads, one per core, the engine reads prompts faster than at 16 and llama.cpp slower: `--fast-native` 125.9 (4-bit) and 128.5 (8-bit) tok/s, llama.cpp (flash attention on) 106.9 and 108.8, against 121.6, 124.4, 132.8 and 121.3 at 16 in the same round. Each at its best thread count, the engine reads the 4-bit file at 0.95x llama.cpp's speed and the 8-bit file at 1.06x.
+
+m7i.4xlarge (Intel Xeon, Sapphire Rapids, 64 GB), gemma-4-31B-it Q8_0, the build before the last two prompt changes (prompt chunks' Q4_K matrices through `q4kf`, rows prepared on the pool), 3 rounds:
+
+| File | | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|---:|
+| gemma-4-31B-it Q8_0 | prompt | 40.1 | 47.2 | 47.8 | 42.5 | 45.0 |
+| | decode | 2.81 | 2.96 | 2.97 | 2.68 | 2.71 |
+
+c7a.4xlarge (AMD EPYC 9R14, Zen 4: AVX-512, no AMX), the same earlier build, 2 rounds (llama.cpp 3):
+
+| File | | `--exact` | `--fast-prompt` | `--fast-native` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|---:|
+| gemma-4-12B-it Q8_0 | prompt | 101.9 | 106.1 | 105.4 | 75.6 | 77.6 |
+| | decode | 5.76 | 5.93 | 5.91 | 5.78 | 5.84 |
+| | decode, same depth: 9 / 841 tokens | 5.95 / 5.76 | 5.96 / 5.93 | 5.97 / 5.91 | 5.74 / 5.57 | 5.80 / 5.63 |
+| gemma-4-12b-it Q4_K_M | prompt | 101.1 | 105.8 | 104.7 | 95.1 | 98.5 |
+| | decode | 8.77 | 9.16 | 9.84 | 9.60 | 9.77 |
+| | decode, same depth: 9 / 841 tokens | 9.57 / 8.77 | 9.60 / 9.16 | 10.35 / 9.84 | 9.44 / 9.02 | 9.62 / 9.07 |
+
+m8g.4xlarge (Graviton4, Neoverse-V2, 64 GB), the same earlier build, 3 rounds (same depth: 1):
+
+| File | | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|
+| gemma-4-12B-it Q8_0 | prompt | 92.9 | 94.5 | 77.3 | 65.9 |
+| | decode | 17.56 | 18.35 | 17.20 | 18.09 |
+| gemma-4-12b-it Q4_K_M | prompt | 84.7 | 90.8 | 55.2 | 49.1 |
+| | decode | 23.35 | 25.12 | 20.75 | 22.03 |
+| gemma-4-31B-it Q8_0 | prompt | 34.9 | 35.5 | 28.8 | 25.0 |
+| | decode | 7.08 | 7.33 | 7.20 | 7.57 |
+| | decode, same depth: 9 / 841 tokens | 7.90 / 7.08 | 7.93 / 7.33 | 7.20 / 6.23 | 7.52 / 6.61 |
+
+Apple M5 Max, Linux arm64 container, 12 threads, this build against the one before these changes, 3 rounds (a laptop with other work running, load 6 to 20: rounds swung by up to 20%). Prompt of 501 tokens / llama.cpp 512:
+
+| File | | `--fast`, before | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|
+| gemma-4-12B-it Q8_0 | prompt | 79.1 | 95.7 | 70.2 | 92.7 |
+| | decode | 15.6 | 16.4 | 13.5 | 14.1 |
+
+GitHub runners, 4 vCPU each, gemma-4-12b-it Q4_K_M, 3 rounds. Prompt of 898 tokens / llama.cpp 512. This build (run 48011056948) on an Intel Xeon Platinum 8573C and a Neoverse-N2; the AVX2-only AMD EPYC 7763 ran the build before the last two prompt changes (run 48006174234), without same-depth rows:
+
+| Runner | | `--exact` | `--fast` | llama.cpp fa 0 | llama.cpp fa 1 |
+|---|---|---:|---:|---:|---:|
+| ARM64 (Neoverse-N2) | prompt | 6.76 | 14.25 | 12.18 | 11.34 |
+| | decode | 4.71 | 4.73 | 4.95 | 5.31 |
+| | decode, same depth: 9 / 898 tokens | 5.27 / 4.71 | 5.29 / 4.73 | 4.95 / 4.37 | 5.31 / 4.44 |
+| x86-64 (Intel Xeon Platinum 8573C) | prompt | 14.73 | – | 13.70 | 14.13 |
+| | decode | 2.88 | – | 3.05 | 3.08 |
+| | decode, same depth: 9 / 898 tokens | 3.28 / 2.88 | – | 3.05 / 2.92 | 3.08 / 2.70 |
+| x86-64 (AMD EPYC 7763, AVX2, no AVX-512) | prompt | 5.01 | – | 8.17 | 8.32 |
+| | decode | 2.97 | – | 3.38 | 3.50 |
+
+Only exact mode ran on the x86 runners (the fast modes need AVX-512 VNNI). The N2 runner's `--fast` reads the file's rows as exact mode does when writing (no `--fast-native` copies); at an empty context the two engines write at the same speed there (5.29 against 5.31).
+
 ## Method
 
 - Both engines built on the machine they ran on.
@@ -2033,6 +2104,7 @@ At the automatic count (16) on the `.4xlarge` machines, before / after, empty an
 - The c7i.16xlarge with 64 threads (both hardware threads of every core, now the automatic count) decodes Qwen3-0.6B after 2,000 tokens at 0.98 of 32 threads (169.2 against 173.5 tok/s); Qwen3-1.7B Q4_K_M and Mistral-7B are faster at 64 ([above](#x86-every-cpu)).
 - Qwen3-0.6B Q8_0 with an empty context on the c7a.4xlarge: 108.3 tok/s at 16 threads against 113.3 at 8. Decode there is bound by memory bandwidth (a read probe levels off at about 77 GB/s from 2 to 4 threads per CCD) and more streams only add contention; llama.cpp: 102.0 at 16.
 - Graviton4 c8g.12xlarge (48 vCPU), where the automatic count is 48: Qwen3-0.6B and Qwen3-1.7B Q8_0 decode 1 to 8% slower at 48 than at 32 (Qwen3-0.6B 464 against 488 tok/s empty, 325 against 335 after 2,000 tokens) because 48 threads reading at once get less from memory than 32 there; Q4_K_M files and Qwen3-32B are faster at 48 ([above](#arm-decode-ranges-per-thread)).
+- Gemma 4 ([above](#gemma-4-12b-and-31b)): on Sapphire Rapids llama.cpp reads the 4-bit 12B file's prompt 1.10x as fast as `--fast-prompt` at 16 threads (133.0 against 121.4 tok/s), 1.05x with each at its best thread count. Its AMX kernel for Q4_K multiplies the raw 4-bit codes, one tile operation per 32 weights, and scales the integer results per sub-block; the engine's `q4kfa` multiplies scale times code split into two bytes, two tile operations per 64 weights. The same integers come out of llama.cpp's scheme, so it can replace `q4kfa` without changing a byte; not done yet. On the AVX2-only runner (AMD EPYC 7763, no AVX-512) the 4-bit file reads prompts at 0.60x llama.cpp's speed and writes at 0.85x (after its prompt, against llama.cpp's empty context): only exact mode runs there, and its Q4_K kernel rounds inputs per 32 values and scales each block in float, which keeps its bytes equal to the ARM64 engine's, where llama.cpp's AVX2 kernel rounds per 256 and sums in integers. A fast prompt path for AVX2 (llama.cpp's `vpmaddubsw` scheme) is what would close it; the engine has no AVX2 fast mode for any family.
 - The M5 numbers come from a Linux VM on a laptop with other work running. Treat them as indicative. Qwen3-4B there swung by up to 2x between rounds; its row is the median of 3.
 - llama.cpp was built without OpenMP. It also degrades badly when given more threads than cores (0.13 tok/s with 12 threads on 8 cores); that case is not in the tables.
 - llama.cpp built without SVE, and without SVE and i8mm, is as fast as its native build.

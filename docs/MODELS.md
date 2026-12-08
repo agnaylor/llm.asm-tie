@@ -583,6 +583,39 @@ On the development host (AVX2), `make test-phi3-x86` passes and the x86 engine's
 
 Not run: Graviton2/3/5, other x86 CPUs, Phi-4-mini files of other types (Q4_K_M), contexts past 4096 (the long RoPE factors).
 
+## Gemma 4 (GGUF)
+
+`general.architecture` = `gemma4`: Google's Gemma 4 dense text models, 12B (dim 3840, 48 layers, 16 query heads, feed-forward 15360) and 31B (dim 5376, 60 layers, 32 query heads, feed-forward 21504), 262,144 tokens, tied embedding. Both engines (the x86 engine's default build), GGUF only, text only: the vision and audio towers are separate files and are not read. Apache 2.0 ([licenses/README.md](../licenses/README.md)). How the engines read it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#gemma-4-gemma4).
+
+| | Gemma 4 (`gemma4`) |
+|---|---|
+| Layers | five sliding-window layers (window 1024, head 256, 8 KV heads on the 12B, 16 on the 31B, RoPE base 10,000) to one global layer (head 512, 1 or 4 KV heads, RoPE base 1,000,000 on the first quarter of the head, no `attn_v`: v is the k projection) |
+| Norms | RMSNorm of q and k per head (weighted) and of v (no weight); after attention and after the feed-forward too; `layer_output_scale` per layer |
+| Feed-forward | GELU (tanh form) gate times up |
+| Attention | scale 1 |
+| Embedding | times sqrt(dim); tied LM head; logits `30 tanh(z / 30)` |
+| Tokenizer | `gemma4`: BPE by merge rank over characters, spaces as U+2581, runs of newlines as tokens, byte fallback |
+| Chat template | `<bos><\|turn>user\n...<turn\|>\n<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off); end of turn `<turn\|>`, `<eos>` |
+| Weights | Q8_0 as it is; a matrix (q \| k \| v, output, gate \| up, down) whose tensors are all Q4_K as Q4_K, and so the embedding (the LM head); every other matrix as Q8_0 rows (Q4_K, Q5_K, Q6_K and BF16 converted at load). `--fast-native` also keeps a Q6_K ffn_down's rows and, where q and k are Q4_K and v Q6_K, q \| k as Q4_K and v as Q6_K, for generating |
+
+Refused with one line: E2B and E4B files (per-layer embeddings, shared KV layers), 26B-A4B (experts), missing keys, layer shapes other than the two head widths with one KV head count per layer type. One sequence: no `--slots` or `--batch` for these files (the server runs one request at a time). Thinking mode is not offered: the template's thinking switch stays off.
+
+Checked under emulation with generated files (`make test-gemma-a64`, `make test-gemma-cross`, [TESTING.md](TESTING.md)): token ids, chat ids, logits against a NumPy forward pass of llama.cpp's graph, the same bytes on the x86 engine, the ARM64 exact and run-time builds, at 1 and 3 threads and with prompts read in chunks or one token at a time, refusals.
+
+On the real `ggml-org/gemma-4-12B-it-GGUF` Q8_0 file (12,669,641,920 B), ARM64 engine on an Apple M5 Max (Linux arm64 container, 12 threads), against llama.cpp at commit aa16847 on the same machine (CPU, flash attention off; llama.cpp's logits at every position taken through its C API, the engine's along the same tokens with `--dump-all-logits`):
+
+- Raw-text token ids equal llama.cpp's on 12 texts (whitespace runs, newlines, tabs, code, accents, CJK, Cyrillic, Arabic, emoji, URLs, U+00A0 / U+200B / U+2028) and chat ids on 8 prompts.
+- 8 chat prompts, 64 greedy tokens each: the text equals llama.cpp's on all 8, exact and fast mode; mean KL per prompt 6e-4 to 1.2e-2. llama.cpp with flash attention on and off differs from itself by about as much (KL 3.5e-3 on the two prompts compared); with flash attention on, one of the 8 answers flips at a near-tie on the fifth token, where llama.cpp without it agrees with the engine.
+- A 3,539-token chat prompt (past the window three times): 48 greedy tokens equal llama.cpp's, KL 1.8e-4 after the prompt.
+
+The unsloth `gemma-4-12b-it-Q4_K_M.gguf` file (7,121,861,440 B): its matrices whose tensors are all Q4_K run as Q4_K (attn_output and gate | up in every layer, q | k | v in 28 of 48, ffn_down in 24), and so does the Q4_K embedding (the LM head); in exact mode the Q6_K ones (attn_v, ffn_down in the other layers) become Q8_0 rows, with q and k beside such a v. Token and chat ids equal llama.cpp's (40 of 40 checks). 8 chat prompts, 64 greedy tokens, exact mode: the text equals llama.cpp's on 6 of 8, mean KL per prompt 8.6e-3 to 9.3e-2 (with the embedding as Q8_0 rows, as before: 5 of 8, 8e-3 to 1.9e-1). What is left is the Q6_K matrices as 8-bit rows and llama.cpp's rounding of a Q4_K matmul's inputs per 256 values (the engine rounds per 32, so that exact mode gives the same bytes on both engines): with every K-quant turned into Q8_0 on both sides (llama.cpp's file by `llama-quantize --allow-requantize`, the engine's by its loader with Q4_K rows off) the logits agree to KL 1.7e-3 and 1.0e-2 on two prompts.
+
+The ggml-org `gemma-4-31B-it-Q8_0.gguf` file (f39d380, 32,635,676,896 B), ARM64 exact build on Graviton4 (m8g.4xlarge, 16 threads) against llama.cpp on the same instance (flash attention off): raw-text ids equal on 12 texts and chat ids on 8 prompts; 8 chat prompts, up to 64 greedy tokens: the text equals llama.cpp's on 7 of 8, mean KL per prompt 5.0e-4 to 3.1e-3; the eighth parts at token 27 of 48 where the two top tokens are close (top-1 agreement 70 of 71 positions).
+
+Speed against llama.cpp on the same machines ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-12b-and-31b)), fast mode against llama.cpp's faster of flash attention off and on. Writing, at the same depth or with the engine at the disadvantage of its prompt: Sapphire Rapids 1.10x and 1.30x (12B, 8- and 4-bit) and 1.10x (31B), Zen 4 1.03x and 1.08x, Graviton4 1.01x, 1.14x and 1.05x (31B), M5 Max 1.16x (8-bit). Reading a prompt: Graviton4 1.22x, 1.64x and 1.23x (31B), Zen 4 1.37x and 1.07x, M5 Max 1.03x (8-bit), Sapphire Rapids 1.03x (8-bit) and 1.06x (31B), and 0.91x for the 4-bit 12B file there (0.95x with each at its best thread count, 8 for the engine and 16 for llama.cpp), the one gap left on AVX-512: llama.cpp's AMX kernel for Q4_K takes one tile multiply per 32 weights on the raw codes and scales the integer results afterwards, where the engine's (`q4kfa`) splits each scale times code into a low and a high byte and multiplies twice per 64. On GitHub's 4-vCPU runners: Neoverse-N2 prompt 1.17x, writing level at an empty context (0.996x) and 1.07x after the prompt; Intel Xeon 8573C (exact mode only) prompt 1.04x, writing 1.07x; the AVX2-only AMD EPYC 7763 (exact mode only, the earlier build) prompt 0.60x and writing 0.85x, the gap left without AVX-512 ([BENCHMARKS.md](BENCHMARKS.md#gemma-4-12b-and-31b)).
+
+Through the server, the real 12B Q8_0 file on the M5 Max gives the CLI's answer. Not run: the server on x86 with real weights, contexts past 4,096 tokens, `/v1/decide` with real weights, the bare-metal images, 4-bit 31B files; Zen 4, Graviton4 and the 31B on Sapphire Rapids were measured on the build before its last two prompt changes (prompt chunks' Q4_K matrices through `q4kf` on x86, rows prepared on the pool), which change only prompt reading.
+
 ## Format versions
 
 | Version | Written with | Models | Layout |
