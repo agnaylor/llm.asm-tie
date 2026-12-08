@@ -1,7 +1,9 @@
 name: Release images
 
 # Builds, pushes, mirrors and signs the container images of docs/DISTRIBUTION.md
-# with the scripts in scripts/dist/, runs each server image on both
+# with scripts/tie build (the same command a user builds a model of their own
+# with: checks, an exact-mode reference answer and a build manifest, then the
+# scripts in scripts/dist/), runs each server image on both
 # architectures and asks it the request its model answers, builds, signs and
 # attaches the raw bare-metal images (arm64 and x86-64) to the draft GitHub
 # release of the tag, makes AMIs of them and as many public as the account's
@@ -28,6 +30,15 @@ name: Release images
 # Optional secrets: REGISTRY_USERNAME / REGISTRY_PASSWORD (a canonical registry
 # other than ghcr.io), DOCKERHUB_USERNAME / DOCKERHUB_TOKEN, HF_TOKEN.
 #
+# A dry run (workflow_dispatch, dry_run) builds and tests everything a release
+# builds, but pushes nothing to the registries, signs nothing, attaches and
+# publishes nothing and makes no AMI: the images go to a registry on each
+# runner, each smoke job builds its own architecture, the raw images stay on
+# the runner. With compare_ref it also builds every image as that ref built it
+# and shows, file by file, what differs (scripts/dist/image-diff.py), and
+# re-runs the reference answer with that build's engine and model; a last job
+# compares the reference answers recorded on amd64 and arm64.
+#
 # A fork has none of the variables, so every job is skipped there.
 # The actions are pinned to commit ids; the comment beside each is its tag.
 
@@ -48,6 +59,14 @@ on:
         required: true
         default: "server eval raw"
         type: string
+      dry_run:
+        description: "Build and test only: nothing pushed, signed, attached or published, no AMI"
+        type: boolean
+        default: false
+      compare_ref:
+        description: "Dry run: also build each image as this ref builds it (e.g. main) and show what differs"
+        type: string
+        default: ""
   push:
     tags: ["v*"]
 
@@ -80,6 +99,7 @@ jobs:
       public: ${{ steps.matrix.outputs.public }}
       boot: ${{ steps.matrix.outputs.boot }}
       version: ${{ steps.matrix.outputs.version }}
+      dry: ${{ steps.matrix.outputs.dry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: No built binaries or large files in the tree
@@ -90,8 +110,10 @@ jobs:
           IN_VERSION: ${{ inputs.version }}
           IN_ROWS: ${{ inputs.rows || vars.DIST_ROWS }}
           IN_KINDS: ${{ inputs.kinds || 'server eval raw' }}
+          IN_DRY: ${{ inputs.dry_run == true }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=${GITHUB_REF_NAME#v}; else VERSION=$IN_VERSION; fi
+          if [ "$IN_DRY" = true ] && [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::a dry run is started by hand on a branch, not by a tag"; exit 1; fi
           case "$VERSION" in
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::version '$VERSION' is not MAJOR.MINOR.PATCH"; exit 1 ;;
@@ -143,6 +165,7 @@ jobs:
             echo "public=$(cat public.txt)"
             echo "boot=$(cat boot.json)"
             echo "version=$VERSION"
+            echo "dry=$IN_DRY"
           } >> "$GITHUB_OUTPUT"
           cat matrix.json smoke.json raw.json boot.json; echo; cat public.txt
 
@@ -164,6 +187,10 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       KIND: ${{ matrix.kind }}
+      DRY: ${{ needs.plan.outputs.dry }}
+      # a dry run pushes to a registry on this runner only
+      REGISTRY: ${{ needs.plan.outputs.dry == 'true' && '127.0.0.1' || vars.DIST_REGISTRY }}
+      COMPARE_REF: ${{ inputs.compare_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -173,11 +200,22 @@ jobs:
           df -h /
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.plan.outputs.dry != 'true'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.plan.outputs.dry == 'true'
+        with:
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."127.0.0.1"]
+              http = true
+      - name: Registry on this runner (dry run)
+        if: needs.plan.outputs.dry == 'true'
+        run: docker run -d --name registry -p 127.0.0.1:80:5000 registry:2
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
       - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
 
       - name: Log in to ghcr.io
-        if: vars.DIST_REGISTRY == 'ghcr.io'
+        if: vars.DIST_REGISTRY == 'ghcr.io' && needs.plan.outputs.dry != 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -185,7 +223,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to the canonical registry
-        if: vars.DIST_REGISTRY != 'ghcr.io'
+        if: vars.DIST_REGISTRY != 'ghcr.io' && needs.plan.outputs.dry != 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ vars.DIST_REGISTRY }}
@@ -200,40 +238,88 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-numpy
           sh scripts/dist/fetch-weights.sh "$ROW"
 
-      - name: Build and push the version tag
-        # On a re-run the tag may exist: build-push.sh takes it up when an
-        # earlier attempt of this run pushed it or this ref's workflow signed it
+      - name: Build and push the version tag (scripts/tie build)
+        # Checks the model file, records its reference answer in exact mode
+        # and writes the build manifest (/licenses/BUILD.JSON), then
+        # build-push.sh. On a re-run the tag may exist: build-push.sh takes it
+        # up when an earlier attempt of this run pushed it or this ref's
+        # workflow signed it
         run: |
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
-          sh scripts/dist/build-push.sh "$ROW" "$KIND"
+          python3 scripts/tie build --row "$ROW" --form "$KIND"
+
+      - name: The image as it was built before (dry run, compare_ref)
+        if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != ''
+        run: |
+          git fetch --depth 1 origin "$COMPARE_REF"
+          git worktree add ../before FETCH_HEAD
+          (cd ../before && IMAGE_NAME="$IMAGE_NAME-before" sh scripts/dist/build-push.sh "$ROW" "$KIND")
+
+      - name: What differs, file by file (dry run, compare_ref)
+        if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != ''
+        run: |
+          T="$KIND-$ROW-v$VERSION"
+          NEW="$REGISTRY/$OWNER/$IMAGE_NAME:$T" OLD="$REGISTRY/$OWNER/$IMAGE_NAME-before:$T"
+          PLATS=$(awk -F '\t' -v r="$ROW" '$1 == r {print $9}' scripts/dist/models.tsv)
+          KINDF=$(awk -F '\t' -v r="$ROW" '$1 == r {print $4}' scripts/dist/models.tsv)
+          SAME="/asm-llm"; [ "$KINDF" = fetch ] || SAME="$SAME /model/model.asmbin"
+          set --; for p in $(echo "$PLATS" | tr ',' ' '); do set -- "$@" --platform "$p"; done
+          echo "### $KIND $ROW: built by scripts/tie (B) against $COMPARE_REF's build-push.sh (A)" >> "$GITHUB_STEP_SUMMARY"
+          # shellcheck disable=SC2086
+          python3 scripts/dist/image-diff.py "$OLD" "$NEW" "$@" --expect-same $SAME --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: The reference answer again, with each build's engine and model (dry run)
+        if: needs.plan.outputs.dry == 'true'
+        run: |
+          T="$KIND-$ROW-v$VERSION"
+          M="build/dist/$ROW/BUILD-$KIND.json"
+          RERUN=--rerun; grep -q '"skipped"' "$M" && RERUN=""
+          # the docker daemon will not pull from the runner's plain-HTTP registry: crane does
+          load() { crane pull --platform linux/amd64 "$1" /tmp/img.tar && docker load -i /tmp/img.tar && rm -f /tmp/img.tar; }
+          load "$REGISTRY/$OWNER/$IMAGE_NAME:$T"
+          python3 scripts/tie verify --image "$REGISTRY/$OWNER/$IMAGE_NAME:$T" --platform linux/amd64 --manifest "$M" $RERUN
+          if [ -n "$COMPARE_REF" ]; then
+            load "$REGISTRY/$OWNER/$IMAGE_NAME-before:$T"
+            python3 scripts/tie verify --image "$REGISTRY/$OWNER/$IMAGE_NAME-before:$T" --platform linux/amd64 --manifest "$M" $RERUN
+          fi
+
+      - name: Keep the build manifest (dry run)
+        if: needs.plan.outputs.dry == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: manifest-image-${{ matrix.row }}-${{ matrix.kind }}
+          path: build/dist/${{ matrix.row }}/BUILD-${{ matrix.kind }}.json
+          retention-days: 7
 
       - name: Log in to Docker Hub
-        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'docker.io/')
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'docker.io/') && needs.plan.outputs.dry != 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: AWS credentials for ECR Public
-        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/') && needs.plan.outputs.dry != 'true'
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.DIST_AWS_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Log in to ECR Public
-        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/')
+        if: vars.DIST_MIRRORS != '' && contains(vars.DIST_MIRRORS, 'public.ecr.aws/') && needs.plan.outputs.dry != 'true'
         run: aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Mirror by digest
-        if: vars.DIST_MIRRORS != ''
+        if: vars.DIST_MIRRORS != '' && needs.plan.outputs.dry != 'true'
         run: sh scripts/dist/mirror.sh "$ROW" "$KIND"
 
       - name: Sign and attest (keyless, this run's identity)
+        if: needs.plan.outputs.dry != 'true'
         run: sh scripts/dist/sign.sh "$ROW" "$KIND"
 
       - name: Verify what a user would verify
+        if: needs.plan.outputs.dry != 'true'
         env:
           VERIFY_WAIT: "300"   # a registry may answer "not there" for minutes after the push (ECR Public did)
         run: |
@@ -246,7 +332,7 @@ jobs:
           done
 
       - name: Move the tags that follow the newest release
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' && needs.plan.outputs.dry != 'true'
         env:
           VERIFY_WAIT: "300"
         run: |
@@ -277,7 +363,7 @@ jobs:
       !cancelled() && needs.plan.result == 'success' &&
       needs.plan.outputs.smoke != '[]' && needs.plan.outputs.smoke != ''
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: read
@@ -288,24 +374,59 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
+      DRY: ${{ needs.plan.outputs.dry }}
+      REGISTRY: ${{ needs.plan.outputs.dry == 'true' && '127.0.0.1' || vars.DIST_REGISTRY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Log in to ghcr.io
-        if: vars.DIST_REGISTRY == 'ghcr.io'
+        if: vars.DIST_REGISTRY == 'ghcr.io' && needs.plan.outputs.dry != 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Log in to the canonical registry
-        if: vars.DIST_REGISTRY != 'ghcr.io'
+        if: vars.DIST_REGISTRY != 'ghcr.io' && needs.plan.outputs.dry != 'true'
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ vars.DIST_REGISTRY }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      # A dry run pushed nothing: this runner builds the image for its own
+      # architecture with scripts/tie build, which records the reference
+      # answer here, natively
+      - name: Free disk space for the weights (dry run)
+        if: needs.plan.outputs.dry == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.plan.outputs.dry == 'true'
+        with:
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."127.0.0.1"]
+              http = true
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+        if: needs.plan.outputs.dry == 'true'
+      - name: Build this architecture's image (dry run, scripts/tie build)
+        if: needs.plan.outputs.dry == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          BUILD_PLATFORMS: linux/${{ matrix.arch }}
+        run: |
+          docker run -d --name registry -p 127.0.0.1:80:5000 registry:2
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-numpy
+          eval "$(sh scripts/dist/fetch-weights.sh "$ROW" | grep -E '^(WEIGHTS|EXTRA_REVISION)=' | sed 's/^/export /')"
+          python3 scripts/tie build --row "$ROW" --form server
+          # the docker daemon will not pull from the runner's plain-HTTP registry: crane does
+          crane pull --platform "linux/${{ matrix.arch }}" "$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION" /tmp/img.tar
+          docker load -i /tmp/img.tar && rm -f /tmp/img.tar
+
       - name: Run and ask
         run: |
           REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
@@ -316,6 +437,29 @@ jobs:
             docker logs smoke-server 2>&1 | tail -40
             exit 1
           fi
+
+      - name: Exact mode answers as the manifest says (dry run, scripts/tie verify)
+        if: needs.plan.outputs.dry == 'true'
+        run: |
+          REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
+          docker rm -f smoke-server > /dev/null
+          docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -e TIE_EXACT=1 -p 127.0.0.1:8080:8080 "$REF"
+          WAIT=600 sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080 > /dev/null
+          if python3 scripts/tie verify --url http://127.0.0.1:8080 --manifest "build/dist/$ROW/BUILD-server.json"; then
+            echo "### $ROW ${{ matrix.arch }}: served manifest and exact-mode answer match" >> "$GITHUB_STEP_SUMMARY"
+          else
+            docker logs smoke-server 2>&1 | tail -20
+            exit 1
+          fi
+
+      - name: Keep the build manifest (dry run)
+        if: needs.plan.outputs.dry == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: manifest-smoke-${{ matrix.row }}-${{ matrix.arch }}
+          path: build/dist/${{ matrix.row }}/BUILD-server.json
+          retention-days: 7
+
       - name: Stop
         if: always()
         run: docker rm -f smoke-server > /dev/null 2>&1 || true
@@ -454,7 +598,7 @@ jobs:
     name: image list on the site
     needs: [plan, image, importer]
     if: >-
-      !cancelled() && needs.plan.result == 'success' &&
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.dry != 'true' &&
       (needs.image.result == 'success' || needs.image.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -580,8 +724,22 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
-      - name: Build and gzip the raw image
-        run: STEPS="build pack" sh scripts/dist/raw-image.sh "$ROW"
+      - name: Build and gzip the raw image (scripts/tie build)
+        run: STEPS="build pack" python3 scripts/tie build --row "$ROW" --form raw
+
+      - name: The raw image as it was built before, and what differs (dry run, compare_ref)
+        if: needs.plan.outputs.dry == 'true' && inputs.compare_ref != ''
+        env:
+          COMPARE_REF: ${{ inputs.compare_ref }}
+        run: |
+          git fetch --depth 1 origin "$COMPARE_REF"
+          git worktree add ../before FETCH_HEAD
+          (cd ../before && STEPS=build sh scripts/dist/raw-image.sh "$ROW")
+          NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+          echo "### raw $ROW $RAW_ARCH: built by scripts/tie (B) against $COMPARE_REF's raw-image.sh (A)" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/dist/image-diff.py --raw "../before/build/dist/$ROW/raw/$NAME" "build/dist/$ROW/raw/$NAME" \
+            --expect-same /MODEL.BIN /LLM.CFG "/EFI/BOOT/$([ "$RAW_ARCH" = arm64 ] && echo BOOTAA64.EFI || echo BOOTX64.EFI)" \
+            --markdown "$GITHUB_STEP_SUMMARY"
 
       - name: Sign (keyless, this run's identity)
         if: github.ref_type == 'tag'
@@ -901,3 +1059,43 @@ jobs:
             echo "helm install tie oci://$REGISTRY/$OWNER/charts/tie --version $VERSION"
             echo "$REGISTRY/$OWNER/charts/tie@$DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Dry run only: the reference answers recorded by each build (amd64 in the
+  # image jobs, each architecture natively in the smoke jobs) must be the same
+  # bytes for every row: exact mode on every chip.
+  dry-report:
+    name: reference answers across architectures (dry run)
+    needs: [plan, image, smoke]
+    if: >-
+      !cancelled() && needs.plan.outputs.dry == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: manifest-*
+          path: manifests
+      - name: Compare
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json, os, sys
+          rows = {}
+          for f in sorted(glob.glob("manifests/*/BUILD-*.json")):
+              m = json.load(open(f))
+              rows.setdefault(m["row"], []).append((os.path.basename(os.path.dirname(f)), m))
+          bad = 0
+          print("| row | builds | platforms | raw tokens, logits md5, chat text | model sha256 |")
+          print("|---|---|---|---|---|")
+          for row, ms in sorted(rows.items()):
+              refs = [(n, m["reference"]) for n, m in ms if "raw" in (m.get("reference") or {})]
+              shas = {m["model"].get("sha256") for _, m in ms}
+              key = lambda r: (r["raw"]["tokens"], r["raw"]["logits_md5"], r["raw"]["stdout_sha256"], (r.get("chat") or {}).get("text"))
+              same = len({json.dumps(key(r)) for _, r in refs}) <= 1
+              plats = sorted({r["platform"] for _, r in refs})
+              ok = same and len(shas) == 1
+              bad += not ok
+              print("| %s | %d | %s | %s | %s |" % (row, len(ms), " ".join(plats) or "-",
+                    ("identical" if same else "DIFFER") if refs else "no reference (%s)" % (ms[0][1].get("reference") or {}).get("skipped"),
+                    "one" if len(shas) == 1 else "DIFFER"))
+          sys.exit(1 if bad else 0)
+          PY
