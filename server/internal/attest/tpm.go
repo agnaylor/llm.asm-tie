@@ -1,8 +1,8 @@
 package attest
 
-// The server side: measure files into a PCR, quote, certify the receipt key,
-// sign receipts. Every key operation is a TPM command (go-tpm marshals
-// them); nothing here computes a signature.
+// The server side: measure files (and the TLS key) into a PCR once at start,
+// then quote over each client's nonce. Every key operation is a TPM command
+// (go-tpm marshals them); nothing here computes a signature.
 
 import (
 	"crypto/sha256"
@@ -34,20 +34,22 @@ const (
 var QuotedPCRs = []int{0, 1, 2, 3, 4, 5, 6, 7}
 
 // File is one thing to measure, in event order. Optional: a missing file
-// is recorded as absent; otherwise a missing file is an error.
+// is recorded as absent; otherwise a missing file is an error. Digest, when
+// set, is measured instead of the file's SHA-256 (the tls event:
+// TLSKeyDigest of the certificate at Path).
 type File struct {
 	Name     string
 	Path     string
 	Optional bool
+	Digest   []byte
 }
 
 // Options for Open.
 type Options struct {
-	PCR      int    // 8..15: not resettable, extendable from locality 0
-	Files    []File // measured in this order
-	Receipts bool   // create the receipt key
-	Arch     string // runtime.GOARCH of the server, reported
-	Mode     string // the engine's prompt mode, reported
+	PCR   int    // 8..15: not resettable, extendable from locality 0
+	Files []File // measured in this order
+	Arch  string // runtime.GOARCH of the server, reported
+	Mode  string // the engine's prompt mode, reported
 	// Platform, when set, returns the VCEK and its chain (PEM) for an Azure
 	// SEV-SNP report; called once at Open. nil or an error: the evidence
 	// carries none and the verifier fetches them from AMD.
@@ -75,11 +77,6 @@ type Device struct {
 
 	azure       bool
 	vcek, chain string
-
-	srk     tpm2.TPMHandle
-	rk      tpm2.NamedHandle
-	rkPub   tpm2.TPMTPublic
-	haveKey bool
 }
 
 func pcrSelection(pcrs ...int) tpm2.TPMLPCRSelection {
@@ -90,21 +87,6 @@ func pcrSelection(pcrs ...int) tpm2.TPMLPCRSelection {
 	return tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{
 		{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(u...)},
 	}}
-}
-
-// ReceiptPolicy is the receipt key's authPolicy: TPM2_PolicyPCR over the
-// measurement PCR holding value. The key signs only while the PCR holds the
-// value TIE's measurements left in it.
-func ReceiptPolicy(pcr int, value []byte) ([]byte, error) {
-	calc, err := tpm2.NewPolicyCalculator(tpm2.TPMAlgSHA256)
-	if err != nil {
-		return nil, err
-	}
-	d := sha256.Sum256(value)
-	if err := (tpm2.PolicyPCR{PcrDigest: tpm2.TPM2BDigest{Buffer: d[:]}, Pcrs: pcrSelection(pcr)}).Update(calc); err != nil {
-		return nil, err
-	}
-	return calc.Hash().Digest, nil
 }
 
 func hashFile(path string) ([]byte, error) {
@@ -148,7 +130,12 @@ func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
 	}()
 	digests := make([][]byte, 0, len(opt.Files))
 	for _, f := range opt.Files {
-		h, err := hashFile(f.Path)
+		h, err := f.Digest, error(nil)
+		if h == nil {
+			h, err = hashFile(f.Path)
+		} else if len(h) != sha256.Size {
+			return nil, fmt.Errorf("measure %s: digest of %d bytes", f.Name, len(h))
+		}
 		ev := Event{Name: f.Name, Path: f.Path}
 		switch {
 		case err == nil:
@@ -189,11 +176,6 @@ func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
 	}
 	if err := d.openAK(); err != nil {
 		return nil, err
-	}
-	if opt.Receipts {
-		if err := d.createReceiptKey(); err != nil {
-			return nil, fmt.Errorf("receipt key: %v", err)
-		}
 	}
 	if d.azure && opt.PlatformCerts != nil {
 		d.vcek, d.chain, _ = opt.PlatformCerts()
@@ -262,93 +244,18 @@ var akTemplate = tpm2.TPMTPublic{
 	Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA, &tpm2.TPM2BPublicKeyRSA{Buffer: make([]byte, 256)}),
 }
 
-// receiptTemplate: ECDSA P-256 signing key, usable only through its policy
-// (userWithAuth clear), certifiable with its empty auth value (adminWithPolicy
-// clear), never leaving this TPM.
-func receiptTemplate(policy []byte) tpm2.TPMTPublic {
-	return tpm2.TPMTPublic{
-		Type:    tpm2.TPMAlgECC,
-		NameAlg: tpm2.TPMAlgSHA256,
-		ObjectAttributes: tpm2.TPMAObject{
-			FixedTPM: true, FixedParent: true, SensitiveDataOrigin: true, NoDA: true, SignEncrypt: true,
-		},
-		AuthPolicy: tpm2.TPM2BDigest{Buffer: policy},
-		Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{
-			Symmetric: tpm2.TPMTSymDefObject{Algorithm: tpm2.TPMAlgNull},
-			Scheme: tpm2.TPMTECCScheme{
-				Scheme:  tpm2.TPMAlgECDSA,
-				Details: tpm2.NewTPMUAsymScheme(tpm2.TPMAlgECDSA, &tpm2.TPMSSigSchemeECDSA{HashAlg: tpm2.TPMAlgSHA256}),
-			},
-			CurveID: tpm2.TPMECCNistP256,
-			KDF:     tpm2.TPMTKDFScheme{Scheme: tpm2.TPMAlgNull},
-		}),
-		Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgECC, &tpm2.TPMSECCPoint{}),
-	}
-}
-
-func (d *Device) createReceiptKey() error {
-	policy, err := ReceiptPolicy(d.opt.PCR, d.value)
-	if err != nil {
-		return err
-	}
-	srk, err := tpm2.CreatePrimary{PrimaryHandle: tpm2.TPMRHOwner, InPublic: tpm2.New2B(tpm2.ECCSRKTemplate)}.Execute(d.t)
-	if err != nil {
-		return fmt.Errorf("storage key: %v", err)
-	}
-	d.srk = srk.ObjectHandle
-	parent := tpm2.AuthHandle{Handle: srk.ObjectHandle, Name: srk.Name, Auth: tpm2.PasswordAuth(nil)}
-	c, err := tpm2.Create{ParentHandle: parent, InPublic: tpm2.New2B(receiptTemplate(policy))}.Execute(d.t)
-	if err != nil {
-		return err
-	}
-	l, err := tpm2.Load{ParentHandle: parent, InPrivate: c.OutPrivate, InPublic: c.OutPublic}.Execute(d.t)
-	if err != nil {
-		return err
-	}
-	// the storage key is not needed once the receipt key is loaded; vTPMs
-	// have few object slots (Azure: 3, the attestation key takes one)
-	tpm2.FlushContext{FlushHandle: d.srk}.Execute(d.t)
-	d.srk = 0
-	pub, err := c.OutPublic.Contents()
-	if err != nil {
-		return err
-	}
-	d.rk = tpm2.NamedHandle{Handle: l.ObjectHandle, Name: l.Name}
-	d.rkPub = *pub
-	d.haveKey = true
-	return nil
-}
-
 // Close flushes the keys TIE made and closes the TPM.
 func (d *Device) Close() error {
-	if d.haveKey {
-		tpm2.FlushContext{FlushHandle: d.rk.Handle}.Execute(d.t)
-	}
-	if d.srk != 0 {
-		tpm2.FlushContext{FlushHandle: d.srk}.Execute(d.t)
-	}
 	if d.akFlush {
 		tpm2.FlushContext{FlushHandle: d.ak.Handle}.Execute(d.t)
 	}
 	return d.t.Close()
 }
 
-// Events, PCR value and receipt key name: what receipts state.
+// Events, the PCR value they left and the value before them.
 func (d *Device) Events() []Event  { return append([]Event(nil), d.events...) }
 func (d *Device) PCRValue() []byte { return append([]byte(nil), d.value...) }
 func (d *Device) Base() []byte     { return append([]byte(nil), d.base...) }
-func (d *Device) Receipts() bool   { return d.haveKey }
-func (d *Device) KeyName() []byte  { return append([]byte(nil), d.rk.Name.Buffer...) }
-
-// ModelSHA256 is the model event's digest.
-func (d *Device) ModelSHA256() string {
-	for _, e := range d.events {
-		if e.Name == "model" {
-			return e.SHA256
-		}
-	}
-	return ""
-}
 
 // firstDER is the first DER element of b (b itself if it does not parse).
 func firstDER(b []byte) []byte {
@@ -492,46 +399,5 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 		return nil, fmt.Errorf("quote: %v", err)
 	}
 	ev.Quote = Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}
-	if d.haveKey {
-		c, err := tpm2.Certify{
-			ObjectHandle:   tpm2.AuthHandle{Handle: d.rk.Handle, Name: d.rk.Name, Auth: tpm2.PasswordAuth(nil)},
-			SignHandle:     tpm2.AuthHandle{Handle: d.ak.Handle, Name: d.ak.Name, Auth: tpm2.PasswordAuth(nil)},
-			QualifyingData: tpm2.TPM2BData{Buffer: qd},
-			InScheme:       tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull},
-		}.Execute(d.t)
-		if err != nil {
-			return nil, fmt.Errorf("certify receipt key: %v", err)
-		}
-		ev.ReceiptKey = &ReceiptKey{
-			Public:  tpm2.Marshal(&d.rkPub),
-			Certify: Signed{Attest: c.CertifyInfo.Bytes(), Signature: tpm2.Marshal(&c.Signature)},
-		}
-	}
 	return ev, nil
-}
-
-// Sign has the receipt key sign SHA-256(body). The TPM refuses unless the
-// measurement PCR still holds TIE's value.
-func (d *Device) Sign(body []byte) ([]byte, error) {
-	if !d.haveKey {
-		return nil, errors.New("no receipt key")
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	digest := sha256.Sum256(body)
-	pcr := d.opt.PCR
-	sess := tpm2.Policy(tpm2.TPMAlgSHA256, 16, func(t transport.TPM, h tpm2.TPMISHPolicy, _ tpm2.TPM2BNonce) error {
-		_, err := tpm2.PolicyPCR{PolicySession: h, Pcrs: pcrSelection(pcr)}.Execute(t)
-		return err
-	})
-	r, err := tpm2.Sign{
-		KeyHandle:  tpm2.AuthHandle{Handle: d.rk.Handle, Name: d.rk.Name, Auth: sess},
-		Digest:     tpm2.TPM2BDigest{Buffer: digest[:]},
-		InScheme:   tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull},
-		Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck, Hierarchy: tpm2.TPMRHNull},
-	}.Execute(d.t)
-	if err != nil {
-		return nil, err
-	}
-	return tpm2.Marshal(&r.Signature), nil
 }

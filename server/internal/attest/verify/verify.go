@@ -1,7 +1,7 @@
 package verify
 
-// The client side: check evidence and receipts. Signatures are checked with
-// crypto/rsa and crypto/ecdsa, certificates with crypto/x509 and
+// The client side: check evidence. Signatures are checked with crypto/rsa and
+// crypto/ecdsa, certificates with crypto/x509 and
 // go-sev-guest (AMD's chain: ARK -> ASK -> VCEK -> SNP report), TPM
 // structures parsed with go-tpm.
 
@@ -54,6 +54,10 @@ type Expect struct {
 	AllowNoPlatform bool
 	// FetchCerts: let go-sev-guest fetch a missing VCEK from AMD's KDS.
 	FetchCerts bool
+	// TLSKey: TLSKeyDigest (hex) of the certificate the client's TLS
+	// connection to the server was made with; the measured tls event must
+	// equal it. Empty: the tls event, if any, is reported only.
+	TLSKey string
 	// Now: time for certificate validity; zero: now.
 	Now time.Time
 }
@@ -67,8 +71,6 @@ type Check struct {
 // Result of Verify.
 type Result struct {
 	Checks      []Check
-	ReceiptKey  *ecdsa.PublicKey
-	KeyName     []byte
 	PCRValue    []byte
 	ModelSHA256 string
 }
@@ -233,15 +235,7 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 	// 3. The platform: AMD's signature over an SNP report that covers the AK.
 	verifyPlatform(r, ev, akPub, exp)
 
-	// 4. The receipt key: certified by the AK over our nonce, usable only
-	// while the measurement PCR holds this value.
-	if ev.ReceiptKey != nil {
-		verifyReceiptKey(r, ev, akPub, qd, value)
-	} else {
-		r.note("info", "no receipt key (receipts are off)")
-	}
-
-	// 5. What was measured against what the client expects.
+	// 4. What was measured against what the client expects.
 	verifyExpectations(r, ev, exp)
 	return r
 }
@@ -366,33 +360,6 @@ func errSuffix(err error) string {
 	return ": " + err.Error()
 }
 
-func verifyReceiptKey(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, qd, value []byte) {
-	rk, err := tpm2.Unmarshal[tpm2.TPMTPublic](ev.ReceiptKey.Public)
-	if !r.add(err == nil, "receipt key public area parses") {
-		return
-	}
-	ca, err := tpm2.Unmarshal[tpm2.TPMSAttest](ev.ReceiptKey.Certify.Attest)
-	if !r.add(err == nil && ca.Type == tpm2.TPMSTAttestCertify, "receipt key certification parses") {
-		return
-	}
-	r.add(VerifySignature(akPub, ev.ReceiptKey.Certify.Attest, ev.ReceiptKey.Certify.Signature) == nil,
-		"receipt key certification is signed by the attestation key")
-	r.add(bytes.Equal(ca.ExtraData.Buffer, qd), "receipt key certification covers SHA-256(nonce)")
-	name, err1 := tpm2.ObjectName(rk)
-	ci, err2 := ca.Attested.Certify()
-	r.add(err1 == nil && err2 == nil && bytes.Equal(ci.Name.Buffer, name.Buffer), "certified name is the receipt key's")
-	a := rk.ObjectAttributes
-	r.add(a.FixedTPM && a.FixedParent && a.SensitiveDataOrigin && a.SignEncrypt && !a.Restricted && !a.UserWithAuth,
-		"receipt key: made in the TPM, cannot leave it, signs only through its policy")
-	pol, err := attest.ReceiptPolicy(ev.PCR, value)
-	r.add(err == nil && bytes.Equal(rk.AuthPolicy.Buffer, pol), "receipt key policy: signs only while PCR %d holds the measured value", ev.PCR)
-	key, err := tpm2.Pub(*rk)
-	if k, ok := key.(*ecdsa.PublicKey); err == nil && ok {
-		r.ReceiptKey = k
-		r.KeyName = name.Buffer
-	}
-}
-
 func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	events := map[string]attest.Event{}
 	for _, e := range ev.Events {
@@ -431,6 +398,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	if exp.ServerSHA256 != "" {
 		r.add(strings.EqualFold(events["server"].SHA256, exp.ServerSHA256), "measured server is the expected one")
 	}
+	if exp.TLSKey != "" {
+		e, ok := events["tls"]
+		r.add(ok && strings.EqualFold(e.SHA256, exp.TLSKey),
+			"measured TLS key is the one this connection was made with (%s)", short(exp.TLSKey))
+	}
 	names := make([]string, 0, len(events))
 	for n := range events {
 		names = append(names, n)
@@ -446,41 +418,4 @@ func short(h string) string {
 		return h[:16] + "…"
 	}
 	return h
-}
-
-// VerifyReceipt checks a receipt against a verified attestation result: the
-// receipt key's signature, the state it names, and, where given, the request
-// bytes and the answer's text.
-func VerifyReceipt(rc *attest.Receipt, res *Result, request []byte, content *string) *Result {
-	r := &Result{}
-	if !r.add(res.ReceiptKey != nil, "attestation has a verified receipt key") {
-		return r
-	}
-	sig, err := tpm2.Unmarshal[tpm2.TPMTSignature](rc.Signature)
-	ok := false
-	if err == nil {
-		if s, err := sig.Signature.ECDSA(); err == nil && s.Hash == tpm2.TPMAlgSHA256 {
-			h := sha256.Sum256(rc.Body)
-			ok = ecdsa.Verify(res.ReceiptKey, h[:], new(big.Int).SetBytes(s.SignatureR.Buffer), new(big.Int).SetBytes(s.SignatureS.Buffer))
-		}
-	}
-	r.add(ok, "receipt is signed by the attested receipt key")
-	var b attest.ReceiptBody
-	if !r.add(json.Unmarshal(rc.Body, &b) == nil && b.Schema == attest.ReceiptSchema, "receipt body parses (%s)", b.Schema) {
-		return r
-	}
-	r.add(b.KeyName == hex.EncodeToString(res.KeyName), "receipt names the attested key")
-	r.add(b.PCRValue == hex.EncodeToString(res.PCRValue), "receipt names the attested PCR value")
-	r.add(b.ModelSHA256 == res.ModelSHA256, "receipt names the attested model %s", short(b.ModelSHA256))
-	if request != nil {
-		h := sha256.Sum256(request)
-		r.add(b.RequestSHA256 == hex.EncodeToString(h[:]), "receipt covers the request bytes sent")
-	}
-	if content != nil {
-		h := sha256.Sum256([]byte(*content))
-		r.add(b.ResponseSHA256 == hex.EncodeToString(h[:]), "receipt covers the answer text received")
-	}
-	r.note("info", "receipt: id %s, model %s, mode %s, %d prompt + %d completion tokens, finish %s",
-		b.ID, b.Model, b.Mode, b.PromptTokens, b.CompletionTokens, b.FinishReason)
-	return r
 }

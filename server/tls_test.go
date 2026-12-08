@@ -64,6 +64,12 @@ func (ca *testCA) issue(t *testing.T, name string) ([]byte, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return ca.issueFor(t, name, key)
+}
+
+// issueFor: the same for a given key (a renewal).
+func (ca *testCA) issueFor(t *testing.T, name string, key *ecdsa.PrivateKey) ([]byte, []byte) {
+	t.Helper()
 	testSerial++
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(testSerial), Subject: pkix.Name{CommonName: name},
@@ -502,6 +508,38 @@ func TestTLSReload(t *testing.T) {
 	}
 	if bytes.Equal(oldCert, newCert) {
 		t.Fatal("test certificates are equal")
+	}
+}
+
+// With attestation the key measured at start is pinned: a renewal for the
+// same key is taken, a certificate for another key is not.
+func TestTLSReloadPinnedKey(t *testing.T) {
+	f := startTLS(t, newFake("x"), nil, nil)
+	leaf := f.reloader.pinKey()
+	if leaf == nil || !bytes.Equal(tlsKeyDigest(leaf), tlsKeyDigest(f.reloader.cur.Load().Leaf)) {
+		t.Fatal("pinKey did not return the serving certificate")
+	}
+	keyPEM, _ := os.ReadFile(f.cfg.TLSKey)
+	b, _ := pem.Decode(keyPEM)
+	k, err := x509.ParsePKCS8PrivateKey(b.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// another key: refused, the measured certificate stays
+	c2, k2 := f.ca.issue(t, "other key")
+	writeFile(t, f.cfg.TLSCert, c2)
+	writeFile(t, f.cfg.TLSKey, k2)
+	f.reloader.check()
+	if cn := f.reloader.cur.Load().Leaf.Subject.CommonName; cn != "server" || !strings.Contains(f.logs.String(), "reload refused") {
+		t.Fatalf("serving %q after a new key\n%s", cn, f.logs.String())
+	}
+	// a renewal of the measured key: taken
+	c3, k3 := f.ca.issueFor(t, "renewed", k.(*ecdsa.PrivateKey))
+	writeFile(t, f.cfg.TLSCert, c3)
+	writeFile(t, f.cfg.TLSKey, k3)
+	f.reloader.check()
+	if cn := f.reloader.cur.Load().Leaf.Subject.CommonName; cn != "renewed" {
+		t.Fatalf("renewal not taken: serving %q\n%s", cn, f.logs.String())
 	}
 }
 

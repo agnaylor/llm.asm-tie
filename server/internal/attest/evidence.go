@@ -1,36 +1,43 @@
 // Package attest is the evidence that a TIE server is running a given
 // engine and model: measurements recorded in the machine's TPM (on a
-// confidential VM, its virtual TPM), a TPM quote over a client's nonce, a
-// TPM-held receipt key whose use is bound to the measured state, and the
+// confidential VM, its virtual TPM) once per start, among them the key of
+// the server's TLS certificate, a TPM quote over a client's nonce, and the
 // platform report that ties the TPM's attestation key to the CPU vendor's
 // signature chain.
 //
 // No cryptography is implemented here. Keys live in the TPM and every
 // signature is made by it; verification uses Go's standard library
-// (crypto/sha256, crypto/rsa, crypto/ecdsa, crypto/x509), go-tpm for the TPM
+// (crypto/sha256, crypto/rsa, crypto/x509), go-tpm for the TPM
 // structures and go-sev-guest for AMD SEV-SNP reports and certificates.
 // docs/ATTESTATION.md describes the scheme and what it proves.
 package attest
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"fmt"
 )
 
-const (
-	// Schema of the evidence served at GET /v1/attestation.
-	Schema = "tie.attestation/v1"
-	// ReceiptSchema of the body a receipt key signs.
-	ReceiptSchema = "tie.receipt/v1"
-)
+// Schema of the evidence served at GET /v1/attestation.
+const Schema = "tie.attestation/v1"
 
 // The measurements, in the order they are extended into the PCR. The first
-// four are always there; draft and kev only when the server runs them.
+// four are always there; draft and kev only when the server runs them, tls
+// when it serves HTTPS (TLSKeyDigest of its certificate).
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"draft", "kev"}
+	OptionalEvents = []string{"draft", "kev", "tls"}
 )
+
+// TLSKeyDigest is the tls event's digest: SHA-256 of the certificate's
+// SubjectPublicKeyInfo (DER), so a renewed certificate for the same key
+// gives the same digest. A client compares it with the key its TLS
+// connection to the server was made with.
+func TLSKeyDigest(c *x509.Certificate) []byte {
+	s := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return s[:]
+}
 
 // Event is one measurement: the SHA-256 of a file, extended into the PCR as
 // is (PCR = SHA-256(PCR || sha256)). Absent marks a file that was not there
@@ -58,13 +65,6 @@ type Key struct {
 	Cert []byte `json:"cert,omitempty"`
 }
 
-// ReceiptKey is the TPM key that signs receipts and the attestation key's
-// certification of it (TPM2_Certify over the nonce).
-type ReceiptKey struct {
-	Public  []byte `json:"public"`
-	Certify Signed `json:"certify"`
-}
-
 // Platform is the confidential-computing report that binds the attestation
 // key to the hardware.
 type Platform struct {
@@ -89,18 +89,17 @@ type Platform struct {
 
 // Evidence is the body of GET /v1/attestation.
 type Evidence struct {
-	Schema     string            `json:"schema"`
-	Nonce      string            `json:"nonce"`
-	Arch       string            `json:"arch"`
-	PCR        int               `json:"pcr"`
-	PCRBase    string            `json:"pcr_base"`
-	Events     []Event           `json:"events"`
-	PCRs       map[string]string `json:"pcrs"`
-	Quote      Signed            `json:"quote"`
-	AK         Key               `json:"ak"`
-	ReceiptKey *ReceiptKey       `json:"receipt_key,omitempty"`
-	Platform   *Platform         `json:"platform,omitempty"`
-	Mode       string            `json:"mode,omitempty"`
+	Schema   string            `json:"schema"`
+	Nonce    string            `json:"nonce"`
+	Arch     string            `json:"arch"`
+	PCR      int               `json:"pcr"`
+	PCRBase  string            `json:"pcr_base"`
+	Events   []Event           `json:"events"`
+	PCRs     map[string]string `json:"pcrs"`
+	Quote    Signed            `json:"quote"`
+	AK       Key               `json:"ak"`
+	Platform *Platform         `json:"platform,omitempty"`
+	Mode     string            `json:"mode,omitempty"`
 	// Build: the build manifest's bytes as the server read them (base64),
 	// so their SHA-256 can be compared with the manifest event.
 	Build []byte `json:"build,omitempty"`
@@ -158,30 +157,4 @@ func UserData(nonce []byte) []byte {
 	u := make([]byte, 64)
 	copy(u, QualifyingData(nonce))
 	return u
-}
-
-// ReceiptBody is what a receipt key signs (SHA-256 of these JSON bytes, as
-// carried in Receipt.Body).
-type ReceiptBody struct {
-	Schema           string `json:"schema"`
-	ID               string `json:"id"`
-	Created          int64  `json:"created"`
-	Model            string `json:"model"`
-	ModelSHA256      string `json:"model_sha256"`
-	PCR              int    `json:"pcr"`
-	PCRValue         string `json:"pcr_value"`
-	KeyName          string `json:"key_name"`
-	RequestSHA256    string `json:"request_sha256"`
-	ResponseSHA256   string `json:"response_sha256"`
-	FinishReason     string `json:"finish_reason"`
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	Mode             string `json:"mode"`
-}
-
-// Receipt is the tie_receipt field of an answer. Body is the exact JSON that
-// was signed; Signature the TPM's TPMT_SIGNATURE (ECDSA P-256, SHA-256).
-type Receipt struct {
-	Body      []byte `json:"body"`
-	Signature []byte `json:"signature"`
 }

@@ -1986,7 +1986,7 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_q4.sh
 
 # HTTP front end (server/, Go standard library only). With -tags attest it
-# adds TPM attestation and receipts (go-tpm; docs/ATTESTATION.md).
+# adds TPM attestation (go-tpm; docs/ATTESTATION.md).
 #   build/server/server              host build
 #   build/server/server-linux-arm64  static linux/arm64 build
 #   build/server/server-linux-amd64  static linux/amd64 build
@@ -2020,7 +2020,7 @@ $(BUILD)/tie-attest: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go
 test-attest:
 	cd server && $(GO_ENV) $(GO) vet -tags tpmsim,attest ./...
 	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim ./internal/... ./cmd/...
-	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest -run 'Attest|Receipt' .
+	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim,attest -run 'Attest|TLS' .
 
 test-server: $(A64_TARGET) $(WORKER_DEP)
 	cd server && $(GO_ENV) $(GO) vet ./...
@@ -2082,7 +2082,7 @@ test-structured-perf: $(TARGET)
 #                                      OCI_OUT=file.tar writes an OCI layout archive instead
 #   make image-test                    worker + server tests inside a PLATFORM build
 # ATTEST=1: the server image's front end built with -tags attest (TPM
-# attestation and receipts, docs/ATTESTATION.md); default 0, none in the image.
+# attestation, docs/ATTESTATION.md); default 0, none in the image.
 IMAGE        ?= asm-llm
 TAG          ?= latest
 WEIGHTS      ?= models/qwen3-0.6b-bf16

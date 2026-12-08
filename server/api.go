@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"math"
@@ -783,7 +782,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req chatRequest
-	reqHash := s.receiptHash(r)
 	if !s.decodeBody(w, r, &req) {
 		return
 	}
@@ -804,7 +802,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	id, created := newID(), time.Now().Unix()
 	if p.stream {
-		s.streamChat(ctx, w, r, p, id, created, info, release, reqHash)
+		s.streamChat(ctx, w, r, p, id, created, info, release)
 		return
 	}
 	var out []byte
@@ -845,39 +843,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, s.engineFailure(ctx, err))
 		return
 	}
-	text := validUTF8(out)
-	rcpt, err := s.receipt(reqHash, id, created, p.model, text, done)
-	if err != nil {
-		s.log.Error("receipt", "err", err)
-		s.fail(w, r, &apiError{http.StatusInternalServerError, "server_error", "receipt_failed", "", "the answer could not be signed"})
-		return
-	}
 	info.stop = finishReason(done.Stop)
 	s.metrics.Request(http.StatusOK)
 	choice := map[string]any{
 		"index":         0,
-		"message":       map[string]any{"role": "assistant", "content": text},
+		"message":       map[string]any{"role": "assistant", "content": validUTF8(out)},
 		"finish_reason": finishReason(done.Stop),
 	}
 	if p.logprobs {
 		choice["logprobs"] = map[string]any{"content": entries, "refusal": nil}
 	}
-	resp := map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "object": "chat.completion", "created": created, "model": p.model,
 		"choices": []map[string]any{choice},
 		"usage":   usage(done),
-	}
-	if rcpt != nil {
-		resp["tie_receipt"] = rcpt
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// sseReceipt is the stream's last event before [DONE] when receipts are on.
-func sseReceipt(id string, created int64, model string, rc *receiptT) []byte {
-	b, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
-		"choices": []any{}, "tie_receipt": rc})
-	return append(append([]byte("data: "), b...), '\n', '\n')
+	})
 }
 
 func usage(d *Done) map[string]any {
@@ -913,7 +893,7 @@ func sseChunkLogprobs(id string, created int64, model, text string, entries []ma
 var sseDone = []byte("data: [DONE]\n\n")
 
 func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.Request, p *parsedChat,
-	id string, created int64, info *logInfo, release func(), reqHash hash.Hash) {
+	id string, created int64, info *logInfo, release func()) {
 	rc := http.NewResponseController(w)
 	// The engine writes into q and never waits on the client's socket: a
 	// writer goroutine drains q to the connection. A client that stops
@@ -966,11 +946,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	// for the next one.
 	var pending *TokenLogprob
 	var entries []map[string]any
-	var sent strings.Builder // the text as the client gets it, for a receipt
 	content := func(text string) []byte {
-		if reqHash != nil {
-			sent.WriteString(text)
-		}
 		if !p.logprobs {
 			return sseChunk(id, created, p.model, map[string]any{"content": text}, nil, nil)
 		}
@@ -1038,22 +1014,10 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		_ = send(content(text))
 	}
 	info.stop = finishReason(done.Stop)
+	s.metrics.Request(http.StatusOK)
 	_ = send(sseChunk(id, created, p.model, map[string]any{}, finishReason(done.Stop), nil))
 	if p.includeUsage {
 		_ = send(sseChunk(id, created, p.model, nil, nil, usage(done)))
 	}
-	if rcpt, err := s.receipt(reqHash, id, created, p.model, sent.String(), done); err != nil {
-		s.log.Error("receipt", "err", err)
-		info.errCode = "receipt_failed"
-		s.metrics.Request(http.StatusInternalServerError)
-		b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": "the answer could not be signed",
-			"type": "server_error", "code": "receipt_failed"}})
-		_ = send(append(append([]byte("data: "), b...), '\n', '\n'))
-		_ = send(sseDone)
-		return
-	} else if rcpt != nil {
-		_ = send(sseReceipt(id, created, p.model, rcpt))
-	}
-	s.metrics.Request(http.StatusOK)
 	_ = send(sseDone)
 }

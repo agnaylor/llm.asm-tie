@@ -66,7 +66,7 @@ scripts/tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [opt
 | `--raw arm64,amd64` | raw bare-metal images (model under 4 GiB) |
 | `--ami` | a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
 | `--push REGISTRY/OWNER/NAME` | push to your registry; without it the images are written as OCI archives under `build/tie/NAME/` |
-| `--attest` | the server image can attest: TPM attestation and signed receipts on a confidential VM ([ATTESTATION.md](ATTESTATION.md)); without it the image has no TPM code and `TIE_ATTEST=1` stops the server at start |
+| `--attest` | the server image can attest: TPM attestation on a confidential VM, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no TPM code and `TIE_ATTEST=1` stops the server at start |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
 | `--llama-cpp COMMIT` | recorded in the manifest |
 | `--emulated-check` | see [What is checked](#what-is-checked) |
@@ -146,7 +146,7 @@ GGUF Q4_0 is refused rather than converted: the engine's Q4_0 rows have another 
 | `build` | the command, platforms, raw images, llama.cpp commit |
 | `attest` | server manifest only: whether the image's server was built with attestation (`--attest`; also the label `…build.attest`) |
 
-Exact mode gives the same bytes on every chip and thread count ([VERIFICATION.md](VERIFICATION.md#what-exact-means)), so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. This is the groundwork for attested deployments and signed answers.
+Exact mode gives the same bytes on every chip and thread count ([VERIFICATION.md](VERIFICATION.md#what-exact-means)), so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. This is the groundwork for attested deployments ([ATTESTATION.md](ATTESTATION.md)).
 
 ## Verifying
 

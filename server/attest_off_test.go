@@ -12,17 +12,15 @@ import (
 	"testing"
 )
 
-// Built without -tags attest, asking for attestation or receipts stops the
-// server at start, and the endpoint says why it is missing.
+// Built without -tags attest, asking for attestation stops the server at
+// start, and the endpoint says why it is missing.
 func TestAttestNotBuilt(t *testing.T) {
-	for _, env := range []string{"TIE_ATTEST", "TIE_RECEIPTS"} {
-		t.Run(env, func(t *testing.T) {
-			t.Setenv(env, "1")
-			if _, _, err := parseConfig(nil, io.Discard); !errors.Is(err, errNoAttest) {
-				t.Fatalf("got %v, want %v", err, errNoAttest)
-			}
-		})
-	}
+	t.Run("TIE_ATTEST", func(t *testing.T) {
+		t.Setenv("TIE_ATTEST", "1")
+		if _, _, err := parseConfig(nil, io.Discard); !errors.Is(err, errNoAttest) {
+			t.Fatalf("got %v, want %v", err, errNoAttest)
+		}
+	})
 	if _, _, err := parseConfig([]string{"-attest"}, io.Discard); !errors.Is(err, errNoAttest) {
 		t.Fatalf("-attest: got %v", err)
 	}

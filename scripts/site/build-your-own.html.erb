@@ -251,7 +251,7 @@
     <div><dt><code>build</code></dt><dd>The command, the platforms, the llama.cpp version.</dd></div>
   </dl>
   <p>The licence of the weights sits beside it, at <code>/licenses/WEIGHTS-LICENSE.TXT</code>. The image's label <code>io.github.jpr5.tie.build.manifest.sha256</code> carries the manifest's hash.</p>
-  <p>Exact mode gives the same bytes on every chip and thread count, so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. That is the groundwork for <a href="/#next">proof of which model is running</a>, next on our list: images whose weights a machine can prove, and answers that come with a signed receipt.</p>
+  <p>Exact mode gives the same bytes on every chip and thread count, so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. That is the groundwork for <a href="/#next">proof of which model is running</a>, next on our list: images whose weights a machine can prove, and a TLS connection bound to that proof.</p>
 
   <h2 id="privacy">Your weights stay with you</h2>
   <p><code>tie build</code> runs where you run it: your laptop, your CI, your AWS account. It uploads nothing unless you ask: <code>--push</code> sends the images to the registry you name, and <code>--ami</code> makes a private AMI in your own account. Without either flag the images stay on your disk as files. It doesn't contact us. Docker fetches what the build needs, as any Docker build does (the Debian and Go base images, compiler packages); your model file isn't sent anywhere.</p>

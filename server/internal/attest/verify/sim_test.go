@@ -66,7 +66,7 @@ func writeFixture(t *testing.T, model, manifestModel string) fixture {
 
 func open(t *testing.T, tpm transport.TPMCloser, f fixture) *attest.Device {
 	t.Helper()
-	d, err := attest.Open(tpm, attest.Options{PCR: 15, Files: f.files, Receipts: true, Arch: "amd64", AllowNoAzure: true})
+	d, err := attest.Open(tpm, attest.Options{PCR: 15, Files: f.files, Arch: "amd64", AllowNoAzure: true})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -126,33 +126,33 @@ func TestSimRoundTrip(t *testing.T) {
 	ev := evidence(t, d, nonce, f.manifest)
 	res := Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true})
 	wantOK(t, res)
-	if res.ReceiptKey == nil {
-		t.Fatal("no receipt key in the result")
-	}
 	// the manifest given by the client, the same bytes
 	wantOK(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true, Manifest: f.manifest}))
+}
 
-	content := "Hello."
-	req := []byte(`{"messages":[{"role":"user","content":"Say hello."}]}`)
-	rh, ch := sha256.Sum256(req), sha256.Sum256([]byte(content))
-	body, _ := json.Marshal(attest.ReceiptBody{
-		Schema: attest.ReceiptSchema, ID: "chatcmpl-1", ModelSHA256: d.ModelSHA256(), PCR: 15,
-		PCRValue: hex.EncodeToString(d.PCRValue()), KeyName: hex.EncodeToString(d.KeyName()),
-		RequestSHA256: hex.EncodeToString(rh[:]), ResponseSHA256: hex.EncodeToString(ch[:]), Mode: "exact",
-	})
-	sig, err := d.Sign(body)
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
+// A server on HTTPS measures its TLS key; a client holds it to the key its
+// connection was made with.
+func TestSimTLSKey(t *testing.T) {
+	f := writeFixture(t, "w", "w")
+	key := sha256.Sum256([]byte("the server's SubjectPublicKeyInfo"))
+	f.files = append(f.files, attest.File{Name: "tls", Path: filepath.Join(f.dir, "cert.pem"), Digest: key[:]})
+	tpm := openSim(t) // one simulator per process at a time
+	d := open(t, keepOpen{tpm}, f)
+	defer d.Close()
+	nonce := []byte("n0123456789abcdef0123456789abcde")
+	ev := evidence(t, d, nonce, f.manifest)
+	if ev.Events[4].Name != "tls" || ev.Events[4].SHA256 != hex.EncodeToString(key[:]) {
+		t.Fatalf("tls event: %+v", ev.Events)
 	}
-	rc := &attest.Receipt{Body: body, Signature: sig}
-	wantOK(t, VerifyReceipt(rc, res, req, &content))
-
-	other := "Goodbye."
-	wantFail(t, VerifyReceipt(rc, res, req, &other), "answer text")
-	wantFail(t, VerifyReceipt(rc, res, []byte(`{}`), &content), "request bytes")
-	bad := &attest.Receipt{Body: append([]byte(nil), body...), Signature: sig}
-	bad.Body[len(bad.Body)-2] ^= 1
-	wantFail(t, VerifyReceipt(bad, res, nil, nil), "signed by")
+	wantOK(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true}))
+	wantOK(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true, TLSKey: hex.EncodeToString(key[:])}))
+	other := sha256.Sum256([]byte("a key in the middle"))
+	wantFail(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true, TLSKey: hex.EncodeToString(other[:])}), "TLS key")
+	// a server without the tls event, asked over TLS
+	g := writeFixture(t, "w", "w")
+	d2 := open(t, keepOpen{tpm}, g)
+	defer d2.Close()
+	wantFail(t, Verify(evidence(t, d2, nonce, g.manifest), Expect{Nonce: nonce, AllowNoPlatform: true, TLSKey: hex.EncodeToString(key[:])}), "TLS key")
 }
 
 func TestSimTamperedModel(t *testing.T) {
@@ -197,8 +197,7 @@ func TestSimForgedEvent(t *testing.T) {
 	wantFail(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true}), "quoted digest")
 }
 
-// Something extending the PCR after TIE: the evidence no longer replays and
-// the receipt key refuses to sign.
+// Something extending the PCR after TIE: the evidence no longer replays.
 func TestSimExtendedAfter(t *testing.T) {
 	tpm := openSim(t)
 	f := writeFixture(t, "w", "w")
@@ -213,9 +212,6 @@ func TestSimExtendedAfter(t *testing.T) {
 	}
 	nonce := []byte("n0123456789abcdef0123456789abcde")
 	wantFail(t, Verify(evidence(t, d, nonce, f.manifest), Expect{Nonce: nonce, AllowNoPlatform: true}), "replay")
-	if _, err := d.Sign([]byte("x")); err == nil {
-		t.Fatal("receipt key signed after the PCR changed")
-	}
 }
 
 // A second start on the same TPM (a container restart): the PCR does not

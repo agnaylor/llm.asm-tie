@@ -1,19 +1,24 @@
-// Command tie-attest checks a TIE server's attestation and receipts
-// (docs/ATTESTATION.md). scripts/tie verify --attest runs it.
+// Command tie-attest checks a TIE server's attestation (docs/ATTESTATION.md).
+// scripts/tie verify --attest runs it.
 //
-//	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--chat TEXT] [--save DIR] [expectations]
-//	tie-attest offline --evidence FILE --nonce HEX [--receipt FILE --request FILE --text FILE] [expectations]
+//	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
+//	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [expectations]
 //
-// Expectations: --engine-sha256 H, --server-sha256 H, --snp-measurement H
-// (repeatable), --pcr N=H (repeatable), --allow-no-platform, --fetch-certs.
+// Over https the server's measured TLS key must be the key of the
+// connection the evidence came over. Expectations: --engine-sha256 H,
+// --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
+// (repeatable), --allow-no-platform, --fetch-certs.
 // Exit status 0 when every check passes, 1 when one fails, 2 on usage errors.
 package main
 
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -114,7 +119,30 @@ func show(title string, r *verify.Result) {
 	}
 }
 
-func request(method, url, token string, body []byte) ([]byte, error) {
+// client: one connection's worth of TLS state. peer is the key (TLSKeyDigest)
+// of the server certificate of every TLS handshake, which must not change.
+type client struct {
+	http *http.Client
+	peer []byte
+	err  error
+}
+
+func newClient(insecure bool) *client {
+	c := &client{}
+	tc := &tls.Config{InsecureSkipVerify: insecure, VerifyConnection: func(cs tls.ConnectionState) error {
+		k := attest.TLSKeyDigest(cs.PeerCertificates[0])
+		if c.peer != nil && !bytes.Equal(c.peer, k) {
+			c.err = fmt.Errorf("the server's TLS key changed between connections")
+			return c.err
+		}
+		c.peer = k
+		return nil
+	}}
+	c.http = &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: true}}
+	return c
+}
+
+func (c *client) request(method, url, token string, body []byte) ([]byte, error) {
 	req, err := http.NewRequest(method, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -125,8 +153,12 @@ func request(method, url, token string, body []byte) ([]byte, error) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
+		var unk x509.UnknownAuthorityError
+		if errors.As(err, &unk) {
+			return nil, fmt.Errorf("%v (a self-signed certificate: --insecure-tls; the attestation then checks the key)", err)
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -146,8 +178,8 @@ func cmdVerify(args []string) (bool, error) {
 	c.flags(fs)
 	url := fs.String("url", "", "server URL")
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
-	chat := fs.String("chat", "", "also send this chat message (greedy, 32 tokens) and check the answer's receipt")
-	save := fs.String("save", "", "directory to write the evidence, nonce, request and answer into")
+	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation, but the token is sent before that check")
+	save := fs.String("save", "", "directory to write the evidence and nonce into")
 	fs.Parse(args)
 	jsonOut = c.jsonOut
 	if *url == "" {
@@ -158,7 +190,8 @@ func cmdVerify(args []string) (bool, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return false, err
 	}
-	raw, err := request("GET", base+"/v1/attestation?nonce="+hex.EncodeToString(nonce), *token, nil)
+	cl := newClient(*insecure)
+	raw, err := cl.request("GET", base+"/v1/attestation?nonce="+hex.EncodeToString(nonce), *token, nil)
 	if err != nil {
 		return false, err
 	}
@@ -170,46 +203,24 @@ func cmdVerify(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	https := strings.HasPrefix(strings.ToLower(base), "https://")
+	if https {
+		exp.TLSKey = hex.EncodeToString(cl.peer)
+	}
 	res := verify.Verify(&ev, exp)
+	if !https {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "plain HTTP: nothing ties this connection to the attested server (use https to check its TLS key)"})
+	}
 	show("attestation "+base, res)
-	ok := res.OK()
 	if *save != "" {
 		os.MkdirAll(*save, 0o755)
 		os.WriteFile(filepath.Join(*save, "evidence.json"), raw, 0o644)
 		os.WriteFile(filepath.Join(*save, "nonce.hex"), []byte(hex.EncodeToString(nonce)+"\n"), 0o644)
+		if https {
+			os.WriteFile(filepath.Join(*save, "tls-key.hex"), []byte(exp.TLSKey+"\n"), 0o644)
+		}
 	}
-	if *chat != "" {
-		reqBody, _ := json.Marshal(map[string]any{"messages": []map[string]string{{"role": "user", "content": *chat}},
-			"max_tokens": 32, "temperature": 0})
-		ans, err := request("POST", base+"/v1/chat/completions", *token, reqBody)
-		if err != nil {
-			return false, err
-		}
-		var a struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-			Receipt *attest.Receipt `json:"tie_receipt"`
-		}
-		if err := json.Unmarshal(ans, &a); err != nil || len(a.Choices) == 0 {
-			return false, fmt.Errorf("chat answer: %v", err)
-		}
-		text := a.Choices[0].Message.Content
-		if *save != "" {
-			os.WriteFile(filepath.Join(*save, "request.json"), reqBody, 0o644)
-			os.WriteFile(filepath.Join(*save, "answer.json"), ans, 0o644)
-		}
-		rr := &verify.Result{}
-		if a.Receipt == nil {
-			rr.Checks = append(rr.Checks, verify.Check{Status: "FAIL", What: "the answer carries tie_receipt (TIE_RECEIPTS=1)"})
-		} else {
-			rr = verify.VerifyReceipt(a.Receipt, res, reqBody, &text)
-		}
-		show(fmt.Sprintf("receipt for %q -> %q", *chat, text), rr)
-		ok = ok && rr.OK()
-	}
+	ok := res.OK()
 	verdict(ok)
 	return ok, nil
 }
@@ -231,9 +242,7 @@ func cmdOffline(args []string) (bool, error) {
 	c.flags(fs)
 	evFile := fs.String("evidence", "", "evidence JSON (GET /v1/attestation)")
 	nonceHex := fs.String("nonce", "", "the nonce it was asked with, hex")
-	rcFile := fs.String("receipt", "", "an answer JSON with tie_receipt, or a receipt JSON")
-	reqFile := fs.String("request", "", "the request body the answer was for")
-	textFile := fs.String("text", "", "file holding the answer text (default: the answer JSON's first choice)")
+	tlsKey := fs.String("tls-key", "", "the TLS key (sha256 of the certificate's SubjectPublicKeyInfo, hex) the evidence was fetched over")
 	fs.Parse(args)
 	jsonOut = c.jsonOut
 	nonce, err := hex.DecodeString(strings.TrimSpace(*nonceHex))
@@ -252,50 +261,10 @@ func cmdOffline(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	exp.TLSKey = strings.TrimSpace(*tlsKey)
 	res := verify.Verify(&ev, exp)
 	show("attestation "+*evFile, res)
 	ok := res.OK()
-	if *rcFile != "" {
-		b, err := os.ReadFile(*rcFile)
-		if err != nil {
-			return false, err
-		}
-		var a struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-			Receipt *attest.Receipt `json:"tie_receipt"`
-		}
-		var rc attest.Receipt
-		var text *string
-		if json.Unmarshal(b, &a) == nil && a.Receipt != nil {
-			rc = *a.Receipt
-			if len(a.Choices) > 0 {
-				text = &a.Choices[0].Message.Content
-			}
-		} else if err := json.Unmarshal(b, &rc); err != nil {
-			return false, fmt.Errorf("%s: neither an answer with tie_receipt nor a receipt", *rcFile)
-		}
-		if *textFile != "" {
-			t, err := os.ReadFile(*textFile)
-			if err != nil {
-				return false, err
-			}
-			s := string(t)
-			text = &s
-		}
-		var req []byte
-		if *reqFile != "" {
-			if req, err = os.ReadFile(*reqFile); err != nil {
-				return false, err
-			}
-		}
-		rr := verify.VerifyReceipt(&rc, res, req, text)
-		show("receipt "+*rcFile, rr)
-		ok = ok && rr.OK()
-	}
 	verdict(ok)
 	return ok, nil
 }

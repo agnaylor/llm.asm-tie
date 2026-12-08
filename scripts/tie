@@ -14,7 +14,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       release scripts (scripts/dist/build-push.sh, raw-image.sh,
       publish-aws.sh) with a build manifest baked into every artifact. Runs
       where you run it: nothing is uploaded unless you --push or --ami.
-      --attest: the server image can attest (TPM attestation and receipts,
+      --attest: the server image can attest (TPM attestation,
       docs/ATTESTATION.md); without it the image has no TPM code at all
 
   scripts/tie build --row ROW --form server|eval|raw [--attest]   (WEIGHTS=FILE, RAW_ARCH, STEPS)
@@ -24,10 +24,11 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                       | --model FILE) [--manifest BUILD.JSON]
       check a running server, an image or a model file against its manifest
 
-  scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--receipt]
+  scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls]
                      [--snp-measurement HEX]... [--save DIR]
       check a server's hardware-rooted attestation: which engine and model it
-      runs (docs/ATTESTATION.md); --receipt also checks an answer's receipt.
+      runs and, over https, that its TLS key is the measured one
+      (docs/ATTESTATION.md).
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
 Needs python3 (standard library); docker with buildx for build; jinja2 only
@@ -889,8 +890,8 @@ def verify_attest(a):
         args += ["--manifest", os.path.abspath(a.manifest)]
     for m in a.snp_measurement or []:
         args += ["--snp-measurement", m]
-    if a.receipt:
-        args += ["--chat", REF_CHAT_PROMPT]
+    if a.insecure_tls:
+        args += ["--insecure-tls"]
     if a.save:
         args += ["--save", os.path.abspath(a.save)]
     if a.allow_no_platform:
@@ -1003,7 +1004,7 @@ def main(argv):
     b.add_argument("--push")
     b.add_argument("--out")
     b.add_argument("--attest", action="store_true",
-                   help="build the server with TPM attestation and receipts (docs/ATTESTATION.md); off: none in the image")
+                   help="build the server with TPM attestation (docs/ATTESTATION.md); off: none in the image")
     b.add_argument("--llama-cpp", help="the llama.cpp commit the file was converted with (recorded)")
     b.add_argument("--emulated-check", action="store_true",
                    help="also load the file with the other platform's engine under emulation (slow; Docker Desktop's "
@@ -1017,10 +1018,11 @@ def main(argv):
     v.add_argument("--model")
     v.add_argument("--manifest")
     v.add_argument("--attest", metavar="URL", help="check the server's attestation (docs/ATTESTATION.md)")
-    v.add_argument("--receipt", action="store_true", help="with --attest: also check an answer's receipt")
+    v.add_argument("--insecure-tls", action="store_true",
+                   help="with --attest over https: accept a self-signed certificate (its key is checked against the attestation)")
     v.add_argument("--snp-measurement", action="append", help="with --attest: an accepted SEV-SNP launch measurement")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
-    v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and answer")
+    v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "check":

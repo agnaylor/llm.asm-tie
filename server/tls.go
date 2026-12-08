@@ -22,12 +22,31 @@ import (
 // certReloader holds the serving certificate. check re-reads the two files;
 // when their contents changed and form a valid pair, new handshakes get the
 // new certificate. A pair that does not load leaves the current one in place.
+// After pinKey (attestation measured the key) only a certificate for the
+// same key is taken: a renewal, not a new key.
 type certReloader struct {
 	certFile, keyFile string
 	log               *slog.Logger
 	cur               atomic.Pointer[tls.Certificate]
 	mu                sync.Mutex
 	seen              [sha256.Size]byte // contents last tried, loaded or not
+	pin               []byte            // tlsKeyDigest the certificate must keep; nil: any
+}
+
+// tlsKeyDigest: SHA-256 of the certificate's SubjectPublicKeyInfo, the
+// attestation's tls event (attest.TLSKeyDigest).
+func tlsKeyDigest(c *x509.Certificate) []byte {
+	s := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return s[:]
+}
+
+// pinKey returns the current certificate and holds later reloads to its key.
+func (r *certReloader) pinKey() *x509.Certificate {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	leaf := r.cur.Load().Leaf
+	r.pin = tlsKeyDigest(leaf)
+	return leaf
 }
 
 func newCertReloader(certFile, keyFile string, log *slog.Logger) (*certReloader, error) {
@@ -90,6 +109,10 @@ func (r *certReloader) check() {
 	r.seen = sum
 	if err != nil {
 		r.log.Warn("tls certificate reload failed; keeping the current one", "err", err)
+		return
+	}
+	if r.pin != nil && !bytes.Equal(tlsKeyDigest(cert.Leaf), r.pin) {
+		r.log.Error("tls certificate reload refused: attestation measured the current key at start; restart to change the key")
 		return
 	}
 	r.cur.Store(cert)

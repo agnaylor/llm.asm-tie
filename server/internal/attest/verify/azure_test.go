@@ -2,10 +2,11 @@ package verify
 
 // Evidence recorded from a real Azure confidential VM (Standard_DC2as_v5,
 // AMD SEV-SNP, westus) running the qwen3-0.6b server image with
-// TIE_ATTEST=1 TIE_RECEIPTS=1: the AMD chain, the HCL report, the vTPM
-// quote and the receipt are checked offline (the VCEK came with the
-// evidence). The tampered file is the same image with one bit of the model
-// file flipped.
+// TIE_ATTEST=1: the AMD chain, the HCL report and the vTPM quote are checked
+// offline (the VCEK came with the evidence). The tampered file is the same
+// image with one bit of the model file flipped. The recordings' receipt_key
+// field, from before receipts were removed, was dropped; no signature
+// covers it.
 
 import (
 	"encoding/hex"
@@ -77,23 +78,6 @@ func TestAzureEvidence(t *testing.T) {
 		t.Fatalf("failed: %q", failedChecks(res))
 	}
 
-	ans, _ := os.ReadFile("testdata/azure-snp-answer.json")
-	req, _ := os.ReadFile("testdata/azure-snp-request.json")
-	var a struct {
-		Choices []struct {
-			Message struct{ Content string } `json:"message"`
-		} `json:"choices"`
-		Receipt *attest.Receipt `json:"tie_receipt"`
-	}
-	if err := json.Unmarshal(ans, &a); err != nil || a.Receipt == nil {
-		t.Fatalf("answer: %v", err)
-	}
-	text := a.Choices[0].Message.Content
-	if rr := VerifyReceipt(a.Receipt, res, req, &text); !rr.OK() {
-		t.Fatalf("receipt: %q", failedChecks(rr))
-	}
-	other := text + " "
-	mustFail(t, VerifyReceipt(a.Receipt, res, req, &other), "answer text")
 }
 
 func TestAzureTamperedModel(t *testing.T) {
@@ -141,6 +125,12 @@ func TestAzureForgeries(t *testing.T) {
 	e = exp(nonce)
 	e.Manifest = append(manifest(t), ' ')
 	mustFail(t, Verify(ev, e), "measured build manifest")
+
+	// asked over TLS: a server that did not measure its TLS key fails
+	ev, nonce = load(t, "azure-snp")
+	e = exp(nonce)
+	e.TLSKey = strings.Repeat("ab", 32)
+	mustFail(t, Verify(ev, e), "TLS key")
 
 	// the AMD chain without the VCEK, fetching off
 	ev, nonce = load(t, "azure-snp")

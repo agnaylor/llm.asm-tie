@@ -16,7 +16,7 @@
 #                  scripts/tie build is the way in: it checks the model file,
 #                  records the reference answer and calls this script.
 #   ATTEST=1       a server image whose front end is built with -tags attest
-#                  (TPM attestation and receipts, docs/ATTESTATION.md); label
+#                  (TPM attestation, docs/ATTESTATION.md); label
 #                  LABEL_NS.build.attest. Default 0: none in the image.
 #   MODEL_REVISION, EXTRA_REVISION   the commits of the upstream and of the
 #                  extra upstream the file was made from, where models.tsv

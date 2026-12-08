@@ -66,8 +66,8 @@ options:
     notes: Log in first with `docker login`. Sign them with your own key with the release's `scripts/dist/sign.sh`.
   - flag: --attest
     status: untested
-    what: A server image that can prove which engine and model it runs, and sign every answer, on a confidential VM.
-    notes: Without it the image has no attestation code at all. Set `TIE_ATTEST=1` (and `TIE_RECEIPTS=1`) when you run it ([ATTESTATION.md](https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md)).
+    what: A server image that can prove which engine and model it runs, and that you are talking to it over TLS, on a confidential VM.
+    notes: Without it the image has no attestation code at all. Set `TIE_ATTEST=1` when you run it ([ATTESTATION.md](https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md)).
   - flag: --notice FILE
     status: untested
     what: A notice of your own, as `MODEL-NOTICE.TXT` in every image.

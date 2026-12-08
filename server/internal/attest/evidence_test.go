@@ -1,11 +1,17 @@
 package attest
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReplay(t *testing.T) {
@@ -38,6 +44,8 @@ func TestCheckEventNames(t *testing.T) {
 		{"engine", "server", "manifest", "model", "draft"},
 		{"engine", "server", "manifest", "model", "kev"},
 		{"engine", "server", "manifest", "model", "draft", "kev"},
+		{"engine", "server", "manifest", "model", "tls"},
+		{"engine", "server", "manifest", "model", "draft", "kev", "tls"},
 	} {
 		if err := CheckEventNames(ev(ok...)); err != nil {
 			t.Errorf("%v: %v", ok, err)
@@ -49,6 +57,7 @@ func TestCheckEventNames(t *testing.T) {
 		{"engine", "server", "manifest", "model", "kev", "draft"},
 		{"engine", "server", "manifest", "model", "model"},
 		{"engine", "server", "manifest", "model", "draft", "draft"},
+		{"engine", "server", "manifest", "model", "tls", "kev"},
 	} {
 		if err := CheckEventNames(ev(bad...)); err == nil {
 			t.Errorf("%v accepted", bad)
@@ -92,13 +101,22 @@ func TestQualifyingData(t *testing.T) {
 	}
 }
 
-func TestReceiptPolicyDiffers(t *testing.T) {
-	a, _ := ReceiptPolicy(15, make([]byte, 32))
-	v := make([]byte, 32)
-	v[0] = 1
-	b, _ := ReceiptPolicy(15, v)
-	c, _ := ReceiptPolicy(14, v)
-	if len(a) != 32 || hex.EncodeToString(a) == hex.EncodeToString(b) || hex.EncodeToString(b) == hex.EncodeToString(c) {
-		t.Fatal("policy does not depend on the PCR and its value")
+// The tls digest covers the key, not the certificate: a renewal with the
+// same key keeps it, another key changes it.
+func TestTLSKeyDigest(t *testing.T) {
+	k1, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	k2, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	cert := func(k *ecdsa.PrivateKey, serial int64) *x509.Certificate {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := x509.ParseCertificate(der)
+		return c
+	}
+	a, b, c := TLSKeyDigest(cert(k1, 1)), TLSKeyDigest(cert(k1, 2)), TLSKeyDigest(cert(k2, 1))
+	if len(a) != 32 || hex.EncodeToString(a) != hex.EncodeToString(b) || hex.EncodeToString(a) == hex.EncodeToString(c) {
+		t.Fatal("digest does not follow the key")
 	}
 }

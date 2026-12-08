@@ -101,7 +101,7 @@ For an older release, or to build the AMI yourself in any region, use the import
 Your own fine-tuned model: `scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE` checks the file, records an exact-mode reference answer and builds the same container, raw and AMI images we ship, in your own environment: [docs/build-your-own.md](docs/build-your-own.md).
 /public-amis:open -->
 
-Proof of which model is running: on an Azure confidential VM the server can measure its engine and model into the vTPM and serve evidence rooted in AMD's signature chain, with a signed receipt on every answer (an image built with `scripts/tie build --attest`, run with `TIE_ATTEST=1 TIE_RECEIPTS=1`; `scripts/tie verify --attest URL`): [docs/ATTESTATION.md](docs/ATTESTATION.md).
+Proof of which model is running: on an Azure confidential VM the server can measure its engine, model and TLS key into the vTPM at start and serve evidence rooted in AMD's signature chain (an image built with `scripts/tie build --attest`, run with `TIE_ATTEST=1`; `scripts/tie verify --attest URL`): [docs/ATTESTATION.md](docs/ATTESTATION.md).
 
 Each engine in the server runs up to 4 requests side by side (`SLOTS`) where it can decode them together (Qwen3 with Q8_0 weights on an ARM CPU with i8mm, Graviton3 and later, or on x86 with AVX2), otherwise one at a time, and queues 4 more; past that it answers 503 at once. That suits several instances behind a load balancer. For a single instance, raise `QUEUE_SIZE` so clients wait instead: [which to pick](server/README.md#queue-size-behind-a-load-balancer-or-on-its-own). The bare-metal image does the same with `slots=` and `queue=` in its `LLM.CFG`, same defaults ([docs/BAREMETAL.md](docs/BAREMETAL.md#requests-at-once)).
 

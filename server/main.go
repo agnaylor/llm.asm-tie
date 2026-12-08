@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -67,7 +68,6 @@ type Config struct {
 	Attest             bool   // TIE_ATTEST: measure into the TPM, serve GET /v1/attestation (attest.go)
 	AttestTPM          string // TPM device
 	AttestPCR          int    // PCR the measurements are extended into (8..15)
-	Receipts           bool   // TIE_RECEIPTS: sign every chat answer with the TPM-held receipt key
 }
 
 func env(name, def string) string {
@@ -77,8 +77,11 @@ func env(name, def string) string {
 	return def
 }
 
-// errNoAttest: TIE_ATTEST or TIE_RECEIPTS on a server built without -tags attest.
+// errNoAttest: TIE_ATTEST on a server built without -tags attest.
 var errNoAttest = errors.New("this image was built without attestation; build with tie build --attest")
+
+// errNoReceipts: TIE_RECEIPTS, from before receipts were removed.
+var errNoReceipts = errors.New("TIE_RECEIPTS: per-answer receipts are not supported; attestation is per start (docs/ATTESTATION.md)")
 
 func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	var c Config
@@ -135,7 +138,6 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.KevHead, "kev-head", "KEV_HEAD", "", "head file of a Kev decision model (written by export_weights.py --kev as MODEL.kev): enables POST /v1/systemone")
 	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by scripts/tie build, served at GET /v1/build; a missing file: 404")
 	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model into a TPM PCR at start and serve GET /v1/attestation (a confidential VM's vTPM; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
-	fs.BoolVar(&c.Receipts, "receipts", envTrue("TIE_RECEIPTS"), "with -attest: every chat answer carries tie_receipt, signed by a TPM key bound to the measured state (env TIE_RECEIPTS=1)")
 	str(&c.AttestTPM, "attest-tpm", "ATTEST_TPM", "/dev/tpmrm0", "TPM device for -attest")
 	// not through str: the usage text shows a default, and the token must not appear there
 	c.APIKey = os.Getenv("API_KEY")
@@ -243,10 +245,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("tls-reload must be >= 1s")
 	case c.APIKey != "" && c.APIKeyFile != "":
 		return c, false, errors.New("api-key and api-key-file must not be given together")
-	case (c.Attest || c.Receipts) && !attestBuilt:
+	case envTrue("TIE_RECEIPTS"):
+		return c, false, errNoReceipts
+	case c.Attest && !attestBuilt:
 		return c, false, errNoAttest
-	case c.Receipts && !c.Attest:
-		return c, false, errors.New("receipts need attest (TIE_ATTEST=1)")
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
 		return c, false, errors.New("attest-pcr must be 8..15")
 	}
@@ -456,7 +458,11 @@ func main() {
 	// measured before the engine reads the model
 	var att *attDevice
 	if cfg.Attest {
-		if att, err = startAttestation(cfg, log); err != nil {
+		var cert *x509.Certificate
+		if reloader != nil {
+			cert = reloader.pinKey()
+		}
+		if att, err = startAttestation(cfg, log, cert); err != nil {
 			log.Error("attestation", "err", err)
 			os.Exit(1)
 		}
