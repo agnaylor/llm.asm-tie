@@ -1,0 +1,49 @@
+/* Run it, treatment A: the one-command picker leads, the two forms and the
+   image list sit in one row under it, and the models pack into two columns. */
+.article > .runit { margin-top: 40px; }
+.runit h3 { margin: 0; font-size: 13.5px; font-weight: 450; letter-spacing: 0; color: var(--quiet); }
+.runit .cmd { margin-top: 0; width: 100%; }
+.runit .cmd.slim { margin-top: 10px; }
+.runit .cmd.slim .snippet { font-size: 12.5px; padding: 12px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.runit .cmd.slim .copy { min-width: 72px; }
+.runit .tag { margin: 0; padding: 1px 7px; font-size: 11px; line-height: 1.6; white-space: nowrap; }
+.runit .go { margin: 36px 0 0; text-align: center; }
+
+.runit-a .every-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 18px; margin-top: 36px; padding-top: 22px; border-top: 1px solid var(--line); }
+.runit-a .every-row .cmd.slim { margin-top: 0; }
+.runit-a .every-row p { margin: 0; font-size: 14px; color: var(--muted); }
+.runit-a .every-row a { color: var(--violet); }
+.runit-a .forms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; margin-top: 28px; padding: 22px 0 0; }
+.runit-a .forms > div { min-width: 0; }
+.runit-a .forms p { margin: 8px 0 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
+.runit-a .forms a { color: var(--violet); }
+.runit-a .forms a:hover { color: var(--text); }
+
+.runit-a .models-block { margin-top: 44px; }
+.runit-a .models-block h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.runit .key { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--quiet); }
+.runit-a .models-block > p { margin: 8px 0 0; font-size: 15px; line-height: 1.6; color: var(--muted); }
+.runit-a .models-block > p a { color: var(--violet); }
+
+.spec2 { margin: 18px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; }
+.spec2 > div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 2px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
+.spec2 > div:nth-last-child(-n+1), .spec2 > div:nth-last-child(2):nth-child(odd) { border-bottom: 1px solid var(--line); }
+.spec2 dt { color: var(--text); font-size: 14px; font-weight: 450; line-height: 1.5; }
+.spec2 dd { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55; }
+.spec2 .imgs { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.spec2 .next dt, .spec2 .next dd { color: var(--gold); }
+
+@media (max-width: 960px) {
+  .runit-a .every-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
+@media (max-width: 720px) {
+  .spec2 { grid-template-columns: minmax(0, 1fr); }
+  .spec2 > div:nth-last-child(2):nth-child(odd) { border-bottom: 0; }
+}
+@media (max-width: 560px) {
+  .runit-a .forms { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .spec2 > div { grid-template-columns: 96px minmax(0, 1fr); gap: 2px 14px; padding: 11px 0; }
+  .runit .cmd.slim { flex-direction: row; }
+  .runit .cmd.slim .copy { border-top: 0; border-left: 1px solid var(--line); min-height: 44px; }
+  .runit .key { display: none; }
+}

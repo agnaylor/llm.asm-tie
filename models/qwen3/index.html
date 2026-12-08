@@ -71,7 +71,7 @@
     <div><dt>Good for</dt><dd>Classification, routing, extraction and short chat, where a small model is accurate enough.</dd></div>
     <div><dt>Shipped</dt><dd>0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in AWS us-west-2. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (streaming, logprobs, logit bias), <code>/v1/decide</code>; <code>/v1/embeddings</code> and <code>/v1/rerank</code> with Qwen3-Embedding and Qwen3-Reranker.</dd></div>
-    <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with AMX and VNNI kernels, for 8-bit and 4-bit (Q4_K) files; exact mode gives the same output bytes as every other machine (Qwen3-1.7B Q4_K_M at 16 threads reads a 512-token prompt at 842 tok/s on c7i.4xlarge in exact mode, 1,029 with <code>--fast-prompt</code>).</dd></div>
+    <div><dt>Engines</dt><dd>ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with AMX and VNNI kernels, for 8-bit and 4-bit (Q4_K) files; exact mode gives the same output bytes as every other machine (Qwen3-1.7B Q4_K_M at 16 threads reads a 512-token prompt at 842 tok/s on c7i.4xlarge in exact mode, 1,029 with <code>--fast-prompt</code>). On x86 CPUs without AVX-512 the server&#39;s fast mode reads 4-bit prompts with AVX2 kernels at 1.6 to 1.7x exact mode&#39;s speed (Qwen3-8B and 14B Q4_K_M on an AMD EPYC 7763, 1.25x llama.cpp&#39;s).</dd></div>
   </dl>
 
 

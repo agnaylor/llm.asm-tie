@@ -28,6 +28,7 @@
 <link rel="stylesheet" href="style.css?v=17">
 <link rel="stylesheet" href="article.css?v=5">
 <link rel="stylesheet" href="uc.css?v=3">
+<link rel="stylesheet" href="runit-a.css?v=3">
 </head>
 <body>
 <a class="skip-link" href="#why">Skip to content</a>
@@ -381,66 +382,9 @@
   </div>
   <p>On Graviton, TIE is also the faster of the two for nearly everything we measured, and on AMD it reads prompts faster. On Intel it writes at about llama.cpp's speed or faster, and reads prompts at 1.0 to 1.6 times its speed.</p>
 
-  <h2 id="start">Running it</h2>
-  <p>There are two forms, and the engine is the same in both.</p>
-  <div class="cards wide" id="hackers">
-    <div class="card">
-      <h3>Container</h3>
-      <p>A small Go server in front of the assembly engine. x86-64 or ARM64, anywhere Docker or Kubernetes runs. TLS and bearer tokens are built in.</p>
-<pre class="snippet"><code>docker run --rm -p 8080:8080 \
-  ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
-    </div>
-    <div class="card">
-      <h3>Bare-metal image</h3>
-      <p>Boots straight from the VM's firmware. The engine, network drivers, TCP/IP and HTTP are all assembly, with nothing else on the machine. ARM64 runs on AWS, Azure and Google Cloud today. The x86-64 image boots on AWS (c7i, c7a), with prebuilt images and public AMIs in every release.</p>
-      <a class="text-link" href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How the image works <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
-    </div>
-  </div>
-  <div class="images wide">
-    <p class="images-head"><b>See every image</b><span>Or browse them <a href="https://github.com/jpr5/llm.asm/pkgs/container/llm.asm">on GitHub</a>.</span></p>
-    <div class="cmd">
-      <pre class="snippet"><code>curl -L trustedinference.ai/images</code></pre>
-      <button type="button" class="copy" data-copy>Copy</button>
-      <span class="sr-only" role="status" data-copy-status></span>
-    </div>
-  </div>
-  <p id="models">Standard model files (GGUF) from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
-  <dl class="spec">
-    <div><dt>Qwen3</dt><dd>0.6B to 32B, with 8-bit or 4-bit weights. 0.6B and 1.7B come as prebuilt container images.</dd></div>
-    <div><dt>Qwen3.5</dt><dd>2B, with 8-bit or 4-bit weights. The newer generation, with a longer context. It runs in the bare-metal image, and 2B comes as a prebuilt container image.</dd></div>
-    <div><dt>Qwen3.6</dt><dd>35B-A3B, a mixture of experts that uses about 3B of its weights per token. 8-bit or 4-bit; in exact mode, the same output on ARM64 and x86-64. A container image downloads the 4-bit file on first start.</dd></div>
-    <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Llama 3.1 8B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template. Qwen2.5-0.5B comes as a prebuilt container image.</dd></div>
-    <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, 8-bit or 4-bit. The 8-bit one comes as a prebuilt container image.</dd></div>
-    <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B. Phi-4-mini and Granite 3.1 2B come as prebuilt container images.</dd></div>
-    <div><dt>Search</dt><dd>Qwen3-Embedding-0.6B for vectors and Qwen3-Reranker-0.6B for ranking.</dd></div>
-    <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.</dd></div>
-    <div><dt>Next</dt><dd>Gemma.</dd></div>
-  </dl>
-
-  <h2 id="next">What's done and what's next</h2>
-  <div class="status wide">
-    <div>
-      <h3>Done</h3>
-      <ul class="checks done">
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Runs where you already are</h4><p>Containers for ARM64 and x86-64, a Helm chart for Kubernetes, and a hardened bare-metal image that boots on AWS, Azure and Google Cloud on both.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Ten model families</h4><p>Qwen3, Qwen3.5, Qwen3.6 (a mixture of experts), Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite and Kev, from standard GGUF files.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>More than chat</h4><p>OpenAI-compatible chat, answers held to your JSON schema, the decision endpoint, embeddings and reranking, with many requests at once in the container and the bare-metal image.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>The same answer on any chip</h4><p>In exact mode ARM64 and x86-64 give the same bytes, at any thread count, alone or batched.</p></div></li>
-      </ul>
-    </div>
-    <div>
-      <h3>Next</h3>
-      <ul class="checks">
-        <li><span class="box"></span><div><h4>Bring your own fine-tuned model</h4><p>Train your own version of a supported model and get a signed image that proves which weights are running, on cloud machines that keep memory encrypted even from the provider. Every answer comes with a signed receipt you can check.</p></div></li>
-        <li><span class="box"></span><div><h4>Drafting for big models</h4><p>A small, fast model guesses the next few words, and the big model checks them all in one step instead of writing each word itself. You get the big model's exact answer, sooner.</p></div></li>
-        <li><span class="box"></span><div><h4>Longer context</h4><p>Room for 32,000 to 128,000 tokens, for long documents and long conversations.</p></div></li>
-        <li><span class="box"></span><div><h4>Your idea</h4><p><a href="https://github.com/jpr5/llm.asm/issues/new">Submit an idea or request a feature</a> on GitHub.</p></div></li>
-      </ul>
-    </div>
-  </div>
-
-  <div class="closing wide">
-    <h2>Run it in one command</h2>
+  <h2 id="start">Run it in one command</h2>
+  <p>Pick a model, paste the line, and an OpenAI-compatible server answers on port 8080. The engine is the same in every form.</p>
+  <div class="runit runit-a wide" id="hackers">
     <div class="cmd">
       <label class="pick"><span class="sr-only">Model</span><select data-image-pick>
         <option value="server-qwen3-0.6b" selected>Qwen3-0.6B &middot; chat</option>
@@ -459,7 +403,63 @@
       <button type="button" class="copy" data-copy>Copy</button>
       <span class="sr-only" role="status" data-copy-status></span>
     </div>
-    <a class="button primary" href="https://github.com/jpr5/llm.asm">Get it on GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+    <div class="forms">
+      <div>
+        <h3>Container</h3>
+        <p>A small Go server in front of the assembly engine. x86-64 or ARM64, anywhere Docker or Kubernetes runs. TLS and bearer tokens are built in.</p>
+      </div>
+      <div>
+        <h3>Bare-metal image</h3>
+        <p>Boots straight from the VM's firmware, all assembly with nothing else on the machine. ARM64 and x86-64, on AWS, Azure and Google Cloud, with public AMIs in every release. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How it works</a></p>
+      </div>
+    </div>
+    <div class="models-block" id="models">
+      <h3>Models <span class="key"><span class="tag now">0.6B</span> prebuilt image</span></h3>
+      <p>Standard model files (GGUF) from Hugging Face load as they are, on both engines. <a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
+      <dl class="spec2">
+      <div><dt>Qwen3</dt><dd>0.6B to 32B, with 8-bit or 4-bit weights.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">0.6B</span><span class="tag now">1.7B</span></span></dd></div>
+      <div><dt>Qwen3.5</dt><dd>2B, with 8-bit or 4-bit weights. The newer generation, with a longer context. It runs in the bare-metal image too.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">2B</span></span></dd></div>
+      <div><dt>Qwen3.6</dt><dd>35B-A3B, a mixture of experts that uses about 3B of its weights per token. 8-bit or 4-bit; in exact mode, the same output on ARM64 and x86-64. The image downloads the 4-bit file on first start.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">35B-A3B &middot; 22 GB</span></span></dd></div>
+      <div><dt>Llama 3.x, Qwen2.5</dt><dd>Llama 3.2 1B and 3B, Llama 3.1 8B, Qwen2.5 and Qwen2.5-Coder, and DeepSeek-R1 distills, each with its own chat template.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Qwen2.5-0.5B</span></span></dd></div>
+      <div><dt>Mistral</dt><dd>Mistral-7B-Instruct v0.3 from its standard GGUF file, 8-bit or 4-bit.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">7B &middot; 8-bit</span></span></dd></div>
+      <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Phi-4-mini</span><span class="tag now">Granite 2B</span></span></dd></div>
+      <div><dt>Search</dt><dd>Qwen3-Embedding-0.6B for vectors and Qwen3-Reranker-0.6B for ranking.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Embedding</span><span class="tag now">Reranker</span></span></dd></div>
+      <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Kev-4B</span></span></dd></div>
+      <div><dt>Gemma 4</dt><dd>Gemma 4 12B and 31B, text only, 8-bit or 4-bit, from the standard GGUF files. In exact mode, the same output on ARM64 and x86-64.</dd></div>
+      </dl>
+    </div>
+    <div class="every-row">
+      <h3>Every image</h3>
+      <div class="cmd slim">
+        <pre class="snippet"><code>curl -L trustedinference.ai/images</code></pre>
+        <button type="button" class="copy" data-copy>Copy</button>
+        <span class="sr-only" role="status" data-copy-status></span>
+      </div>
+      <p>Or browse them <a href="https://github.com/jpr5/llm.asm/pkgs/container/llm.asm">on GitHub</a>.</p>
+    </div>
+    <p class="go"><a class="button primary" href="https://github.com/jpr5/llm.asm">Get it on GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a></p>
+  </div>
+
+  <h2 id="next">What's done and what's next</h2>
+  <div class="status wide">
+    <div>
+      <h3>Done</h3>
+      <ul class="checks done">
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Runs where you already are</h4><p>Containers for ARM64 and x86-64, a Helm chart for Kubernetes, and a hardened bare-metal image that boots on AWS, Azure and Google Cloud on both.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Eleven model families</h4><p>Qwen3, Qwen3.5, Qwen3.6 (a mixture of experts), Gemma 4, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite and Kev, from standard GGUF files.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>More than chat</h4><p>OpenAI-compatible chat, answers held to your JSON schema, the decision endpoint, embeddings and reranking, with many requests at once in the container and the bare-metal image.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>The same answer on any chip</h4><p>In exact mode ARM64 and x86-64 give the same bytes, at any thread count, alone or batched.</p></div></li>
+      </ul>
+    </div>
+    <div>
+      <h3>Next</h3>
+      <ul class="checks">
+        <li><span class="box"></span><div><h4>Bring your own fine-tuned model</h4><p>Train your own version of a supported model and get a signed image that proves which weights are running, on cloud machines that keep memory encrypted even from the provider. Every answer comes with a signed receipt you can check.</p></div></li>
+        <li><span class="box"></span><div><h4>Drafting for big models</h4><p>A small, fast model guesses the next few words, and the big model checks them all in one step instead of writing each word itself. You get the big model's exact answer, sooner.</p></div></li>
+        <li><span class="box"></span><div><h4>Longer context</h4><p>Room for 32,000 to 128,000 tokens, for long documents and long conversations.</p></div></li>
+        <li><span class="box"></span><div><h4>Your idea</h4><p><a href="https://github.com/jpr5/llm.asm/issues/new">Submit an idea or request a feature</a> on GitHub.</p></div></li>
+      </ul>
+    </div>
   </div>
 
   <p class="credit">TIE grew out of <a href="https://github.com/alesha-pro/llm.asm">alesha-pro/llm.asm</a>, an x86-64 assembly engine. We added the ARM64 engine, the HTTP server, the containers and the bare-metal image. The x86-64 engine runs behind everything except the bare-metal image, and both architectures ship.</p>
