@@ -15,7 +15,10 @@
 ; the connection is finished. A record still in its handshake belongs to
 ; nobody yet: it is freed here when it dies. A SYN for a peer and port that
 ; have a record, and a SYN that finds every record in use, are handled in
-; tcp_input. A port of aarch64/baremetal/platform/tcp.s, rule for rule.
+; tcp_input. One peer address holds at most the TCP per-peer cap's records
+; (16 by default, tcp_cap_parse); its next SYN, and its SYN cookie coming back, are dropped
+; until one of them ends. A port of aarch64/baremetal/platform/tcp.s, rule
+; for rule.
 ; ============================================================================
 
 %include "bm.inc"
@@ -39,7 +42,8 @@
 
 extern siphash24, g_net_key
 extern plat_alloc, plat_clock_ns, k_memcpy, inet_sum, ip_send, net_poll
-extern g_net_tx, g_net_ip, g_nic_mtu, g_net_stat, g_power_at, power_late
+extern g_net_tx, g_net_ip, g_nic_mtu, g_net_stat, g_power_at, power_late, g_cfg
+extern k_strlen, k_streq, kputs, kputu, g_md_tcp_cap, g_md_tcp_off
 
 section .text
 global tcp_init, tcp_input, tcp_timers, tcp_write, tcp_send_all
@@ -50,6 +54,31 @@ tcp_init:
     push    rbx
     push    r12
     sub     rsp, 8
+    mov     qword [rel g_tcp_cap], TCP_PEER_MAX ; the per-peer cap from LLM.CFG; the
+    mov     rbx, [rel g_cfg + CFG_PEERS] ; user data may change it (tcp_cap_note)
+    test    rbx, rbx
+    jz      .cap_off
+    mov     rdi, rbx
+    call    k_strlen
+    mov     rsi, rax
+    mov     rdi, rbx
+    call    tcp_cap_parse
+    cmp     rax, -1
+    jne     .cap_ok
+    KPUTS   `tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept\n`
+    jmp     .cap_off
+.cap_ok:
+    mov     [rel g_tcp_cap], rax
+.cap_off:
+    xor     eax, eax
+    mov     rdi, [rel g_cfg + CFG_TCP_OFF]
+    test    rdi, rdi
+    jz      .cap_set
+    lea     rsi, [rel s_tcp_one]
+    call    k_streq
+.cap_set:
+    mov     [rel g_tcp_cap_off], rax
+    call    tcp_cap_apply
     lea     rbx, [rel g_tcbs]
     xor     r12d, r12d
 .l: mov     edi, TCP_RX_SIZE
@@ -321,6 +350,141 @@ tcp_isn:
     ret
 
 ; ----------------------------------------------------------------------------
+; The TCP per-peer cap, as tcp.s on ARM: TIE_TCP_PEER_CONNS=N in the user
+; data, else tcp_peer_conns=N in LLM.CFG, else TCP_PEER_MAX (16); N is 1 to
+; 32. Off with TIE_ALLOW_UNPROTECTED_TCP=1, else allow_unprotected_tcp=1.
+; ----------------------------------------------------------------------------
+
+; tcp_cap_parse(rdi = text, rsi = length) -> rax = N (1..TCP_MAX_CONN), or -1.
+; Clobbers rcx, rdx.
+global tcp_cap_parse
+tcp_cap_parse:
+    lea     rcx, [rsi - 1]
+    cmp     rcx, 1                      ; 1 or 2 characters
+    ja      .bad
+    xor     eax, eax
+    xor     ecx, ecx
+.d: movzx   edx, byte [rdi + rcx]
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .bad
+    imul    eax, eax, 10
+    add     eax, edx
+    inc     ecx
+    cmp     rcx, rsi
+    jb      .d
+    test    eax, eax
+    jz      .bad
+    cmp     eax, TCP_MAX_CONN
+    ja      .bad
+    ret
+.bad:
+    mov     rax, -1
+    ret
+
+; tcp_cap_apply(): g_tcp_peer_max and the /readyz header from g_tcp_cap and
+; g_tcp_cap_off. Clobbers rax, rcx, rdx, rsi, rdi.
+tcp_cap_apply:
+    mov     rax, [rel g_tcp_cap]
+    mov     ecx, TCP_MAX_CONN + 1       ; off, or a cap of every record: more than
+    cmp     rax, TCP_MAX_CONN           ; can be held (a peer holding all 32 still
+    cmovae  rax, rcx                    ; gets a cookie, as without the cap)
+    cmp     qword [rel g_tcp_cap_off], 0
+    cmovne  rax, rcx
+    mov     [rel g_tcp_peer_max], rax
+    lea     rdi, [rel g_tcp_hdr]
+    lea     rsi, [rel s_tcp_hdr]
+.c: mov     al, [rsi]
+    test    al, al
+    jz      .v
+    mov     [rdi], al
+    inc     rsi
+    inc     rdi
+    jmp     .c
+.v: cmp     qword [rel g_tcp_cap_off], 0
+    je      .n
+    mov     dword [rdi], 'off'          ; and the NUL
+    ret
+.n: mov     rax, [rel g_tcp_cap]
+    cmp     eax, 10
+    jb      .one
+    xor     edx, edx
+    mov     ecx, 10
+    div     ecx
+    add     al, '0'
+    mov     [rdi], al
+    inc     rdi
+    mov     eax, edx
+.one:
+    add     al, '0'
+    mov     [rdi], al
+    mov     byte [rdi + 1], 0
+    ret
+
+; tcp_cap_note(): after the user data is read (metadata.asm, md_tcp): apply
+; TIE_TCP_PEER_CONNS and TIE_ALLOW_UNPROTECTED_TCP, and say what is in force.
+global tcp_cap_note
+tcp_cap_note:
+    sub     rsp, 8
+    mov     rax, [rel g_md_tcp_cap]     ; N, -1 not a number, 0 no line
+    test    rax, rax
+    jle     .nc
+    mov     [rel g_tcp_cap], rax
+.nc:
+    cmp     rax, -1
+    jne     .no
+    KPUTS   `tcp: TIE_TCP_PEER_CONNS in the user data is not 1 to 32: ignored\n`
+.no:
+    mov     rax, [rel g_md_tcp_off]     ; 1 off, 2 on, 0 no line
+    test    rax, rax
+    jz      .ap
+    xor     ecx, ecx
+    cmp     rax, 1
+    sete    cl
+    mov     [rel g_tcp_cap_off], rcx
+.ap:
+    call    tcp_cap_apply
+    cmp     qword [rel g_tcp_cap_off], 0
+    jne     .off
+    KPUTS   "tcp: per-peer cap "
+    mov     rdi, [rel g_tcp_cap]
+    call    kputu
+    KPUTS   ` connections per client address\n`
+    jmp     .r
+.off:
+    KPUTS   `WARNING: TCP PER-PEER CAP OFF: TIE_ALLOW_UNPROTECTED_TCP is set; one client address\n`
+    KPUTS   `can hold every connection. /readyz reports it.\n`
+.r: add     rsp, 8
+    ret
+
+; ----------------------------------------------------------------------------
+; tcp_peer_full(edi = peer address, raw) -> rax = 1 if that peer holds
+; its share (g_tcp_peer_max, the per-peer cap) already: handshakes, and connections
+; the application has not let go of. As tcp.s on ARM. Clobbers rcx, rdx, rsi.
+; ----------------------------------------------------------------------------
+tcp_peer_full:
+    lea     rsi, [rel g_tcbs]
+    xor     ecx, ecx                    ; records looked at
+    xor     edx, edx                    ; the peer's
+.pf:
+    cmp     dword [rsi + T_STATE], 0
+    je      .pf_next
+    cmp     [rsi + T_PEER_IP], edi
+    jne     .pf_next
+    test    dword [rsi + T_FLAGS], TF_APP_DONE
+    jnz     .pf_next
+    inc     edx
+.pf_next:
+    add     rsi, T_SIZE
+    inc     ecx
+    cmp     ecx, TCP_MAX_CONN
+    jb      .pf
+    xor     eax, eax
+    cmp     rdx, [rel g_tcp_peer_max]
+    setae   al
+    ret
+
+; ----------------------------------------------------------------------------
 ; tcp_take_record(edi = 1: any handshake may give way) -> rax = a free
 ; record, or 0. As tcp.s on ARM: when every record is in use, the oldest
 ; handshake whose SYN-ACK has gone unanswered once already (with edi = 1, for
@@ -563,6 +727,10 @@ tcp_input:
     cmp     ax, [rel g_tcp_port]
     jne     .refuse
     NSTAT   NS_TCP_SYN
+    mov     edi, [r13 + 12]
+    call    tcp_peer_full
+    test    eax, eax
+    jnz     .peer_full
     xor     edi, edi
     call    tcp_take_record
     test    rax, rax
@@ -698,6 +866,10 @@ tcp_input:
     shr     ecx, 8
     cmp     eax, ecx
     jne     .ca_other
+    mov     edi, [r13 + 12]             ; a good cookie, but not past the peer's share
+    call    tcp_peer_full
+    test    eax, eax
+    jnz     .peer_full
     xor     edi, edi                    ; not a handshake whose SYN-ACK is still on
     call    tcp_take_record             ; its way: that peer's ACK would get RST
     test    rax, rax
@@ -752,6 +924,9 @@ tcp_input:
     call    plat_clock_ns
     mov     [rbx + T_SEEN_AT], rax
     jmp     .open                       ; and the segment itself (data, FIN)
+.peer_full:                             ; the peer has its share: dropped, it may
+    NSTAT   NS_TCP_PEER_FULL            ; send again once one of its connections ends
+    jmp     .ret
 .refuse:                                ; RST for a segment nobody owns
     NSTAT   NS_TCP_NOCONN
     lea     rbx, [rel g_tcp_scratch]    ; a throwaway record for tcp_xmit
@@ -1206,9 +1381,16 @@ tcp_send_all:
 section .rodata
 align 2
 mss_table:      dw 536, 1220, 1360, 1440, 1460, 8960    ; the MSS a cookie can say
+s_tcp_hdr:      db `\r\nX-TIE-TCP-Peer-Cap: `, 0
+s_tcp_one:      db "1", 0
 
 section .bss
 alignb 16
 g_tcp_port:     resq 1                  ; listen port, network byte order
 g_tcp_scratch:  resb T_SIZE
 g_tcbs:         resb TCP_MAX_CONN * T_SIZE
+g_tcp_peer_max: resq 1                  ; records per peer, the cap in force
+g_tcp_cap:      resq 1                  ; its size, 1..TCP_MAX_CONN
+global g_tcp_cap_off, g_tcp_hdr
+g_tcp_cap_off:  resq 1                  ; 1: no cap
+g_tcp_hdr:      resb 40                 ; extra header of /readyz

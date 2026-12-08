@@ -166,6 +166,7 @@ plat_main:
         cbnz    x0, 3f
         bl      md_token                        // TIE_TOKEN from the cloud's user data
         bl      prot_gate
+        bl      tcp_cap_note                    // the TCP per-peer cap (tcp.s)
         bl      http_serve                      // does not return
 3:      KPUTS   "no network: serial console\n"
         mov     w0, #0

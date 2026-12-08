@@ -21,6 +21,13 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            is not the one the cookie was made with), a data segment that
            acknowledges no cookie still does; once a record frees, the
            request sent again is answered through the cookie
+  peer     the TCP per-peer cap, at the image's default (16) and with
+           tcp_peer_conns=8 in LLM.CFG: one address opens 4 more connections
+           than the cap and holds them: the cap's worth are answered, the other
+           SYNs get nothing (no RST, no cookie); another address is answered at
+           once without a cookie; once one of the first address's connections
+           ends, its next SYN is answered; with every record held by full
+           shares, one more address still gets in through a SYN cookie
   dhcp     OFFERs with another xid, another chaddr or no server id get no
            REQUEST; an ACK or NAK from another server, an ACK for another
            chaddr, change nothing; the real OFFER and ACK bind the address
@@ -69,12 +76,12 @@ def siphash24(key, msg):
     return v[0] ^ v[1] ^ v[2] ^ v[3]
 
 
-def boot(args, efi=None, cpu="max", cfg=tcp_test.CFG):
+def boot(args, efi=None, cpu="max", cfg=tcp_test.CFG, tcp_peer_conns=32):
     net = Net()
     a = argparse.Namespace(**vars(args))
     if efi:
         a.efi = efi
-    kw = {"cpu": cpu}
+    kw = {"cpu": cpu, "tcp_peer_conns": tcp_peer_conns}
     m = bm_test.Machine(a, cfg, args.smp, None, "virt",
                         netdev="socket,id=n0,udp=127.0.0.1:%d,localaddr=127.0.0.1:%d" % (net.port, net.qemu_port), **kw)
     return net, m
@@ -186,7 +193,7 @@ def cookie_get(t, c, path="/healthz", tries=6):
     waits for a record to free) -> the answer's bytes, or None."""
     c.ack()
     for _ in range(tries):
-        c.net.send(c.port, c.snd, c.rcv, ACK | tcp_test.PSH, tcp_test.request(path))
+        c.net.send(c.port, c.snd, c.rcv, ACK | tcp_test.PSH, tcp_test.request(path), src=c.src)
         c.pump(1.0)
         if c.data:
             c.snd = (c.snd + len(tcp_test.request(path))) & 0xFFFFFFFF
@@ -594,8 +601,123 @@ def case_cookie_data(args, t):
         m.close()
 
 
+def peer_ip(n):
+    """An address off the image's subnet; it comes through this script as the router."""
+    return socket_aton("192.0.2.%d" % n)
+
+
+def get_from(t, src, path="/healthz", timeout=2.0):
+    """tcp_test.get from address `src` -> (seconds, body or None)."""
+    t0 = time.time()
+    c = Conn(t.net, t.port(), src=src)
+    if not c.open(timeout):
+        return time.time() - t0, None
+    c.write(tcp_test.request(path))
+    c.pump(timeout)
+    if not c.fin:
+        return time.time() - t0, None
+    c.close()
+    head, _, body = c.data.partition(b"\r\n\r\n")
+    return time.time() - t0, body if head.startswith(b"HTTP/1.1 200") else None
+
+
+def counters_from(t, src):
+    _, body = get_from(t, src, "/v1/internal/boot")
+    return json.loads(body)["nic"] if body else None
+
+
+def hold(t, src, n, ports):
+    """Up to n connections from `src`, handshakes finished, no request ->
+    (held connections, SYNs that got no answer)."""
+    held, silent = [], 0
+    for _ in range(n):
+        c = Conn(t.net, next(ports), src=src)
+        c.syn()
+        if c.synack(1.0):
+            c.ack()
+            held.append(c)
+        elif not c.reset:
+            silent += 1
+    return held, silent
+
+
+def peer_case(args, t, label, cfg_extra, cap):
+    """The TCP per-peer cap of `cap` records (the image's default, or set by
+    `cfg_extra` in LLM.CFG): one address holds cap + 4 connections, the rest
+    see the cap work, then 32 / cap addresses fill every record and one more
+    gets in through a SYN cookie."""
+    net, m = boot(args, cfg=tcp_test.CFG + cfg_extra, tcp_peer_conns=None)
+    t.net = net
+    held = []
+    ports = iter(range(46000, 48000))
+    A, B = tcp_test.MY_IP, peer_ip(7)
+    try:
+        log = m.wait_for(b"http: listening")
+        t.check(b"tcp: per-peer cap %d connections per client address" % cap in log,
+                "%s: console says the cap is %d" % (label, cap))
+        if not t.check(net.arp() is not None, "%s: ARP answered" % label):
+            return
+        before = counters_from(t, B)
+        mine, silent = hold(t, A, cap + 4, ports)
+        held += mine
+        t.check(len(mine) == cap and silent == 4,
+                "%s: one address, %d connections held: %d answered, %d SYNs without an answer (want %d and 4)"
+                % (label, cap + 4, len(mine), silent, cap))
+        dt, body = get_from(t, B)
+        t.check(body == b"ok\n" and dt < 1.0, "%s: another address is answered at once (%.3f s)" % (label, dt))
+        n = counters_from(t, B)
+        t.check(n and n["tcp_peer_full"] - before["tcp_peer_full"] >= 4
+                and n["tcp_syn_cookies_sent"] == before["tcp_syn_cookies_sent"],
+                "%s: counted as tcp_peer_full (%s), no SYN cookie sent (%s)" %
+                (label, n and n["tcp_peer_full"] - before["tcp_peer_full"],
+                 n and n["tcp_syn_cookies_sent"] - before["tcp_syn_cookies_sent"]))
+        gone = mine.pop()
+        held.remove(gone)
+        gone.rst()
+        time.sleep(0.2)
+        dt, body = get_from(t, A)
+        t.check(body == b"ok\n", "%s: one of them ends: the address's next connection is answered (%.3f s)" % (label, dt))
+        more, _ = hold(t, A, 1, ports)
+        held += more
+        for k in range(32 // cap - 1):          # more addresses' full shares: every record held
+            more, _ = hold(t, peer_ip(11 + k), cap, ports)
+            held += more
+        t.check(len(held) == 32, "%s: %d addresses hold %d records" % (label, 32 // cap, len(held)))
+        net.drain()
+        c = Conn(net, t.port(), src=peer_ip(60))
+        c.syn()
+        sa = c.synack(1.0)
+        n1 = counters_from(t, B)                # waits as a cookie peer: nothing frees
+        if sa:
+            held.pop().rst()                    # until a connection ends
+            time.sleep(0.2)
+        body = cookie_get(t, c) if sa else None
+        t.check(body is not None and body.endswith(b"ok\n") and n1 is None,
+                "%s: every record held: one more address gets a SYN cookie, and in once a record frees (%s)"
+                % (label, body and body[-20:]))
+        for h in held:
+            h.rst()
+        held = []
+        time.sleep(0.2)
+        net.drain()
+        n2 = counters_from(t, B)
+        t.check(n2 and n2["tcp_syn_cookies_accepted"] > n["tcp_syn_cookies_accepted"],
+                "%s: cookies accepted %s" % (label, n2 and n2["tcp_syn_cookies_accepted"] - n["tcp_syn_cookies_accepted"]))
+        t.healthy(label, limit=1.0)
+        if b"*** " in m.serial():
+            t.check(False, "the machine reported a fault")
+    finally:
+        for h in held:
+            h.rst()
+        m.close()
+
+
+def case_peer(args, t):
+    peer_case(args, t, "peer (default)", "", 16)
+    peer_case(args, t, "peer (tcp_peer_conns=8)", "tcp_peer_conns=8\n", 8)
+
 CASES = [("siphash", case_siphash), ("isn", case_isn), ("flood", case_flood),
-         ("cookie_data", case_cookie_data), ("dhcp", case_dhcp), ("arp", case_arp)]
+         ("cookie_data", case_cookie_data), ("peer", case_peer), ("dhcp", case_dhcp), ("arp", case_arp)]
 
 
 def main():

@@ -5,7 +5,9 @@
 ;
 ;   GET  /healthz              "ok"
 ;   GET  /readyz               "ready" ("ready; no memory protection: WHAT" when
-;                              serving without memory protection, main.asm)
+;                              serving without memory protection, main.asm;
+;                              "; tcp per-peer cap off" when that is off), and
+;                              X-TIE-TCP-Peer-Cap: N or off (tcp.asm)
 ;   GET  /v1/models            the one model
 ;   POST /v1/chat/completions  api.asm (JSON or server-sent events)
 ;   GET  /v1/internal/boot     boot timings and memory use (boot.asm)
@@ -46,7 +48,7 @@ extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
 extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
-extern g_unprot
+extern g_unprot, g_tcp_cap_off, g_tcp_hdr
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 
 section .text
@@ -437,11 +439,16 @@ http_conn:
     mov     rdi, rbp
     call    ob_s
 .ready_nl:
+    cmp     qword [rel g_tcp_cap_off], 0 ; no TCP per-peer cap (tcp.asm)
+    je      .ready_tcp
+    lea     rdi, [rel s_tcp_off_txt]
+    call    ob_s
+.ready_tcp:
     lea     rdi, [rel s_nl_txt]
     call    ob_s
     mov     edi, 200
     lea     rsi, [rel s_ct_text]
-    xor     edx, edx
+    lea     rdx, [rel g_tcp_hdr]        ; X-TIE-TCP-Peer-Cap: N or off
     call    http_reply
     jmp     .close
 .text:
@@ -1227,6 +1234,7 @@ s_ok:           db `ok\n`, 0
 s_ready_w:      db "ready", 0
 s_unprot:       db "; no memory protection: ", 0
 s_nl_txt:       db `\n`, 0
+s_tcp_off_txt:  db "; tcp per-peer cap off", 0
 s_nl:           db `\n`, 0
 s_sp:           db " ", 0
 s_null:         db "null", 0

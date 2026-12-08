@@ -113,11 +113,13 @@
 .equ    CFG_SLOTS,      168             // requests the engine runs at once (api.s)
 .equ    CFG_QUEUE,      176             // requests that may wait for a slot (api.s)
 .equ    CFG_UNPROT,     184             // allow_unprotected_memory=1: serve without memory protection
+.equ    CFG_PEERS,      192             // tcp_peer_conns=N: the TCP per-peer cap (tcp.s)
+.equ    CFG_TCP_OFF,    200             // allow_unprotected_tcp=1: no TCP per-peer cap
 .ifdef BM_SELFTEST
-.equ    CFG_SELFTEST,   192             // test image only: selftest.s
-.equ    CFG_COUNT,      25
+.equ    CFG_SELFTEST,   208             // test image only: selftest.s
+.equ    CFG_COUNT,      27
 .else
-.equ    CFG_COUNT,      24
+.equ    CFG_COUNT,      26
 .endif
 .equ    CFG_BUF_SIZE,   4096
 
@@ -255,7 +257,8 @@
 .equ    NS_TCP_COOKIE_OK, 20            // connections opened by a cookie coming back
 .equ    NS_TCP_COOKIE_WAIT, 21          // cookie peers' segments dropped without RST (no record free,
                                         // or not the first one); the client sends them again
-.equ    NS_COUNT,       22
+.equ    NS_TCP_PEER_FULL, 22            // SYNs (and cookie ACKs) dropped: the peer holds its share (the TCP per-peer cap)
+.equ    NS_COUNT,       23
 // NSTAT n: count one. Clobbers x16, x17.
 .macro  NSTAT n
         adrp    x16, g_net_stat + 8 * \n
@@ -303,5 +306,12 @@
 // clients may be connected and waiting (a load balancer's connections, the
 // power event's waiters) before a SYN is answered with a cookie instead
 .equ    TCP_MAX_CONN,   32
+// the TCP per-peer cap: at most this many records per peer address
+// (handshakes and connections the application holds), so one host cannot
+// take them all. The default of TIE_TCP_PEER_CONNS / tcp_peer_conns= (1 to
+// TCP_MAX_CONN); a build may set it (--defsym TCP_PEER_MAX=N)
+.ifndef TCP_PEER_MAX
+.equ    TCP_PEER_MAX,   16
+.endif
 .equ    TCP_RX_SIZE,    262144          // one request
 .equ    TCP_TX_SIZE,    65536

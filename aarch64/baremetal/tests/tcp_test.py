@@ -84,15 +84,18 @@ class Net:
                 return time.time() - t0
         return None
 
-    def send(self, sport, seq, ack, flags, data=b"", win=65535, mss=1460, dport=PORT, bad_sum=False, opts=None):
+    def send(self, sport, seq, ack, flags, data=b"", win=65535, mss=1460, dport=PORT, bad_sum=False, opts=None,
+             src=None):
+        """A segment from `src` (default MY_IP; another address comes through us as its router)."""
+        src = src or MY_IP
         if opts is None:
             opts = struct.pack("!BBH", 2, 4, mss) if flags & SYN else b""
         tcp = struct.pack("!HHIIBBHHH", sport, dport, seq & 0xFFFFFFFF, ack & 0xFFFFFFFF,
                           (5 + len(opts) // 4) << 4, flags, win, 0, 0) + opts + data
-        pseudo = MY_IP + IMG_IP + struct.pack("!BBH", 0, 6, len(tcp))
+        pseudo = src + IMG_IP + struct.pack("!BBH", 0, 6, len(tcp))
         c = csum(pseudo + tcp) ^ (0x5555 if bad_sum else 0)
         tcp = tcp[:16] + struct.pack("!H", c) + tcp[18:]
-        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(tcp), 0, 0x4000, 64, 6, 0) + MY_IP + IMG_IP
+        ip = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(tcp), 0, 0x4000, 64, 6, 0) + src + IMG_IP
         ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
         self.send_frame(self.img_mac + MY_MAC + b"\x08\x00" + ip + tcp)
 
@@ -146,8 +149,8 @@ class Net:
 class Conn:
     """A client connection driven by hand."""
 
-    def __init__(self, net, port, isn=None):
-        self.net, self.port = net, port
+    def __init__(self, net, port, isn=None, src=None):
+        self.net, self.port, self.src = net, port, src
         self.iss = isn if isn is not None else (port * 2654435761 + int(time.time() * 1000)) & 0xFFFFFFFF
         self.snd = self.iss
         self.rcv = 0
@@ -156,7 +159,7 @@ class Conn:
         self.reset = False
 
     def syn(self):
-        self.net.send(self.port, self.iss, 0, SYN)
+        self.net.send(self.port, self.iss, 0, SYN, src=self.src)
 
     def synack(self, timeout=1.0):
         """Wait for the SYN-ACK of our SYN (not answered here)."""
@@ -173,7 +176,7 @@ class Conn:
         return None
 
     def ack(self):
-        self.net.send(self.port, self.snd, self.rcv, ACK)
+        self.net.send(self.port, self.snd, self.rcv, ACK, src=self.src)
 
     def open(self, timeout=1.0):
         self.syn()
@@ -183,7 +186,7 @@ class Conn:
         return True
 
     def write(self, data, flags=ACK | PSH):
-        self.net.send(self.port, self.snd, self.rcv, flags, data)
+        self.net.send(self.port, self.snd, self.rcv, flags, data, src=self.src)
         self.snd = (self.snd + len(data)) & 0xFFFFFFFF
 
     def pump(self, timeout=2.0, ack=True):
@@ -209,7 +212,7 @@ class Conn:
 
     def close(self):
         """Our FIN; wait for its acknowledgement."""
-        self.net.send(self.port, self.snd, self.rcv, FIN | ACK)
+        self.net.send(self.port, self.snd, self.rcv, FIN | ACK, src=self.src)
         self.snd = (self.snd + 1) & 0xFFFFFFFF
         end = time.time() + 1.0
         while time.time() < end:
@@ -219,7 +222,7 @@ class Conn:
         return False
 
     def rst(self):
-        self.net.send(self.port, self.snd, 0, RST)
+        self.net.send(self.port, self.snd, 0, RST, src=self.src)
 
 
 def request(path="/healthz"):

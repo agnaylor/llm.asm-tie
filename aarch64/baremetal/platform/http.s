@@ -5,7 +5,9 @@
 //
 //   GET  /healthz              "ok"
 //   GET  /readyz               "ready" ("ready; no memory protection: WHAT" when
-//                              serving without memory protection, main.s)
+//                              serving without memory protection, main.s;
+//                              "; tcp per-peer cap off" when that is off), and
+//                              X-TIE-TCP-Peer-Cap: N or off (tcp.s)
 //   GET  /v1/models            the one model
 //   POST /v1/chat/completions  api.s (JSON or server-sent events)
 //   GET  /v1/internal/boot     boot timings and memory use (boot.s)
@@ -372,11 +374,15 @@ http_conn:
         bl      ob_s
         mov     x0, x28
         bl      ob_s
-141:    ADRL    x0, s_nl_txt
+141:    LDG     x9, g_tcp_cap_off               // no TCP per-peer cap (tcp.s)
+        cbz     x9, 142f
+        ADRL    x0, s_tcp_off_txt
+        bl      ob_s
+142:    ADRL    x0, s_nl_txt
         bl      ob_s
         mov     w0, #200
         ADRL    x1, s_ct_text
-        mov     x2, #0
+        ADRL    x2, g_tcp_hdr                   // X-TIE-TCP-Peer-Cap: N or off
         bl      http_reply
         b       .Lhc_close
 .Lhc_text:
@@ -1140,6 +1146,7 @@ s_ok:           .asciz "ok\n"
 s_ready_w:      .asciz "ready"
 s_unprot:       .asciz "; no memory protection: "
 s_nl_txt:       .asciz "\n"
+s_tcp_off_txt:  .asciz "; tcp per-peer cap off"
 s_nl:           .asciz "\n"
 s_sp:           .asciz " "
 s_null:         .asciz "null"

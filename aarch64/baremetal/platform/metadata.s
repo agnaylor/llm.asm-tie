@@ -22,7 +22,8 @@
 //   3. none: every /v1/ request is refused. A cloud instance never serves
 //      without a token unless LLM.CFG says metadata=off.
 // The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
-// serve without memory protection (md_allow, main.s).
+// serve without memory protection (md_allow, main.s); TIE_TCP_PEER_CONNS=N
+// and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
 // machine (tcp.s only accepts connections): active open, the request in one
@@ -175,6 +176,9 @@ md_token:
         mov     x0, x25
         mov     x1, x26
         bl      md_allow
+        mov     x0, x25
+        mov     x1, x26
+        bl      md_tcp
         mov     x0, x25
         mov     x1, x26
         bl      md_userdata
@@ -1140,6 +1144,100 @@ md_allow:
         ldp     x29, x30, [sp], #48
         ret
 
+// md_line(x0 = user data, x1 = length, x2 = key, x3 = its length) -> x0 =
+// the value of the last line that starts with the key, x1 = its length
+// (trailing CR and blanks aside); x0 = 0 if no line does.
+md_line:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
+        mov     x19, x0                         // line start
+        add     x20, x0, x1                     // end
+        mov     x23, x2
+        mov     x24, x3
+        mov     x22, #0                         // value
+        mov     x25, #0                         // its length
+1:      cmp     x19, x20
+        b.hs    9f
+        mov     x21, x19                        // line end
+2:      cmp     x21, x20
+        b.hs    3f
+        ldrb    w9, [x21]
+        cmp     w9, #'\n'
+        b.eq    3f
+        add     x21, x21, #1
+        b       2b
+3:      sub     x9, x21, x19
+        cmp     x9, x24
+        b.lo    8f
+        mov     x0, x19
+        mov     x1, x23
+        mov     x2, x24
+        bl      k_memeq
+        cbz     x0, 8f
+        add     x10, x19, x24
+        mov     x9, x21
+4:      cmp     x9, x10
+        b.ls    5f
+        ldrb    w11, [x9, #-1]
+        cmp     w11, #'\r'
+        b.eq    41f
+        cmp     w11, #' '
+        b.eq    41f
+        cmp     w11, #'\t'
+        b.ne    5f
+41:     sub     x9, x9, #1
+        b       4b
+5:      mov     x22, x10
+        sub     x25, x9, x10
+8:      add     x19, x21, #1
+        b       1b
+9:      mov     x0, x22
+        mov     x1, x25
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldr     x25, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+
+// md_tcp(x0 = user data, x1 = length): TIE_TCP_PEER_CONNS= sets g_md_tcp_cap
+// (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off
+// (1 if "1", else 2); the last such line of each counts, none leaves 0
+// (tcp.s, tcp_cap_note).
+md_tcp:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, x1
+        ADRL    x2, s_tcp_cap
+        mov     x3, #19
+        bl      md_line
+        cbz     x0, 1f
+        bl      tcp_cap_parse
+        STG     x0, g_md_tcp_cap
+1:      mov     x0, x19
+        mov     x1, x20
+        ADRL    x2, s_tcp_off
+        mov     x3, #26
+        bl      md_line
+        cbz     x0, 9f
+        mov     x9, #2
+        cmp     x1, #1
+        b.ne    2f
+        ldrb    w10, [x0]
+        cmp     w10, #'1'
+        b.ne    2f
+        mov     x9, #1
+2:      STG     x9, g_md_tcp_off
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
 // md_userdata(x0 = user data, x1 = length) -> x0 = 0 if no line starts with
 // TIE_TOKEN=, 1 if the last such line holds a usable token (now in
 // g_md_token), 2 if it does not (g_md_token is empty)
@@ -1238,6 +1336,8 @@ s_w_b64:        .asciz "user data not base64"
 s_w_arp:        .asciz "no ARP answer from the next hop"
 s_key:          .ascii "TIE_TOKEN="
 s_allow:        .ascii "TIE_ALLOW_UNPROTECTED_MEMORY="
+s_tcp_cap:      .ascii "TIE_TCP_PEER_CONNS="
+s_tcp_off:      .ascii "TIE_ALLOW_UNPROTECTED_TCP="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
 s_h_te:         .asciz "transfer-encoding:"
@@ -1260,6 +1360,9 @@ why_text:       .quad s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
         .bss
         .balign 8
 g_md_cloud:     .quad 0
+        .global g_md_tcp_cap, g_md_tcp_off
+g_md_tcp_cap:   .quad 0                         // TIE_TCP_PEER_CONNS (md_tcp)
+g_md_tcp_off:   .quad 0                         // TIE_ALLOW_UNPROTECTED_TCP (md_tcp)
 g_md_ip:        .quad 0                         // raw, as net.s keeps addresses
 g_md_port:      .quad 0                         // network order
 g_md_lport:     .quad 0                         // our port, network order; 0: none

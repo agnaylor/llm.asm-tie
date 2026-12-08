@@ -8,12 +8,15 @@ the client at a stand-in metadata service on the host (metadata_addr=
 The stand-in checks each cloud's paths and headers the way the real service
 does and answers with the user data of the case. Every case then checks which
 bearer token the API takes, that /healthz stays open, what the console says,
-and that the token never appears on the console.
+and that the token never appears on the console. The TCP_CASES then set the
+TCP per-peer cap through TIE_TCP_PEER_CONNS and TIE_ALLOW_UNPROTECTED_TCP in
+the user data and through LLM.CFG, and check what the console and /readyz
+say and, held from this host's one address, what the cap does.
 
     md_test.py --efi build/a64/bm/echo/BOOTAA64.EFI [case ...]
     md_test.py --arch x86 --efi build/x86/bm/echo/BOOTX64.EFI [case ...]
 """
-import argparse, base64, http.client, http.server, os, socket, sys, threading
+import argparse, base64, http.client, http.server, os, socket, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bm_test
@@ -212,6 +215,87 @@ def run_case(args, mport, case):
     return fails
 
 
+# The TCP per-peer cap from the user data and from LLM.CFG: (name, LLM.CFG
+# lines, user data or None (no metadata lookup), console lines, the cap
+# /readyz reports, its body, what to try: a cap N held from this host (every
+# connection through QEMU's user network comes from one address) or "off")
+TCP_CASES = [
+    ("tcp_userdata_8", "metadata=aws\n", b"TIE_TOKEN=tok-1\nTIE_TCP_PEER_CONNS=8\r\n",
+     ["tcp: per-peer cap 8 connections per client address"], "8", b"ready\n", 8),
+    ("tcp_userdata_off", "metadata=aws\ntcp_peer_conns=4\n", b"TIE_ALLOW_UNPROTECTED_TCP=1\n",
+     ["WARNING: TCP PER-PEER CAP OFF"], "off", b"ready; tcp per-peer cap off\n", "off"),
+    ("tcp_userdata_invalid", "metadata=aws\ntcp_peer_conns=8\n", b"TIE_TCP_PEER_CONNS=99\n",
+     ["tcp: TIE_TCP_PEER_CONNS in the user data is not 1 to 32: ignored",
+      "tcp: per-peer cap 8 connections"], "8", b"ready\n", None),
+    ("tcp_userdata_wins", "metadata=gcp\nallow_unprotected_tcp=1\n", b"TIE_ALLOW_UNPROTECTED_TCP=0\n",
+     ["tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
+    ("tcp_cfg_invalid", "tcp_peer_conns=0\n", None,
+     ["tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept",
+      "tcp: per-peer cap 16 connections"], "16", b"ready\n", None),
+    ("tcp_cfg_off", "allow_unprotected_tcp=1\n", None,
+     ["WARNING: TCP PER-PEER CAP OFF"], "off", b"ready; tcp per-peer cap off\n", None),
+]
+
+
+def answered(port, timeout):
+    """GET /healthz on a connection of its own -> True if answered in time."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        c.request("GET", "/healthz")
+        ok = c.getresponse().read() == b"ok\n"
+        c.close()
+        return ok
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def run_tcp(args, mport, case):
+    name, cfg_extra, userdata, said, cap, body, behave = case
+    Meta.cloud = "gcp" if "metadata=gcp" in cfg_extra else "aws"
+    Meta.userdata, Meta.chunked, Meta.v1, Meta.raw, Meta.status, Meta.asked = userdata, False, False, False, 0, []
+    fails = 0
+    port = bm_test.free_port()
+    cfg = "mode=server\nport=8080\nmodel=LLM.CFG\n" + cfg_extra
+    if "metadata=" in cfg_extra:
+        cfg += "metadata_addr=10.0.2.2:%d\n" % mport
+    m = bm_test.Machine(args, cfg, 1, None, "virt", net_port=port, tcp_peer_conns=None)
+
+    def check(ok, what):
+        nonlocal fails
+        print("%s %s: %s" % ("ok  " if ok else "FAIL", name, what))
+        fails += not ok
+
+    idle = []
+    try:
+        con = m.wait_for(b"http: listening").decode("latin1")
+        for line in said:
+            check(line in con, "console: %r" % line)
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        c.request("GET", "/readyz")
+        r = c.getresponse()
+        got = r.read()
+        c.close()
+        check(r.status == 200 and got == body and r.getheader("X-TIE-TCP-Peer-Cap") == cap,
+              "/readyz %d %r, X-TIE-TCP-Peer-Cap %r" % (r.status, got, r.getheader("X-TIE-TCP-Peer-Cap")))
+        if behave is not None:
+            n = 12 if behave == "off" else behave
+            for _ in range(n):                  # connections that send nothing (the
+                idle.append(socket.create_connection(("127.0.0.1", port)))  # image waits 30 s)
+            time.sleep(1.0)
+            if behave == "off":
+                check(answered(port, 3), "%d connections held from one address, one more is answered" % n)
+            else:
+                check(not answered(port, 2), "%d connections held from one address, one more is not answered" % n)
+                idle.pop().close()
+                check(answered(port, 12), "one of them closed: a new connection is answered")
+        check(b"*** " not in m.serial(), "no fault")
+    finally:
+        for sk in idle:
+            sk.close()
+        m.close()
+    return fails
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--efi", required=True)
@@ -228,6 +312,9 @@ def main():
     for c in CASES:
         if not args.cases or c[0] in args.cases:
             fails += run_case(args, srv.server_address[1], c)
+    for c in TCP_CASES:
+        if not args.cases or c[0] in args.cases:
+            fails += run_tcp(args, srv.server_address[1], c)
     srv.shutdown()
     print("md_test: %s" % ("all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)

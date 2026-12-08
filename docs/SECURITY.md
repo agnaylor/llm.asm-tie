@@ -36,7 +36,7 @@ trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)).
 | authentication | bearer token (`TIE_TOKEN` in the instance's user data, or `token=`), in clear text on the wire | bearer token (`API_KEY`), client certificates, or both |
 | isolation | one address space, one privilege level; no page both writable and executable, a guard page below every stack | Go front end and engine are separate processes; the kernel's protections apply |
 | a memory-safety bug in the request path means | the machine: model, token, every request | the front end is Go; the engine process sees frames the front end built |
-| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 16) waiting, then 503; 32 connections | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
+| requests at once | up to `slots=` (default 4) where the engine has slots, otherwise one; `queue=` (default 16) waiting, then 503; 32 connections, 16 per client address (the TCP per-peer cap) | up to `SLOTS` per engine where it has slots, otherwise one; `QUEUE_SIZE` waiting, then 503 |
 
 ## What is defended
 
@@ -74,7 +74,16 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 - SYN floods: when no connection record can be had, a SYN is answered with
   a SYN cookie (SipHash-2-4 under the boot secret, a 69 s time slot, the
   peer's MSS) and no record; a record is taken only when the ACK brings a
-  valid cookie back. 32 records (was 8).
+  valid cookie back. 32 records (was 8). One client address holds at most
+  16 of them (the TCP per-peer cap), handshakes included; its next SYN is
+  dropped until one ends, so one host cannot take every record.
+  `TIE_TCP_PEER_CONNS=N` in the user data (or `tcp_peer_conns=N`) sizes
+  the cap, 1 to 32; `TIE_ALLOW_UNPROTECTED_TCP=1` (or
+  `allow_unprotected_tcp=1`) turns it off, with a console warning,
+  `/readyz` saying `ready; tcp per-peer cap off` and
+  `X-TIE-TCP-Peer-Cap: off`. Behind a load balancer that reaches the image
+  from one address, raise or turn off the cap
+  ([BAREMETAL.md](BAREMETAL.md#settings-from-the-user-data)).
 - Slow clients: 30 s for a request to arrive, 10 s of a full send buffer
   per connection, 10 s for a closed connection to drain
   ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)). Answers are written
@@ -185,10 +194,10 @@ machine and file, in jinja2's sandbox, never in an image
   code and the engine, and the page tables are writable memory, so a bug
   that can write anywhere can undo the memory protection. No stack canaries
   (see [BAREMETAL.md](BAREMETAL.md#memory-protection)).
-- **Connection exhaustion in the image.** 32 connection records. A flood of
-  SYNs holds none of them (SYN cookies), but 32 clients that complete the
-  handshake and open again every 30 s keep other clients out for as long
-  as they do. Up to two connections may wait on
+- **Connection exhaustion in the image.** 32 connection records, at most
+  16 per client address. A flood of SYNs holds none of them (SYN cookies),
+  but two or more addresses that complete the handshake and open again
+  every 30 s keep other clients out for as long as they do. Up to two connections may wait on
   `/v1/internal/power/event` indefinitely.
 - **No per-client limit.** Both servers run at most `slots=` / `SLOTS`
   requests at once and queue a few more, oldest first, then answer 503;
@@ -290,7 +299,8 @@ reading and by fuzzing.
 | TCP resets and ICMP echo replies were sent for frames addressed to the broadcast address | `platform/net.s` | fixed |
 | a client that stopped reading held the Go server's engine for as long as it kept the connection | `server/api.go` | fixed (`WRITE_TIMEOUT`) |
 | connection table exhaustion by a SYN flood, no SYN cookies | `platform/tcp.s` | fixed (SYN cookies, 32 records) |
-| connection table exhaustion by completed connections | `platform/tcp.s` | open: deployment (above) |
+| connection table exhaustion by completed connections from one host | `platform/tcp.s`, `tcp.asm` | fixed (TCP per-peer cap, 16 per address, `TIE_TCP_PEER_CONNS`) |
+| connection table exhaustion by completed connections from several hosts | `platform/tcp.s` | open: deployment (above) |
 | no TLS, one address space | image | open: by design |
 | memory readable, writable and executable everywhere; no guard pages | `platform/mmu.s`, `mmu.asm` | fixed (W^X, guard pages) |
 | initial sequence numbers from a counter and the clock | `platform/tcp.s` | fixed (SipHash-2-4, RFC 6528) |

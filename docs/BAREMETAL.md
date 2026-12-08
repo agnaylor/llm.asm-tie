@@ -98,6 +98,8 @@ exists even if the platform's own console does not come up.
 | `metadata` | `auto` | where the token at boot comes from: `auto` (the cloud of the network card: ENA AWS, netvsc Azure, gVNIC Google Cloud; virtio-net none), `aws`, `azure`, `gcp`, or `off` (`token=` alone, as on QEMU) |
 | `metadata_addr` | `169.254.169.254:80` | `A.B.C.D[:PORT]` of the metadata service; for tests |
 | `allow_unprotected_memory` | off | `1`: serve even when memory protection could not be set up, with a warning ([Memory protection](#memory-protection)); `TIE_ALLOW_UNPROTECTED_MEMORY` in the user data wins over it |
+| `tcp_peer_conns` | 16 | the TCP per-peer cap: connections (handshakes included) one client address may hold of the 32, 1 to 32; anything else keeps 16 with a console note ([Settings from the user data](#settings-from-the-user-data)); `TIE_TCP_PEER_CONNS` in the user data wins over it |
+| `allow_unprotected_tcp` | off | `1`: no TCP per-peer cap, with a warning; `TIE_ALLOW_UNPROTECTED_TCP` in the user data wins over it |
 
 HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protection: WHAT`
 when the image serves without memory protection), `GET /v1/models`,
@@ -142,7 +144,8 @@ never a client.
   answered at once with 503, `queue_full` (type `server_error`, message
   "too many requests waiting; retry later", `Retry-After: 1`), as by
   `server/`. Up to 32 connections in all (requests, waiting ones, health
-  checks).
+  checks), at most 16 of them from one address (the TCP per-peer cap,
+  [Settings from the user data](#settings-from-the-user-data)).
 - Each running request writes its answer into a 4 MiB buffer of its own
   (the largest answer the image writes; text: 512 kB), from which it goes
   to TCP as the client takes it. A client that leaves its send buffer full
@@ -234,6 +237,40 @@ instead (AWS `1-upload-source.sh` / `3-launch.sh`, Azure `1-make-vhd.sh` /
 `3-launch.sh`, Google `1-prebuilt.sh` or `1-upload-source.sh` /
 `3-launch.sh`). On AWS, `IMDS_V2_ONLY=1` at launch turns IMDSv1 off for the
 instance.
+
+### Settings from the user data
+
+Besides `TIE_TOKEN`, three lines in the user data change a protection at
+launch, without a new image. Each is read like `TIE_TOKEN` (a line that
+starts with the name, the last one counting, trailing blanks and CR
+ignored) and wins over its `LLM.CFG` key; without the line the key
+decides, and without either the protection is on:
+
+| user data | `LLM.CFG` | default | |
+|---|---|---|---|
+| `TIE_ALLOW_UNPROTECTED_MEMORY=1` | `allow_unprotected_memory=1` | refuse to serve | serve although memory protection could not be set up ([Memory protection](#memory-protection)); any other value in the user data refuses |
+| `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
+| `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
+
+What is in force is on the console before `http: listening`:
+
+    tcp: per-peer cap 16 connections per client address
+
+or, with the cap off, a `WARNING: TCP PER-PEER CAP OFF` banner. `GET
+/readyz` carries it in a header, `X-TIE-TCP-Peer-Cap: 16` (or `off`), and
+its text names what is off: `ready; tcp per-peer cap off`, after
+`no memory protection: ...` if that is off too. With everything on it
+says `ready`.
+
+The cap keeps one host from holding all 32 connection records
+([tcp.s](#adding-a-network-card-or-cloud), [SECURITY.md](SECURITY.md)).
+Behind a load balancer every request comes from the balancer's own
+addresses: with 16, a balancer with two or more addresses in the
+instance's network can still fill the table. One that reaches the image
+from a single address (one node, or a NAT) gets 16 connections; give it
+more with `TIE_TCP_PEER_CONNS=32` (no more than the table, so other
+addresses are still not shut out by it alone) or turn the cap off with
+`TIE_ALLOW_UNPROTECTED_TCP=1` where only the balancer can reach the port.
 
 ### Boot timings and memory
 
@@ -573,7 +610,12 @@ silence. A SYN that finds all 32 in use takes the oldest handshake whose
 SYN-ACK has already gone unanswered once, or else the oldest closed
 connection whose peer has acknowledged everything or been silent for a
 second (that one is reset); connections the server is still working on are
-never taken. When none gives way (`tcp_table_full`), the SYN is answered
+never taken. One address holds at most the TCP per-peer cap's records (16
+by default, [Settings from the user data](#settings-from-the-user-data)):
+handshakes and connections the server has not let go of. Its
+next SYN is dropped (`tcp_peer_full`), with no reset and no cookie, until
+one of them ends; the client sends it again. So one host cannot hold every
+record and leave everyone else to cookies. When none gives way (`tcp_table_full`), the SYN is answered
 with a SYN cookie and no record: the SYN-ACK's sequence number is 24 bits of
 SipHash-2-4 of the addresses, ports and the SYN's sequence number, a 69 s
 time slot and the peer's MSS (one of 536, 1220, 1360, 1440, 1460, 8960).
@@ -1436,6 +1478,8 @@ measures speed.
 | Token from the instance metadata (`make test-baremetal-md-a64`, `tests/md_test.py`): a stand-in for each cloud's metadata service on the host, reached through QEMU's user network with `metadata=` and `metadata_addr=`, checking paths and headers as the services do; IMDSv2 and the IMDSv1 fallback, Azure's base64, Google's with a 112 kB chunked answer; `TIE_TOKEN` over `token=`, no `TIE_TOKEN` with and without `token=`, an empty and an invalid `TIE_TOKEN`, a refused connection, a service that accepts and never answers, no ARP answer, a 300 kB answer, non-base64 Azure data, HTTP 500, `metadata=off`, virtio-net without `metadata=` | 17 boots: the right token only, `/healthz` open, power routes closed without a token, console line as above, the token never on the console |
 | Memory protection (`make test-baremetal-wx-a64`), EL1 and EL2: stores into code and constants, branches into bss, heap and stack, recursion past the main stack and past a second core's stack | permission faults at the named addresses for the stores and branches, a translation fault in the guard page for the recursion; no fault in a control case that reads code and constants and writes data, heap and stack |
 | DHCP and ARP from a hostile neighbour (`make test-baremetal-net-a64`): OFFERs with another xid, another `chaddr`, no server identifier; an ACK and a NAK from another server, an ACK for another `chaddr`; ARP replies for the gateway naming someone else as target, gratuitous (broadcast, target ourselves), from another address, naming a group address, and after the real one | none taken: no REQUEST, no restart, no address bound but the real ACK's; every segment to the metadata service goes to the gateway's real address |
+| TCP per-peer cap (`make test-baremetal-net-a64`, `peer`): the default (16) and `tcp_peer_conns=8`; one address opens and holds 4 more connections than the cap; another address; one of the first address's connections ends; then every record held by full shares and one more address | the cap's worth answered, 4 SYNs dropped (no RST, no cookie, `tcp_peer_full`); the other address answered at once; the first address's next SYN answered; the last address gets a cookie and is answered once a record frees |
+| TCP per-peer cap from the user data (`make test-baremetal-md-a64`, `tcp_*`): `TIE_TCP_PEER_CONNS=8`, `TIE_ALLOW_UNPROTECTED_TCP=1` over `tcp_peer_conns=4`, `TIE_TCP_PEER_CONNS=99` over `tcp_peer_conns=8`, `TIE_ALLOW_UNPROTECTED_TCP=0` over `allow_unprotected_tcp=1`, `tcp_peer_conns=0` and `allow_unprotected_tcp=1` without user data | the console line and `X-TIE-TCP-Peer-Cap` say 8, off, 8 (with a note), 16, 16 (with a note), off; `/readyz` says `ready; tcp per-peer cap off` when off; with 8, the ninth connection from one address waits until one of the eight closes; off, a thirteenth is answered |
 | SYN flood (`make test-baremetal-net-a64`): 40 handshakes nobody finishes, then a client; made-up cookies and a cookie brought back on another port; a SYN with MSS 1000 through a cookie; 3000 SYNs from as many ports in 1.3 s, then a client | the client is answered through a cookie; RST for the others and no connection; segments of at most 536 bytes; the client gets in on its second SYN, an ordinary request answered at once afterwards |
 | Keyed numbers (`make test-baremetal-net-a64`): SipHash-2-4 on the 64 reference vectors (test image); initial sequence numbers of 64 connections from one peer with `RNDR` and on a Neoverse N1 model without it, the same peer and port again, two boots without `RNDR` | the reference values; all 64 different, no constant step, each bit set in 20 to 44 of 64; a little ahead with the 4 us clock; unrelated across boots |
 | Sources assemble with clang | yes |
@@ -1460,8 +1504,9 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
 - Sustained load, long uptimes, many clients: under QEMU only (the
   `multi` rows above); not measured on a cloud. Up to `slots=` chat
   requests at once (one for a model without batched decode), `queue=`
-  waiting, then 503; at most 32 connections are open at once; one request
-  per connection. No per-client limit: one client can take every slot.
+  waiting, then 503; at most 32 connections are open at once, 16 from one
+  address (the TCP per-peer cap); one request per connection. One client
+  can still take every slot.
 - Time limits on a connection, so that one client cannot hold the image
   (`platform/http.s`, `platform/tcp.s`, `platform/api.s`): a request has
   30 s from the moment the server first looks at its connection to arrive
@@ -1471,8 +1516,9 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   is given up 10 s later if the peer has not taken what was queued, or
   after 5 s of silence. A request waiting for a slot has no time limit of
   its own. A flood of SYNs
-  holds no records (SYN cookies). What they do not prevent: 32 clients that
-  complete the handshake and open again every 30 s still fill the table;
+  holds no records (SYN cookies), and one address holds at most 16 records.
+  What they do not prevent: two or more addresses that complete the
+  handshake and open again every 30 s still fill the table;
   keep the port reachable only from the load balancer
   ([SECURITY.md](SECURITY.md)).
 - No TLS, by design: it ends at the load balancer or a proxy in front.

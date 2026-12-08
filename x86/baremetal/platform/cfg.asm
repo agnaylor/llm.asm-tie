@@ -140,6 +140,8 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "slots", 0
     db      "queue", 0
     db      "allow_unprotected_memory", 0
+    db      "tcp_peer_conns", 0
+    db      "allow_unprotected_tcp", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif

@@ -25,7 +25,8 @@
 ;   3. none: every /v1/ request is refused. A cloud instance never serves
 ;      without a token unless LLM.CFG says metadata=off.
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
-; serve without memory protection (md_allow, main.asm).
+; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
+; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm).
 ;
 ; The HTTP client is one TCP connection at a time with its own small state
 ; machine (tcp.asm only accepts connections): active open, the request in one
@@ -65,7 +66,7 @@
 %define R_FAIL          2               ;           no usable answer
 
 extern net_rand
-extern g_allow_unprot
+extern g_allow_unprot, tcp_cap_parse
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
 extern plat_alloc, plat_clock_ns, net_poll, parse_ip, ip_send, inet_sum, nic_tx
 extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_find
@@ -209,6 +210,9 @@ md_token:
     mov     rdi, r15
     mov     rsi, rbp
     call    md_allow
+    mov     rdi, r15
+    mov     rsi, rbp
+    call    md_tcp
     mov     rdi, r15
     mov     rsi, rbp
     call    md_userdata
@@ -1284,6 +1288,118 @@ md_allow:
     pop     rbx
     ret
 
+; md_line(rdi = user data, rsi = length, rdx = key, rcx = its length) ->
+; rax = the value of the last line that starts with the key, rdx = its length
+; (trailing CR and blanks aside); rax = 0 if no line does.
+md_line:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     rbx, rdi                    ; line start
+    lea     r12, [rdi + rsi]            ; end
+    mov     r13, rdx                    ; key
+    mov     r14, rcx                    ; its length
+    xor     r15d, r15d                  ; value
+    mov     qword [rsp], 0              ; its length
+.line:
+    cmp     rbx, r12
+    jae     .done
+    mov     rbp, rbx                    ; line end
+.eol:
+    cmp     rbp, r12
+    jae     .have
+    cmp     byte [rbp], `\n`
+    je      .have
+    inc     rbp
+    jmp     .eol
+.have:
+    mov     rax, rbp
+    sub     rax, rbx
+    cmp     rax, r14
+    jb      .next
+    mov     rdi, rbx
+    mov     rsi, r13
+    mov     rdx, r14
+    call    k_memeq
+    test    eax, eax
+    jz      .next
+    lea     rdx, [rbx + r14]            ; value
+    mov     rcx, rbp
+.trim:
+    cmp     rcx, rdx
+    jbe     .trimmed
+    movzx   eax, byte [rcx - 1]
+    cmp     eax, `\r`
+    je      .t
+    cmp     eax, ' '
+    je      .t
+    cmp     eax, `\t`
+    jne     .trimmed
+.t: dec     rcx
+    jmp     .trim
+.trimmed:
+    mov     r15, rdx
+    sub     rcx, rdx
+    mov     [rsp], rcx
+.next:
+    lea     rbx, [rbp + 1]
+    jmp     .line
+.done:
+    mov     rax, r15
+    mov     rdx, [rsp]
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; md_tcp(rdi = user data, rsi = length): TIE_TCP_PEER_CONNS= sets g_md_tcp_cap
+; (N, or -1 if not 1 to 32), TIE_ALLOW_UNPROTECTED_TCP= sets g_md_tcp_off (1
+; if "1", else 2); the last such line of each counts, none leaves 0 (tcp.asm,
+; tcp_cap_note). As metadata.s on ARM.
+md_tcp:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+    lea     rdx, [rel s_tcp_cap]
+    mov     ecx, 19
+    call    md_line
+    test    rax, rax
+    jz      .off
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    tcp_cap_parse
+    mov     [rel g_md_tcp_cap], rax
+.off:
+    mov     rdi, rbx
+    mov     rsi, r12
+    lea     rdx, [rel s_tcp_off]
+    mov     ecx, 26
+    call    md_line
+    test    rax, rax
+    jz      .r
+    mov     ecx, 2
+    cmp     rdx, 1
+    jne     .set
+    cmp     byte [rax], '1'
+    jne     .set
+    mov     ecx, 1
+.set:
+    mov     [rel g_md_tcp_off], rcx
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
 ; md_userdata(rdi = user data, rsi = length) -> rax = 0 if no line starts with
 ; TIE_TOKEN=, 1 if the last such line holds a usable token (now in
 ; g_md_token), 2 if it does not (g_md_token is empty)
@@ -1400,6 +1516,8 @@ s_w_b64:        db "user data not base64", 0
 s_w_arp:        db "no ARP answer from the next hop", 0
 s_key:          db "TIE_TOKEN="
 s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
+s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
+s_tcp_off:      db "TIE_ALLOW_UNPROTECTED_TCP="
 s_http1:        db "HTTP/1."
 s_h_len:        db "content-length:", 0
 s_h_te:         db "transfer-encoding:", 0
@@ -1423,6 +1541,9 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 
 section .bss
 alignb 8
+global g_md_tcp_cap, g_md_tcp_off
+g_md_tcp_cap:   resq 1                  ; TIE_TCP_PEER_CONNS (md_tcp)
+g_md_tcp_off:   resq 1                  ; TIE_ALLOW_UNPROTECTED_TCP (md_tcp)
 g_md_cloud:     resq 1
 g_md_ip:        resq 1                  ; raw, as net.asm keeps addresses
 g_md_port:      resq 1                  ; network order

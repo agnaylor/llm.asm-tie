@@ -94,8 +94,13 @@ class Machine:
     """One QEMU boot of a disk image built from (efi, cfg text, model)."""
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
-                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu="max"):
+                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu="max", tcp_peer_conns=32):
         self.dir = tempfile.mkdtemp(prefix="bm-")
+        # QEMU's user network shows every client as 10.0.2.2, and the rigs open
+        # more connections at once than one peer gets by default (16): a cap of
+        # every record, unless the case asks otherwise (None: the image's own)
+        if tcp_peer_conns is not None and "tcp_peer_conns=" not in cfg and "allow_unprotected_tcp=" not in cfg:
+            cfg += "tcp_peer_conns=%d\n" % tcp_peer_conns
         cfgf = os.path.join(self.dir, "llm.cfg")
         with open(cfgf, "w") as f:
             f.write(cfg)

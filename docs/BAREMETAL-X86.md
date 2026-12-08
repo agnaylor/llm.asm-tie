@@ -364,7 +364,8 @@ are listed here. The ARM image's test rigs run against it unchanged but for
 the QEMU command line ([Verified under QEMU](#verified-under-qemu)).
 
 - **TCP** (`tcp.asm`): passive open, 32 connection records (SYN cookies
-  when none is free, as on ARM) with a
+  when none is free, the TCP per-peer cap of 16 per client address, as on
+  ARM) with a
   256 KB receive and a 64 KB send buffer each, retransmission with backoff,
   the peer's window and a zero-window probe, FIN both ways, RST in and out,
   SYN-ACK repeated, abandoned handshakes and lingering closes given up, a

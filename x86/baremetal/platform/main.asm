@@ -12,6 +12,7 @@
 
 %define LINE_MAX        4096
 
+extern tcp_cap_note
 extern net_start, http_serve, md_token, g_power_console, power_poll, power_expired
 extern kputs, kputu, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
@@ -191,6 +192,7 @@ plat_main:
     jnz     .no_net
     call    md_token                    ; TIE_TOKEN from the cloud's user data
     call    prot_gate
+    call    tcp_cap_note                ; the TCP per-peer cap (tcp.asm)
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
     call    http_serve                  ; does not return
 .no_net:

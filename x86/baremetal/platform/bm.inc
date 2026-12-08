@@ -100,11 +100,13 @@ default rel
 %define CFG_SLOTS       184             ; requests the engine runs at once (api.asm)
 %define CFG_QUEUE       192             ; requests that may wait for a slot (api.asm)
 %define CFG_UNPROT      200             ; allow_unprotected_memory=1: serve without memory protection
+%define CFG_PEERS       208             ; tcp_peer_conns=N: the TCP per-peer cap (tcp.asm)
+%define CFG_TCP_OFF     216             ; allow_unprotected_tcp=1: no TCP per-peer cap
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    208             ; test image only: selftest.asm
-%define CFG_COUNT       27
+%define CFG_SELFTEST    224             ; test image only: selftest.asm
+%define CFG_COUNT       29
 %else
-%define CFG_COUNT       26
+%define CFG_COUNT       28
 %endif
 %define CFG_BUF_SIZE    4096
 
@@ -241,7 +243,8 @@ default rel
 %define NS_TCP_COOKIE_SENT 19
 %define NS_TCP_COOKIE_OK 20
 %define NS_TCP_COOKIE_WAIT 21
-%define NS_COUNT        22
+%define NS_TCP_PEER_FULL 22             ; SYNs (and cookie ACKs) dropped: the peer holds its share (the TCP per-peer cap)
+%define NS_COUNT        23
 ; NSTAT n: count one
 %macro  NSTAT 1
     inc     qword [rel g_net_stat + 8 * %1]
@@ -282,5 +285,8 @@ default rel
 %define TF_APP_DONE     32              ; application let go of it
 %define TF_FIN_ACKED    64
 %define TCP_MAX_CONN    32              ; as on ARM: 10 MiB of buffers
+%ifndef TCP_PEER_MAX                    ; the TCP per-peer cap's default size, as on
+%define TCP_PEER_MAX    16              ; ARM (nasm -DTCP_PEER_MAX=N)
+%endif
 %define TCP_RX_SIZE     262144          ; one request
 %define TCP_TX_SIZE     65536

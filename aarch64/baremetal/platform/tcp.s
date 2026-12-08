@@ -15,6 +15,10 @@
 // connection is finished. A record still in its handshake belongs to nobody
 // yet: it is freed here when it dies. A SYN for a peer and port that have a
 // record, and a SYN that finds every record in use, are handled in tcp_input.
+// One peer address holds at most the TCP per-peer cap's records (16 by
+// default, see tcp_cap_parse); its next SYN,
+// and a SYN cookie of its coming back, are dropped until one of them ends, so
+// one host cannot hold every record and leave the others to cookies.
 // ============================================================================
 
         .arch   armv8.2-a
@@ -44,6 +48,27 @@
         .type tcp_init, %function
 tcp_init:
         ENTER
+        ADRL    x19, g_cfg                      // the per-peer cap from LLM.CFG; the
+        mov     x0, #TCP_PEER_MAX               // user data may change it (tcp_cap_note)
+        STG     x0, g_tcp_cap
+        ldr     x20, [x19, #CFG_PEERS]
+        cbz     x20, 2f
+        mov     x0, x20
+        bl      k_strlen
+        mov     x1, x0
+        mov     x0, x20
+        bl      tcp_cap_parse
+        cmn     x0, #1
+        b.ne    1f
+        KPUTS   "tcp: tcp_peer_conns= in LLM.CFG is not 1 to 32: the default is kept\n"
+        b       2f
+1:      STG     x0, g_tcp_cap
+2:      ldr     x0, [x19, #CFG_TCP_OFF]
+        cbz     x0, 3f
+        ADRL    x1, s_tcp_one
+        bl      k_streq
+3:      STG     x0, g_tcp_cap_off
+        bl      tcp_cap_apply
         ADRL    x19, g_tcbs
         mov     x20, #0
 1:      mov     x0, #TCP_RX_SIZE
@@ -358,6 +383,9 @@ tcp_input:
         cmp     w9, w10
         b.ne    .Lti_refuse
         NSTAT   NS_TCP_SYN
+        ldr     w0, [x21, #12]
+        bl      tcp_peer_full
+        cbnz    x0, .Lti_peer_full
         mov     w0, #0
         bl      tcp_take_record
         cbz     x0, .Lti_cookie_syn             // table full: answer with a cookie
@@ -490,6 +518,9 @@ tcp_input:
         ldr     x9, [x29, #96]
         cmp     w0, w9, lsr #8
         b.ne    54f
+        ldr     w0, [x21, #12]                  // a good cookie, but not past the peer's share
+        bl      tcp_peer_full
+        cbnz    x0, .Lti_peer_full
         mov     w0, #0                          // not a handshake whose SYN-ACK is still on
         bl      tcp_take_record                 // its way: that peer's ACK would get RST
         cbnz    x0, 53f
@@ -546,6 +577,10 @@ tcp_input:
         bl      plat_clock_ns
         str     x0, [x19, #T_SEEN_AT]
         b       .Lti_open                       // and the segment itself (data, FIN)
+
+.Lti_peer_full:                                 // the peer has its share: dropped, it may
+        NSTAT   NS_TCP_PEER_FULL                // send again once one of its connections ends
+        b       .Lti_ret
 
 .Lti_refuse:                                    // RST for a segment nobody owns
         NSTAT   NS_TCP_NOCONN
@@ -750,6 +785,141 @@ tcp_input:
         LEAVE   16
         .size tcp_input, . - tcp_input
         .ltorg
+
+// ----------------------------------------------------------------------------
+// The TCP per-peer cap. Its size: TIE_TCP_PEER_CONNS=N in the cloud's user
+// data, else tcp_peer_conns=N in LLM.CFG, else TCP_PEER_MAX (16); N is 1 to
+// 32, anything else is ignored with a console note. It is off with
+// TIE_ALLOW_UNPROTECTED_TCP=1 in the user data (any other value there keeps
+// it on), else allow_unprotected_tcp=1 in LLM.CFG. The user data is read by
+// metadata.s (md_tcp) before the HTTP server starts; tcp_cap_note applies it
+// and says what is in force. /readyz carries it (g_tcp_hdr, http.s).
+// ----------------------------------------------------------------------------
+
+// tcp_cap_parse(x0 = text, x1 = length) -> x0 = N (1..TCP_MAX_CONN), or -1.
+// Clobbers x9-x12.
+        .global tcp_cap_parse
+        .type tcp_cap_parse, %function
+tcp_cap_parse:
+        cbz     x1, 8f
+        cmp     x1, #2
+        b.hi    8f
+        mov     x9, #0
+        mov     x10, #0
+1:      ldrb    w11, [x0, x10]
+        sub     w11, w11, #'0'
+        cmp     w11, #9
+        b.hi    8f
+        mov     x12, #10
+        madd    x9, x9, x12, x11
+        add     x10, x10, #1
+        cmp     x10, x1
+        b.lo    1b
+        cbz     x9, 8f
+        cmp     x9, #TCP_MAX_CONN
+        b.hi    8f
+        mov     x0, x9
+        ret
+8:      mov     x0, #-1
+        ret
+        .size tcp_cap_parse, . - tcp_cap_parse
+
+// tcp_cap_apply(): g_tcp_peer_max and the /readyz header from g_tcp_cap and
+// g_tcp_cap_off. Clobbers x9-x15.
+        .type tcp_cap_apply, %function
+tcp_cap_apply:
+        LDG     x9, g_tcp_cap
+        LDG     x10, g_tcp_cap_off
+        mov     x11, #TCP_MAX_CONN + 1          // off, or a cap of every record: more
+        cmp     x9, #TCP_MAX_CONN               // than can be held (a peer holding all
+        ccmp    x10, #0, #0, lo                 // 32 still gets a cookie, as without)
+        csel    x11, x9, x11, eq
+        STG     x11, g_tcp_peer_max
+        ADRL    x12, g_tcp_hdr
+        ADRL    x13, s_tcp_hdr
+1:      ldrb    w14, [x13], #1
+        cbz     w14, 2f
+        strb    w14, [x12], #1
+        b       1b
+2:      cbz     x10, 3f
+        mov     w14, #'o'
+        strb    w14, [x12], #1
+        mov     w14, #'f'
+        strb    w14, [x12], #1
+        strb    w14, [x12], #1
+        b       4f
+3:      cmp     x9, #10
+        b.lo    31f
+        mov     x15, #10
+        udiv    x14, x9, x15
+        msub    x9, x14, x15, x9
+        add     w14, w14, #'0'
+        strb    w14, [x12], #1
+31:     add     w9, w9, #'0'
+        strb    w9, [x12], #1
+4:      strb    wzr, [x12]
+        ret
+        .size tcp_cap_apply, . - tcp_cap_apply
+
+// tcp_cap_note(): after the user data is read (metadata.s, md_tcp): apply
+// TIE_TCP_PEER_CONNS and TIE_ALLOW_UNPROTECTED_TCP, and say what is in force.
+        .global tcp_cap_note
+        .type tcp_cap_note, %function
+tcp_cap_note:
+        ENTER
+        LDG     x19, g_md_tcp_cap               // N, -1 not a number, 0 no line
+        cmp     x19, #0
+        b.le    1f
+        STG     x19, g_tcp_cap
+1:      cmn     x19, #1
+        b.ne    2f
+        KPUTS   "tcp: TIE_TCP_PEER_CONNS in the user data is not 1 to 32: ignored\n"
+2:      LDG     x9, g_md_tcp_off                // 1 off, 2 on, 0 no line
+        cbz     x9, 3f
+        cmp     x9, #1
+        cset    x9, eq
+        STG     x9, g_tcp_cap_off
+3:      bl      tcp_cap_apply
+        LDG     x9, g_tcp_cap_off
+        cbnz    x9, 4f
+        KPUTS   "tcp: per-peer cap "
+        LDG     x0, g_tcp_cap
+        bl      kputu
+        KPUTS   " connections per client address\n"
+        b       9f
+4:      KPUTS   "WARNING: TCP PER-PEER CAP OFF: TIE_ALLOW_UNPROTECTED_TCP is set; one client address\n"
+        KPUTS   "can hold every connection. /readyz reports it.\n"
+9:      LEAVE
+        .size tcp_cap_note, . - tcp_cap_note
+
+// ----------------------------------------------------------------------------
+// tcp_peer_full(w0 = peer address, raw) -> x0 = 1 if that peer holds its
+// share (g_tcp_peer_max, the per-peer cap) already: handshakes, and connections the application
+// has not let go of (a closed one lingering for its last ACK does not count).
+// Clobbers x9-x12.
+// ----------------------------------------------------------------------------
+        .type tcp_peer_full, %function
+tcp_peer_full:
+        ADRL    x9, g_tcbs
+        mov     x10, #0                         // records looked at
+        mov     x11, #0                         // the peer's
+1:      ldr     w12, [x9, #T_STATE]
+        cbz     w12, 2f
+        ldr     w12, [x9, #T_PEER_IP]
+        cmp     w12, w0
+        b.ne    2f
+        ldr     w12, [x9, #T_FLAGS]
+        tbnz    w12, #5, 2f                     // TF_APP_DONE
+        add     x11, x11, #1
+2:      add     x9, x9, #T_SIZE
+        add     x10, x10, #1
+        cmp     x10, #TCP_MAX_CONN
+        b.lo    1b
+        LDG     x12, g_tcp_peer_max
+        cmp     x11, x12
+        cset    x0, hs
+        ret
+        .size tcp_peer_full, . - tcp_peer_full
 
 // ----------------------------------------------------------------------------
 // tcp_take_record(w0 = 1: any handshake may give way) -> x0 = a free record,
@@ -1121,9 +1291,16 @@ tcp_send_all:
         .section .rodata
         .balign 2
 mss_table:      .hword 536, 1220, 1360, 1440, 1460, 8960   // the MSS a cookie can say
+s_tcp_hdr:      .asciz "\r\nX-TIE-TCP-Peer-Cap: "
+s_tcp_one:      .asciz "1"
 
         .bss
         .balign 16
 g_tcp_port:     .quad 0                         // listen port, network byte order
 g_tcp_scratch:  .skip T_SIZE
 g_tcbs:         .skip TCP_MAX_CONN * T_SIZE
+g_tcp_peer_max: .quad 0                         // records per peer, the cap in force
+g_tcp_cap:      .quad 0                         // its size, 1..TCP_MAX_CONN
+g_tcp_cap_off:  .quad 0                         // 1: no cap
+        .global g_tcp_cap_off, g_tcp_hdr
+g_tcp_hdr:      .skip 40                        // extra header of /readyz

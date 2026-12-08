@@ -40,8 +40,14 @@
 //   allow_unprotected_memory=1
 //                         serve even without memory protection (no page
 //                         tables of our own; x86: no NX), with a warning;
-//                         TIE_ALLOW_UNPROTECTED_MEMORY in the user data wins
-//                         (main.s)
+//                         TIE_ALLOW_UNPROTECTED_MEMORY in the user data wins (main.s)
+//   tcp_peer_conns=N      the TCP per-peer cap: connections (and handshakes)
+//                         one client address may hold, 1..32 (default 16,
+//                         TCP_PEER_MAX); TIE_TCP_PEER_CONNS in the user data
+//                         wins (tcp.s)
+//   allow_unprotected_tcp=1
+//                         no TCP per-peer cap, with a warning;
+//                         TIE_ALLOW_UNPROTECTED_TCP in the user data wins
 // ============================================================================
 
         .include "bm.inc"
@@ -150,6 +156,8 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "slots"
         .asciz  "queue"
         .asciz  "allow_unprotected_memory"
+        .asciz  "tcp_peer_conns"
+        .asciz  "allow_unprotected_tcp"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif
