@@ -52,12 +52,25 @@ a.family:hover { border-color: var(--violet); background: var(--raised); }
 .model-page table.variants { min-width: 0; }
 .model-page table.variants td.st { white-space: nowrap; }
 .model-page a.how { font-size: 12.5px; margin-left: 4px; color: var(--violet); }
-@media (max-width: 640px) {
-  .model-page table.variants, .model-page table.variants tbody, .model-page table.variants tr, .model-page table.variants td { display: block; }
+/* Fixed columns, so a long weights entry wraps instead of widening the table. When the
+   table's box is too narrow for four readable columns (beside the contents sidebar,
+   tablets, phones): model and status on one line, weights and notes full width under them. */
+.model-page .table-scroll:has(> table.variants) { container-type: inline-size; }
+.model-page table.variants { table-layout: fixed; }
+.model-page table.variants th:nth-child(1) { width: 24%; }
+.model-page table.variants th:nth-child(2) { width: 12.5em; }
+.model-page table.variants th:nth-child(3) { width: 18%; }
+.model-page table.variants td.n { white-space: normal; overflow-wrap: break-word; }
+.model-page table.variants td.k { overflow-wrap: break-word; }
+@container (max-width: 759px) {
+  .model-page table.variants, .model-page table.variants tbody { display: block; }
   .model-page table.variants thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .model-page table.variants tr { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .model-page table.variants tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; row-gap: 4px; padding: 14px 0; border-bottom: 1px solid var(--line); }
   .model-page table.variants tbody tr:first-child { border-top: 1px solid var(--line); }
-  .model-page table.variants td { padding: 2px 0; border: 0; white-space: normal; }
+  .model-page table.variants td { display: block; padding: 0; border: 0; white-space: normal; }
+  .model-page table.variants td.k { grid-column: 1; color: var(--ink); font-weight: 500; }
+  .model-page table.variants td.st { grid-column: 2; justify-self: end; }
+  .model-page table.variants td.n, .model-page table.variants td.q { grid-column: 1 / -1; }
   .model-page table.variants td[data-label]::before { content: attr(data-label) " "; color: var(--quiet); }
 }
 /* Build recipes, one per variant, under "Build it yourself". */
@@ -155,7 +168,7 @@ html:has(body.model-page) { scroll-behavior: smooth; }
 .note.legend .mark { color: var(--jade); font-weight: 600; margin: 0 2px 0 4px; }
 /* Phones: a row is the machine on one line, then threads, speed and tier on the next. */
 @media (max-width: 640px) {
-  .model-page .bench.tiers tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px; row-gap: 2px; padding: 10px 8px; margin: 0 -8px; }
+  .model-page .bench.tiers tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px; row-gap: 2px; padding: 10px 8px; }
   .model-page .bench.tiers tbody tr:first-child { border-top: 0; }
   .model-page .bench.tiers tbody.group + tbody.group tr:first-child { border-top: 1px solid var(--edge); }
   .model-page .bench.tiers td { padding: 0; background: none !important; }
