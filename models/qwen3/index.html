@@ -58,6 +58,7 @@
       <li class="l3"><a href="#sizing-needs">What it needs</a></li>
       <li class="l3"><a href="#sizing-tier">Fast enough?</a></li>
       <li class="l3"><a href="#sizing-measured">What we measured</a></li>
+      <li class="l3"><a href="#drafting">Drafting</a></li>
       <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
       <li class="l2"><a href="#licence">Licence and notices</a></li>
       <li class="l2"><a href="#limits">Limits</a></li>
@@ -609,6 +610,45 @@ curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; 
   </table></div>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
 
+  <h3 id="drafting">Drafting</h3>
+  <p>A big model writes one token per step, and every step reads all of its weights. Drafting gives it a small helper from the same family, the draft model: the draft guesses the next few tokens, and the big model checks all the guesses in one pass, keeping those it would have written itself and adding one of its own. When the guesses are right, it writes several tokens for little more than the price of one step. The answer is the big model&#39;s own, byte for byte, with the same token counts; only the time changes.</p>
+  <p>It pays for Qwen3-8B and larger, with Qwen3-0.6B as the draft, on 16 vCPU or more. It pays most where checking several tokens costs little more than writing one: Intel and AMD with AVX-512, and 8-bit weights on Graviton. With 4-bit weights on Graviton the gain is small, and on 4 vCPU drafting can be slower than the model alone. It&#39;s off unless you name a draft model.</p>
+  <div class="table-scroll wide"><table class="bench sizing drafting">
+    <thead><tr><th>Model</th><th>Alone → drafting</th><th>Faster</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Qwen3-14B, Q4_K_M</td><td class="n">10.1 → 17.3</td><td class="n">1.71x</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td></tr>
+      <tr><td class="k">Qwen3-14B, Q4_K_M</td><td class="n">22.7 → 26.5</td><td class="n">1.17x</td><td class="q">m8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">Qwen3-8B, Q8_0</td><td class="n">12.4 → 20.7</td><td class="n">1.66x</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td></tr>
+      <tr><td class="k">Qwen3-8B, Q8_0</td><td class="n">30.0 → 47.1</td><td class="n">1.57x</td><td class="q">m8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+      <tr><td class="k">Qwen3-8B, Q4_K_M</td><td class="n">18.1 → 26.5</td><td class="n">1.46x</td><td class="q">c7i.4xlarge (AWS Intel Sapphire Rapids, 16 vCPU)</td></tr>
+      <tr><td class="k">Qwen3-8B, Q4_K_M</td><td class="n">40.1 → 43.9</td><td class="n">1.09x</td><td class="q">m8g.4xlarge (AWS Graviton4, 16 vCPU)</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Writing speed in tok/s, one request at a time, Qwen3-0.6B Q8_0 as the draft with the server&#39;s defaults (up to 6 guesses a pass, cut at the first guess the draft gives below 0.6). 6 chat, extraction and code prompts of up to 128 tokens, median of 3, both models at 16 threads, measured with the engine; the same tokens with and without the draft every time. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#speculative-decoding-december-2026">BENCHMARKS.md</a></p>
+  <h4 id="drafting-run">Docker: Qwen3-8B with the 0.6B image as its draft <span class="badge ok">verified</span></h4>
+  <p>The <code>server-qwen3-0.6b-q8_0</code> image already holds Qwen3-0.6B, so one image runs both: it loads Qwen&#39;s Qwen3-8B file from a mounted folder as the model and uses its own 0.6B model (<code>/model/model.asmbin</code>) as the draft. A 5 GB download; give Docker about 8 GB of memory. For 14B, put Qwen&#39;s <code>Qwen3-14B-Q4_K_M.gguf</code> (from <code>Qwen/Qwen3-14B-GGUF</code>) in its place; we haven&#39;t run 14B this way.</p>
+  <div class="cmd multi"><pre class="snippet"><code>mkdir -p models &amp;&amp; curl -L -o models/Qwen3-8B-Q4_K_M.gguf \
+  https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro \
+  -e MODEL_PATH=/models/Qwen3-8B-Q4_K_M.gguf -e MODEL_NAME=qwen3-8b \
+  -e DRAFT_MODEL_PATH=/model/model.asmbin ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # both models load first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <p class="cmd-label">Ask with <code>temperature</code> 0 (the default), then count the guesses the big model kept:</p><div class="cmd multi"><pre class="snippet"><code>curl -s localhost:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Explain in three sentences why the sky is blue.&quot;}],&quot;max_tokens&quot;:128,&quot;temperature&quot;:0}&#39;
+curl -s localhost:8080/metrics -H &quot;Authorization: Bearer $TOKEN&quot; | grep -E &#39;^asmllm_spec_(drafted|accepted)&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <p class="cmd-label">What we got after that one request, on an Apple M5 Max in Docker. The answer was byte for byte the one the same image wrote without <code>DRAFT_MODEL_PATH</code>:</p>
+  <pre class="snippet out"><code>asmllm_spec_drafted_total 81
+asmllm_spec_accepted_total 39</code></pre>
+  <ul class="gotchas">
+    <li>Only greedy requests are drafted: <code>temperature</code> 0, and no <code>logprobs</code>, <code>logit_bias</code> or <code>response_format</code>. Everything else, <code>/v1/decide</code> included, goes to the big model alone, as before.</li>
+    <li>One request at a time: with a draft model the server sets <code>SLOTS</code> to 1, so requests that would have run side by side wait their turn. For many users at once, leave drafting off or add workers.</li>
+    <li>The draft runs on the same CPUs, taking turns with the big model, and needs its own memory: about 0.65 GB for Qwen3-0.6B plus its KV cache.</li>
+    <li>On a small machine, <code>DRAFT_ADAPT=1</code> lets the server time each pass and fall back to the big model alone when guessing doesn&#39;t pay, at the cost of a little of the gain where it does. <code>DRAFT_K</code> (1 to 15) and <code>DRAFT_P_MIN</code> (0 to 1) tune the guesses: <a href="https://github.com/jpr5/llm.asm/blob/main/server/README.md#speculative-decoding">server/README.md</a>.</li>
+    <li>The image&#39;s 0.6B model holds at most 4,096 tokens of context. For a longer <code>CTX_LEN</code>, mount Qwen&#39;s <code>Qwen3-0.6B-Q8_0.gguf</code> (from <code>Qwen/Qwen3-0.6B-GGUF</code>) next to the 8B file and point <code>DRAFT_MODEL_PATH</code> at it.</li>
+  </ul>
+
   <h2 id="how">How it works and what's non-obvious</h2>
   <dl class="spec how">
     <div><dt>Terms on this page</dt><dd><ul class="plain"><li>GGUF: the standard model-file format on Hugging Face, also used by llama.cpp. <code>.asmbin</code>: TIE&#39;s own format.</li><li>Q8_0, Q4_K, Q4_K_M: weights stored in 8 or about 4 bits. Fewer bits is smaller and faster, slightly less accurate.</li><li>Token: a piece of a word. tok/s: tokens per second.</li><li>Prompt reading (prefill): taking in your input. Decode: writing the answer, one token at a time.</li><li>Context: what the model sees at once, prompt and answer together. KV cache: the memory that holds it.</li><li>llama.cpp: the widely used open-source engine we compare against, on the same file and machine.</li><li>Threads: CPU cores the engine uses.</li><li>Exact mode: the same output bytes on every machine and thread count. Fast mode differs from it only while reading prompts from 4-bit K files (Q4_K), in the last digits.</li></ul></dd></div>
@@ -631,7 +671,7 @@ curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; 
     <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens.</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
     <li>The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure&#39;s v7 sizes (Intel and AMD) and Google Cloud&#39;s N2; the 0.6.1 release&#39;s file has run on all three. Google&#39;s C3 and later machine types need a gVNIC driver, which it doesn&#39;t have yet.</li>
-    <li>Qwen3-8B, 14B and 32B: run from Qwen&#39;s GGUF files with the engine; not yet through the server. On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance&#39;s disk, 2 to 7 s once it is in the page cache.</li>
+    <li>Qwen3-8B, 14B and 32B: run from Qwen&#39;s GGUF files with the engine; through the server, only 8B Q4_K_M has run so far (arm64, in Docker: <a href="#drafting">Drafting</a>). On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance&#39;s disk, 2 to 7 s once it is in the page cache.</li>
     <li>Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 <code>context_length_exceeded</code>; send fewer or shorter inputs per request.</li>
   </ul>
 

@@ -53,6 +53,7 @@
       <li class="l2"><a href="#sizing">Sizing and speed</a></li>
       <li class="l3"><a href="#sizing-needs">What it needs</a></li>
       <li class="l3"><a href="#sizing-tier">Fast enough?</a></li>
+      <li class="l3"><a href="#drafting">Drafting</a></li>
       <li class="l2"><a href="#how">How it works and what&#39;s non-obvious</a></li>
       <li class="l2"><a href="#licence">Licence and notices</a></li>
       <li class="l2"><a href="#limits">Limits</a></li>
@@ -348,6 +349,18 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
   <p class="tiers-more"><button type="button" class="more-toggle" aria-controls="tiers-table" aria-expanded="true" data-show="Show all 4 measurements" data-hide="Show fewer" hidden>Show fewer</button></p>
   <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
+
+  <h3 id="drafting">Drafting</h3>
+  <p>Drafting gives a big model a small helper from its own family: the helper guesses the next few tokens and the big model checks them all in one pass, keeping those it would have written itself. The answer stays the big model&#39;s own, byte for byte. <a href="/models/qwen3/#drafting">How it works, on the Qwen3 page</a>.</p>
+  <p>It doesn&#39;t help this model yet, most likely because Qwen3.6-35B-A3B already reads only about 3B weights per token, so the 0.8B helper&#39;s own steps are large next to it, and checking several tokens at once wakes up more experts than one token does. With Qwen3.5-0.8B as the helper it was a little slower than the model alone, even when the big model kept 90% of the guesses. Leave <code>DRAFT_MODEL_PATH</code> unset.</p>
+  <div class="table-scroll wide"><table class="bench sizing drafting">
+    <thead><tr><th>Model</th><th>Alone → drafting</th><th>Faster</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="n">61.1 → 56.5</td><td class="n">0.92x</td><td class="q">m8g.4xlarge (AWS Graviton4, 16 vCPU), 3 guesses a pass</td></tr>
+      <tr><td class="k">Qwen3.6-35B-A3B, UD-Q4_K_M</td><td class="n">61.3 → 58.7</td><td class="n">0.96x</td><td class="q">m8g.4xlarge, up to 4 guesses, cut below 0.6</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Writing speed in tok/s, one request, Qwen3.5-0.8B Q8_0 as the helper, both at 16 threads, measured with the engine. The x86-64 build can&#39;t check guesses for this model yet: the server then writes without the helper and says so in its log. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#speculative-decoding-december-2026">BENCHMARKS.md</a></p>
 
   <h2 id="how">How it works and what's non-obvious</h2>
   <dl class="spec how">
