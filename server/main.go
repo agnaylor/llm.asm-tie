@@ -33,6 +33,10 @@ type Config struct {
 	PromptMode         string // exact, fast, fast-prompt or fast-native, as chosen at start (choosePromptMode)
 	ModelPath          string
 	ModelName          string
+	DraftModel         string // speculative decoding: the draft model's file (off when empty)
+	DraftK             int    // drafts per verify pass
+	DraftPMin          float64
+	DraftAdapt         bool // pick the drafts per pass by measured time (DRAFT_K the most)
 	Threads            int
 	Workers            int
 	Slots              int
@@ -111,6 +115,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.EngineArgs, "engine-args", "ENGINE_ARGS", "", "extra engine flags, e.g. --fast-prompt (x86 with AMX)")
 	fs.BoolVar(&c.Exact, "exact", envTrue("TIE_EXACT"), "keep the engine's exact mode on Intel CPUs with AMX and AMD CPUs with AVX-512 VNNI, where the server otherwise adds --fast-prompt (Intel) or --fast-native (AMD) (env TIE_EXACT=1)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
+	fs.BoolVar(&c.DraftAdapt, "draft-adapt", envTrue("DRAFT_ADAPT"), "with a draft model: per pass, propose the number of tokens (0 to DRAFT_K) that has cost the least time per written token so far, 0 being the model alone (env DRAFT_ADAPT=1)")
+	str(&c.DraftModel, "draft-model", "DRAFT_MODEL_PATH", "", "draft model for speculative decoding of greedy requests (a small model of the same tokenizer, e.g. Qwen3-0.6B for Qwen3-8B); the text is the target's own. Off when empty")
 	str(&c.ModelName, "model-name", "MODEL_NAME", "", "model id served by the API (default qwen3-0.6b; a Llama 3.x or Qwen2 GGUF file: its file name without .gguf)")
 	str(&c.LogFormat, "log-format", "LOG_FORMAT", "text", "log format: text or json")
 	str(&c.TLSCert, "tls-cert", "TLS_CERT", "", "certificate file (PEM, leaf first); with -tls-key the server serves HTTPS")
@@ -128,12 +134,14 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
+	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
 	num(&c.RetryAfter, "retry-after", "RETRY_AFTER", 1, "Retry-After seconds on 503")
+	flt(&c.DraftPMin, "draft-p-min", "DRAFT_P_MIN", 0.6, "the draft stops proposing at a token it gives a probability below this (0..1; 0 = always DRAFT_K tokens)")
 	flt(&c.DefaultTemperature, "default-temperature", "DEFAULT_TEMPERATURE", 0, "temperature when the request has none (0 = greedy, as the CLI)")
 	flt(&c.DefaultTopP, "default-top-p", "DEFAULT_TOP_P", 0.95, "top_p when the request has none (as the CLI)")
 	dur(&c.RequestTimeout, "request-timeout", "REQUEST_TIMEOUT", 5*time.Minute, "per-request limit including queueing")
@@ -191,6 +199,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("slots must be 1..16")
 	case c.CtxLen < 1:
 		return c, false, errors.New("ctx must be >= 1")
+	case c.DraftK < 1 || c.DraftK > maxDraft:
+		return c, false, fmt.Errorf("draft-k must be 1..%d", maxDraft)
+	case !(c.DraftPMin >= 0 && c.DraftPMin <= 1):
+		return c, false, errors.New("draft-p-min must be 0..1")
 	case c.QueueSize < 0:
 		return c, false, errors.New("queue must be >= 0")
 	case c.MaxBodyBytes < 1024:
@@ -241,8 +253,12 @@ func engineArgv(c Config) []string {
 }
 
 func engineArgvThreads(c Config, threads int) []string {
+	return engineArgvModel(c, c.ModelPath, threads)
+}
+
+func engineArgvModel(c Config, model string, threads int) []string {
 	argv := strings.Fields(c.EngineRun)
-	argv = append(argv, c.EnginePath, "-m", c.ModelPath, "-c", strconv.Itoa(c.CtxLen))
+	argv = append(argv, c.EnginePath, "-m", model, "-c", strconv.Itoa(c.CtxLen))
 	argv = append(argv, "-t", strconv.Itoa(threads))
 	argv = append(argv, strings.Fields(c.EngineArgs)...)
 	if c.Slots > 1 {
@@ -412,6 +428,15 @@ func main() {
 	cfg.EngineArgs, cfg.PromptMode, why = choosePromptMode(cfg, runtime.GOARCH, readCPUInfo())
 	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
 
+	var specStats *SpecStats
+	if cfg.DraftModel != "" {
+		specStats = &SpecStats{}
+		if cfg.Slots > 1 {
+			log.Info("speculative decoding: one request per worker", "slots", 1)
+			cfg.Slots = 1
+		}
+	}
+
 	pid1 := os.Getpid() == 1
 	reaper := NewReaper(pid1)
 	nWorkers := cfg.Workers
@@ -442,6 +467,23 @@ func main() {
 		}, reaper, log)
 		go sup.Run()
 		sups = append(sups, sup)
+		if cfg.DraftModel != "" {
+			dc := cfg
+			dc.Slots = 1
+			dname := "draft"
+			if name != "" {
+				dname = name + "-draft"
+			}
+			dsup := NewSupervisor(SupervisorConfig{
+				Argv: engineArgvModel(dc, cfg.DraftModel, pl.Threads), StartupTimeout: cfg.StartupTimeout,
+				CancelTimeout: cfg.CancelTimeout, StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond,
+				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1,
+			}, reaper, log)
+			go dsup.Run()
+			sups = append(sups, dsup)
+			workers = append(workers, NewSpeculator(sup, dsup, cfg.DraftK, cfg.DraftPMin, cfg.DraftAdapt, specStats, log))
+			continue
+		}
 		if cfg.Slots > 1 {
 			for i := range cfg.Slots {
 				workers = append(workers, sup.View(i))
@@ -451,11 +493,18 @@ func main() {
 		}
 	}
 	var eng Engine = sups[0]
+	if len(workers) == 1 {
+		eng = workers[0]
+	}
 	if len(workers) > 1 {
 		eng = NewPool(workers)
 	}
 
 	srv := NewServer(cfg, eng, log)
+	srv.metrics.Spec = specStats
+	if cfg.DraftModel != "" {
+		log.Info("speculative decoding", "draft", cfg.DraftModel, "k", cfg.DraftK, "p_min", cfg.DraftPMin, "adapt", cfg.DraftAdapt)
+	}
 	if cfg.KevHead != "" {
 		if srv.kev, err = loadKevHead(cfg.KevHead, cfg.ModelPath); err != nil {
 			log.Error("kev head", "err", err)

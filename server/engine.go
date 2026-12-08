@@ -600,6 +600,7 @@ type handlers struct {
 	onLogprobs func(*TokenLogprob)
 	onScored   func(Scored)
 	onHidden   func(Hidden)
+	onSpecd    func(SpecD)
 	onSent     func()
 }
 
@@ -746,6 +747,14 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 					return nil, fmt.Errorf("unexpected or malformed HIDDEN frame (%d bytes)", len(f.payload))
 				}
 				onHidden(h)
+			case frameSpecd:
+				sd, err := parseSpecd(f.payload)
+				if err != nil || h.onSpecd == nil {
+					s.fail(p)
+					return nil, fmt.Errorf("unexpected or malformed SPECD frame (%d bytes)", len(f.payload))
+				}
+				h.onSpecd(sd)
+				return &Done{Stop: sd.Stop}, nil
 			case frameDone:
 				d, err := parseDone(f.payload)
 				if err != nil {

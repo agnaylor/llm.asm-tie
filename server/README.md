@@ -619,6 +619,53 @@ Qwen3.5 has one slot on both engines; its SCORE keeps DeltaNet state
 copies that are not per slot.
 
 
+## Speculative decoding
+
+`DRAFT_MODEL_PATH` (`-draft-model`) names a small model of the same
+tokenizer, for example Qwen3-0.6B Q8_0 for Qwen3-8B or Qwen3-14B, that runs
+as a second engine beside each worker. For greedy requests (temperature 0,
+no `logprobs`, no `logit_bias`, no `response_format`) the draft proposes up
+to `DRAFT_K` tokens (1..15, default 6), stopping early at a token it gives a
+probability below `DRAFT_P_MIN` (0..1, default 0.6); the model checks them
+in one pass and keeps those that are its own next tokens, and every pass
+writes one more token of its own. The answer is the model's own, byte for
+byte, with the same usage and finish reason; only the time changes.
+
+On 16 vCPUs with Qwen3-0.6B Q8_0 as draft and the defaults, chat and
+extraction prompts: Qwen3-14B Q4_K_M 1.71x and Qwen3-8B Q4_K_M 1.46x faster
+on a c7i.4xlarge, 1.17x and 1.09x on a Graviton4 m8g.4xlarge, Qwen3-8B Q8_0
+1.57x on Graviton4; Qwen3.6-35B-A3B with Qwen3.5-0.8B was slower (0.92x
+and 0.96x with 3 and 4 drafts) ([BENCHMARKS.md](../docs/BENCHMARKS.md#speculative-decoding-december-2026)).
+A pass costs what the CPU and the weight type make it cost: with 4-bit
+weights a pass over 5 tokens costs about 2 single steps on x86 with
+AVX-512 and about 4 on ARM, so drafts pay less there. On small machines (4
+vCPUs) drafting can be slower than the model alone.
+
+`DRAFT_ADAPT=1` lets the server measure instead: it times each pass and
+keeps, per worker, the time per written token of each count from 0 (the
+model alone) to `DRAFT_K`, takes the cheapest, and now and then tries one of
+the others for a few passes, less often while the same count stays the
+cheapest. It keeps a machine where drafting does not pay near the model's
+own speed (0.85 to 0.98x on 4-vCPU runners where 4 drafts every pass ran
+at 0.69 to 0.80x), at the price of a few points where drafting pays (Graviton4,
+Qwen3-8B Q8_0: 1.43x against 1.57x).
+Sampling, `logprobs`, `logit_bias`, `/v1/decide` and `/v1/embeddings` go
+to the model as before.
+
+- One request per worker: `SLOTS` is set to 1.
+- The draft engine gets the worker's CPUs and thread count; the two run in
+  turn, not at once. Memory: the draft model and its KV cache on top.
+- Models with DeltaNet layers (Qwen3.5, Qwen3.6) need a draft of their own
+  family (Qwen3.5-0.8B); the ARM engine keeps the last 17 recurrent states
+  to go back to after a rejected draft (63 MB each for Qwen3.6-35B-A3B).
+  The x86 Qwen3.5 build cannot check drafts yet; the server then generates
+  alone and logs it.
+- `/metrics`: `asmllm_spec_requests_total`, `asmllm_spec_rounds_total`
+  (verify passes), `asmllm_spec_drafted_total`, `asmllm_spec_accepted_total`,
+  `asmllm_spec_emitted_total`.
+
+The engines' side (the SPEC frame): [aarch64/DESIGN.md](../aarch64/DESIGN.md#speculative-decoding-spec-frames).
+
 ## Engine mode
 
 Exact mode is the engine's arithmetic for every Q8_0 matrix in every mode
@@ -702,6 +749,10 @@ Every flag has an environment variable; the flag wins.
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length) |
+| `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
+| `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
+| `-draft-p-min` | `DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `DRAFT_K`) |
+| `-draft-adapt` | `DRAFT_ADAPT` | off | per pass, the number of draft tokens (0..`DRAFT_K`) with the least measured time per written token, `1` to turn on; off: up to `DRAFT_K` every pass |
 | `-queue` | `QUEUE_SIZE` | 4 | waiting requests |
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long one write of an answer may wait for the client to read |

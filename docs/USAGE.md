@@ -256,6 +256,22 @@ make server
 build/server/server -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
 ```
 
+### Speculative decoding
+
+With `DRAFT_MODEL_PATH` the server runs a small draft model of the same
+tokenizer beside the model and decodes greedy requests speculatively: the
+draft proposes tokens, the model checks them in one batched pass and keeps
+those that are its own, so the text is the model's own byte for byte
+([server/README.md](../server/README.md#speculative-decoding)). Both
+engines speak the SPEC frame it uses ([aarch64/DESIGN.md](../aarch64/DESIGN.md#speculative-decoding-spec-frames)).
+
+```bash
+build/server/server -engine build/asm-llm -model Qwen3-14B-Q4_K_M.gguf \
+    -draft-model Qwen3-0.6B-Q8_0.gguf
+```
+
+Defaults: up to 6 drafts a pass (`-draft-k`), cut at the first one the draft gives below 0.6 (`-draft-p-min`).
+
 ### Embeddings and reranking
 
 With Qwen3-Embedding-0.6B the server answers `POST /v1/embeddings` (OpenAI's shape), with Qwen3-Reranker-0.6B `POST /v1/rerank` (query, documents, `top_n`); see [server/README.md](../server/README.md#embeddings-and-reranking-v1embeddings-v1rerank) and [MODELS.md](MODELS.md#embeddings-and-reranking-qwen3-embedding-qwen3-reranker). From the CLI, `--embed FILE` writes the L2-normalised embedding of the prompt (with `<|endoftext|>` appended) as float32 values and generates nothing:

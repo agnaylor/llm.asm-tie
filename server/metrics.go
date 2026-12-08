@@ -69,6 +69,7 @@ type Metrics struct {
 	WorkersUp  func() int // workers (slots) running with the model loaded
 	SlotsBusy  func() int // requests running in the engines (nil: InFlight)
 	PromptMode string     // exact, fast, fast-prompt or fast-native ("" not shown)
+	Spec       *SpecStats // speculative decoding (nil: off, not shown)
 }
 
 func NewMetrics() *Metrics {
@@ -196,4 +197,11 @@ func (m *Metrics) Write(w io.Writer) {
 	m.decide.write(w, "asmllm_decide_seconds", "Engine time per /v1/decide or /v1/systemone request (all its questions).")
 	m.step.write(w, "asmllm_step_seconds", "Time between two generated tokens of a request, as the server receives them: one engine step.")
 	m.slotWait.write(w, "asmllm_slot_wait_seconds", "Engines with slots: time a request waited for its turn behind a decision that runs alone, or a decision waited for the slots to finish.")
+	if sp := m.Spec; sp != nil {
+		counter("asmllm_spec_requests_total", "Requests generated with the draft model (speculative decoding).", sp.Requests.Load())
+		counter("asmllm_spec_rounds_total", "Verify passes of the target model.", sp.Rounds.Load())
+		counter("asmllm_spec_drafted_total", "Tokens the draft model proposed.", sp.Drafted.Load())
+		counter("asmllm_spec_accepted_total", "Proposed tokens the target model kept (its own next tokens).", sp.Accepted.Load())
+		counter("asmllm_spec_emitted_total", "Tokens written by verify passes.", sp.Emitted.Load())
+	}
 }

@@ -270,6 +270,16 @@ curl -s localhost:8080/v1/models
 curl -s localhost:8080/metrics
 ```
 
+Speculative decoding: mount a draft model of the same tokenizer and set
+`DRAFT_MODEL_PATH` (`DRAFT_K`, `DRAFT_P_MIN` optional); greedy answers stay
+the model's own, byte for byte
+([server/README.md](../server/README.md#speculative-decoding)):
+
+```bash
+docker run --rm -p 8080:8080 -v /models:/models:ro -e MODEL_PATH=/models/Qwen3-14B-Q4_K_M.gguf \
+  -e MODEL_NAME=qwen3-14b -e DRAFT_MODEL_PATH=/models/Qwen3-0.6B-Q8_0.gguf asm-llm:latest-server
+```
+
 API, configuration and limitations: [server/README.md](../server/README.md).
 The image's `HEALTHCHECK` runs `/server -healthcheck` (GET `/readyz` on the
 listen port), since there is no shell for a curl-style probe.
