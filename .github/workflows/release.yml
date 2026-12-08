@@ -854,3 +854,50 @@ jobs:
           esac
           gh release edit "$TAG" --draft=false --latest
           echo "### $TAG published" >> "$GITHUB_STEP_SUMMARY"
+
+  # The Helm chart (deploy/helm/tie) as an OCI artifact beside the images,
+  # REGISTRY/OWNER/charts/tie:VERSION, signed like them, once the release is
+  # out. Its images default to the release's version tags. A new package on
+  # ghcr.io starts private: make it public once in the package settings.
+  chart:
+    name: helm chart
+    needs: [plan, publish]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # keyless signing
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Log in
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          if [ "$REGISTRY" = ghcr.io ]; then
+            printf '%s' "$GHCR_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            printf '%s' "$GHCR_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          else
+            printf '%s' "$REGISTRY_PASSWORD" | helm registry login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+            printf '%s' "$REGISTRY_PASSWORD" | cosign login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+          fi
+      - name: Package, push and sign
+        run: |
+          helm lint --strict deploy/helm/tie
+          helm package deploy/helm/tie --version "$VERSION" --app-version "$VERSION" -d build/chart
+          helm push "build/chart/tie-$VERSION.tgz" "oci://$REGISTRY/$OWNER/charts" 2>&1 | tee build/chart/push.log
+          DIGEST=$(sed -n 's/^Digest: *//p' build/chart/push.log)
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::no digest from helm push"; exit 1 ;; esac
+          cosign sign --yes "$REGISTRY/$OWNER/charts/tie@$DIGEST"
+          {
+            echo "### Helm chart $VERSION"
+            echo "helm install tie oci://$REGISTRY/$OWNER/charts/tie --version $VERSION"
+            echo "$REGISTRY/$OWNER/charts/tie@$DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

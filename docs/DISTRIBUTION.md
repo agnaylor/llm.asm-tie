@@ -448,6 +448,13 @@ deployment copies the image by digest into their own registry
 (`crane copy`), and the signature still verifies against the canonical
 one.
 
+On Kubernetes the Helm chart in `deploy/helm/tie` runs any server image
+([kubernetes.md](kubernetes.md)). Once a release is published, the
+workflow's `chart` job packages it with the release number as version and
+appVersion (so its images default to that release's version tags), pushes
+it to `oci://REGISTRY/OWNER/charts/tie` and signs it keylessly like the
+images. A new ghcr.io package starts private; make it public once.
+
 ## The raw image
 
 The canonical artifact is the raw disk image file, one per row with a
