@@ -105,10 +105,10 @@ schema allowed: the others count as probability 0 (-9999 in the answer).
 | `properties`, `required` | at most 64 properties; every `required` name must be in `properties` |
 | `additionalProperties` | `false` (or absent) with `properties`; without `properties` an object takes any keys unless it is `false` |
 | `items`, `minItems`, `maxItems` | `items` one schema (absent: any value) |
-| `minLength`, `maxLength`, `pattern`, `format` | `format`: `date`, `time`, `date-time`, `uuid`, `email` (as patterns); not `pattern` and `format` together |
+| `minLength`, `maxLength`, `pattern`, `format` | `format`: `date`, `time`, `date-time`, `uuid`, `email` (as patterns); not `pattern` and `format` together; at most 64 patterns and formats in a schema |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | numbers (draft 2020-12) or booleans (draft 4) |
 | `enum`, `const` | strings, numbers, booleans, null; at most 1024 values |
-| `anyOf`, `oneOf` | 1 to 16 branches that start with different JSON types (string or object or number ...): the first byte decides |
+| `anyOf`, `oneOf` | 1 to 16 branches that start with different JSON types (string or object or number ...): the first byte decides; at most 64 with a branch that is a recursive `$ref` |
 | `allOf` | one schema, nothing next to it |
 | `$ref`, `$defs`, `definitions` | `#`, `#/$defs/NAME`, `#/definitions/NAME`; recursion is allowed, a cycle of plain references is not; at most 127 definitions |
 | `description`, `title`, `$schema`, `$id`, `$comment`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly` | ignored |
@@ -119,8 +119,9 @@ literals, `.`, classes (`[a-z0-9_]`, `[^,]`), `\d \w \s \D \W \S`, groups
 `( )` and `(?: )`, `|`, and `? * + {n} {n,} {n,m}`; `^` and `$` only at the
 very start and end (without them the pattern may match anywhere in the
 string, as JSON Schema says); at most 64 character positions after the
-counts are written out. Not supported: backreferences, lookaround, lazy
-quantifiers, Unicode classes, escapes in the pattern's string value.
+counts are written out, groups at most 32 deep. Not supported:
+backreferences, lookaround, lazy quantifiers, Unicode classes, escapes in
+the pattern's string value.
 
 Anything else is refused before generation, with a 400 that names the
 place in the schema:
@@ -133,11 +134,13 @@ place in the schema:
 Other messages: `unsupported keyword "patternProperties"`, `pattern:
 unsupported syntax at offset 2`, `unsupported format "ipv4"`, `anyOf
 branches must start with different JSON types`, `"$ref" cycle`, `no number
-satisfies the bounds`, `schema nested too deeply` (32 levels), `schema too
-large (at most 16384 bytes)`, `schema is not valid JSON`. The written JSON
-may nest 64 levels. An envelope that is not of the shape above is a 400
-with `code` `invalid_value` and `param` `response_format`,
-`response_format.type`, `response_format.json_schema` or
+satisfies the bounds`, `schema nested too deeply` (32 levels of the schema
+text, or 64 schemas inside each other counting the definitions a `$ref`
+leads through), `pattern: groups nested too deeply (at most 32)`, `too many
+patterns (at most 64)`, `schema too large (at most 16384 bytes)`, `schema is
+not valid JSON`. The written JSON may nest 64 levels. An envelope that is
+not of the shape above is a 400 with `code` `invalid_value` and `param`
+`response_format`, `response_format.type`, `response_format.json_schema` or
 `response_format.json_schema.schema`.
 
 ## How it works
@@ -170,6 +173,16 @@ its bytes in turn.
   walked.
 - The vocabulary tables are built once per process, at the first request
   with a schema; a grammar lives in a 1 MiB arena per slot.
+- A pattern step is the same work in every state: the next state is 16
+  table lookups (the follow sets of each 4 positions) and one mask of the
+  positions that take the character.
+
+The limits bound the work: compiling any schema the limits let through
+takes a few milliseconds, its memory is the slot's arena, and no schema
+makes the compiler recurse more than 64 schemas or 32 pattern groups deep.
+A mask costs at most one walk of the vocabulary's bytes, which is what a
+string with a pattern that takes nearly any text asks for (the plain-string
+shortcut does not apply there).
 
 The pick is integer and byte work, and the mask applies before the
 sampler, so exact mode gives the same bytes on every chip and at every
@@ -210,13 +223,28 @@ pointer per token: Qwen3-0.6B decodes at the same speed (56.3 against 56.4
 ms per token, medians of 10 alternating runs on one x86 thread, and the
 same text).
 
+The costliest states, on CI's runners (`make fuzz-jgram-x86`,
+`fuzz-jgram-a64` on the Qwen3-0.6B vocabulary): a mask inside a string
+whose pattern takes any text walks the whole vocabulary, 6.0 ms on x86-64
+and 7.5 ms on arm64, paid only while such a string is written and only
+when the mask is built; every other state of the fuzz corpus stays under
+0.3 ms, and its slowest compile takes 0.3 ms.
+
 ## Tests
 
 - `make test-jgram` (`test-jgram-x86`, `test-jgram-a64`): both assembly
-  versions against the reference model `scripts/jgram_ref.py`: 59 refused
-  schemas with the reference's messages, random walks over 25 schemas and `json_object` where
+  versions against the reference model `scripts/jgram_ref.py`: 64 refused
+  schemas with the reference's messages, random walks over 30 schemas and `json_object` where
   every mask equals the brute-force one, every finished text parses and
   passes an independent validator, and the two binaries give the same bytes.
+- `make fuzz-jgram-x86`, `fuzz-jgram-a64` (`scripts/fuzz_jgram.py`; CI, on
+  the Qwen3-0.6B vocabulary): about 550 schemas, every limit at, below and
+  past its value, the costliest shapes for the compiler and the mask, and
+  random schemas with byte mutations, compiled by the engine and the
+  reference: the same answers, each compile under 50 ms, no hang or crash;
+  walks of the accepted ones against the brute-force mask; the costliest
+  masks under 50 ms on the real vocabulary; the binary's peak memory under
+  96 MiB.
 - `aarch64/tests/worker_test.py --group grammar`: the grammar block on the
   synthetic models, replayed through the reference; refused ids get -inf in
   LOGPROBS; slots and threads change nothing; malformed blocks and schemas

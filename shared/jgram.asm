@@ -40,7 +40,10 @@ default rel
 %define MAX_POS         64
 %define MAX_TOKLEN      255
 %define MAX_DEFS        128
-%define MAX_PATH        64
+%define MAX_RXDEPTH     32      ; pattern groups inside each other
+%define MAX_PATTERNS    64      ; "pattern" and "format" in one schema
+%define MAX_NEST        64      ; schemas inside each other, across "$ref"
+%define MAX_PATH        136     ; 2 per schema level and a little room
 %define MAX_DEFER       64
 %define NUM_FRAC        6
 %define NUM_INT         12
@@ -61,13 +64,16 @@ default rel
 %define H_DEAD          40
 %define H_PBASE         44
 %define H_SP0           48
-%define H_PATH          128
+%define H_NEST          56      ; cs_compile calls open
+%define H_RXDEP         60      ; pattern groups open
+%define H_NPAT          64      ; patterns compiled
 %define H_DEFER         1152
 %define H_ERR           JG_ERR
 %define H_ERRMAX        500
 %define H_DEFS          2048
 %define H_STACK         4096
 %define H_LVL           6272
+%define H_PATH          45056   ; MAX_PATH x {ptr (0: an index), length or index}
 %define H_NODES         49152
 
 ; frame
@@ -127,7 +133,9 @@ default rel
 %define X_NONA          24
 %define X_FOL           32
 %define X_CLS           544
-%define X_SZ            1568
+%define X_FT            1568    ; 16 x 16 qwords: the follow sets of each 4 positions' subsets
+%define X_CB            3616    ; 128 qwords: the positions taking each ASCII byte
+%define X_SZ            4640
 
 %define C_OBJ           1
 %define C_ARR           2
@@ -1179,7 +1187,9 @@ st_lit:
 
 ; ---- patterns ----
 ; rx_step(rdi = pattern, rsi = state, edx = character: ASCII, or 0x80 for
-; any non-ASCII) -> rax = next state, 0: refused
+; any non-ASCII) -> rax = next state, 0: refused. The same work for every
+; state: the union of the follow sets is 16 lookups (X_FT, a table per 4
+; positions), the positions taking the character one more (X_CB).
 rx_step:
     test    rsi, rsi
     jnz     .fol
@@ -1187,12 +1197,14 @@ rx_step:
     jmp     .cand
 .fol:
     xor     r8d, r8d
-.fl:
-    bsf     rcx, rsi
-    or      r8, [rdi + rcx * 8 + X_FOL]
-    lea     rcx, [rsi - 1]
-    and     rsi, rcx
-    jnz     .fl
+%assign g 0
+%rep 16
+    mov     ecx, esi
+    and     ecx, 15
+    or      r8, [rdi + rcx * 8 + X_FT + g * 128]
+    shr     rsi, 4
+%assign g g + 1
+%endrep
 .cand:
     cmp     edx, 0x80
     jb      .asc
@@ -1200,27 +1212,10 @@ rx_step:
     and     rax, r8
     ret
 .asc:
-    xor     eax, eax
-    mov     r9d, edx
-    shr     r9d, 6
-    shl     r9d, 3                          ; which half of the bitmap
-    and     edx, 63
-    lea     r10, [rdi + r9 + X_CLS]
-.al:
-    test    r8, r8
-    jz      .r
-    bsf     rcx, r8
-    mov     r11, rcx
-    shl     r11, 4
-    mov     r11, [r10 + r11]
-    bt      r11, rdx
-    jnc     .an
-    bts     rax, rcx
-.an:
-    lea     rcx, [r8 - 1]
-    and     r8, rcx
-    jmp     .al
-.r: ret
+    mov     eax, edx
+    mov     rax, [rdi + rax * 8 + X_CB]
+    and     rax, r8
+    ret
 
 ; rx_accepts(rdi = pattern, rsi = state) -> eax = 1 if the text may end
 rx_accepts:
@@ -2304,6 +2299,8 @@ fail_path:
     mov     r12d, [rbx + H_PBASE]
 .p: cmp     r12d, [rbx + H_NPATH]
     jae     .t
+    cmp     r12d, MAX_PATH                  ; only the segments stored
+    jae     .t
     mov     al, '/'
     call    err_c
     mov     eax, r12d
@@ -2815,6 +2812,9 @@ jg_compile:
     mov     [rbx + H_NPATH], eax
     mov     [rbx + H_NDEFER], eax
     mov     [rbx + H_PBASE], eax
+    mov     [rbx + H_NEST], eax
+    mov     [rbx + H_RXDEP], eax
+    mov     [rbx + H_NPAT], eax
     mov     [rbx + H_ROOT], eax
     mov     byte [rbx + H_ERR], 0
     mov     r15, rdx
@@ -3284,6 +3284,14 @@ cs_compile:
     push    r14
     sub     rsp, 168
     mov     [rsp + 152], edi
+    mov     eax, [rbx + H_NEST]             ; schemas inside schemas, "$ref" too
+    inc     eax
+    mov     [rbx + H_NEST], eax
+    cmp     eax, MAX_NEST
+    jbe     .nest
+    lea     rdi, [s_e_deep]
+    jmp     fail_raw
+.nest:
     cmp     byte [rbx + rdi], DT_OBJ
     je      .obj
     lea     rdi, [s_e_notobj]
@@ -3555,6 +3563,7 @@ cs_compile:
     mov     esi, r14d
     call    cs_anyof
 .ret:
+    dec     dword [rbx + H_NEST]
     add     rsp, 168
     pop     r14
     pop     r13
@@ -3614,7 +3623,11 @@ cs_anyof:
     je      .r
     mov     eax, [rbx + H_NDEFER]
     cmp     eax, MAX_DEFER
-    jae     nomem
+    jb      .df
+    lea     rdi, [s_e_defer]
+    xor     edx, edx
+    jmp     fail_path
+.df:
     mov     [rbx + rax * 4 + H_DEFER], ebp
     inc     eax
     mov     [rbx + H_NDEFER], eax
@@ -4685,6 +4698,16 @@ rx_compile:
     sub     rsp, 64
     mov     r13, rdi
     mov     [rsp], rsi                      ; n
+    mov     eax, [rbx + H_NPAT]
+    inc     eax
+    mov     [rbx + H_NPAT], eax
+    cmp     eax, MAX_PATTERNS
+    jbe     .cnt
+    lea     rdi, [s_e_npat]
+    xor     edx, edx
+    jmp     fail_path
+.cnt:
+    mov     dword [rbx + H_RXDEP], 0
     xor     ecx, ecx
 .a: cmp     rcx, rsi
     jae     .ok
@@ -4777,6 +4800,55 @@ rx_compile:
     mov     [r12 + X_FIRST], rax
     mov     [r12 + X_LAST], rdx
     mov     [r12 + X_NULL], ecx
+    ; rx_step's tables. X_FT[g][v] = the follow sets of the positions
+    ; 4g + (bits of v): X_FT[g][v & (v - 1)] | X_FOL[4g + lowest bit of v]
+    lea     rdi, [r12 + X_FT]
+    lea     rsi, [r12 + X_FOL]
+    xor     r8d, r8d                        ; g
+.tg:
+    mov     qword [rdi], 0
+    mov     ecx, 1                          ; v
+.tv:
+    lea     edx, [rcx - 1]
+    and     edx, ecx
+    mov     rax, [rdi + rdx * 8]
+    bsf     edx, ecx
+    or      rax, [rsi + rdx * 8]
+    mov     [rdi + rcx * 8], rax
+    inc     ecx
+    cmp     ecx, 16
+    jb      .tv
+    add     rdi, 128
+    add     rsi, 32
+    inc     r8d
+    cmp     r8d, 16
+    jb      .tg
+    ; X_CB[c] = the positions whose class holds the ASCII byte c
+    mov     r9d, [r12 + X_NPOS]
+    xor     ecx, ecx                        ; c
+.tc:
+    xor     eax, eax
+    mov     edx, ecx
+    shr     edx, 6
+    lea     rsi, [r12 + rdx * 8 + X_CLS]    ; which half of the bitmaps
+    xor     r8d, r8d                        ; position
+.tp:
+    cmp     r8d, r9d
+    jae     .ts
+    mov     rdi, r8
+    shl     rdi, 4
+    mov     rdi, [rsi + rdi]
+    bt      rdi, rcx                        ; (the count is taken mod 64)
+    jnc     .tn
+    bts     rax, r8
+.tn:
+    inc     r8d
+    jmp     .tp
+.ts:
+    mov     [r12 + rcx * 8 + X_CB], rax
+    inc     ecx
+    cmp     ecx, 128
+    jb      .tc
     mov     eax, [rsp + 32]
     add     rsp, 64
     pop     r15
@@ -4885,7 +4957,7 @@ rx_alt:
 ; rx_seq(rdi = i) -> fragment, rsi = position after it
 ; [rsp]: the sequence so far (3 qwords), +24 i, +32 s (the atom's start), +40
 ; j, +48 lo, +56 hi (-1: none), +64 total, +72 c, +80 the atom (3 qwords),
-; +104 its copies so far (3 qwords)
+; +104 its copies so far (3 qwords), +128 the positions before the atom
 rx_seq:
     push    rbp
     push    r15
@@ -4904,6 +4976,8 @@ rx_seq:
     cmp     eax, ')'
     je      .end
     mov     [rsp + 32], rsi
+    mov     eax, [r12 + X_NPOS]
+    mov     [rsp + 128], rax
     mov     rdi, rsi
     call    rx_atom
     mov     [rsp + 80], rax
@@ -4990,6 +5064,9 @@ rx_seq:
     mov     rdi, rsi
     jmp     rx_bad
 .tot:
+    mov     eax, [r12 + X_NPOS]             ; an atom without positions (an empty
+    cmp     rax, [rsp + 128]                ; group) stays as it is: every copy
+    je      .cat                            ; then takes a position
     mov     rax, [rsp + 56]                 ; total copies
     test    rax, rax
     jns     .t1
@@ -5127,8 +5204,18 @@ rx_atom:
     mov     rdi, r15
     jmp     rx_bad
 .g2:
+    mov     eax, [rbx + H_RXDEP]            ; groups inside groups: bounded
+    inc     eax
+    mov     [rbx + H_RXDEP], eax
+    cmp     eax, MAX_RXDEPTH
+    jbe     .g5
+    lea     rdi, [s_e_rxdeep]
+    xor     edx, edx
+    jmp     fail_path
+.g5:
     mov     rdi, r15
     call    rx_alt
+    dec     dword [rbx + H_RXDEP]
     cmp     rsi, r14
     jae     .g3
     cmp     byte [r13 + rsi], ')'
@@ -5492,6 +5579,9 @@ s_e_defs:       db 'too many definitions (at most 127)', 0
 s_e_cycle:      db '"$ref" cycle', 0
 s_e_rxsyn:      db 'pattern: unsupported syntax at offset %', 0
 s_e_rxbig:      db 'pattern: too complex (at most 64 character positions)', 0
+s_e_rxdeep:     db 'pattern: groups nested too deeply (at most 32)', 0
+s_e_npat:       db 'too many patterns (at most 64)', 0
+s_e_defer:      db 'too many anyOf with a branch in recursion (at most 64)', 0
 s_e_rxnone:     db 'pattern: matches no character a JSON string can hold', 0
 s_e_rxascii:    db 'pattern: only ASCII characters are supported', 0
 

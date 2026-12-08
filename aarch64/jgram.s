@@ -51,7 +51,10 @@
         .equ    MAX_POS,        64
         .equ    MAX_TOKLEN,     255
         .equ    MAX_DEFS,       128
-        .equ    MAX_PATH,       64
+        .equ    MAX_RXDEPTH,    32              // pattern groups inside each other
+        .equ    MAX_PATTERNS,   64              // "pattern" and "format" in one schema
+        .equ    MAX_NEST,       64              // schemas inside each other, across "$ref"
+        .equ    MAX_PATH,       136             // 2 per schema level and a little room
         .equ    MAX_DEFER,      64
         .equ    NUM_FRAC,       6
         .equ    NUM_INT,        12
@@ -72,13 +75,16 @@
         .equ    H_DEAD,         40              // u32 a token was refused: end of text only
         .equ    H_PBASE,        44              // u32 first path segment shown
         .equ    H_SP0,          48              // u64 sp of jg_compile (error unwind)
-        .equ    H_PATH,         128             // MAX_PATH x {u64 ptr (0: an index), u64 length or index}
+        .equ    H_NEST,         56              // u32 cs_compile calls open
+        .equ    H_RXDEP,        60              // u32 pattern groups open
+        .equ    H_NPAT,         64              // u32 patterns compiled
         .equ    H_DEFER,        1152            // MAX_DEFER x u32
         .equ    H_ERR,          JG_ERR          // 512 bytes
         .equ    H_ERRMAX,       500
         .equ    H_DEFS,         2048            // MAX_DEFS x {u32 name start, u32 name end | kind << 31, u32 doc, u32 ref}
         .equ    H_STACK,        4096            // 68 frames
         .equ    H_LVL,          6272            // 256 saved states
+        .equ    H_PATH,         45056           // MAX_PATH x {u64 ptr (0: an index), u64 length or index}
         .equ    H_NODES,        49152
 
         // frame (32 bytes)
@@ -140,7 +146,10 @@
         .equ    X_NONA,         24
         .equ    X_FOL,          32              // u64[64]
         .equ    X_CLS,          544             // 64 x 16 bytes, ASCII bitmaps
-        .equ    X_SZ,           1568
+        .equ    X_FT,           1568            // 16 x 16 u64: the follow sets of each
+                                                // 4 positions' subsets (rx_step's table)
+        .equ    X_CB,           3616            // 128 u64: the positions taking each ASCII byte
+        .equ    X_SZ,           4640
 
         .equ    C_OBJ,          1
         .equ    C_ARR,          2
@@ -1122,45 +1131,45 @@ st_lit:
 
 // ---- patterns ----
 // rx_step(x0 = pattern, x1 = state, w2 = character: ASCII, or 0x80 for
-// any non-ASCII) -> x0 = next state, 0: refused. Leaf.
+// any non-ASCII) -> x0 = next state, 0: refused. Leaf. The same work for
+// every state: the union of the follow sets is 16 lookups (X_FT, a table per
+// 4 positions), the positions taking the character one more (X_CB).
+.macro  RXNIB g
+        ubfx    x5, x1, #(4 * \g), #4
+        add     x5, x5, #(16 * \g)
+        ldr     x6, [x4, x5, lsl #3]
+        orr     x3, x3, x6
+.endm
 rx_step:
         cbnz    x1, 1f
         ldr     x3, [x0, #X_FIRST]
         b       3f
 1:      mov     x3, #0
-        add     x4, x0, #X_FOL
-2:      rbit    x5, x1
-        clz     x5, x5
-        ldr     x6, [x4, x5, lsl #3]
-        orr     x3, x3, x6
-        sub     x6, x1, #1
-        and     x1, x1, x6
-        cbnz    x1, 2b
+        add     x4, x0, #X_FT
+        RXNIB   0
+        RXNIB   1
+        RXNIB   2
+        RXNIB   3
+        RXNIB   4
+        RXNIB   5
+        RXNIB   6
+        RXNIB   7
+        RXNIB   8
+        RXNIB   9
+        RXNIB   10
+        RXNIB   11
+        RXNIB   12
+        RXNIB   13
+        RXNIB   14
+        RXNIB   15
 3:      cmp     w2, #0x80
         b.lo    4f
         ldr     x4, [x0, #X_NONA]
         and     x0, x3, x4
         ret
-4:      mov     x7, #0
-        add     x4, x0, #X_CLS
-        and     w8, w2, #63
-        cmp     w2, #64                         // which half of the bitmap
-        cset    x9, hs
-        add     x4, x4, x9, lsl #3
-5:      cbz     x3, 6f
-        rbit    x5, x3
-        clz     x5, x5
-        add     x6, x4, x5, lsl #4
-        ldr     x6, [x6]
-        lsr     x6, x6, x8
-        tbz     x6, #0, 51f
-        mov     x6, #1
-        lsl     x6, x6, x5
-        orr     x7, x7, x6
-51:     sub     x6, x3, #1
-        and     x3, x3, x6
-        b       5b
-6:      mov     x0, x7
+4:      add     x4, x0, #X_CB
+        ldr     x4, [x4, w2, uxtw #3]
+        and     x0, x3, x4
         ret
 
 // rx_accepts(x0 = pattern, x1 = state) -> w0 = 1 if the text may end. Leaf.
@@ -2173,6 +2182,9 @@ fail_path:
         bl      .Lerr_cstr
         ldr     w15, [x19, #H_PBASE]
 1:      ldr     w11, [x19, #H_NPATH]
+        mov     w16, #MAX_PATH                  // only the segments stored
+        cmp     w11, w16
+        csel    w11, w11, w16, ls
         cmp     w15, w11
         b.hs    3f
         mov     w0, #'/'
@@ -2689,6 +2701,8 @@ jg_compile:
         stp     wzr, wzr, [x19, #H_ANY]         // and H_NDEF
         stp     wzr, wzr, [x19, #H_NPATH]       // and H_NDEFER
         str     wzr, [x19, #H_PBASE]
+        stp     wzr, wzr, [x19, #H_NEST]        // and H_RXDEP
+        str     wzr, [x19, #H_NPAT]
         str     wzr, [x19, #H_ROOT]
         strb    wzr, [x19, #H_ERR]
         mov     x27, x2
@@ -3141,7 +3155,14 @@ cs_compile:
         stp     x24, x25, [sp, #48]
         str     x26, [sp, #64]
         mov     w20, w0
-        ldrb    w10, [x19, x20]
+        ldr     w9, [x19, #H_NEST]              // schemas inside schemas, "$ref" too
+        add     w9, w9, #1
+        str     w9, [x19, #H_NEST]
+        cmp     w9, #MAX_NEST
+        b.ls    0f
+        ADDR    x0, s_e_deep
+        b       fail_raw
+0:      ldrb    w10, [x19, x20]
         cmp     w10, #DT_OBJ
         b.eq    1f
         ADDR    x0, s_e_notobj
@@ -3384,6 +3405,9 @@ cs_compile:
 63:     mov     w1, w24
         bl      cs_anyof
 .Lcc_ret:
+        ldr     w9, [x19, #H_NEST]
+        sub     w9, w9, #1
+        str     w9, [x19, #H_NEST]
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
         ldp     x24, x25, [sp, #48]
@@ -3450,8 +3474,11 @@ cs_anyof:
         cbz     w24, 6f
         ldr     w9, [x19, #H_NDEFER]
         cmp     w9, #MAX_DEFER
-        b.hs    .Lnomem
-        add     x10, x19, #H_DEFER
+        b.lo    51f
+        ADDR    x0, s_e_defer
+        mov     x2, #0
+        b       fail_path
+51:     add     x10, x19, #H_DEFER
         str     w22, [x10, x9, lsl #2]
         add     w9, w9, #1
         str     w9, [x19, #H_NDEFER]
@@ -4330,7 +4357,8 @@ rx_from_json:
         ldr     w9, [x19, #H_USED]
         add     w9, w9, #7
         and     w9, w9, #~7
-        add     w9, w9, #X_SZ + 64              // past the node rx_compile will take
+        mov     w12, #X_SZ + 64                 // past the node rx_compile will take
+        add     w9, w9, w12
         add     w10, w9, w1
         ldr     w11, [x19, #H_DTOP]
         sub     w11, w11, #256
@@ -4406,6 +4434,15 @@ rx_compile:
         stp     x26, x27, [sp, #64]
         mov     x21, x0
         mov     x23, x1                         // n
+        ldr     w9, [x19, #H_NPAT]
+        add     w9, w9, #1
+        str     w9, [x19, #H_NPAT]
+        cmp     w9, #MAX_PATTERNS
+        b.ls    0f
+        ADDR    x0, s_e_npat
+        mov     x2, #0
+        b       fail_path
+0:      str     wzr, [x19, #H_RXDEP]
         mov     x9, #0
 1:      cmp     x9, x23
         b.hs    2f
@@ -4486,6 +4523,54 @@ rx_compile:
 9:      str     x0, [x20, #X_FIRST]
         str     x1, [x20, #X_LAST]
         str     w2, [x20, #X_NULL]
+        // rx_step's tables. X_FT[g][v] = the follow sets of the positions
+        // 4g + (bits of v): X_FT[g][v & (v - 1)] | X_FOL[4g + lowest bit of v]
+        add     x9, x20, #X_FT
+        add     x10, x20, #X_FOL
+        mov     x11, #0
+91:     str     xzr, [x9]
+        mov     x12, #1
+92:     sub     x13, x12, #1
+        and     x13, x13, x12
+        ldr     x14, [x9, x13, lsl #3]
+        rbit    x15, x12
+        clz     x15, x15
+        ldr     x15, [x10, x15, lsl #3]
+        orr     x14, x14, x15
+        str     x14, [x9, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, #16
+        b.lo    92b
+        add     x9, x9, #128
+        add     x10, x10, #32
+        add     x11, x11, #1
+        cmp     x11, #16
+        b.lo    91b
+        // X_CB[c] = the positions whose class holds the ASCII byte c
+        ldr     w11, [x20, #X_NPOS]
+        add     x9, x20, #X_CB
+        mov     x12, #0                         // c
+93:     mov     x13, #0
+        add     x10, x20, #X_CLS
+        cmp     x12, #64                        // which half of the bitmaps
+        cset    x14, hs
+        add     x10, x10, x14, lsl #3
+        and     x16, x12, #63
+        mov     x14, #0                         // position
+94:     cmp     x14, x11
+        b.hs    95f
+        add     x15, x10, x14, lsl #4
+        ldr     x15, [x15]
+        lsr     x15, x15, x16
+        and     x15, x15, #1
+        lsl     x15, x15, x14
+        orr     x13, x13, x15
+        add     x14, x14, #1
+        b       94b
+95:     str     x13, [x9, x12, lsl #3]
+        add     x12, x12, #1
+        cmp     x12, #128
+        b.lo    93b
         mov     w0, w24
         ldp     x20, x21, [sp, #16]
         ldp     x22, x23, [sp, #32]
@@ -4618,9 +4703,9 @@ rx_alt:
 // rx_seq(x0 = i) -> fragment, x3 = position after it
 // x23-x25 = the sequence so far, x26 = i; locals: [sp, #48] s (where the
 // atom starts), #56 j, #64 lo, #72 hi (-1: none), #80 total, #88 c,
-// #96..#112 the atom, #120..#136 its copies so far
+// #96..#112 the atom, #120..#136 its copies so far, #144 positions before it
 rx_seq:
-        stp     x29, x30, [sp, #-144]!
+        stp     x29, x30, [sp, #-160]!
         mov     x29, sp
         stp     x23, x24, [sp, #16]
         stp     x25, x26, [sp, #32]
@@ -4637,6 +4722,8 @@ rx_seq:
         cmp     w9, #')'
         b.eq    .Lrs_end
         str     x26, [sp, #48]
+        ldr     w9, [x20, #X_NPOS]
+        str     x9, [sp, #144]
         mov     x0, x26
         bl      rx_atom
         stp     x0, x1, [sp, #96]
@@ -4714,7 +4801,11 @@ rx_seq:
         b.ne    6f
 52:     mov     x0, x3
         b       rx_bad
-6:      ldp     x9, x10, [sp, #64]              // total copies
+6:      ldr     w9, [x20, #X_NPOS]              // an atom without positions (an empty
+        ldr     x10, [sp, #144]                 // group) stays as it is: every copy
+        cmp     x9, x10                         // then takes a position
+        b.eq    .Lrs_cat
+        ldp     x9, x10, [sp, #64]              // total copies
         mov     x11, x10
         tbz     x10, #63, 61f
         mov     x11, x9
@@ -4785,7 +4876,7 @@ rx_seq:
         mov     x3, x26
         ldp     x23, x24, [sp, #16]
         ldp     x25, x26, [sp, #32]
-        ldp     x29, x30, [sp], #144
+        ldp     x29, x30, [sp], #160
         ret
 
 // rx_int(x0 = i) -> x0 = the number there (-1: no digit), x1 = after it. Leaf.
@@ -4839,8 +4930,19 @@ rx_atom:
         b.ne    2f
 11:     mov     x0, x24
         b       rx_bad
-2:      mov     x0, x24
+2:      ldr     w9, [x19, #H_RXDEP]             // groups inside groups: bounded
+        add     w9, w9, #1
+        str     w9, [x19, #H_RXDEP]
+        cmp     w9, #MAX_RXDEPTH
+        b.ls    23f
+        ADDR    x0, s_e_rxdeep
+        mov     x2, #0
+        b       fail_path
+23:     mov     x0, x24
         bl      rx_alt
+        ldr     w9, [x19, #H_RXDEP]
+        sub     w9, w9, #1
+        str     w9, [x19, #H_RXDEP]
         cmp     x3, x22
         b.hs    21f
         ldrb    w9, [x21, x3]
@@ -5179,6 +5281,9 @@ s_e_defs:       .asciz  "too many definitions (at most 127)"
 s_e_cycle:      .asciz  "\"$ref\" cycle"
 s_e_rxsyn:      .asciz  "pattern: unsupported syntax at offset %"
 s_e_rxbig:      .asciz  "pattern: too complex (at most 64 character positions)"
+s_e_rxdeep:     .asciz  "pattern: groups nested too deeply (at most 32)"
+s_e_npat:       .asciz  "too many patterns (at most 64)"
+s_e_defer:      .asciz  "too many anyOf with a branch in recursion (at most 64)"
 s_e_rxnone:     .asciz  "pattern: matches no character a JSON string can hold"
 s_e_rxascii:    .asciz  "pattern: only ASCII characters are supported"
 

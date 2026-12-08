@@ -23,6 +23,10 @@ MAX_PROPS = 64
 MAX_ENUM = 1024
 MAX_BRANCH = 16
 MAX_POS = 64                # pattern character positions
+MAX_RXDEPTH = 32            # pattern groups inside each other
+MAX_PATTERNS = 64           # "pattern" and "format" in one schema
+MAX_NEST = 64               # schemas inside each other, across "$ref"
+MAX_DEFER = 64              # anyOf nodes with a branch in recursion
 MAX_DEFS = 128              # definitions, the root included
 MAX_TOKLEN = 255
 NUM_FRAC = 6                # "number": decimals
@@ -398,6 +402,8 @@ def compile_pattern(p):
             return (ALL128 & ~cl), True, i
         return cl, False, i
 
+    depth = [0]
+
     def parse_atom(i):
         c = p[i]
         if c == 0x28:
@@ -406,7 +412,11 @@ def compile_pattern(p):
                 j += 2
             elif j < n0 and p[j] == 0x3F:
                 bad(j)
+            depth[0] += 1
+            if depth[0] > MAX_RXDEPTH:
+                err("groups nested too deeply (at most %d)" % MAX_RXDEPTH)
             f, j = parse_alt(j)
+            depth[0] -= 1
             if j >= n0 or p[j] != 0x29:
                 bad(j)
             return f, j + 1
@@ -442,6 +452,7 @@ def compile_pattern(p):
         f = EMPTY
         while i < n0 and p[i] not in b"|)":
             s = i
+            np0 = rx.npos
             a, j = parse_atom(i)
             if j < n0 and p[j] in b"*+?{":
                 q = p[j]
@@ -476,6 +487,13 @@ def compile_pattern(p):
                 # hi - lo optional copies, or one starred copy for {0,}. A
                 # copy after the first is the atom parsed again (fresh
                 # positions); {0}: the first copy's positions stay unreachable.
+                # An atom without positions (an empty group) matches only the
+                # empty text however often it repeats: it stays as it is, so
+                # every copy costs at least one of the 64 positions.
+                if rx.npos == np0:
+                    f = concat(f, a)
+                    i = j
+                    continue
                 if hi == -1:
                     total = lo if lo > 0 else 1
                 else:
@@ -589,6 +607,8 @@ class Compiler:
         self.defs = {}       # (kind, name) or None -> [dom, node or None]
         self.anynode = None
         self.deferred = []   # anyOf nodes with a branch in recursion
+        self.nest = 0        # compile() calls open
+        self.npat = 0        # patterns compiled
 
     def raw(self, d):
         return self.src[d.start:d.end]
@@ -628,6 +648,14 @@ class Compiler:
         return int(r)
 
     def compile(self, d):
+        self.nest += 1
+        if self.nest > MAX_NEST:
+            raise SchemaError("schema nested too deeply")
+        r = self.compile1(d)
+        self.nest -= 1
+        return r
+
+    def compile1(self, d):
         if d.t != D_OBJ:
             self.err("schemas must be objects")
         kw = {}
@@ -725,6 +753,8 @@ class Compiler:
             seen |= c
         n.cls = seen
         if defer:
+            if len(self.deferred) >= MAX_DEFER:
+                self.err("too many anyOf with a branch in recursion (at most %d)" % MAX_DEFER)
             self.deferred.append(n)
         return n
 
@@ -795,6 +825,7 @@ class Compiler:
                 v = kw[b"pattern"]
                 if v.t != D_STR:
                     self.err('"pattern" must be a string')
+                self.count_pattern()
                 try:
                     rx = compile_pattern(unescape(self.raw(v)))
                 except SchemaError as e:
@@ -806,6 +837,7 @@ class Compiler:
                 f = self.raw(v)[1:-1]
                 if f not in FORMATS:
                     self.err('unsupported format "%s"' % f.decode("latin1"))
+                self.count_pattern()
                 rx = compile_pattern(FORMATS[f])
             n = mk(K_STR, minlen=mn, maxlen=mx, rx=rx)
             n.cls = C_STR
@@ -841,6 +873,11 @@ class Compiler:
             n = mk(K_LIT, lits=[b"null"])
         n.cls = lit_cls(n.lits)
         return n
+
+    def count_pattern(self):
+        self.npat += 1
+        if self.npat > MAX_PATTERNS:
+            self.err("too many patterns (at most %d)" % MAX_PATTERNS)
 
     def check_required(self, v, names):
         if v.t != D_ARR or any(k.t != D_STR for k in v.kids):

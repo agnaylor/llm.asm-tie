@@ -572,6 +572,11 @@ REQUESTS = [
                                                                                               "format": "ipv9"})}),
     ("schema keyword refused", {"messages": [U("a")], "response_format": RF({"type": "object",
                                                                               "patternProperties": {}})}),
+    ("schema past a limit", {"messages": [U("a")], "response_format": RF({"type": "string",
+                                                                           "pattern": "(" * 40 + "a" + ")" * 40})}),
+    ("schema nested too deeply", {"messages": [U("a")], "response_format": RF(
+        {"$defs": dict([(str(i), {"items": {"$ref": "#/$defs/%d" % (i + 1)}}) for i in range(40)] + [("40", {})]),
+         "$ref": "#/$defs/0"})}),
     ("response_format a number", {"messages": [U("a")], "response_format": 5}),
     ("response_format type missing", {"messages": [U("a")], "response_format": {}}),
     ("response_format type a number", {"messages": [U("a")], "response_format": {"type": 5}}),

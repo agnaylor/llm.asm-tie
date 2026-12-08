@@ -214,6 +214,15 @@ VALID = [
     {"type": "object", "properties": {"opt1": {"type": "string"}, "req": {"type": "integer"}, "opt2": {"type": "boolean"},
                                       "opt3": {"type": "null"}}, "required": ["req"]},
     {"type": "object", "properties": {"esc\\\"aped": {"type": "string"}, "\\u00e9": {"type": "integer"}}},
+    # limits: empty groups repeated (no positions), 32 groups deep, the widest
+    # pattern states, schemas 41 deep across $ref
+    {"type": "string", "pattern": "^(?:(?:(?:(?:){7}){9}){1000}|x)y{2}$"},   # (Python's re: small counts)
+    {"type": "string", "pattern": "^" + "(" * 32 + "a|b" + ")" * 32 + "$"},
+    {"type": "string", "pattern": "^(?:" + "|".join(["."] * 20 + ["[a-f]"] * 20 + ["\\d"] * 21) + ")*$",
+     "maxLength": 12},
+    {"type": "string", "pattern": "(?:a|b|\\D|[^x])+z", "maxLength": 9},
+    {"$defs": dict(("d%d" % i, {"type": "array", "items": {"$ref": "#/$defs/d%d" % (i + 1)}, "maxItems": 2})
+                   for i in range(20)) | {"d20": {"type": "integer"}}, "$ref": "#/$defs/d0"},
 ]
 
 INVALID = [
@@ -277,6 +286,15 @@ INVALID = [
     b'{"properties": {"a": {"type": "string"}}, "unevaluatedProperties": false}',
     b'[' * 40 + b']' * 40,
     b'{"properties":' * 20 + b'{}' + b'}' * 20,
+    b'{"type": "string", "pattern": "' + b"(" * 33 + b"a" + b")" * 33 + b'"}',
+    b'{"type": "string", "pattern": "' + b"(?:" * 3000 + b")" * 3000 + b'"}',
+    b'{"$defs": {' + b", ".join(b'"%d": {"items": {"$ref": "#/$defs/%d"}}' % (i, i + 1) for i in range(40))
+    + b', "40": {"type": "frob"}}, "$ref": "#/$defs/0"}',
+    b'{"$defs": {' + b", ".join(b'"%d": {"items": {"$ref": "#/$defs/%d"}}' % (i, i + 1) for i in range(30))
+    + b', "30": {"type": "frob"}}, "$ref": "#/$defs/0"}',
+    json.dumps({"type": "object", "properties": dict(
+        [("p%d" % i, {"type": "string", "format": "date"}) for i in range(63)]
+        + [("n", {"properties": {"a": {"type": "string", "pattern": "^a"}, "b": {"type": "string", "pattern": "^b"}}})])}).encode(),
 ]
 
 
