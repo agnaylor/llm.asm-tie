@@ -26,10 +26,20 @@ It does four things, in order:
 The usual path, with Hugging Face tools and llama.cpp:
 
 ```bash
-# merge the LoRA adapter into the base and save safetensors (PEFT)
-python3 -c 'from peft import AutoPeftModelForCausalLM as M; from transformers import AutoTokenizer as T
-m = M.from_pretrained("adapter-dir").merge_and_unload(); m.save_pretrained("merged")
-T.from_pretrained("adapter-dir").save_pretrained("merged")'
+# merge the LoRA adapter into the base and save safetensors (PEFT); a grown
+# vocabulary is carried by the adapter, so the base grows to match first
+python3 - <<'EOF'
+from peft import PeftConfig, PeftModel
+from safetensors import safe_open
+from transformers import AutoModelForCausalLM, AutoTokenizer
+base = AutoModelForCausalLM.from_pretrained(PeftConfig.from_pretrained("adapter-dir").base_model_name_or_path)
+with safe_open("adapter-dir/adapter_model.safetensors", "pt") as f:
+    rows = [f.get_slice(k).get_shape()[0] for k in f.keys() if k.endswith("embed_tokens.weight")]
+if rows:
+    base.resize_token_embeddings(rows[0])
+PeftModel.from_pretrained(base, "adapter-dir").merge_and_unload().save_pretrained("merged")
+AutoTokenizer.from_pretrained("adapter-dir").save_pretrained("merged")
+EOF
 # convert and quantize (llama.cpp; our benchmarks pin tag b12855)
 python3 llama.cpp/convert_hf_to_gguf.py merged --outtype bf16 --outfile my-model-BF16.gguf
 llama.cpp/build/bin/llama-quantize my-model-BF16.gguf my-model-Q4_K_M.gguf Q4_K_M
