@@ -59,7 +59,8 @@
         // u8 type, u16 reserved = 0} + payload.
         .equ    SYS_ppoll,      73              // asm-generic
         .equ    W_VERSION,      1
-        .equ    W_MAX_PAYLOAD,  65536
+        .equ    W_MAX_PAYLOAD,  65536           // a frame the engine sends (HIDDEN)
+        .equ    W_MAX_REQUEST,  1048576         // a frame the engine reads
         .equ    W_MAX_SEGMENTS, 4096
         .equ    W_REQ_FIXED,    32              // fixed part of a GENERATE payload
         .equ    WT_GENERATE,    0x01            // front end -> engine
@@ -730,7 +731,7 @@ _start:
 
         LDQ     x0, opt_prompt
         ldr     x1, [x23, #CTX_BUF_PROMPT]
-        mov     x2, #MAX_PROMPT_TOKENS
+        LDQ     x2, g_prompt_cap
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
@@ -743,10 +744,11 @@ _start:
         ldr     x11, [x23, #CTX_BUF_PROMPT]
         mov     x19, #0
         mov     x14, #10
+        LDQ     x15, g_prompt_cap
 .Lcsv_lp:
         ldrb    w12, [x10]
         cbz     w12, .Lhave_prompt
-        cmp     x19, #MAX_PROMPT_TOKENS
+        cmp     x19, x15
         b.hs    .Lhave_prompt
         mov     x13, #0
 .Lcsv_num:
@@ -787,7 +789,7 @@ _start:
         cbz     w10, .Lchat_loop
         LDQ     x0, opt_prompt
         ldr     x1, [x23, #CTX_BUF_PROMPT]
-        mov     x2, #MAX_PROMPT_TOKENS
+        LDQ     x2, g_prompt_cap
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
@@ -879,7 +881,7 @@ _start:
 .Lchat_infer:
         mov     x0, x19
         ldr     x1, [x23, #CTX_BUF_PROMPT]
-        mov     x2, #MAX_PROMPT_TOKENS
+        LDQ     x2, g_prompt_cap
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
@@ -1014,7 +1016,8 @@ run_tokens:
         // vector is the embedding (Qwen3-Embedding's last-token pooling)
         LDQ     x10, opt_embed
         cbz     x10, 1f
-        cmp     x0, #MAX_PROMPT_TOKENS
+        LDQ     x11, g_prompt_cap
+        cmp     x0, x11
         b.hs    1f
         ADDR    x11, g_ctx
         ldr     x12, [x11, #CTX_BUF_PROMPT]
@@ -2076,7 +2079,7 @@ batch_bench:
         cbnz    x0, .Lbb_err
         LDQ     x0, opt_prompt
         ldr     x1, [x23, #CTX_BUF_PROMPT]
-        mov     x2, #MAX_PROMPT_TOKENS
+        LDQ     x2, g_prompt_cap
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
@@ -2551,7 +2554,7 @@ worker_main:
         str     w10, [x24, #12]
         ldr     x10, [x23, #CTX_MAX_SEQ]
         str     w10, [x24, #16]
-        mov     w10, #MAX_PROMPT_TOKENS
+        LDQ     w10, g_prompt_cap
         str     w10, [x24, #20]
         mov     w10, #MAX_GEN_TOKENS
         str     w10, [x24, #24]
@@ -2663,7 +2666,7 @@ worker_main:
         mov     w0, #WE_VERSION
         b       .Lw_fatal
 2:
-        mov     w10, #W_MAX_PAYLOAD
+        mov     w10, #W_MAX_REQUEST
         cmp     w19, w10
         b.ls    3f
         mov     w0, #WE_TOO_LARGE
@@ -2777,7 +2780,7 @@ worker_main:
         mov     x25, x10                        // -> segment data
         cmp     w20, #SEG_GROUP
         b.hs    .Lw_seg_mark
-        mov     x10, #W_MAX_PAYLOAD
+        mov     x10, #W_MAX_REQUEST
         cmp     x21, x10
         b.hi    .Lw_err
         cmp     w20, #SEG_TOKENS
@@ -2786,7 +2789,7 @@ worker_main:
         cmp     x12, x19
         b.hi    .Lw_err
         mov     w0, #WE_PROMPT_LEN
-        mov     x13, #MAX_PROMPT_TOKENS
+        LDQ     x13, g_prompt_cap
         sub     x13, x13, x26
         cmp     x21, x13
         b.hi    .Lw_err
@@ -2813,18 +2816,20 @@ worker_main:
         b.hi    .Lw_err
         cmp     w20, #SEG_TEXT
         b.ne    .Lw_seg_chat
-        // raw text: BPE without template; base tokens need len <= free slots
-        mov     w0, #WE_PROMPT_LEN
-        mov     x13, #MAX_PROMPT_TOKENS
+        // raw text: BPE without template, all of it in the free slots or
+        // WE_PROMPT_LEN (tok_encode_bpe: TOK_TOO_LONG)
+        LDQ     x13, g_prompt_cap
         sub     x13, x13, x26
-        cmp     x21, x13
-        b.hi    .Lw_err
         add     x0, x24, x25
         mov     x1, x21
         add     x2, x28, x26, lsl #2
         mov     x3, x13
         mov     x25, x12
         bl      tok_encode_bpe
+        tbz     x0, #63, 1f
+        mov     w0, #WE_PROMPT_LEN
+        b       .Lw_err
+1:
         add     x26, x26, x0
         b       .Lw_seg_next
 .Lw_seg_chat:
@@ -2835,7 +2840,8 @@ worker_main:
         mov     w0, #WE_PROMPT_LEN
         add     x13, x21, x26
         add     x13, x13, #16
-        cmp     x13, #MAX_PROMPT_TOKENS
+        LDQ     x14, g_prompt_cap
+        cmp     x13, x14
         b.hi    .Lw_err
         mov     w0, #WE_FIELD                   // NUL bytes are not allowed
         add     x9, x24, x25
@@ -2854,7 +2860,7 @@ worker_main:
         mov     x25, x12
         mov     x0, x10
         add     x1, x28, x26, lsl #2
-        mov     x2, #MAX_PROMPT_TOKENS
+        LDQ     x2, g_prompt_cap
         sub     x2, x2, x26
         ldr     w11, [x24, #0]                  // a GGUF template's start: first segment
         and     x11, x11, #WF_RESET             // of a new conversation (tok_tpl_chat)
@@ -5515,7 +5521,7 @@ msg_err_operand: .asciz "error: unexpected argument: "
 msg_err_missing_value: .asciz "error: missing value for "
 msg_err_model:  .asciz "error: failed to load .asmbin model\n"
 msg_err_prompt: .asciz "error: empty prompt\n"
-msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in 8192 (MAX_PROMPT_TOKENS)\n"
+msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in the prompt buffer (the larger of 8192 and -c)\n"
 msg_kernel_lbl: .asciz ", kernel="
 msg_q4kernel_lbl: .asciz ", q4="
 msg_err_q4build: .asciz "error: --q4-kernel needs the default fast build (run-time kernel selection)\n"
@@ -5652,6 +5658,6 @@ w_lps:            .skip W_MAX_MARKS * 8         // f64 log-probability per CAND 
         .balign 16
 w_rx_hdr:         .skip 16
 w_tx:             .skip 256
-w_rx:             .skip W_MAX_PAYLOAD
-w_text:           .skip MAX_PROMPT_TOKENS + 16
+w_rx:             .skip W_MAX_REQUEST
+w_text:           .skip W_MAX_REQUEST + 16
 g_line_buf:       .skip 4096

@@ -2539,10 +2539,11 @@ test-pretok-x86: $(TARGET) $(Q35_TARGET) $(GGUF_DIR)/gguf.json
 	$(PYTHON) $(A64_DIR)/tests/pretok_test.py --bin $(Q35_TARGET) --gguf $(PRETOK_GGUF35) --asmbin \
 		$(if $(PRETOK_JSON35),--tokenizer-json $(PRETOK_JSON35)) $(PRETOK_TEXTS)
 
-# Prompts of more bytes than MAX_PROMPT_TOKENS (8192): the ids of a piece longer
-# than its room for tokens against a BPE in Python on the model's merge table,
-# with and without --pretok and with the chat template; prompts of more than
-# 8192 tokens refused (exit status 3). long_ctx.asmbin: a context of 8448.
+# Prompts of more than 8192 bytes: the ids of a piece longer than its room for
+# tokens against a BPE in Python on the model's merge table, with and without
+# --pretok and with the chat template; prompts of more tokens than the buffer
+# (the larger of 8192 and -c) refused (exit status 3). long_ctx.asmbin: a
+# context of 8448.
 .PHONY: test-long-prompt-x86 test-long-prompt-a64
 # TEST_LONG_GGUF="file.gguf ...": real Llama 3.x / Qwen2 GGUF files, their chat templates.
 TEST_LONG_GGUF ?=

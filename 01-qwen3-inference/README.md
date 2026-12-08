@@ -142,7 +142,7 @@ Reported in #66 on a Xeon Gold 5418Y (single-DIMM, memory-bandwidth bound): huge
 | Flag | Default | Description |
 |---|---:|---|
 | `-m <path>` | *(required)* | Path to `.asmbin` weight file |
-| `-p <text>` | built-in | User prompt (UTF-8). A prompt whose tokens do not fit in the 8192-token prompt buffer is refused with `error: prompt too long` and exit status 3; it used to be cut at byte 8192 without a message. `make test-long-prompt-x86` tests prompts of more than 8192 bytes |
+| `-p <text>` | built-in | User prompt (UTF-8). A prompt whose tokens do not fit in the prompt buffer (the larger of 8192 tokens and `-c`) is refused with `error: prompt too long` and exit status 3; it used to be cut at byte 8192 without a message. `make test-long-prompt-x86` tests prompts of more than 8192 bytes |
 | `-n <int>` | `128` | Maximum generated tokens |
 | `-t <int>` | `auto` | Worker thread count (`clone()` + `futex()` pool). Defaults to `min(64, avail_cpus)`, where `avail_cpus` is the `sched_getaffinity` count capped by the cgroup CPU quota (`cpu.max` or `cpu.cfs_quota_us`, e.g. `docker --cpus`), with adaptive spin-then-futex/`sched_yield` contention backoff (#9, #10, #38) |
 | `-c <int>` | `2048` | KV-cache context length |

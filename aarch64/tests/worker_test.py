@@ -77,7 +77,7 @@ D_CTX_RESET, D_KV_DISCARDED = 1, 2
 (E_FRAME, E_VERSION, E_TOO_LARGE, E_TYPE, E_FIELD, E_SEGMENT, E_TOKEN,
  E_PROMPT_LEN, E_EMPTY, E_PROTOCOL, E_TRUNCATED) = range(1, 12)
 EXIT_WORKER = 5
-MAX_PAYLOAD = 65536
+MAX_PAYLOAD = 1 << 20  # largest frame the engine reads (W_MAX_REQUEST)
 # Qwen3 ids (.asmbin v1 / v2). --arch qwen35 replaces VOCAB, EOS and the
 # model names and fills MODEL_IDS from the fixtures' models.json: a v3 model
 # has its own ids, and its READY frame carries them.
@@ -523,7 +523,7 @@ def g_limits(cfg):
     r = w.request([seg_text(b"x" * 8192)], max_tokens=0)
     check(r["kind"] == "error" and r["code"] == E_PROMPT_LEN, "raw text over max_seq rejected")
     r = w.request([seg_text(b"x" * 8193)], max_tokens=0)
-    check(r["kind"] == "error" and r["code"] == E_PROMPT_LEN, "raw text over the prompt buffer rejected")
+    check(r["kind"] == "error" and r["code"] == E_PROMPT_LEN, "raw text of more bytes than the prompt buffer rejected")
     r = w.request([seg_chat(b"x" * 8177)], max_tokens=0)
     check(r["kind"] == "error" and r["code"] == E_PROMPT_LEN, "chat text over the template reserve rejected")
     r = w.request([seg_tokens([1] * 8000), seg_tokens([1] * 193)], max_tokens=0)

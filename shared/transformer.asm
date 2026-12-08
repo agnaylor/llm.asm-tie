@@ -236,6 +236,7 @@ global transformer_q4kf_ok
 global g_prefill_batch
 global g_kv_f16
 global g_kv_f16_ok
+global g_prompt_cap
 global msg_err_kv16
 global kv_reserve
 global kv_trim
@@ -1060,8 +1061,15 @@ model_init:
     ALLOC_BUF CTX_BUF_COS, rax
     ALLOC_BUF CTX_BUF_SIN, rax
 
-    ; Prompt & gen token buffers
-    ALLOC_BUF CTX_BUF_PROMPT, MAX_PROMPT_TOKENS * 4
+    ; Prompt & gen token buffers (prompt: the larger of MAX_PROMPT_TOKENS
+    ; and the context, g_prompt_cap)
+    mov     rax, [rbx + CTX_MAX_SEQ]
+    mov     ecx, MAX_PROMPT_TOKENS
+    cmp     rax, rcx
+    cmovb   rax, rcx
+    mov     [rel g_prompt_cap], rax
+    shl     rax, 2
+    ALLOC_BUF CTX_BUF_PROMPT, rax
     ALLOC_BUF CTX_BUF_GEN,    MAX_GEN_TOKENS * 4
 
     ; Paged KV-cache geometry. Only the block table lives in this arena; the
@@ -8837,6 +8845,7 @@ gb_groups: resq 1                       ; ... groups of GB_ROWS tokens
 g_prefill_batch: resd 1                 ; prefill chunk size: 0 = PREFILL_BATCH_MAX, 1 = per token
 alignb 8
 g_kv_f16: resq 1                        ; 1: the KV cache in 16-bit floats (--kv f16)
+g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
 ; the pool's atomic decrements bounce no line other threads read (heads <=

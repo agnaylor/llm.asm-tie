@@ -43,6 +43,7 @@
         .global g_ctx
         .global g_model_err
         .global g_kv_f16
+        .global g_prompt_cap
         .global g_gb_widen
         .global model_init
         .global model_free
@@ -223,6 +224,13 @@ model_init:
         cmp     x11, #0
         cset    x11, ne
         str     x11, [x10]
+        // prompt buffer: the larger of MAX_PROMPT_TOKENS and the context
+        ldr     x9, [x19, #CTX_MAX_SEQ]
+        mov     x10, #MAX_PROMPT_TOKENS
+        cmp     x9, x10
+        csel    x9, x9, x10, hi
+        ADDR    x10, g_prompt_cap
+        str     x9, [x10]
         bl      ctx_alloc_arena
         b       .Lmi_ret
 .Lmi_err_kv:
@@ -343,8 +351,16 @@ ctx_alloc_arena:
         ALLOC_BUF CTX_BUF_COS, x9
         ALLOC_BUF CTX_BUF_SIN, x9
 
-        // Prompt & gen token buffers
-        mov     x9, #(MAX_PROMPT_TOKENS * 4)
+        // Prompt & gen token buffers (prompt: g_prompt_cap tokens; the
+        // prompt-chunk slots without a KV cache keep MAX_PROMPT_TOKENS)
+        ADDR    x9, g_prompt_cap
+        ldr     x9, [x9]
+        ADDR    x10, ca_nokv
+        ldr     x10, [x10]
+        mov     x11, #MAX_PROMPT_TOKENS
+        cmp     x10, #0
+        csel    x9, x9, x11, eq
+        lsl     x9, x9, #2
         ALLOC_BUF CTX_BUF_PROMPT, x9
         mov     x9, #(MAX_GEN_TOKENS * 4)
         ALLOC_BUF CTX_BUF_GEN, x9
@@ -5866,6 +5882,7 @@ g_ctx:
 g_slot_len:                                     // byte length of the 12 slots of a type 0 layer,
         .skip   192                             // then of a type 1 layer (0: slot not used)
 g_kv_f16:  .skip  8                          // KV cache: 0 f32, 1 f16 (main: 2 = --kv f16)
+g_prompt_cap: .skip 8                        // prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)
 g_gb_widen: .skip 8                          // 1: prompt attention widens 16-bit K / V blocks once per item (main: no i8mm)
         .balign 8
 g_model_err:                                    // message of the last model_init -5

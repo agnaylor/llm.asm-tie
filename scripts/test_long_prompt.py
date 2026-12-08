@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prompts longer than the token buffer (MAX_PROMPT_TOKENS, 8192) in bytes.
+"""Prompts longer than the token buffer in bytes.
 
     python3 scripts/test_long_prompt.py --bin build/asm-llm --model build/synth/long_ctx.asmbin
     python3 scripts/test_long_prompt.py --bin build/a64/asm-llm --model ... --run "qemu-aarch64 -cpu max"
@@ -9,8 +9,9 @@ for tokens was once cut to that room: without the pre-tokenizer (--no-pretok)
 the whole prompt is one piece, and everything past byte 8192 (8176 with the
 chat template) was dropped without a word; with it, one long word was. The
 engine's PROMPT_TOKENS (--print-tokens) must be the reference's ids for texts
-of more than 8192 bytes, and a prompt of more than 8192 tokens must be refused
-(exit status 3, "prompt too long") rather than cut.
+of more than 8192 bytes, and a prompt of more tokens than the buffer holds
+(the larger of 8192 and the context: 8448 here) must be refused (exit status
+3, "prompt too long") rather than cut.
 
 The reference reads the model file's own byte map and merge table
 (verify_ref.AsmBinModel) and merges the lowest-ranked pair, the leftmost of
@@ -43,7 +44,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from verify_ref import AsmBinModel  # noqa: E402
 
-MAX_PROMPT_TOKENS = 8192
+CTX = 8448                      # -c of every run, long_ctx.asmbin's max_seq
+PROMPT_CAP = max(8192, CTX)     # the engine's prompt buffer (MAX_PROMPT_TOKENS or the context)
 # QWEN_RE of test_pretok.py with \p{L} = [A-Za-z], \p{N} = [0-9]: exact for ASCII text
 ASCII_RE = re.compile(r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\nA-Za-z0-9]?[A-Za-z]+|[0-9]| ?[^\sA-Za-z0-9]+[\r\n]*"
                       r"|\s*[\r\n]+|\s+(?!\S)|\s+")
@@ -149,7 +151,7 @@ def gguf_cases(path, run, same, refused, check):
             same("%s --no-pretok, chat template, %d bytes" % (name, len(text)), text,
                  pre + ref.bpe(text.encode()) + post, "--no-pretok", chat=True, model=path)
     big = corpus(60000)
-    assert len(tok.encode(big, specials=False)) > MAX_PROMPT_TOKENS
+    assert len(tok.encode(big, specials=False)) > PROMPT_CAP
     refused("%s --pretok, raw, %d bytes" % (name, len(big)), big, "--pretok", model=path)
     refused("%s --pretok, chat template, %d bytes" % (name, len(big)), big, "--pretok", chat=True, model=path)
     refused("%s --no-pretok, chat template, %d bytes" % (name, len(big)), big, "--no-pretok", chat=True,
@@ -173,7 +175,7 @@ def main():
 
     def run(text, *flags, chat=False, model=None):
         """(exit status, PROMPT_TOKENS ids or None, stderr); the engine is stopped once it printed the ids"""
-        cmd = shlex.split(a.run) + [a.bin, "-m", model or a.model, "-p", text, "-n", "1", "-t", "2", "-c", "8448",
+        cmd = shlex.split(a.run) + [a.bin, "-m", model or a.model, "-p", text, "-n", "1", "-t", "2", "-c", str(CTX),
                                     "--print-tokens"] + ([] if chat else ["--raw"]) + list(flags)
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         err, ids = b"", None
@@ -219,20 +221,20 @@ def main():
     check("--no-pretok, chat template, %d bytes" % len(long_text),
           got is not None and len(got) == len(plain) + 12 and got[3:-9] == plain,
           "exit %d, %s ids" % (rc, len(got) if got else None))
-    # more than 8192 tokens: refused, in both modes and with the template
+    # more tokens than the buffer: refused, in both modes and with the template
     big = corpus(20000)
     n_big = len(ref.pretok(big))
-    assert n_big > MAX_PROMPT_TOKENS and len(ref.bpe(big.encode())) > MAX_PROMPT_TOKENS
+    assert n_big > PROMPT_CAP and len(ref.bpe(big.encode())) > PROMPT_CAP
     refused("--pretok, %d bytes (%d ids)" % (len(big), n_big), big, "--pretok")
     refused("--no-pretok, %d bytes" % len(big), big, "--no-pretok")
     refused("chat template, %d bytes" % len(big), big, "--no-pretok", chat=True)
-    # at the limit: the most whole pieces that fit in 8192 ids, then one piece more
+    # at the limit: the most whole pieces that fit in the buffer, then one piece more
     pieces, pos = [], 0
     while pos < len(big):
         pieces.append(ASCII_RE.match(big, pos).group(0))
         pos += len(pieces[-1])
     n = k = 0
-    while n + len(ref.bpe(pieces[k].encode())) <= MAX_PROMPT_TOKENS:
+    while n + len(ref.bpe(pieces[k].encode())) <= PROMPT_CAP:
         n += len(ref.bpe(pieces[k].encode()))
         k += 1
     edge = "".join(pieces[:k])

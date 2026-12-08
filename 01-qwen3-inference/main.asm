@@ -26,7 +26,8 @@ default rel
 ; u8 version, u8 type, u16 reserved = 0} + payload.
 %define SYS_ppoll           271
 %define W_VERSION           1
-%define W_MAX_PAYLOAD       65536
+%define W_MAX_PAYLOAD       65536       ; a frame the engine sends (HIDDEN)
+%define W_MAX_REQUEST       1048576     ; a frame the engine reads
 %define W_MAX_SEGMENTS      4096
 %define W_REQ_FIXED         32          ; fixed part of a GENERATE payload
 %define WT_GENERATE         0x01        ; front end -> engine
@@ -190,6 +191,7 @@ extern transformer_prefill
 extern g_prefill_batch
 extern g_kv_f16
 extern g_kv_f16_ok
+extern g_prompt_cap
 extern msg_err_kv16
 extern matmul_isa_init
 extern g_gg_q4any
@@ -848,7 +850,7 @@ _start:
 
     mov     rdi, [rel opt_prompt]
     mov     rsi, [rbp + CTX_BUF_PROMPT]
-    mov     rdx, MAX_PROMPT_TOKENS
+    mov     rdx, [rel g_prompt_cap]
     mov     ecx, [rel opt_raw]
     mov     r8d, [rel opt_think]
     call    tok_build_chat_prompt
@@ -864,7 +866,7 @@ _start:
 .csv_lp:
     cmp     byte [rsi], 0
     je      .have_prompt
-    cmp     r12, MAX_PROMPT_TOKENS
+    cmp     r12, [rel g_prompt_cap]
     jae     .have_prompt
     xor     eax, eax
 .csv_num:
@@ -909,7 +911,7 @@ _start:
     je      .chat_loop
     mov     rdi, [rel opt_prompt]
     mov     rsi, [rbp + CTX_BUF_PROMPT]
-    mov     rdx, MAX_PROMPT_TOKENS
+    mov     rdx, [rel g_prompt_cap]
     mov     ecx, [rel opt_raw]
     mov     r8d, [rel opt_think]
     call    tok_build_chat_prompt
@@ -1042,7 +1044,7 @@ _start:
 .chat_infer:
     mov     rdi, r12
     mov     rsi, [rbp + CTX_BUF_PROMPT]
-    mov     rdx, MAX_PROMPT_TOKENS
+    mov     rdx, [rel g_prompt_cap]
     mov     ecx, [rel opt_raw]
     mov     r8d, [rel opt_think]
     call    tok_build_chat_prompt
@@ -1164,7 +1166,8 @@ worker_main:
     mov     [rbx + 12], eax
     mov     rax, [rbp + CTX_MAX_SEQ]
     mov     [rbx + 16], eax
-    mov     dword [rbx + 20], MAX_PROMPT_TOKENS
+    mov     eax, [rel g_prompt_cap]
+    mov     [rbx + 20], eax
     mov     dword [rbx + 24], MAX_GEN_TOKENS
     mov     rax, [rbp + CTX_EOS_1]
     mov     [rbx + 28], eax
@@ -1274,7 +1277,7 @@ worker_main:
     mov     edi, WE_VERSION
     jmp     .fatal
 .ver_ok:
-    cmp     r12d, W_MAX_PAYLOAD
+    cmp     r12d, W_MAX_REQUEST
     jbe     .len_ok
     mov     edi, WE_TOO_LARGE
     jmp     .fatal
@@ -1392,7 +1395,7 @@ worker_main:
     mov     r13, rax                    ; -> segment data
     cmp     ecx, SEG_GROUP
     jae     .seg_mark
-    cmp     rdx, W_MAX_PAYLOAD
+    cmp     rdx, W_MAX_REQUEST
     ja      .err
     cmp     ecx, SEG_TOKENS
     jne     .seg_text
@@ -1400,7 +1403,7 @@ worker_main:
     cmp     r8, r12
     ja      .err
     mov     edi, WE_PROMPT_LEN
-    mov     eax, MAX_PROMPT_TOKENS
+    mov     rax, [rel g_prompt_cap]
     sub     rax, r14
     cmp     rdx, rax
     ja      .err
@@ -1429,12 +1432,10 @@ worker_main:
     ja      .err
     cmp     ecx, SEG_TEXT
     jne     .seg_chat
-    ; raw text: BPE without template; base tokens need len <= free slots
-    mov     edi, WE_PROMPT_LEN
-    mov     eax, MAX_PROMPT_TOKENS
+    ; raw text: BPE without template, all of it in the free slots or
+    ; WE_PROMPT_LEN (tok_encode_bpe: TOK_TOO_LONG)
+    mov     rax, [rel g_prompt_cap]
     sub     rax, r14
-    cmp     rdx, rax
-    ja      .err
     lea     rdi, [rbx + r13]
     mov     rsi, rdx
     mov     rcx, rax
@@ -1442,6 +1443,9 @@ worker_main:
     lea     rdx, [rdx + r14*4]
     mov     r13, r8
     call    tok_encode_bpe
+    mov     edi, WE_PROMPT_LEN
+    test    rax, rax
+    js      .err
     add     r14, rax
     jmp     .seg_next
 
@@ -1452,7 +1456,7 @@ worker_main:
     ; reserves 16 slots and would silently truncate longer text.
     mov     edi, WE_PROMPT_LEN
     lea     rax, [rdx + r14 + 16]
-    cmp     rax, MAX_PROMPT_TOKENS
+    cmp     rax, [rel g_prompt_cap]
     ja      .err
     mov     edi, WE_FIELD               ; NUL bytes are not allowed
     lea     rsi, [rbx + r13]
@@ -1473,7 +1477,7 @@ worker_main:
     mov     rdi, r9
     mov     rsi, [rbp + CTX_BUF_PROMPT]
     lea     rsi, [rsi + r14*4]
-    mov     edx, MAX_PROMPT_TOKENS
+    mov     rdx, [rel g_prompt_cap]
     sub     rdx, r14
 %if ARCH_GG
     ; a GGUF template's start: the first segment of a new conversation
@@ -1876,7 +1880,7 @@ run_tokens:
     ; is the embedding (Qwen3-Embedding's last-token pooling)
     cmp     qword [rel opt_embed], 0
     je      .embed_eos_done
-    cmp     r12, MAX_PROMPT_TOKENS
+    cmp     r12, [rel g_prompt_cap]
     jae     .embed_eos_done
     mov     rax, [rbp + CTX_BUF_PROMPT]
     mov     rcx, [rbp + CTX_EOS_2]
@@ -4302,7 +4306,8 @@ ws_init:
     shl     r14, 3
     add     r14, 63
     and     r14, -64                    ; block table
-    lea     r15, [r14 + MAX_PROMPT_TOKENS * 4]  ; per slot
+    mov     r15, [rel g_prompt_cap]
+    lea     r15, [r14 + r15*4]          ; per slot
     lea     rdi, [r12 - 1]
     imul    rdi, r15
     add     rdi, r13
@@ -5365,7 +5370,7 @@ msg_err_operand: db "error: unexpected argument: ", 0
 msg_err_missing_value: db "error: missing value for ", 0
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
 msg_err_prompt: db "error: empty prompt", 10, 0
-msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in 8192 (MAX_PROMPT_TOKENS)", 10, 0
+msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the prompt buffer (the larger of 8192 and -c)", 10, 0
 %if AVX1
 msg_err_cpu:    db "error: CPU lacks AVX, SSSE3 or SSE4.1 support", 10, 0
 %else
@@ -5484,8 +5489,8 @@ w_lps:            resb W_MAX_MARKS * 8  ; f64 log-probability per CAND mark
 alignb 16
 w_rx_hdr:         resb 16
 w_tx:             resb 256
-w_rx:             resb W_MAX_PAYLOAD
-w_text:           resb MAX_PROMPT_TOKENS + 16
+w_rx:             resb W_MAX_REQUEST
+w_text:           resb W_MAX_REQUEST + 16
 g_line_buf:       resb 4096
 %if WS_ON
 alignb 8
