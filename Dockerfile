@@ -82,6 +82,12 @@ RUN mkdir -p /out && case "$TARGETARCH" in \
       *) echo "unsupported TARGETARCH '$TARGETARCH' (amd64 or arm64)" >&2; exit 1 ;; \
     esac
 
+# The engine binary alone, for scripts/tie build: it runs the model once in
+# exact mode to record the reference answer before the images are made
+# (docker buildx build --target engine-bin --output type=local,dest=DIR).
+FROM scratch AS engine-bin
+COPY --from=engine /out/asm-llm /asm-llm
+
 # ---- (c) front end: static Go binary, cross-compiled on the build platform ----
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS frontend
 ARG TARGETOS

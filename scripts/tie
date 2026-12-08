@@ -1,0 +1,1001 @@
+#!/usr/bin/env python3
+"""tie -- build TIE images of a model: one of ours (a row of
+scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
+
+  scripts/tie check MODEL.gguf [--template-as FAMILY] [--write FIXED.gguf]
+      the checks the engine makes at load, before anything is built, with one
+      line per problem; the chat template test (docs/build-your-own.md)
+
+  scripts/tie build MODEL.gguf|URL --name NAME --base REPO[@COMMIT] --license FILE
+                    [--sha256 HEX] [--notice FILE] [--template-as FAMILY]
+                    [--platforms linux/arm64,linux/amd64] [--eval] [--raw arm64,amd64]
+                    [--ami] [--push REGISTRY/OWNER/NAME] [--out DIR]
+      a model of your own: checks, a reference answer in exact mode, then the
+      release scripts (scripts/dist/build-push.sh, raw-image.sh,
+      publish-aws.sh) with a build manifest baked into every artifact. Runs
+      where you run it: nothing is uploaded unless you --push or --ami.
+
+  scripts/tie build --row ROW --form server|eval|raw   (WEIGHTS=FILE, RAW_ARCH, STEPS)
+      a row of scripts/dist/models.tsv, as the release workflow builds it
+
+  scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
+                      | --model FILE) [--manifest BUILD.JSON]
+      check a running server, an image or a model file against its manifest
+
+Needs python3 (standard library); docker with buildx for build; jinja2 only
+to test an unknown chat template. Settings of the release scripts (PROJECT,
+OWNER, VERSION, COPYRIGHT_NOTICE, ...) are read from the environment as
+there; a build of your own gets defaults for them.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+DIST = os.path.join(HERE, "dist")
+SCHEMA = "tie-build/v1"
+ENGINE_SOURCE = "https://github.com/jpr5/llm.asm"
+
+# what the reference answer is: the same two runs for every model
+REF_RAW_PROMPT = "Explain why the sky is blue, briefly."
+REF_CHAT_PROMPT = "Say hello."
+REF_TOKENS = 32
+
+# architectures the engines read (docs/MODELS.md); the engine build each needs
+# on x86-64 (the ARM64 engine is one binary for all)
+ARCH_BUILD = {"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
+              "qwen35": "qwen35", "qwen35moe": "qwen35"}
+TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1", 10: "Q2_K",
+              11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS",
+              18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
+              25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
+              39: "MXFP4"}
+MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K"}
+K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
+FAT32_MAX = 1 << 32
+# the added tokens of Qwen's own tokenizers: not reported as added by a fine-tune
+QWEN_ADDED = {"<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|object_ref_start|>", "<|object_ref_end|>",
+              "<|box_start|>", "<|box_end|>", "<|quad_start|>", "<|quad_end|>", "<|vision_start|>",
+              "<|vision_end|>", "<|vision_pad|>", "<|image_pad|>", "<|video_pad|>", "<tool_call>", "</tool_call>",
+              "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>",
+              "<tool_response>", "</tool_response>", "<think>", "</think>", "<|audio_start|>", "<|audio_end|>",
+              "<|audio_pad|>", "<tts_pad>", "<tts_text_bos>", "<tts_text_eod>", "<tts_text_bos_single>"}
+TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
+# llama.cpp's general.file_type numbers, for the quant name of a file
+FILE_TYPES = {0: "f32", 1: "f16", 7: "q8_0", 15: "q4_k_m", 14: "q4_k_s", 17: "q5_k_m", 16: "q5_k_s", 18: "q6_k",
+              10: "q2_k", 11: "q3_k_s", 12: "q3_k_m", 13: "q3_k_l", 2: "q4_0", 32: "bf16"}
+
+Q4_0_HELP = ("GGUF Q4_0 is not read by the engine (its Q4_0 rows have another block layout). "
+             "Quantize the F16/BF16 GGUF to Q4_K_M or Q8_0 instead:\n"
+             "  llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M\n"
+             "(Q4_K_M is about the size of Q4_0 and closer to the original; for Qwen3 checkpoints "
+             "scripts/export_weights.py --quant q4_0 also writes the engine's own Q4_0 .asmbin.)")
+
+
+class Refused(Exception):
+    pass
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def sha256_of(path, bufsize=1 << 22):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(bufsize)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def md5_of(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def fnv1a64(b):
+    h = 0xcbf29ce484222325
+    for c in b:
+        h = ((h ^ c) * 0x100000001b3) & 0xffffffffffffffff
+    return h
+
+
+# --------------------------------------------------------------- GGUF header
+class GGUFHeader:
+    """The key/value table and the tensor table of a GGUF file, read without
+    the tensor data. Records the byte span of each key so that one value can
+    be replaced (write_with)."""
+    SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+
+    def __init__(self, path):
+        self.path = path
+        self.size = os.path.getsize(path)
+        self.f = open(path, "rb")
+        if self.f.read(4) != b"GGUF":
+            raise Refused("%s is not a GGUF file" % path)
+        self.version = self.u("<I")
+        if self.version != 3:
+            raise Refused("GGUF version %d: the engine reads version 3 only" % self.version)
+        n_tensors, n_kv = self.u("<Q"), self.u("<Q")
+        if n_kv > 1 << 16 or n_tensors > 1 << 20:
+            raise Refused("GGUF header: %d keys, %d tensors: not a model file" % (n_kv, n_tensors))
+        self.kv, self.kv_span, self.kv_type = {}, {}, {}
+        for _ in range(n_kv):
+            start = self.f.tell()
+            key = self.string().decode("utf-8", "replace")
+            t = self.u("<I")
+            self.kv[key] = self.value(t)
+            self.kv_type[key] = t
+            self.kv_span[key] = (start, self.f.tell())
+        self.kv_order = list(self.kv)
+        self.ti_start = self.f.tell()
+        self.tensors = {}
+        for _ in range(n_tensors):
+            name = self.string().decode("utf-8", "replace")
+            nd = self.u("<I")
+            if nd > 4:
+                raise Refused("tensor %s has %d dimensions" % (name, nd))
+            dims = [self.u("<Q") for _ in range(nd)]
+            self.tensors[name] = (dims, self.u("<I"), self.u("<Q"))
+        self.ti_end = self.f.tell()
+        self.align = self.kv.get("general.alignment", 32)
+        self.data = (self.ti_end + self.align - 1) // self.align * self.align
+        if self.data > self.size:
+            raise Refused("the file ends inside its header")
+
+    def u(self, fmt):
+        n = struct.calcsize(fmt)
+        b = self.f.read(n)
+        if len(b) != n:
+            raise Refused("the file ends inside its header")
+        return struct.unpack(fmt, b)[0]
+
+    def string(self):
+        n = self.u("<Q")
+        if n > self.size:
+            raise Refused("a string longer than the file")
+        b = self.f.read(n)
+        if len(b) != n:
+            raise Refused("the file ends inside its header")
+        return b
+
+    def value(self, t):
+        if t == 8:
+            return self.string()
+        if t == 9:
+            et, n = self.u("<I"), self.u("<Q")
+            if n > 1 << 24:
+                raise Refused("an array of %d entries" % n)
+            if et in self.SCALARS:
+                fmt = self.SCALARS[et]
+                sz = struct.calcsize(fmt)
+                raw = self.f.read(sz * n)
+                if len(raw) != sz * n:
+                    raise Refused("the file ends inside its header")
+                return list(struct.unpack("<%d%s" % (n, fmt[1]), raw))
+            return [self.value(et) for _ in range(n)]
+        if t not in self.SCALARS:
+            raise Refused("metadata value of unknown type %d" % t)
+        return self.u(self.SCALARS[t])
+
+    def s(self, key):
+        v = self.kv.get(key)
+        return v.decode("utf-8", "replace") if isinstance(v, bytes) else v
+
+    def write_with(self, out, key, new_bytes):
+        """A copy of the file with the string value of key replaced: the header
+        is written again, the tensor table and data are copied as they are
+        (tensor offsets count from the data section, which is aligned again)."""
+        if self.kv_type.get(key) != 8:
+            raise Refused("%s is not a string key of this file" % key)
+        with open(out, "wb") as o, open(self.path, "rb") as src:
+            o.write(b"GGUF" + struct.pack("<IQQ", 3, len(self.tensors), len(self.kv)))
+            for k in self.kv_order:
+                a, b = self.kv_span[k]
+                if k == key:
+                    kb = k.encode()
+                    o.write(struct.pack("<Q", len(kb)) + kb + struct.pack("<IQ", 8, len(new_bytes)) + new_bytes)
+                else:
+                    src.seek(a)
+                    o.write(src.read(b - a))
+            src.seek(self.ti_start)
+            o.write(src.read(self.ti_end - self.ti_start))
+            o.write(b"\0" * ((-o.tell()) % self.align))
+            src.seek(self.data)
+            shutil.copyfileobj(src, o, 1 << 24)
+
+
+# ------------------------------------------------------- what the engine knows
+def engine_templates():
+    """FNV-1a hashes of the chat templates the engines accept, by family, read
+    from both loaders' tables so this check cannot drift from them."""
+    def table(text, label, comment):
+        m = re.search(r"^%s:\s*\n(.*?)^\s*(?:\.quad|dq)\s+0\s*$" % label, text, re.S | re.M)
+        if not m:
+            raise SystemExit("tie: table %s not found in the engine source" % label)
+        return [int(h, 16) for h in re.findall(r"(?:\.quad|dq)\s+0x([0-9a-fA-F]+)", m.group(1))]
+    a64 = open(os.path.join(REPO, "aarch64", "gguf.s")).read()
+    x86 = open(os.path.join(REPO, "shared", "gguf.asm")).read()
+    fam = {"qwen3": table(a64, "gg_templates", "//"), "qwen35": table(a64, "gg_templates35", "//")}
+    if table(x86, "gg_templates", ";") != fam["qwen3"]:
+        raise SystemExit("tie: the ARM64 and x86-64 loaders list other Qwen3 templates")
+    return fam
+
+
+def known_template_texts():
+    """The texts of the known templates kept in the tree, by family and hash."""
+    fam = engine_templates()
+    out = {"qwen3": {}, "qwen35": {}}
+    d = os.path.join(REPO, "aarch64", "tests")
+    for f in sorted(os.listdir(d)):
+        if f.endswith(".jinja") and "chat_template" in f:
+            b = open(os.path.join(d, f), "rb").read()
+            h = fnv1a64(b)
+            for k, hs in fam.items():
+                if h in hs:
+                    out[k][h] = (f, b)
+    return out
+
+
+def qwen3_specials():
+    """Token ids of the Qwen3 chat template the engine has built in."""
+    text = open(os.path.join(REPO, "aarch64", "constants.inc")).read()
+    ids = dict(re.findall(r"^\.equ\s+(TOK_[A-Z0-9_]+),\s*(\d+)", text, re.M))
+    want = [("TOK_ENDOFTEXT", "<|endoftext|>"), ("TOK_IM_START", "<|im_start|>"), ("TOK_IM_END", "<|im_end|>"),
+            ("TOK_THINK_START", "<think>"), ("TOK_THINK_END", "</think>"), ("TOK_USER", "user"),
+            ("TOK_ASSISTANT", "assistant"), ("TOK_NL", "\u010a"), ("TOK_NL2", "\u010a\u010a")]
+    return [(int(ids[k]), t) for k, t in want if k in ids]
+
+
+def family_of(arch):
+    return "qwen35" if arch in ("qwen35", "qwen35moe") else ("qwen3" if arch == "qwen3" else None)
+
+
+# --------------------------------------------------------- template equivalence
+def _conversations():
+    """User, system and assistant text turns: what the engine and the server
+    render (no tool calls, no earlier reasoning text)."""
+    u1, u2 = {"role": "user", "content": "What is the capital of France?"}, {"role": "user", "content": "And Italy?"}
+    a1 = {"role": "assistant", "content": "The capital of France is Paris."}
+    sy = {"role": "system", "content": "You are a terse assistant."}
+    return [[u1], [sy, u1], [u1, a1, u2], [sy, u1, a1, u2], [{"role": "user", "content": ""}],
+            [{"role": "user", "content": "Line one\nline two\n\n  indented"}],
+            [{"role": "user", "content": "Unicode: été, 東京, 🙂"}], [sy, u1, a1], [u1, a1],
+            [{"role": "system", "content": ""}, u1], [u1, a1, u2, {"role": "assistant", "content": "Rome."}, u1],
+            [{"role": "user", "content": "<think>not a tag</think>"}], [sy]]
+
+
+def render_all(template):
+    """Render the template on every test case, as Hugging Face does (jinja2,
+    sandboxed: the template can read the messages and nothing else)."""
+    try:
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+        import jinja2.ext
+    except ImportError:
+        raise Refused("testing a chat template needs jinja2 (pip install jinja2), or name its family with --template-as")
+
+    def raise_exception(msg):
+        raise ValueError(msg)
+    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=[jinja2.ext.loopcontrols])
+    env.filters["tojson"] = lambda x, **kw: json.dumps(x, ensure_ascii=False, **{k: v for k, v in kw.items() if k == "indent"})
+    env.globals["raise_exception"] = raise_exception
+    env.globals["strftime_now"] = lambda fmt: "01 Jan 2026"
+    t = env.from_string(template.decode("utf-8"))
+    out = []
+    for conv in _conversations():
+        for gen in (True, False):
+            for think in (None, True, False):
+                kw = {"messages": conv, "add_generation_prompt": gen, "bos_token": "", "eos_token": "<|im_end|>"}
+                if think is not None:
+                    kw["enable_thinking"] = think
+                try:
+                    out.append(t.render(**kw))
+                except Exception as e:  # a template may refuse a case; the refusal is part of its behaviour
+                    out.append("<error %s: %s>" % (type(e).__name__, e))
+    return out
+
+
+def first_difference(a, b):
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x != y:
+            j = next((k for k in range(min(len(x), len(y))) if x[k] != y[k]), min(len(x), len(y)))
+            return "case %d, character %d: %r against %r" % (i, j, x[max(0, j - 30):j + 30], y[max(0, j - 30):j + 30])
+    return None
+
+
+# ------------------------------------------------------------------- check
+def check(path, template_as=None, for_raw=False, quiet=False):
+    """The engine's load-time rules on a GGUF file, in Python, with one line
+    for each problem. Returns a report dict; raises Refused with every
+    problem found. The engine itself checks again when the reference answer
+    is recorded: these lines are early and plain, the engine is the authority."""
+    g = GGUFHeader(path)
+    problems, notes = [], []
+    arch = g.s("general.architecture")
+    report = {"file": os.path.basename(path), "bytes": g.size, "architecture": arch,
+              "tensors": len(g.tensors), "keys": len(g.kv)}
+    if arch not in ARCH_BUILD:
+        raise Refused("general.architecture is %r: the engines read %s" % (arch, ", ".join(sorted(ARCH_BUILD))))
+    p = arch + "."
+    for k in ("block_count", "embedding_length", "attention.head_count"):
+        if p + k not in g.kv:
+            problems.append("no %s%s in the file" % (p, k))
+    dim, nl = g.kv.get(p + "embedding_length", 0), g.kv.get(p + "block_count", 0)
+    ff = g.kv.get(p + "feed_forward_length", 0)
+    nh, nkv = g.kv.get(p + "attention.head_count", 0), g.kv.get(p + "attention.head_count_kv", 0)
+    if isinstance(ff, list):
+        ff = max(ff)
+    if isinstance(nkv, list):
+        nkv = max(nkv)
+    hd = g.kv.get(p + "attention.key_length") or (dim // nh if nh else 0)
+    report.update(layers=nl, dim=dim, hidden=ff, heads=nh, kv_heads=nkv, head_dim=hd)
+    if nl > 255:
+        problems.append("%d layers: at most 255" % nl)
+    if dim % 32 or (ff and ff % 32):
+        problems.append("dim %d and hidden dim %d must be multiples of 32" % (dim, ff))
+    if hd % 32:
+        problems.append("head dim %d must be a multiple of 32" % hd)
+    if nh and nkv and nh % nkv:
+        problems.append("%d query heads is not a multiple of %d KV heads" % (nh, nkv))
+    for n, v in (("dim", dim), ("hidden dim", ff), ("query width", nh * hd)):
+        if v > 32768:
+            problems.append("%s %d: no matrix row may be longer than 32768 values" % (n, v))
+
+    # tensor types
+    types, q4_0 = {}, []
+    for name, (dims, t, _) in g.tensors.items():
+        tn = TYPE_NAMES.get(t, "type %d" % t)
+        types[tn] = types.get(tn, 0) + 1
+        if len(dims) < 2:
+            if tn not in ("F32", "F16", "BF16"):
+                problems.append("vector %s has type %s (F32 expected)" % (name, tn))
+            continue
+        if tn == "Q4_0":
+            q4_0.append(name)
+        elif tn not in MATRIX_OK:
+            problems.append("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "
+                            "F16, BF16, F32, which become Q8_0 at load)" % (name, tn))
+        elif tn in K_TYPES and dims[0] % 256:
+            problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name, tn, dims[0]))
+    if q4_0:
+        problems.append("%d tensors are Q4_0 (%s, ...). %s" % (len(q4_0), q4_0[0], Q4_0_HELP))
+    report["tensor_types"] = dict(sorted(types.items()))
+    ft = g.kv.get("general.file_type")
+    report["quant"] = FILE_TYPES.get(ft) or max((k for k in types if k not in ("F32",)), key=lambda k: types[k], default="f32").lower()
+
+    # tokenizer
+    tokens, ttypes = g.kv.get("tokenizer.ggml.tokens") or [], g.kv.get("tokenizer.ggml.token_type") or []
+    model = g.s("tokenizer.ggml.model")
+    if family_of(arch) and model != "gpt2":
+        problems.append("tokenizer.ggml.model is %r: a Qwen file needs gpt2 (byte-level BPE)" % model)
+    if not tokens:
+        problems.append("no tokenizer.ggml.tokens")
+    if len(tokens) >= 1 << 20:
+        problems.append("%d tokens: the tokenizer tables hold fewer than 2^20" % len(tokens))
+    emb = g.tensors.get("token_embd.weight")
+    if emb and tokens and emb[0][1] < len(tokens):
+        problems.append("the embedding has %d rows for a vocabulary of %d tokens" % (emb[0][1], len(tokens)))
+    elif emb and tokens and emb[0][1] != len(tokens):
+        notes.append("the embedding has %d rows, the vocabulary %d tokens" % (emb[0][1], len(tokens)))
+    report["vocab"] = len(tokens)
+    if arch == "qwen3":
+        for tid, text in qwen3_specials():
+            have = tokens[tid].decode("utf-8", "replace") if tid < len(tokens) else None
+            if have != text:
+                problems.append("token %d must be %r for the engine's Qwen3 chat template, the file has %r" % (tid, text, have))
+    # added tokens: control and user-defined entries the engine does not use
+    known = {t for _, t in qwen3_specials()} | QWEN_ADDED
+    added = [(i, tokens[i].decode("utf-8", "replace"), {TOK_CONTROL: "control", TOK_USER: "user-defined"}[ttypes[i]])
+             for i in range(min(len(tokens), len(ttypes))) if ttypes[i] in (TOK_CONTROL, TOK_USER)]
+    pad = sum(1 for i in range(min(len(tokens), len(ttypes))) if ttypes[i] == TOK_UNUSED
+              or tokens[i].startswith(b"[PAD"))
+    report["added_tokens"] = len(added)
+    report["padding_tokens"] = pad
+    report["added_token_list"] = [{"id": i, "text": t, "type": k} for i, t, k in added if t not in known][-64:]
+
+    # chat template
+    tpl = g.kv.get("tokenizer.chat_template")
+    fam = family_of(arch)
+    tinfo = {"bytes": len(tpl) if tpl else 0, "sha256": hashlib.sha256(tpl).hexdigest() if tpl else None,
+             "fnv1a64": "%016x" % fnv1a64(tpl) if tpl else None, "action": "kept"}
+    fixed = None
+    if fam:
+        known_t = known_template_texts()[fam]
+        accepted = engine_templates()[fam]
+        if tpl is None:
+            problems.append("no tokenizer.chat_template: the engine refuses a Qwen file without one")
+        elif fnv1a64(tpl) in accepted:
+            tinfo["known_as"] = known_t.get(fnv1a64(tpl), ("(listed by hash)",))[0]
+        else:
+            mine = render_all(tpl)
+            match = None
+            for h, (fname, text) in known_t.items():
+                if render_all(text) == mine:
+                    match = (fname, text)
+                    break
+            ncases = len(mine)
+            if match:
+                tinfo.update(action="replaced-equivalent", known_as=match[0], renderings=ncases)
+                fixed = match[1]
+                notes.append("chat template (%d bytes) is not a known one, but renders as %s in all %d test cases: "
+                             "it will be replaced by that text" % (len(tpl), match[0], ncases))
+            elif template_as:
+                want = {"qwen3": "qwen3_chat_template.jinja", "qwen35": "qwen35_chat_template.jinja"}.get(template_as)
+                if template_as != fam or want is None:
+                    problems.append("--template-as %s does not fit a %s file (family %s)" % (template_as, arch, fam))
+                else:
+                    text = open(os.path.join(REPO, "aarch64", "tests", want), "rb").read()
+                    tinfo.update(action="replaced-approved", known_as=want, renderings=ncases,
+                                 first_difference=first_difference(mine, render_all(text)))
+                    fixed = text
+                    notes.append("chat template replaced by %s on your word (--template-as %s); first difference: %s"
+                                 % (want, template_as, tinfo["first_difference"]))
+            else:
+                diffs = [first_difference(mine, render_all(t)) for _, (f, t) in sorted(known_t.items())]
+                problems.append(
+                    "the chat template (%d bytes, sha256 %s...) is none the engine knows, and it renders differently "
+                    "from each known %s template (closest: %s). The engine does not run templates: it renders its "
+                    "own built-in %s template. If your model was trained on that format, pass --template-as %s; "
+                    "if not, it needs a template the engine has (docs/build-your-own.md, Chat templates)"
+                    % (len(tpl), tinfo["sha256"][:12], fam, min(diffs, key=lambda d: len(d or "")), fam, fam))
+    elif tpl is not None:
+        tinfo["action"] = "kept (the engine recognises this family's template itself)"
+    report["template"] = tinfo
+    if for_raw and g.size >= FAT32_MAX:
+        problems.append("the file is %d bytes: the bare-metal image's FAT32 volume holds no file of 4 GiB or more; "
+                        "build the container images only (no --raw / --ami), or use a smaller quant" % g.size)
+    report["notes"] = notes
+    if problems:
+        raise Refused("\n".join("  " + x for x in problems))
+    return report, (g, fixed)
+
+
+def check_asmbin(path):
+    """An .asmbin of this project's exporter: its magic and version. The
+    engine's load checks run on it when the reference answer is recorded."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+    if len(head) < 8 or head[:4] != b"ASML":
+        raise Refused("%s is not an .asmbin file (no ASML magic)" % path)
+    return {"file": os.path.basename(path), "bytes": os.path.getsize(path), "format": "asmbin",
+            "version": struct.unpack("<I", head[4:8])[0]}
+
+
+# ---------------------------------------------------------------- reference
+def docker(*args, capture=False, check_rc=True, timeout=None):
+    r = subprocess.run(["docker"] + list(args), capture_output=capture, text=True, timeout=timeout)
+    if check_rc and r.returncode:
+        raise Refused("docker %s failed (exit %d)%s" % (args[0], r.returncode,
+                                                         (": " + r.stderr.strip()[-600:]) if capture else ""))
+    return r
+
+
+def native_arch():
+    a = docker("version", "--format", "{{.Server.Arch}}", capture=True).stdout.strip()
+    return {"aarch64": "arm64", "x86_64": "amd64"}.get(a, a)
+
+
+def engine_binary(arch, model_arch, work):
+    """The engine of the images, built from the Dockerfile's engine stage with
+    the release's settings (Makefile: FAST_Q8=1, Q8_VARIANT=rt)."""
+    dest = os.path.join(work, "engine-%s-%s" % (arch, model_arch))
+    docker("buildx", "build", "--platform", "linux/" + arch, "--target", "engine-bin",
+           "--build-arg", "MODEL_ARCH=" + model_arch, "--build-arg", "FAST_Q8=1", "--build-arg", "A64_EXACT=",
+           "--build-arg", "Q8_VARIANT=rt", "--output", "type=local,dest=" + dest, REPO)
+    return os.path.join(dest, "asm-llm")
+
+
+def run_engine(arch, engine, model, args, outdir, timeout=3600):
+    """The engine in a plain Debian container: the Linux binary is static, the
+    container only gives it a Linux kernel on any host (macOS included)."""
+    model = os.path.abspath(model)
+    argv = ["run", "--rm", "--platform", "linux/" + arch, "--network", "none",
+            "-v", os.path.dirname(os.path.abspath(engine)) + ":/e:ro",
+            "-v", os.path.dirname(model) + ":/m:ro", "-v", os.path.abspath(outdir) + ":/o"]
+    if hasattr(os, "getuid"):
+        argv += ["-u", "%d:%d" % (os.getuid(), os.getgid())]
+    argv += [os.environ.get("TIE_RUN_IMAGE", "debian:bookworm-slim"), "/e/asm-llm", "-m", "/m/" + os.path.basename(model)]
+    r = subprocess.run(["docker"] + argv + args, capture_output=True, timeout=timeout)
+    return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace")
+
+
+def reference(arch, engine, model, chat, work):
+    """Two runs in exact mode: raw text (generated token ids, logits md5) and,
+    for a chat model, a chat turn (its text, which a server in exact mode must
+    give for the same message)."""
+    out = os.path.join(work, "ref-%s" % arch)
+    os.makedirs(out, exist_ok=True)
+    os.chmod(out, 0o777)
+    raw_args = ["--raw", "-p", REF_RAW_PROMPT, "-n", str(REF_TOKENS), "--exact", "--print-tokens",
+                "--dump-logits", "/o/raw.logits"]
+    rc, so, se = run_engine(arch, engine, model, raw_args, out)
+    if rc:
+        raise Refused("the engine refused the model (exit %d):\n%s" % (rc, se.strip()[-1200:]))
+    m = re.search(r"GEN_TOKENS:([0-9,]*)", se)          # --print-tokens writes to stderr
+    pm = re.search(r"PROMPT_TOKENS:([0-9,]*)", se)
+    ref = {"mode": "exact", "platform": "linux/" + arch, "engine_sha256": sha256_of(engine),
+           "raw": {"argv": raw_args[:-2], "prompt": REF_RAW_PROMPT,
+                   "prompt_tokens": [int(x) for x in pm.group(1).split(",") if x] if pm else None,
+                   "tokens": [int(x) for x in m.group(1).split(",") if x] if m else None,
+                   "text": so.decode("utf-8", "replace"), "stdout_sha256": hashlib.sha256(so).hexdigest(),
+                   "logits_md5": md5_of(os.path.join(out, "raw.logits"))}}
+    if chat:
+        chat_args = ["-p", REF_CHAT_PROMPT, "-n", str(REF_TOKENS), "--exact"]
+        rc, so, se = run_engine(arch, engine, model, chat_args, out)
+        if rc:
+            raise Refused("the engine failed on the chat reference (exit %d):\n%s" % (rc, se.strip()[-800:]))
+        text = so.decode("utf-8", "replace")
+        if text.endswith("\n"):        # the CLI ends its answer with a newline; the API does not
+            text = text[:-1]
+        ref["chat"] = {"argv": chat_args, "messages": [{"role": "user", "content": REF_CHAT_PROMPT}],
+                       "max_tokens": REF_TOKENS, "text": text}
+    return ref
+
+
+def load_check(arch, engine, model, work):
+    """The engine's own load checks on a platform: one token."""
+    out = os.path.join(work, "load-%s" % arch)
+    os.makedirs(out, exist_ok=True)
+    rc, so, se = run_engine(arch, engine, model, ["--raw", "-p", "Hi", "-n", "1", "--exact"], out)
+    if rc:
+        raise Refused("the linux/%s engine refused the model (exit %d):\n%s" % (arch, rc, se.strip()[-1200:]))
+
+
+# ------------------------------------------------------------------ rows
+COLS = ["row", "model", "quant", "kind", "arch", "upstream", "revision", "extra_upstream", "platforms", "forms", "ship"]
+
+
+def read_row(name, tsv=None):
+    tsv = tsv or os.path.join(DIST, "models.tsv")
+    for line in open(tsv):
+        f = line.rstrip("\n").split("\t")
+        if f and f[0] == name:
+            return dict(zip(COLS, f))
+    raise Refused("no row %r in %s" % (name, tsv))
+
+
+def read_pin(row):
+    p = os.path.join(DIST, "pins", row + ".tsv")
+    if not os.path.exists(p):
+        return None
+    for line in open(p):
+        if line.strip() and not line.startswith("#"):
+            f = line.rstrip("\n").split("\t")
+            return {"repository": f[0], "commit": f[1], "file": f[2], "sha256": f[3], "bytes": int(f[4]) if len(f) > 4 and f[4] else None}
+    return None
+
+
+def git(*a):
+    r = subprocess.run(["git", "-C", REPO] + list(a), capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def chat_row(row):
+    m = row["model"]
+    return not (row["kind"] == "kev" or "embedding" in m or "reranker" in m)
+
+
+def manifest(row, weights, report, ref, extra):
+    rev = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        rev += "-dirty"
+    m = {
+        "schema": SCHEMA,
+        "name": row["model"], "row": row["row"],
+        "engine": {"version": os.environ.get("VERSION", ""), "revision": rev,
+                   "source": os.environ.get("SOURCE_URL") or ENGINE_SOURCE},
+        "model": {"upstream": row["upstream"], "upstream_revision": row["revision"] if row["revision"] != "unpinned" else "",
+                  "extra_upstream": row["extra_upstream"] if row["extra_upstream"] != "-" else "",
+                  "quant": row["quant"], "kind": row["kind"], "arch": row["arch"]},
+        "reference": ref,
+        "verify": "scripts/tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode "
+                  "(TIE_EXACT=1 for a server) every chip and thread count must give the reference's bytes",
+    }
+    if weights:
+        m["model"].update(file=os.path.basename(weights), bytes=os.path.getsize(weights), sha256=sha256_of(weights),
+                          format=weights.rsplit(".", 1)[-1])
+    if report:
+        m["check"] = {k: v for k, v in report.items() if k not in ("file", "bytes", "notes")}
+    m.update(extra)
+    return m
+
+
+def write_manifest(m, path):
+    with open(path, "w") as f:
+        json.dump(m, f, indent=1, sort_keys=True, ensure_ascii=False)
+        f.write("\n")
+    return path
+
+
+def dist_env():
+    env = dict(os.environ)
+    if not env.get("VERSION"):
+        d = git("describe", "--tags", "--match", "v[0-9]*")
+        env["VERSION"] = (d[1:] if d.startswith("v") else "") or "0.0.0-dev"
+    if not env.get("COPYRIGHT_NOTICE"):
+        lines = [l.strip() for l in open(os.path.join(REPO, "licenses", "MIT-llm.asm.txt")) if l.startswith("Copyright")]
+        env["COPYRIGHT_NOTICE"] = "; ".join(lines)
+    return env
+
+
+def run_dist(script, args, env):
+    say("+ sh scripts/dist/%s %s" % (script, " ".join(args)))
+    r = subprocess.run(["sh", os.path.join(DIST, script)] + args, env=env)
+    if r.returncode:
+        raise Refused("scripts/dist/%s %s failed (exit %d)" % (script, " ".join(args), r.returncode))
+
+
+# ------------------------------------------------------------------ build
+def build_row(a):
+    """A row of models.tsv, as the release workflow builds it: the same
+    scripts as before, with the manifest made first."""
+    env = dist_env()
+    os.environ["VERSION"] = env["VERSION"]
+    row = read_row(a.row)
+    form = a.form
+    work = os.path.join(REPO, "build", "dist", row["row"])
+    os.makedirs(work, exist_ok=True)
+    weights = os.environ.get("WEIGHTS") or None
+    dry = a.dry_run or os.environ.get("DRY_RUN")
+    report, ref, pin = None, None, None
+    if row["kind"] == "fetch":
+        pin = read_pin(row["row"])
+        weights = None
+        ref = {"skipped": "fetch row: the image carries no model; the server downloads the pinned file on first start"}
+    elif not weights:
+        raise Refused("set WEIGHTS to the model file of row %s (scripts/dist/fetch-weights.sh %s)" % (row["row"], row["row"]))
+    if weights:
+        if weights.endswith(".gguf"):
+            report, (g, fixed) = check(weights, for_raw=(form == "raw"))
+            if fixed is not None:
+                raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
+        else:
+            report = check_asmbin(weights)
+        if dry:
+            ref = {"skipped": "dry run"}
+        else:
+            arch = native_arch()
+            eng = engine_binary(arch, row["arch"], work)
+            say("# reference answer, exact mode, linux/%s" % arch)
+            ref = reference(arch, eng, weights, chat_row(row), work)
+    m = manifest(row, weights, report, ref, {})
+    if pin:
+        m["model"].update(url="%s/%s/resolve/%s/%s" % (os.environ.get("HF_ENDPOINT", "https://huggingface.co"),
+                                                       pin["repository"], pin["commit"], pin["file"]),
+                          extra_upstream_revision=pin["commit"], file=pin["file"], sha256=pin["sha256"],
+                          bytes=pin["bytes"], format="gguf")
+    m["form"] = form
+    path = write_manifest(m, os.path.join(work, "BUILD-%s.json" % (form if form != "raw" else "raw-" + env.get("RAW_ARCH", "arm64"))))
+    say("# build manifest %s (sha256 %s)" % (path, sha256_of(path)))
+    env["BUILD_MANIFEST"] = path
+    if a.dry_run:
+        env["DRY_RUN"] = "1"
+    if form in ("server", "eval"):
+        run_dist("build-push.sh", [row["row"], form], env)
+    else:
+        run_dist("raw-image.sh", [row["row"]], env)
+    return 0
+
+
+def fetch_url(url, sha, dest):
+    say("# downloading %s" % url)
+    tmp = dest + ".part"
+    h = hashlib.sha256()
+    req = urllib.request.Request(url, headers={"User-Agent": "tie-build"})
+    with urllib.request.urlopen(req, timeout=120) as r, open(tmp, "wb") as f:
+        while True:
+            b = r.read(1 << 22)
+            if not b:
+                break
+            h.update(b)
+            f.write(b)
+    if h.hexdigest() != sha:
+        os.unlink(tmp)
+        raise Refused("%s: sha256 %s, expected %s" % (url, h.hexdigest(), sha))
+    os.replace(tmp, dest)
+    return dest
+
+
+def build_user(a):
+    """A model of your own: check it, record the reference answer, then the
+    release scripts on a one-row table of kind user."""
+    name = a.name
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name or ""):
+        raise Refused("--name must be lower-case letters, digits, . _ - (it names the image tags and files)")
+    if not a.license or not os.path.isfile(a.license):
+        raise Refused("--license FILE: the licence text of the weights (your base model's, plus yours) is required: "
+                      "it goes into every image as WEIGHTS-LICENSE.TXT")
+    base, _, base_rev = (a.base or "").partition("@")
+    if not base:
+        raise Refused("--base REPO[@COMMIT]: the Hugging Face repository of the base model, e.g. Qwen/Qwen3-14B@40c0698")
+    out = os.path.abspath(a.out or os.path.join(REPO, "build", "tie", name))
+    os.makedirs(out, exist_ok=True)
+    src = a.model
+    if re.match(r"https?://", src):
+        if not a.sha256:
+            raise Refused("a model given by URL needs --sha256")
+        src = fetch_url(src, a.sha256, os.path.join(out, "input.gguf"))
+    elif not os.path.isfile(src):
+        raise Refused("%s is not a file" % src)
+    in_sha = sha256_of(src)
+    if a.sha256 and in_sha != a.sha256:
+        raise Refused("%s: sha256 %s, --sha256 says %s" % (src, in_sha, a.sha256))
+    raws = [x for x in (a.raw or "").split(",") if x]
+    for r in raws:
+        if r not in ("arm64", "amd64"):
+            raise Refused("--raw takes arm64 and/or amd64")
+    if a.ami and not raws:
+        raise Refused("--ami makes an AMI of a raw image: give --raw too")
+    say("# checking %s" % src)
+    report, (g, fixed) = check(src, template_as=a.template_as, for_raw=bool(raws))
+    for n in report["notes"]:
+        say("# note: " + n)
+    arch = report["architecture"]
+    weights = os.path.join(out, name + ".gguf")
+    if fixed is not None:
+        say("# writing %s with the known chat template" % weights)
+        g.write_with(weights, "tokenizer.chat_template", fixed)
+        report2, _ = check(weights, for_raw=bool(raws))
+        report["template"]["after"] = report2["template"]
+    elif os.path.abspath(src) != weights:
+        if os.path.exists(weights):
+            os.unlink(weights)
+        try:
+            os.link(src, weights)
+        except OSError:
+            shutil.copyfile(src, weights)
+    platforms = [p for p in a.platforms.split(",") if p]
+    for p in platforms:
+        if p not in ("linux/arm64", "linux/amd64"):
+            raise Refused("--platforms: linux/arm64 and/or linux/amd64")
+    for r in raws:
+        if "linux/" + r not in platforms:
+            raise Refused("--raw %s needs linux/%s in --platforms" % (r, r))
+    forms = ["server"] + (["eval"] if a.eval else []) + (["raw"] if raws else [])
+    row = {"row": name, "model": name, "quant": report["quant"], "kind": "user", "arch": ARCH_BUILD[arch],
+           "upstream": base, "revision": base_rev or "unpinned", "extra_upstream": "-",
+           "platforms": ",".join(platforms), "forms": ",".join(forms), "ship": "yes"}
+    tsv = os.path.join(out, "models.tsv")
+    with open(tsv, "w") as f:
+        f.write("\t".join(COLS) + "\n" + "\t".join(row[c] for c in COLS) + "\n")
+
+    env = dist_env()
+    os.environ["VERSION"] = env["VERSION"]
+    # a build of your own: this project's names unless you give yours
+    for k, v in (("PROJECT", "tie"), ("OWNER", "local"), ("SOURCE_URL", ENGINE_SOURCE), ("LABEL_NS", "io.github.jpr5.tie")):
+        env.setdefault(k, v)
+    env.update(MODELS_TSV=tsv, USER_LICENSE=os.path.abspath(a.license))
+    if a.notice:
+        env["USER_NOTICE"] = os.path.abspath(a.notice)
+    if not a.push:
+        env.setdefault("REGISTRY", "localhost")
+        env.setdefault("IMAGE_NAME", name)
+    else:
+        parts = a.push.split("/")
+        if len(parts) < 3:
+            raise Refused("--push REGISTRY/OWNER/NAME, e.g. ghcr.io/me/mymodel")
+        env.update(REGISTRY=parts[0], OWNER=parts[1], IMAGE_NAME="/".join(parts[2:]))
+    work = os.path.join(REPO, "build", "dist", name)
+    os.makedirs(work, exist_ok=True)
+
+    nat = native_arch()
+    engines = {}
+    for p in platforms:
+        ar = p.split("/")[1]
+        engines[ar] = engine_binary(ar, row["arch"], work)
+        if ar != nat and a.emulated_check:
+            say("# load check on linux/%s (emulated)" % ar)
+            load_check(ar, engines[ar], weights, work)
+    refarch = nat if nat in engines else platforms[0].split("/")[1]
+    say("# reference answer, exact mode, linux/%s" % refarch)
+    ref = reference(refarch, engines[refarch], weights, True, work)
+    extra = {"input": {"file": os.path.basename(a.model), "sha256": in_sha},
+             "build": {"command": "scripts/tie build " + " ".join(sys.argv[2:]), "platforms": platforms,
+                       "raw": raws, "llama_cpp": a.llama_cpp or ""}}
+    m = manifest(row, weights, report, ref, extra)
+    m["engine"]["version"] = env["VERSION"]
+    results = {}
+    for form in ["server"] + (["eval"] if a.eval else []):
+        m["form"] = form
+        path = write_manifest(m, os.path.join(out, "BUILD-%s.json" % form))
+        e = dict(env, BUILD_MANIFEST=path, WEIGHTS=weights)
+        if not a.push:
+            e["OCI_OUT"] = os.path.join(out, "%s-%s.oci.tar" % (name, form))
+            e["FORCE_TAG"] = "1"
+        run_dist("build-push.sh", [name, form], e)
+        tag = "%s/%s/%s:%s-%s-v%s" % (env["REGISTRY"] if "REGISTRY" in env else "ghcr.io", env["OWNER"],
+                                      env.get("IMAGE_NAME") or env["PROJECT"], form, name, env["VERSION"])
+        results[form] = ("%s (docker load -i; tag %s)" % (e["OCI_OUT"], tag)) if e.get("OCI_OUT") else "pushed as " + tag
+    for r in raws:
+        m["form"] = "raw-" + r
+        path = write_manifest(m, os.path.join(out, "BUILD-raw-%s.json" % r))
+        e = dict(env, BUILD_MANIFEST=path, WEIGHTS=weights, RAW_ARCH=r, STEPS="build pack")
+        run_dist("raw-image.sh", [name], e)
+        if a.ami:
+            e2 = dict(e, VISIBILITY="private", PUBLISH="yes")
+            e2.pop("STEPS", None)
+            run_dist("publish-aws.sh", [name], e2)
+    say("")
+    say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
+    for f, where in results.items():
+        say("  %s image: %s" % (f, where))
+    for r in raws:
+        say("  raw image (%s): build/dist/%s/raw/" % (r, name))
+    if ref.get("chat"):
+        say("  reference (exact, linux/%s): %r" % (refarch, ref["chat"]["text"][:120]))
+    say("  manifest: %s" % os.path.join(out, "BUILD-server.json"))
+    return 0
+
+
+# ------------------------------------------------------------------ verify
+def http_json(url, token=None, body=None, timeout=600):
+    req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    if token:
+        req.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def verify(a):
+    ok = True
+    man = json.load(open(a.manifest)) if a.manifest else None
+
+    def result(good, what):
+        nonlocal ok
+        say("%s %s" % ("ok  " if good else "FAIL", what))
+        ok = ok and good
+    if a.url:
+        url = a.url.rstrip("/")
+        served = http_json(url + "/v1/build", a.token)
+        result(served.get("schema") == SCHEMA, "GET /v1/build: schema %s" % served.get("schema"))
+        if man:
+            result(served == man, "the served manifest equals %s" % a.manifest)
+        man = man or served
+        chat = (man.get("reference") or {}).get("chat")
+        if chat:
+            r = http_json(url + "/v1/chat/completions", a.token,
+                          {"messages": chat["messages"], "max_tokens": chat["max_tokens"], "temperature": 0})
+            got = r["choices"][0]["message"]["content"]
+            result(got == chat["text"], "chat answer equals the reference (exact mode): %r" % got[:80])
+            if got != chat["text"]:
+                say("     reference: %r\n     a server not in exact mode answers otherwise: start it with TIE_EXACT=1" % chat["text"][:80])
+    if a.image:
+        tmp = tempfile.mkdtemp(prefix="tie-verify.")
+        try:
+            plat = ["--platform", a.platform] if a.platform else []
+            cid = docker("create", *plat, a.image, capture=True).stdout.strip()
+            try:
+                inside = None
+                if docker("cp", cid + ":/licenses/BUILD.JSON", os.path.join(tmp, "BUILD.JSON"), capture=True,
+                          check_rc=False).returncode == 0:
+                    inside = json.load(open(os.path.join(tmp, "BUILD.JSON")))
+                elif not man:
+                    raise Refused("%s has no /licenses/BUILD.JSON (built before scripts/tie): give --manifest" % a.image)
+                else:
+                    say("note: %s has no build manifest; checking it against %s" % (a.image, a.manifest))
+                docker("cp", cid + ":/asm-llm", os.path.join(tmp, "asm-llm"), capture=True)
+                has_model = not (inside or man)["model"].get("url")
+                if has_model:
+                    docker("cp", cid + ":/model/model.asmbin", os.path.join(tmp, "model"), capture=True)
+            finally:
+                docker("rm", cid, capture=True)
+            if has_model:
+                want = (inside or man)["model"]["sha256"]
+                result(sha256_of(os.path.join(tmp, "model")) == want, "model file in the image: sha256 %s" % want)
+            if inside is not None:
+                lab = json.loads(docker("image", "inspect", a.image, "--format", "{{json .Config.Labels}}",
+                                        capture=True).stdout or "{}") or {}
+                want = sha256_of(os.path.join(tmp, "BUILD.JSON"))
+                got = next((v for k, v in lab.items() if k.endswith(".build.manifest.sha256")), None)
+                result(got == want, "label build.manifest.sha256 equals the sha256 of /licenses/BUILD.JSON")
+                if man:
+                    result(inside == man, "/licenses/BUILD.JSON equals %s" % a.manifest)
+            man = man or inside
+            ref = man.get("reference") or {}
+            if ref.get("platform") and ref.get("platform") == (a.platform or ref["platform"]):
+                result(sha256_of(os.path.join(tmp, "asm-llm")) == ref.get("engine_sha256"),
+                       "engine binary is the one the reference was recorded with")
+            if a.rerun and ref.get("raw") and has_model:
+                arch = (a.platform or ref["platform"]).split("/")[1]
+                again = reference(arch, os.path.join(tmp, "asm-llm"), os.path.join(tmp, "model"), bool(ref.get("chat")), tmp)
+                for k in ("tokens", "logits_md5", "stdout_sha256"):
+                    result(again["raw"][k] == ref["raw"][k], "re-run on linux/%s: raw %s identical" % (arch, k))
+                if ref.get("chat"):
+                    result(again["chat"]["text"] == ref["chat"]["text"], "re-run on linux/%s: chat text identical" % arch)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if a.model:
+        if not man:
+            raise Refused("--model needs --manifest")
+        result(sha256_of(a.model) == man["model"]["sha256"], "%s: sha256 equals the manifest's" % a.model)
+    return 0 if ok else 1
+
+
+# ------------------------------------------------------------------ main
+def main(argv):
+    ap = argparse.ArgumentParser(prog="tie", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check", help="check a GGUF file against the engine's rules")
+    c.add_argument("model")
+    c.add_argument("--template-as", choices=["qwen3", "qwen35"])
+    c.add_argument("--raw", action="store_true", help="also the bare-metal image's limits")
+    c.add_argument("--write", metavar="FIXED.gguf", help="write the file with the known template, where it was replaced")
+    c.add_argument("--json", action="store_true")
+    b = sub.add_parser("build", help="build the images of a model")
+    b.add_argument("model", nargs="?", help="GGUF file or URL (a model of your own)")
+    b.add_argument("--row", help="a row of scripts/dist/models.tsv (the release)")
+    b.add_argument("--form", choices=["server", "eval", "raw"], default="server")
+    b.add_argument("--dry-run", action="store_true")
+    b.add_argument("--name")
+    b.add_argument("--base")
+    b.add_argument("--license")
+    b.add_argument("--notice")
+    b.add_argument("--sha256")
+    b.add_argument("--template-as", choices=["qwen3", "qwen35"])
+    b.add_argument("--platforms", default="linux/arm64,linux/amd64")
+    b.add_argument("--eval", action="store_true")
+    b.add_argument("--raw", default="")
+    b.add_argument("--ami", action="store_true")
+    b.add_argument("--push")
+    b.add_argument("--out")
+    b.add_argument("--llama-cpp", help="the llama.cpp commit the file was converted with (recorded)")
+    b.add_argument("--emulated-check", action="store_true",
+                   help="also load the file with the other platform's engine under emulation (slow; Docker Desktop's "
+                        "x86 emulation on Apple silicon does not run the x86 engine)")
+    v = sub.add_parser("verify", help="check a server, an image or a file against its manifest")
+    v.add_argument("--url")
+    v.add_argument("--token", default=os.environ.get("TIE_TOKEN"))
+    v.add_argument("--image")
+    v.add_argument("--platform")
+    v.add_argument("--rerun", action="store_true")
+    v.add_argument("--model")
+    v.add_argument("--manifest")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "check":
+            report, (g, fixed) = check(a.model, template_as=a.template_as, for_raw=a.raw)
+            if a.json:
+                say(json.dumps(report, indent=1, ensure_ascii=False))
+            else:
+                say("%s: %s, %d layers, dim %d, %d tokens (%d control or user-defined), %s; template %s"
+                    % (a.model, report["architecture"], report["layers"], report["dim"], report["vocab"],
+                       report["added_tokens"], ", ".join("%s %d" % kv for kv in report["tensor_types"].items()),
+                       report["template"].get("known_as") or report["template"]["action"]))
+                for t in report["added_token_list"]:
+                    say("  added token %d %r (%s): the model may write it; text in a prompt is not split into it" % (t["id"], t["text"], t["type"]))
+                for n in report["notes"]:
+                    say("note: " + n)
+            if fixed is not None and a.write:
+                g.write_with(a.write, "tokenizer.chat_template", fixed)
+                say("wrote %s" % a.write)
+            return 0
+        if a.cmd == "build":
+            if a.row:
+                return build_row(a)
+            if not a.model:
+                raise Refused("give a GGUF file or URL, or --row ROW")
+            return build_user(a)
+        return verify(a)
+    except Refused as e:
+        sys.stderr.write("tie: %s\n" % e)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

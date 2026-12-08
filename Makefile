@@ -2380,6 +2380,12 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 # lines. GGUF_IMAGE=1 (needs gdb) also compares the image the loader builds with that .asmbin.
 #   make test-gguf-x86 [GGUF_IMAGE=1] [GGUF_A64=1: Qwen3.5 Q4_K files byte for byte against the ARM64 exact build]
 #   make test-gguf-real-x86 GGUF=x.gguf [GGUF_ASMBIN=export.asmbin] [GGUF_IMAGE=1]
+# scripts/tie check on the generated files: what it refuses, the chat
+# template test and rewrite, and the engine on a rewritten file (same bytes).
+.PHONY: test-tie
+test-tie: $(TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET)
+
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(P1_OBJS) -o $@

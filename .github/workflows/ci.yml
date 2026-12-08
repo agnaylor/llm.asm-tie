@@ -56,6 +56,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-numpy
           python3 scripts/test_math.py
           make test-q4
+      - name: scripts/tie check and the template rewrite (make test-tie)
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-jinja2
+          make test-tie
       - name: Kernel is a valid Multiboot 1 image
         run: |
           sudo apt-get install -y --no-install-recommends grub-common
