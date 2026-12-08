@@ -111,6 +111,7 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `phi-4-mini-instruct-q8_0` | gguf (bartowski), 4.1 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#phi-4-mini-gguf)) |
 | `granite-3.1-2b-instruct-q8_0` | gguf (bartowski), 2.7 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)) |
 | `qwen3.6-35b-a3b-ud-q4_k_m` | fetch (Unsloth), 22.1 GB, downloaded on first start | amd64, arm64 | server image from 0.6.0 (no model inside); no smoke run in the release (a hosted runner has neither the disk nor the 25 GiB of memory) | none | M5 Max (ARM engine): correct answers, 24.4 GiB peak; x86 engine reads the same file ([MODELS.md](MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines)) |
+| `gemma-4-12b-it-q4_k_m` | gguf (Unsloth), 7.1 GB | amd64, arm64 | server image from 0.6.2; baked in like Mistral's 7.7 GB file (under GHCR's 10 GB per layer) | none: the file (7,121,861,440 B) is over FAT32's 4 GiB | M5 Max, Graviton4, c7i, c7a and GitHub's runners: one md5 of the exact-mode logits on every machine; 6 of 8 greedy answers equal llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)) |
 
 Reading it:
 

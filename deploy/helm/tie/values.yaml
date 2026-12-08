@@ -33,6 +33,7 @@ presets:
   mistral-7b-instruct-v0.3-q8_0: {memory: 10Gi}
   phi-4-mini-instruct-q8_0: {memory: 6Gi}
   granite-3.1-2b-instruct-q8_0: {memory: 4Gi}
+  gemma-4-12b-it-q4_k_m: {memory: 10Gi}
 
 replicaCount: 1
 

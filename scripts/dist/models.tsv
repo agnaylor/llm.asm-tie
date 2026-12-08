@@ -20,3 +20,4 @@ phi-4-mini-instruct-q8_0	phi-4-mini-instruct	q8_0	gguf	qwen3	microsoft/Phi-4-min
 granite-3.1-2b-instruct-q8_0	granite-3.1-2b-instruct	q8_0	gguf	qwen3	ibm-granite/granite-3.1-2b-instruct	unpinned	bartowski/granite-3.1-2b-instruct-GGUF	linux/amd64,linux/arm64	server	yes
 qwen3.6-35b-a3b-ud-q4_k_m	qwen3.6-35b-a3b	ud-q4_k_m	fetch	qwen35	Qwen/Qwen3.6-35B-A3B	unpinned	unsloth/Qwen3.6-35B-A3B-GGUF	linux/amd64,linux/arm64	server	yes
 gemma-4-12b-it-q8_0	gemma-4-12b-it	q8_0	gguf	qwen3	google/gemma-4-12B-it	unpinned	ggml-org/gemma-4-12B-it-GGUF	linux/amd64,linux/arm64	server	hold
+gemma-4-12b-it-q4_k_m	gemma-4-12b-it	q4_k_m	gguf	qwen3	google/gemma-4-12B-it	unpinned	unsloth/gemma-4-12b-it-GGUF	linux/amd64,linux/arm64	server	yes
