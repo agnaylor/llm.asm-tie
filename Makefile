@@ -2445,6 +2445,31 @@ test-phi3-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) \
 		$(if $(PHI3_VOCAB),--vocab-from $(PHI3_VOCAB) $(PRETOK_TEXTS))
 
+# Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
+# softcapping, a BPE vocabulary with merges; one of Q4_K, Q5_K and Q6_K matrices) against a
+# NumPy forward pass of llama.cpp's graph (aarch64/tests/gemma_test.py): token ids, chat ids,
+# logits at 24 and 1,100 positions (past the window and one attention chunk), the same bytes at
+# 1 and 3 threads and from every binary given, prompts read in chunks against one token at a
+# time, refusals (E2B / E4B, 26B-A4B, missing keys).
+#   make test-gemma-a64            exact and fast builds (under qemu on x86 hosts)
+#   make test-gemma-x86            the x86 engine
+#   make test-gemma-cross          x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-gemma-a64 test-gemma-x86 test-gemma-cross
+test-gemma-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+
+test-gemma-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		--bin "fastn=$(TARGET) --fast-native"
+
+test-gemma-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-cross --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET)
+
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
 		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
