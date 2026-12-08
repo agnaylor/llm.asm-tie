@@ -2882,7 +2882,7 @@ a front end's optional feature word after it) never coincide.
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS; other bits must be 0 |
+| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR; other bits must be 0 |
 | 4 | u32 | max_tokens, 0..8192 |
 | 8 | f32 | temperature, 0..100 (0 = greedy) |
 | 12 | f32 | top_p, (0, 1] |
@@ -2894,6 +2894,21 @@ With BIAS a block follows the last segment: u32 n (1..1024), then n times
 {u32 token id (< vocab size), f32 bias, -100..100}. Before every pick the
 bias is added to the logit of its token (an id listed twice gets both).
 With LOGPROBS every TOKEN frame is preceded by a LOGPROBS frame (below).
+
+With GRAMMAR a grammar block follows (after the bias block, if any): u32
+kind, u32 n, n bytes. Kind 1: any JSON object, n = 0. Kind 2: a JSON Schema
+of the subset in [docs/STRUCTURED.md](../docs/STRUCTURED.md), n at most
+16384. The engine compiles it into the slot's grammar (`jgram.s`,
+`shared/jgram.asm`) and from then on picks only tokens that continue a value
+of it: greedy takes the argmax if the grammar takes all its bytes, else (and
+always when sampling or with LOGPROBS) the logits of the refused ids become
+-inf before the argmax or the sampler; the end-of-text ids are allowed only
+once the value is complete, and only they once it is. LOGPROBS then describe
+the masked logits. A kind other than 1 or 2, or kind 1 with n > 0, is ERROR
+5; a block that does not fit the payload, ERROR 6; a schema the compiler
+refuses, ERROR 14 with its message (`schema/<path>: <reason>`, at most 239
+bytes); no memory for the slot's 1 MiB arena or the vocabulary tables (built
+once, at the first grammar), ERROR 12.
 
 Segment: u32 kind, u32 n, then data (no padding).
 Kind 1 TOKENS: n token ids (u32 each, each < vocab size).
@@ -2909,7 +2924,8 @@ lie inside the payload; token ids < vocab; the prompt buffer (8192 tokens)
 must hold every segment without truncation (TEXT: n bytes <= free slots,
 since BPE starts from one token per byte; CHAT: n + 16 <= free slots, the
 template's reserve); the bias block (count, inside the payload, ids, values;
-NaN and infinity are rejected); no bytes after the last segment or the bias
+NaN and infinity are rejected); the grammar block (kind, inside the payload,
+the schema); no bytes after the last segment, the bias block or the grammar
 block; total tokens >= 1 and <= context length.
 
 A valid request runs through the CLI's own `run_tokens` with `opt_chat = 1`,
@@ -3045,7 +3061,8 @@ header (reserved bits, CANCEL with payload), 2 unsupported version, 3 frame
 too large, 4 unknown frame type, 5 invalid request field, 6 malformed
 segment list, 7 token id out of range, 8 prompt too long, 9 empty prompt,
 10 unexpected frame during generation, 11 truncated frame, 12 out of memory
-(SCORE on a DeltaNet model), 13 slot busy (`--slots`). Codes 2, 3, 10
+(SCORE on a DeltaNet model, a grammar), 13 slot busy (`--slots`), 14 schema
+refused (GENERATE with GRAMMAR). Codes 2, 3, 10
 and 11 are fatal: the worker sends ERROR and exits with status 5 (after a
 bad length or version it cannot find the next frame boundary). All others
 reject one request.

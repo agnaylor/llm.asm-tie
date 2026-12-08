@@ -35,6 +35,12 @@ CLI and --chat REPL (make test-worker-a64, make test-worker-x86):
              prefix + groups): the LM head applied to each vector against
              the CLI's logits for the same token sequence, pass counts,
              repeatability, text segments, errors, cancel
+  grammar    GENERATE with GRAMMAR (structured output): the reply parses and
+             follows the schema, every token is one scripts/jgram_ref.py
+             allows, the LOGPROBS of refused ids are -inf, greedy replies
+             equal with and without the mask path, the same at -t 1, a
+             refused schema's ERROR 14 message is the reference's, errors
+             of the block; --grammar-out writes the ids (x86 vs ARM)
   fuzz       random malformed / truncated / oversized / mutated frames; the
              process must answer with ERROR/DONE frames or exit 0 or 5,
              never die by a signal or hang
@@ -63,7 +69,7 @@ import time
 VERSION = 1
 T_GENERATE, T_CANCEL, T_SCORE, T_POINT = 0x01, 0x02, 0x03, 0x04
 T_READY, T_TOKEN, T_DONE, T_ERROR, T_SCORED, T_LOGPROBS, T_HIDDEN = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
-F_RESET, F_THINK, F_SEED, F_LOGPROBS, F_BIAS = 1, 2, 4, 8, 16
+F_RESET, F_THINK, F_SEED, F_LOGPROBS, F_BIAS, F_GRAMMAR = 1, 2, 4, 8, 16, 32
 SEG_TOKENS, SEG_TEXT, SEG_CHAT, SEG_GROUP, SEG_CAND, SEG_MARK = 1, 2, 3, 4, 5, 6
 S_EOS, S_MAX, S_CTX, S_CANCEL, S_ERROR, S_SCORED, S_POINTED = 1, 2, 3, 4, 5, 6, 7
 D_CTX_RESET, D_KV_DISCARDED = 1, 2
@@ -110,16 +116,23 @@ def seg_chat(b):
 
 
 def generate_payload(segments, max_tokens=16, temp=0.0, top_p=0.95, seed=None,
-                     reset=True, think=False, flags=None, reserved=0, nseg=None, top_n=None, bias=None):
-    """top_n: LOGPROBS with that many top ids; bias: [(token id, bias)]."""
+                     reset=True, think=False, flags=None, reserved=0, nseg=None, top_n=None, bias=None,
+                     grammar=None):
+    """top_n: LOGPROBS with that many top ids; bias: [(token id, bias)];
+    grammar: (kind, schema bytes), or raw block bytes."""
     if flags is None:
         flags = ((F_RESET if reset else 0) | (F_THINK if think else 0) | (F_SEED if seed is not None else 0) |
-                 (F_LOGPROBS if top_n is not None else 0) | (F_BIAS if bias is not None else 0))
+                 (F_LOGPROBS if top_n is not None else 0) | (F_BIAS if bias is not None else 0) |
+                 (F_GRAMMAR if grammar is not None else 0))
     hdr = struct.pack("<IIffQII", flags, max_tokens, temp, top_p, seed or 0,
                       len(segments) if nseg is None else nseg, reserved or top_n or 0)
     tail = b""
     if bias is not None:
         tail = struct.pack("<I", len(bias)) + b"".join(struct.pack("<If", t, b) for t, b in bias)
+    if isinstance(grammar, (bytes, bytearray)):
+        tail += grammar
+    elif grammar is not None:
+        tail += struct.pack("<II", grammar[0], len(grammar[1])) + grammar[1]
     return hdr + b"".join(segments) + tail
 
 
@@ -238,7 +251,7 @@ class Worker:
 
     def result(self, timeout=None, on_token=None):
         """Read frames of one request -> dict(kind='done'|'error'|'eof', ...)."""
-        toks, data, scores, raw, lps, hid = [], b"", [], b"", [], []
+        toks, data, scores, raw, lps, hid, tbytes = [], b"", [], b"", [], [], []
         while True:
             f = self.read_frame(timeout)
             if f is None:
@@ -277,6 +290,7 @@ class Worker:
                 if lps and len(lps) != len(toks) + 1:
                     raise AssertionError("TOKEN without its LOGPROBS frame")
                 toks.append(tid)
+                tbytes.append(p[8:])
                 data += p[8:]
                 if on_token:
                     on_token(len(toks))
@@ -289,7 +303,8 @@ class Worker:
                                          % (ngen, len(toks) + len(scores) + len(hid)))
                 if lps and len(lps) != len(toks):
                     raise AssertionError("%d LOGPROBS frames for %d tokens" % (len(lps), len(toks)))
-                return dict(kind="done", ids=toks, text=data, scores=scores, raw=raw, lps=lps, hidden=hid, stop=stop, flags=flags, n_prompt=npr,
+                return dict(kind="done", ids=toks, text=data, scores=scores, raw=raw, lps=lps, hidden=hid, stop=stop,
+                            flags=flags, n_prompt=npr, tok_bytes=tbytes,
                             n_gen=ngen, prefill_ns=pre, decode_ns=dec, pos=pos, max_seq=mseq)
             elif ftype == T_ERROR:
                 code, ln = struct.unpack("<II", p[:8])
@@ -680,6 +695,128 @@ def mutate(rng, base):
         else:
             b += bytes(rng.randrange(256) for _ in range(rng.randint(1, 8)))
     return bytes(b)
+
+
+GRAMMARS = [
+    (2, {"type": "object", "properties": {
+        "invoice_number": {"type": "string", "maxLength": 8}, "date": {"type": "string", "format": "date"},
+        "currency": {"enum": ["USD", "EUR", "GBP"]},
+        "lines": {"type": "array", "maxItems": 2, "items": {"type": "object", "properties": {
+            "description": {"type": "string", "maxLength": 6}, "amount": {"type": "number", "minimum": 0, "maximum": 999}},
+            "required": ["description", "amount"], "additionalProperties": False}},
+        "total": {"type": "number", "exclusiveMinimum": 0}, "paid": {"type": "boolean"},
+        "notes": {"type": ["string", "null"], "maxLength": 3}},
+        "required": ["invoice_number", "date", "currency", "lines", "total", "paid", "notes"]}),
+    (2, {"enum": ["red", "green", "blue", 42, None]}),
+    (2, {"type": "integer", "minimum": -40, "maximum": 1200}),
+    (2, {"type": "array", "items": {"type": "string", "pattern": "^[a-z]{1,4}$"}, "minItems": 1, "maxItems": 3}),
+    (1, None),
+]
+
+
+def g_grammar(cfg):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+    import jgram_ref as R
+    import test_jgram as T
+    w = Worker(cfg, S1).start()
+    out = []
+    eos = (w.ready["eos1"], w.ready["eos2"])
+    prompt = [seg_chat(b"Extract the invoice: ACME-1, 2024-03-05, 3 widgets at 4.50 USD")]
+
+    def replay(root, r, tag, lps=None):
+        """every token one the reference allows; the LOGPROBS of refused ids -inf"""
+        m = R.Matcher(root)
+        o = 0
+        for i, tid in enumerate(r["ids"]):
+            if lps is not None:
+                for t2, lp, tb in lps[i][1]:
+                    if t2 in eos:
+                        ok = m.can_finish()
+                    elif not tb:
+                        continue
+                    else:
+                        snap = m.snapshot()
+                        ok = m.feed_bytes(tb) == len(tb)
+                        m.restore(snap)
+                    if ok != (lp != float("-inf")):
+                        check(False, "%s step %d: id %d %r logprob %r, the grammar %s it" % (
+                            tag, i, t2, tb, lp, "allows" if ok else "refuses"))
+                        return False
+            tb = r["toks"][i]
+            if m.feed_bytes(tb) != len(tb):
+                check(False, "%s: token %d %r refused by the reference after %r" % (tag, i, tb, r["text"][:o]))
+                return False
+            o += len(tb)
+        if r["stop"] == S_EOS and not m.can_finish():
+            check(False, "%s: ended before the value is complete: %r" % (tag, r["text"]))
+            return False
+        return True
+
+    def run(wk, kind, src, **kw):
+        return wk.request(prompt, grammar=(kind, src), **kw)
+
+    for kind, schema in GRAMMARS:
+        src = json.dumps(schema).encode() if schema is not None else b""
+        root = R.compile_schema(kind, src)
+        sobj = schema if schema is not None else {"type": "object"}
+        for kw in (dict(), dict(temp=0.9, seed=3), dict(temp=1.3, top_p=0.85, seed=17)):
+            tag = "%s %s" % (src[:40], kw)
+            r = run(w, kind, src, max_tokens=500, **kw)
+            if not check(r["kind"] == "done", "%s: %r" % (tag, r)):
+                continue
+            r["toks"] = r["tok_bytes"]
+            out.append(r["ids"])
+            if kind == 1 and r["stop"] != S_EOS:      # any object: unbounded, a prefix of one
+                replay(root, r, tag)
+                continue
+            if not check(r["stop"] == S_EOS, "%s: stop %d after %d tokens" % (tag, r["stop"], len(r["ids"]))):
+                continue
+            try:
+                v = json.loads(r["text"].decode("utf-8"))
+            except Exception as e:
+                check(False, "%s: reply does not parse: %r (%s)" % (tag, r["text"][:200], e))
+                continue
+            check(T.validate(v, sobj, sobj), "%s: reply does not follow the schema: %r" % (tag, r["text"][:200]))
+            replay(root, r, tag)
+            # with LOGPROBS the mask is applied at every step: greedy gives the same ids
+            r2 = run(w, kind, src, max_tokens=500, top_n=20, **kw)
+            if check(r2["kind"] == "done", "%s logprobs: %r" % (tag, r2)):
+                r2["toks"] = r2["tok_bytes"]
+                check(r2["ids"] == r["ids"], "%s: ids differ with LOGPROBS" % tag)
+                replay(root, r2, tag + " logprobs", r2["lps"])
+    # one thread: the same ids
+    w1 = Worker(cfg, S1, threads=1).start()
+    for kind, schema in GRAMMARS[:2]:
+        src = json.dumps(schema).encode() if schema is not None else b""
+        a = run(w, kind, src, max_tokens=500, temp=0.9, seed=3)
+        b = run(w1, kind, src, max_tokens=500, temp=0.9, seed=3)
+        check(a["ids"] == b["ids"], "-t 1: ids differ for %s" % src[:40])
+    check(w1.stop() == 0, "worker -t 1 exit")
+    # errors of the block; the worker serves on
+    for raw, code in ((struct.pack("<II", 3, 0), E_FIELD), (struct.pack("<II", 1, 1) + b"x", E_FIELD),
+                      (struct.pack("<II", 2, 50) + b"{}", E_SEGMENT), (struct.pack("<I", 2), E_SEGMENT),
+                      (struct.pack("<II", 2, 2) + b"{}" + b"z", E_SEGMENT)):
+        r = w.request(prompt, grammar=raw, max_tokens=4)
+        check(r["kind"] == "error" and r["code"] == code, "grammar block %r: %r" % (raw[:12], r))
+    for src in (b'{"type": "strin"}', b'{"properties": {"a": {"type": "string", "pattern": "(a"}}}', b"[", b'{"$ref": "#/x"}'):
+        try:
+            R.compile_schema(2, src)
+            want = None
+        except R.SchemaError as e:
+            want = str(e)
+        r = run(w, 2, src, max_tokens=4)
+        check(r["kind"] == "error" and r["code"] == 14 and r["msg"] == want[:239],
+              "schema %r: %r, want %r" % (src, r, want))
+    fresh = w.request(prompt, max_tokens=12)
+    w2 = Worker(cfg, S1).start()
+    ref = w2.request(prompt, max_tokens=12)
+    check(fresh["ids"] == ref["ids"], "a plain request after grammar requests differs from a fresh one")
+    check(w2.stop() == 0, "worker exit")
+    check(w.stop() == 0, "worker exit")
+    if cfg.grammar_out:
+        with open(cfg.grammar_out, "w") as f:
+            for ids in out:
+                f.write(",".join(map(str, ids)) + "\n")
 
 
 def g_fuzz(cfg):
@@ -1271,7 +1408,7 @@ def g_q4(cfg):
 
 GROUPS = [("ready", g_ready), ("single", g_single), ("session", g_session), ("continue", g_continue),
           ("limits", g_limits), ("cancel", g_cancel), ("errors", g_errors), ("score", g_score), ("logprobs", g_logprobs),
-          ("point", g_point),
+          ("point", g_point), ("grammar", g_grammar),
           ("fuzz", g_fuzz),
           ("q4", g_q4)]
 
@@ -1290,6 +1427,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--score-out", default="", help="write the score group's SCORED payloads to this file")
     ap.add_argument("--point-out", default="", help="write the point group's HIDDEN payloads to this file")
+    ap.add_argument("--grammar-out", default="", help="write the grammar group's token ids to this file")
     ap.add_argument("--arch", choices=["qwen3", "qwen35"], default="qwen3",
                     help="qwen35: the .asmbin v3 fixtures (gen_synth_model.py --arch qwen35)")
     ap.add_argument("--engine-args", default="",

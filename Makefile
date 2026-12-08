@@ -108,7 +108,8 @@ P1_SHARED_OBJS := \
 	$(BUILD)/pretok.o \
 	$(BUILD)/transformer.o \
 	$(BUILD)/gguf.o \
-	$(BUILD)/arch.o
+	$(BUILD)/arch.o \
+	$(BUILD)/jgram.o
 
 P1_OBJS := $(P1_SHARED_OBJS) $(BUILD)/main.o
 
@@ -122,7 +123,7 @@ TEST_OBJS := \
 Q35_BUILD  := $(BUILD)/q35
 Q35_TARGET := $(BUILD)/asm-llm-qwen35
 Q35_AFLAGS := -f elf64 -DFAST_Q8=1 -DQWEN35=1 -I$(SHARED_DIR)/
-Q35_OBJS   := $(foreach o,syscalls math matmul threads tokenizer pretok transformer gguf main,$(Q35_BUILD)/$(o).o)
+Q35_OBJS   := $(foreach o,syscalls math matmul threads tokenizer pretok transformer gguf jgram main,$(Q35_BUILD)/$(o).o)
 
 TEST_Q4_OBJS := \
 	$(BUILD)/syscalls.o \
@@ -247,6 +248,23 @@ q4-avx-guard:
 .PHONY: test-q4
 test-q4: $(TEST_Q4)
 	$(PYTHON) scripts/test_q4.py --bin $(TEST_Q4)
+
+# Structured output: the grammar code (shared/jgram.asm) against the reference
+# model (scripts/jgram_ref.py) through a test binary; test-jgram runs the ARM
+# code (aarch64/jgram.s, under A64_RUN) beside it and compares the bytes.
+TEST_JGRAM := $(BUILD)/test_jgram
+$(BUILD)/test_jgram.o: $(P1_DIR)/test_jgram.asm | $(BUILD)
+	$(NASM) $(AFLAGS) $< -o $@
+
+$(TEST_JGRAM): $(BUILD)/test_jgram.o $(BUILD)/jgram.o
+	$(LD) $(LDFLAGS) $^ -o $@
+
+.PHONY: test-jgram-x86 test-jgram
+test-jgram-x86: $(TEST_JGRAM)
+	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
+
+test-jgram: $(TEST_JGRAM) $(A64_JGRAM_TEST)
+	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 
 # Batched Q8_0 kernels byte for byte: AVX2, AVX-512 VNNI (where the CPU has
 # it) and the 1-token kernel (python3 + numpy). Q8B_FLAGS=--need-vnni fails
@@ -681,7 +699,8 @@ A64_DUAL_TARGET  := $(A64_DDIR)/asm-llm
 A64_FAST_TARGET  := $(A64_FDIR)/asm-llm
 A64_P1_OBJS      := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_BUILD)/$(A64_MODE)/matmul.o \
                     $(A64_BUILD)/threads.o $(A64_BUILD)/tokenizer.o $(A64_BUILD)/pretok.o $(A64_BUILD)/transformer.o \
-                    $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/arch.o $(A64_BUILD)/main.o
+                    $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/arch.o $(A64_BUILD)/jgram.o \
+                    $(A64_BUILD)/main.o
 A64_COMMON_OBJS  := $(filter-out %/matmul.o,$(A64_P1_OBJS))
 # same link order as A64_P1_OBJS, so build/a64/asm-llm equals the per-mode binary
 A64_P1_TMPL      := $(foreach o,$(A64_P1_OBJS),$(if $(filter %/matmul.o,$(o)),@MM@,$(o)))
@@ -1484,6 +1503,15 @@ Q4_PY         := $(A64_DIR)/tests/fast_q4_kernels.py
 Q4_E2E_FILTER ?= ^q4-|^tdet-q4
 Q4_KT_FAST    := --kt plain-v19:$(A64_VDIR)/kt_a64-v19 --kt plain-v2:$(A64_VDIR)/kt_a64-v2 \
                  $(foreach k,$(Q4_KERNELS),--kt rt-$(k):$(A64_RDIR)/kt_a64-$(k))
+# Structured output on ARM: aarch64/jgram.s against scripts/jgram_ref.py
+A64_JGRAM_TEST := $(A64_BUILD)/jgram_test
+$(A64_JGRAM_TEST): $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+
+.PHONY: test-jgram-a64
+test-jgram-a64: $(A64_JGRAM_TEST)
+	$(PYTHON) scripts/test_jgram.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
+
 .PHONY: test-q4-a64 test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-plant-a64
 
 test-q4-kernels-a64: $(A64_KT) $(A64_VDIR)/kt_a64-v19 $(A64_VDIR)/kt_a64-v2 \
