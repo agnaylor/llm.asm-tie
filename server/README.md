@@ -28,6 +28,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite or phi3 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
+| `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
 | `GET /metrics` | Prometheus text format |
@@ -691,6 +692,7 @@ Every flag has an environment variable; the flag wins.
 | `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
+| `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |

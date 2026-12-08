@@ -57,6 +57,7 @@ type Config struct {
 	APIKey             string // the bearer token itself, from -api-key or the file
 	APIKeyFile         string
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
+	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
 }
 
 func env(name, def string) string {
@@ -117,6 +118,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.TLSClientCA, "tls-client-ca", "TLS_CLIENT_CA", "", "CA file (PEM): require a client certificate signed by it (needs -tls-cert and -tls-key)")
 	str(&c.APIKeyFile, "api-key-file", "API_KEY_FILE", "", "file with the bearer token (its first line); not together with -api-key")
 	str(&c.KevHead, "kev-head", "KEV_HEAD", "", "head file of a Kev decision model (written by export_weights.py --kev as MODEL.kev): enables POST /v1/systemone")
+	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by scripts/tie build, served at GET /v1/build; a missing file: 404")
 	// not through str: the usage text shows a default, and the token must not appear there
 	c.APIKey = os.Getenv("API_KEY")
 	fs.Func("api-key", "bearer token: require 'Authorization: Bearer <token>' except on /healthz and /readyz (env API_KEY)", func(v string) error {
@@ -461,6 +463,10 @@ func main() {
 		}
 		log.Info("kev head", "base", srv.kev.Base, "dim", srv.kev.Dim, "head_dim", srv.kev.HeadDim,
 			"temperature", srv.kev.Temperature)
+	}
+	if srv.build, err = loadBuildManifest(cfg.BuildManifest); err != nil {
+		log.Error("build manifest", "err", err)
+		os.Exit(1)
 	}
 	baseCtx, cancelAll := context.WithCancel(context.Background())
 	hs := newHTTPServer(cfg, srv.Handler(), tlsConf, baseCtx, log)

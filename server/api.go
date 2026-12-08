@@ -33,6 +33,7 @@ type Server struct {
 	started  time.Time
 	draining atomic.Bool
 	kev      *KevHead // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
+	build    []byte   // build manifest (-build-manifest); nil: GET /v1/build answers 404
 }
 
 func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
@@ -113,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 		s.handleRerank(w, r)
 	})
 	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("GET /v1/build", s.handleBuild)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, "ok\n")
