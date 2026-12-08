@@ -66,6 +66,7 @@ scripts/tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [opt
 | `--raw arm64,amd64` | raw bare-metal images (model under 4 GiB) |
 | `--ami` | a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
 | `--push REGISTRY/OWNER/NAME` | push to your registry; without it the images are written as OCI archives under `build/tie/NAME/` |
+| `--attest` | the server image can attest: TPM attestation and signed receipts on a confidential VM ([ATTESTATION.md](ATTESTATION.md)); without it the image has no TPM code and `TIE_ATTEST=1` stops the server at start |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
 | `--llama-cpp COMMIT` | recorded in the manifest |
 | `--emulated-check` | see [What is checked](#what-is-checked) |
@@ -143,6 +144,7 @@ GGUF Q4_0 is refused rather than converted: the engine's Q4_0 rows have another 
 | `engine` | TIE version, commit, source |
 | `reference` | the exact-mode answers: `raw` (prompt, generated token ids, logits md5, stdout sha256) and `chat` (one user message, the text), the platform it was recorded on and the engine binary's sha256 |
 | `build` | the command, platforms, raw images, llama.cpp commit |
+| `attest` | server manifest only: whether the image's server was built with attestation (`--attest`; also the label `…build.attest`) |
 
 Exact mode gives the same bytes on every chip and thread count ([VERIFICATION.md](VERIFICATION.md#what-exact-means)), so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. This is the groundwork for attested deployments and signed answers.
 
@@ -187,4 +189,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` end to end (a full `tie build --attest` and the resulting image on a confidential VM; the server binary it builds is tested, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

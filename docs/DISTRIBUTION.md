@@ -835,6 +835,7 @@ line, none of which is fixed yet.
 | llm.asm upstream (x86 engine, format, exporter) | MIT | "Copyright (c) 2026 Alexey Fateev (alesha-pro)" | `LICENSE` of this repository |
 | ARM64 engine, bare-metal platform, server | MIT | `COPYRIGHT_NOTICE`, to be decided | - |
 | Go runtime and standard library in `/server` | BSD-3-Clause | "Copyright 2009 The Go Authors." | `LICENSE` of the Go distribution |
+| go-tpm and golang.org/x/sys in `/server`, images built with `--attest` only | Apache-2.0; BSD-3-Clause | "Copyright (c) 2018, Google LLC"; "Copyright 2009 The Go Authors." | `LICENSE` of each module |
 | Qwen3-0.6B, 1.7B, 4B | Apache-2.0 | "Copyright 2024 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |

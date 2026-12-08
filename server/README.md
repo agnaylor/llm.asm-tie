@@ -1,7 +1,8 @@
 # server: HTTP front end for asm-llm
 
-A static Go binary (standard library only; go-tpm and go-sev-guest for
-attestation) that runs `asm-llm --worker` as a
+A static Go binary (standard library only; built with `-tags attest` it
+adds go-tpm for attestation, docs/ATTESTATION.md; the verifier
+`cmd/tie-attest` is a separate binary) that runs `asm-llm --worker` as a
 supervised child process and serves an OpenAI-compatible API. Either engine
 works: the AArch64 port or the original x86-64 build; both speak the same
 worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
@@ -30,7 +31,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3 or gemma4 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
-| `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: TPM quote over the nonce (16 to 64 bytes), the engine, server, manifest and model digests measured into a PCR at start, the receipt key and, on an Azure confidential VM, the SEV-SNP report that ties the vTPM to AMD's chain ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off |
+| `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: TPM quote over the nonce (16 to 64 bytes), the engine, server, manifest and model digests measured into a PCR at start, the receipt key and, on an Azure confidential VM, the SEV-SNP report that ties the vTPM to AMD's chain ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off or not built in |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
 | `GET /metrics` | Prometheus text format |
@@ -772,7 +773,7 @@ Every flag has an environment variable; the flag wins.
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI, x86 CPUs without AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
-| `-attest` | `TIE_ATTEST` | off | measure the engine, this binary, the build manifest and the model into a TPM PCR before the engine starts, and serve `GET /v1/attestation`; the server does not start if the TPM refuses ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
+| `-attest` | `TIE_ATTEST` | off | measure the engine, this binary, the build manifest and the model into a TPM PCR before the engine starts, and serve `GET /v1/attestation`; the server does not start if the TPM refuses, or if it was built without `-tags attest` ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
 | `-receipts` | `TIE_RECEIPTS` | off | with `-attest`: every chat answer carries `tie_receipt` (a field of the answer; streamed: an event before `[DONE]`), signed by a TPM key that works only while the PCR holds the measured value; an answer that cannot be signed is an error |
 | `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | TPM device (in a container: `--device /dev/tpmrm0 --group-add <tss gid>`) |
 | `-attest-pcr` | `ATTEST_PCR` | 15 | PCR for the measurements, 8..15 |

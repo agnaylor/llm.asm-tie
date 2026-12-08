@@ -6,12 +6,18 @@ engine binary, server binary, build manifest and model file it runs. With
 `TIE_RECEIPTS=1` every answer carries a receipt that ties the request and
 the answer to that evidence. `scripts/tie verify --attest URL` checks both.
 
-Off by default; exact mode, the API and every other behaviour are unchanged
-when it is off. Built and run for the container (`server/`) on Azure
-confidential VMs with AMD SEV-SNP; the bare-metal image does not attest yet
+Not in the default images: the server links the TPM code only when built
+with `-tags attest` ([Building](#building-an-image-that-attests)). The
+published images, and anything built without `--attest`, have none; there
+`TIE_ATTEST=1` or `TIE_RECEIPTS=1` stops the server at start ("this image
+was built without attestation; build with tie build --attest") and
+`GET /v1/attestation` answers 404. Off at run time too until asked for;
+exact mode, the API and every other behaviour are unchanged when it is off.
+Built and run for the container (`server/`) on Azure confidential VMs with
+AMD SEV-SNP; the bare-metal image does not attest yet
 ([below](#the-bare-metal-image)).
 
-[What it proves](#what-it-proves) · [Running it](#running-it) ·
+[What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [Receipts](#receipts) · [Libraries](#libraries-and-what-each-does) ·
 [Clouds](#clouds) · [Limits](#limits-and-unknowns) ·
@@ -65,6 +71,27 @@ distribution image with SSH access is not a sealed one. The bare-metal
 image, where nothing else runs, removes this layer
 ([below](#the-bare-metal-image)).
 
+## Building an image that attests
+
+```bash
+scripts/tie build FILE.gguf --name NAME ... --attest          # a model of your own
+scripts/tie build --row ROW --form server --attest            # a row of models.tsv
+make image-server ATTEST=1 ...                                # the Dockerfile directly
+make build/server/server-attest-linux-amd64                   # the server binary alone
+```
+
+`--attest` sets the Dockerfile's build argument `ATTEST=1`, which builds the
+front end with `go build -tags attest` (still static, `CGO_ENABLED=0`). The
+server image's build manifest records it (`"attest": true` in
+`/licenses/BUILD.JSON`, measured into the PCR with the rest) and so does the
+label `io.github.jpr5.tie.build.attest`. Without the tag (`attest_off.go`)
+the binary is standard library only: no go-tpm, no `server/internal/attest`.
+
+We publish no attesting images: an attested deployment should pin the
+digests of an image its owner built (`--manifest`), and the default image
+stays free of code it does not use. `-attest` variants of the published
+server images are a possible later addition if there is demand.
+
 ## Running it
 
 On an Azure confidential VM (DCasv5/DCadsv5, DCasv6/ECasv6; Linux with a
@@ -75,7 +102,7 @@ vTPM, e.g. `Canonical:ubuntu-24_04-lts:cvm:latest`, security type
 docker run -d -p 8080:8080 --read-only \
   --device /dev/tpmrm0 --group-add "$(getent group tss | cut -d: -f3)" \
   -e TIE_ATTEST=1 -e TIE_RECEIPTS=1 -e TIE_EXACT=1 -e API_KEY_FILE=/run/secrets/token ... \
-  ghcr.io/jpr5/tie:server-qwen3-0.6b
+  IMAGE       # built with --attest
 ```
 
 At start, before the engine reads the model, the server hashes
@@ -175,12 +202,13 @@ every signature; the server only marshals TPM commands. The verifier uses:
 | library | used for |
 |---|---|
 | Go standard library | SHA-256 (measurements, nonce, replay), crypto/rsa (quote and certify signatures, PKCS#1 v1.5), crypto/ecdsa (receipt signatures), crypto/x509 and encoding/asn1 (certificates), crypto/rand (nonce) |
-| [go-tpm](https://github.com/google/go-tpm) `tpm2` (Google, BSD-3) | TPM 2.0 command and structure marshalling on the server (`/dev/tpmrm0`) and parsing in the verifier; TPM Names; the PolicyPCR digest |
+| [go-tpm](https://github.com/google/go-tpm) `tpm2` (Google, Apache-2.0) | TPM 2.0 command and structure marshalling on the server (`/dev/tpmrm0`) and parsing in the verifier; TPM Names; the PolicyPCR digest |
 | [go-sev-guest](https://github.com/google/go-sev-guest) `abi`, `verify` (Google, Apache-2.0) | parsing the SNP report, checking its signature and the VCEK/ASK/ARK chain against AMD's embedded roots (verifier only; not linked into the server) |
 | [go-tpm-tools](https://github.com/google/go-tpm-tools) `simulator` (tests only) | the TCG reference TPM (Microsoft's ms-tpm-20-ref, C, cgo) for `make test-attest` |
 
-The server binary links go-tpm only (its default build is still static,
-`CGO_ENABLED=0`).
+Only a server built with `-tags attest` links go-tpm (and still builds
+static, `CGO_ENABLED=0`); the default server links no module outside the
+standard library. The verifier is its own binary.
 
 ## Clouds
 
@@ -271,7 +299,7 @@ TCG2 measurements, then the endpoint.
   or PCR value; the PCR extended after start (evidence fails, the receipt
   key refuses to sign); a restart on the same TPM; an absent manifest; the
   Azure user-data index defined on first use; the HTTP path, plain and
-  streamed receipts. The verifier against evidence recorded on Azure
+  streamed receipts (the server with `-tags tpmsim,attest`). The verifier against evidence recorded on Azure
   (`server/internal/attest/verify/testdata`): it verifies, and a flipped
   byte in the SNP report, changed runtime data, another nonce, another
   launch measurement, another manifest and a missing VCEK each fail.
@@ -288,7 +316,14 @@ TCG2 measurements, then the endpoint.
   check: the measured model is not the manifest's. The tampered evidence
   with the genuine digest written in failed the replay. With attestation
   off: `/v1/attestation` 404, answers without `tie_receipt`.
-- Not tested: TDX; Azure DCasv6 and other sizes or regions (other
+- The default build (CI job `attest`): no go-tpm or `internal/attest`
+  symbols (`go tool nm`), no module dependency (`go version -m`), static on
+  amd64 and arm64; `TIE_ATTEST=1` and `TIE_RECEIPTS=1` refused at start,
+  `/v1/attestation` 404. It is 0.6 MB smaller (linux/amd64 7.7 MB against
+  8.4 MB stripped).
+- Not tested: an image built with `scripts/tie build --attest` on a
+  confidential VM (the Azure run above used the same server code built
+  before the build tag existed); TDX; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
   events on a real vTPM; `--fetch-certs` against AMD's KDS; the arm64
   server (no confidential VMs exist for it).

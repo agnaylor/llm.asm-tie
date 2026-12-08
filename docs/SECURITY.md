@@ -21,8 +21,9 @@ image takes its token from the user data it serves), the boot volume with
 `LLM.CFG`, and the model file's integrity. A model file that is truncated or damaged must be refused
 with an error line; it is not treated as an attacker's input beyond that.
 
-Attestation (container, optional, `TIE_ATTEST=1` on an Azure confidential
-VM) takes the host out of one question: which engine and model are
+Attestation (container, optional: an image built with `scripts/tie build
+--attest`, run with `TIE_ATTEST=1` on an Azure confidential VM) takes the
+host out of one question: which engine and model are
 running. A client checks a vTPM quote, rooted in AMD's signature chain,
 over the measured engine, server, build manifest and model, and receipts
 signed by a vTPM key bound to those measurements; the guest OS stays
@@ -153,7 +154,13 @@ Container (`server/`):
 - The engine validates every request frame again (lengths, counts, token
   ids below the vocabulary size, sampling ranges) and answers a bad one
   with an error ([DESIGN.md](../aarch64/DESIGN.md), "Worker mode").
-- Attestation (`TIE_ATTEST=1`, off by default): the engine, the server,
+- The default server binary is standard library only: no module outside
+  Go's standard library is linked (CI checks `go version -m` and the
+  symbol table). The TPM code (go-tpm, `server/internal/attest`) is linked
+  only into a server built with `-tags attest` (`scripts/tie build
+  --attest`); the default build refuses `TIE_ATTEST` and `TIE_RECEIPTS` at
+  start. The published images are default builds.
+- Attestation (images built with `--attest`; `TIE_ATTEST=1`, off by default): the engine, the server,
   the build manifest and the model are hashed and extended into a TPM PCR
   before the engine starts; `GET /v1/attestation` (behind the token) gives
   a quote over the client's nonce and, on Azure, the SEV-SNP report that
@@ -228,8 +235,8 @@ machine and file, in jinja2's sandbox, never in an image
   (`GET /v1/build`, `/licenses/BUILD.JSON`) records the sha256 and an
   exact-mode reference answer for that check (`scripts/tie verify`); the
   engine does not hash the file at load, and the manifest is only as
-  trustworthy as the image's signature. The container server with
-  `TIE_ATTEST=1` hashes it at start and proves the digest to clients
+  trustworthy as the image's signature. A container server built
+  with `--attest` and run with `TIE_ATTEST=1` hashes it at start and proves the digest to clients
   ([ATTESTATION.md](ATTESTATION.md)); the bare-metal image does not.
 - **Attestation's limits.** It proves what the server measured, so it is
   as good as the guest OS (root on the VM can measure the right files and
