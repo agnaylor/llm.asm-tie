@@ -249,6 +249,21 @@
   <div class="dots" id="dots" role="tablist" aria-label="Choose a case"></div>
   </section>
 
+  <h2>It runs on CPU you already pay for</h2>
+  <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
+  <figure class="demo-window wide fit" aria-label="Eight percent of a hundred CPU cells lit">
+    <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>kubernetes clusters on AWS, GCP and Azure, 2025</span></div>
+    <div class="util">
+      <div class="util-grid" id="util-grid"></div>
+      <div class="util-nums">
+        <div class="util-num"><strong data-count-from="100">8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
+        <div class="util-num"><strong data-count-from="0">69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
+      </div>
+    </div>
+    <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
+  </figure>
+  <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
+
   <h2 id="trust">Why you can trust it</h2>
   <figure class="demo-window wide" aria-label="Software stack comparison">
     <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>what runs on the box</span></div>
@@ -278,21 +293,6 @@
     <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image.</dd></div>
     <div><dt>Data never leaves your network</dt><dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped.</dd></div>
   </dl>
-
-  <h2>It runs on CPU you already pay for</h2>
-  <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier.</p>
-  <figure class="demo-window wide fit" aria-label="Eight percent of a hundred CPU cells lit">
-    <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>kubernetes clusters on AWS, GCP and Azure, 2025</span></div>
-    <div class="util">
-      <div class="util-grid" id="util-grid"></div>
-      <div class="util-nums">
-        <div class="util-num"><strong data-count-from="100">8%</strong><span>average CPU utilization. The rest is already paid for.</span></div>
-        <div class="util-num"><strong data-count-from="0">69%</strong><span>CPU overprovisioning, up from 40% a year earlier.</span></div>
-      </div>
-    </div>
-    <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
-  </figure>
-  <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
 
   <h2 id="decide">More than chat</h2>
   <p>TIE serves chat like any OpenAI-compatible endpoint. But most of these jobs are a choice: route this ticket, flag this message, pick a category. TIE answers those directly. You send the input and the questions; it scores every allowed answer in one pass and returns a probability for each. No coaxing JSON out of a model, no parsing, no answer outside the set.</p>
