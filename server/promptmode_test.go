@@ -13,8 +13,10 @@ const (
 	spr  = "processor\t: 0\nvendor_id\t: GenuineIntel\nflags\t\t: fpu sse2 avx2 avx512f avx512dq avx512bw avx512vl avx512_vnni amx_bf16 amx_tile amx_int8\n\nprocessor\t: 1\nflags\t\t: fpu\n"
 	zen4 = "processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu sse2 avx2 avx512f avx512dq avx512bw avx512vl avx512_vnni\n"
 	icx  = "processor\t: 0\nvendor_id\t: GenuineIntel\nflags\t\t: fpu sse2 avx2 avx512f avx512dq avx512bw avx512vl avx512_vnni\n"
-	nova = "processor\t: 0\nflags\t\t: fpu amx_int8 amx_tile avx2\n" // AMX without AVX-512: the engine refuses --fast-prompt
-	zen3 = "processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu sse2 avx2\n"
+	nova = "processor\t: 0\nflags\t\t: fpu amx_int8 amx_tile avx2 fma f16c\n" // AMX without AVX-512: the AVX2 fast kernels
+	zen3 = "processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu sse2 avx2 fma f16c\n"
+	hsw  = "processor\t: 0\nvendor_id\t: GenuineIntel\nflags\t\t: fpu sse2 avx avx2 fma f16c\n"
+	nof  = "processor\t: 0\nvendor_id\t: GenuineIntel\nflags\t\t: fpu sse2 avx avx2\n" // no FMA, F16C
 )
 
 func TestChoosePromptMode(t *testing.T) {
@@ -38,10 +40,14 @@ func TestChoosePromptMode(t *testing.T) {
 		{"arm64 --fast-native", "--fast-native", "", "arm64", "", false, "--fast-native", "fast-native", "ENGINE_ARGS"},
 		{"zen4 TIE_EXACT", "", "", "amd64", zen4, true, "", "exact", "TIE_EXACT"},
 		{"zen4 --exact", "--exact", "", "amd64", zen4, false, "--exact", "exact", "ENGINE_ARGS"},
-		{"zen3", "", "", "amd64", zen3, false, "", "exact", "no AMX-INT8, not AMD"},
-		{"ice lake", "", "", "amd64", icx, false, "", "exact", "no AMX-INT8, not AMD"},
-		{"amx without avx-512", "", "", "amd64", nova, false, "", "exact", "no AMX-INT8, not AMD"},
-		{"no cpuinfo", "", "", "amd64", "", false, "", "exact", "no AMX-INT8, not AMD"},
+		{"zen3", "", "", "amd64", zen3, false, "--fast-native", "fast-native", "AVX2, no AVX-512 VNNI"},
+		{"zen3 TIE_EXACT", "", "", "amd64", zen3, true, "", "exact", "TIE_EXACT"},
+		{"zen3 --kernel avx2", "--kernel avx2", "", "amd64", zen3, false, "--kernel avx2", "exact", "ENGINE_ARGS"},
+		{"haswell", "", "", "amd64", hsw, false, "--fast-native", "fast-native", "AVX2, no AVX-512 VNNI"},
+		{"avx2 without fma", "", "", "amd64", nof, false, "", "exact", "no fast mode measured on this CPU"},
+		{"ice lake", "", "", "amd64", icx, false, "", "exact", "no fast mode measured on this CPU"},
+		{"amx without avx-512", "", "", "amd64", nova, false, "--fast-native", "fast-native", "AVX2, no AVX-512 VNNI"},
+		{"no cpuinfo", "", "", "amd64", "", false, "", "exact", "no fast mode measured on this CPU"},
 		{"arm64", "", "", "arm64", "", false, "--fast", "fast", "arm64"},
 		{"arm64 keeps other args", "-c 4096", "", "arm64", "", false, "-c 4096 --fast", "fast", "arm64"},
 		{"arm64 TIE_EXACT", "", "", "arm64", "", true, "", "exact", "TIE_EXACT"},

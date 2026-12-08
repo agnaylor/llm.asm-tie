@@ -682,8 +682,10 @@ change how prompt chunks read Q4_K matrices (activations rounded per 256
 values, not exact) and keep the KV cache in 16-bit floats
 ([VERIFICATION.md](../docs/VERIFICATION.md#16-bit-kv-cache)); both modes give
 the same bytes on every machine. On Intel CPUs with AMX-INT8 the server
-starts the engine with `--fast-prompt`, on AMD CPUs with AVX-512 VNNI with
-`--fast-native`, on arm64 with `--fast`; on other x86-64 CPUs and any engine run through `ENGINE_RUN` the
+starts the engine with `--fast-prompt`, on AMD CPUs with AVX-512 VNNI and on
+x86-64 CPUs without AVX-512 VNNI (AVX2, FMA and F16C: the AVX2 fast kernels)
+with `--fast-native`, on arm64 with `--fast`; on Intel CPUs with AVX-512 VNNI
+but no AMX (not measured) and any engine run through `ENGINE_RUN` the
 engine keeps its exact default. For the released images, which hold Q8_0
 weights, the modes differ only in the KV cache (`--kv f32` in `ENGINE_ARGS`
 gives exact mode's bytes in fast mode). Qwen3.5 models (Kev included) keep
@@ -748,7 +750,7 @@ Every flag has an environment variable; the flag wins.
 | `-engine` | `ENGINE_PATH` | `/asm-llm` | engine binary |
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
 | `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
-| `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI) |
+| `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI, x86 CPUs without AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
 | `-model-name` | `MODEL_NAME` | `qwen3-0.6b`; a llama, qwen2, granite or phi3 GGUF file: its file name without `.gguf` | model id in the API (`/v1/models`, the `model` field); set it when serving another model, e.g. `MODEL_NAME=qwen3-4b` |

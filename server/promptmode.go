@@ -15,15 +15,18 @@ import (
 // is Q6_K, as the file's rows: fewer bytes per token, more memory). The
 // server picks the mode that was measured faster on the CPU, unless the
 // operator chose one: TIE_EXACT=1 (-exact), or a mode flag in ENGINE_ARGS
-// (--exact, --fast, --fast-prompt, --fast-native, or --kernel avx2, which
-// the fast kernels cannot use).
+// (--exact, --fast, --fast-prompt, --fast-native, or --kernel avx2 alone,
+// which keeps the engine's default, exact).
 //   arm64: --fast (Graviton: the fast kernels read and generate faster)
 //   x86-64, Intel CPUs with AMX-INT8 (Sapphire Rapids and later):
 //          --fast-prompt, prompts 1.3 to 2.9 times as fast (the fast kernels
 //          generate no faster there)
 //   x86-64, AMD CPUs with AVX-512 VNNI (Zen 4 and later): --fast-native,
 //          the prompts of --fast-prompt and faster generating (EPYC 9R14)
-//   other x86-64 (Intel with AVX-512 VNNI but no AMX is not measured): exact
+//   x86-64 without AVX-512 VNNI (AVX2, FMA and F16C: Zen 3 and earlier,
+//          Haswell to Skylake): --fast-native, the AVX2 fast kernels,
+//          prompts 1.6 to 1.7 times as fast (EPYC 7763)
+//   Intel with AVX-512 VNNI but no AMX (not measured): exact
 
 // cpuField is the value of the first "name : value" line in /proc/cpuinfo,
 // "" if there is none.
@@ -50,16 +53,23 @@ func cpuFlags(cpuinfo string) map[string]bool {
 	return m
 }
 
-const amdVNNI = "AMD AVX-512 VNNI"
+const (
+	amdVNNI = "AMD AVX-512 VNNI"
+	avx2CPU = "AVX2, no AVX-512 VNNI"
+)
 
-// fastPromptCPU says why --fast-prompt pays on this CPU, "" if it does not.
-// On AMD the server starts the engine with --fast-native (its prompts are
-// those of --fast-prompt).
-// The engine's --fast-prompt needs AVX-512 F, DQ, BW, VL and VNNI.
+// fastPromptCPU says why a fast mode pays on this CPU, "" if none does.
+// On AMD with AVX-512 VNNI and on AVX2 CPUs the server starts the engine with
+// --fast-native (its prompts are those of --fast-prompt).
+// The engine's AVX-512 fast kernels need AVX-512 F, DQ, BW, VL and VNNI; a
+// CPU without them runs the AVX2 fast kernels (AVX2, FMA, F16C).
 func fastPromptCPU(cpuinfo string) string {
 	flags := cpuFlags(cpuinfo)
 	for _, f := range []string{"avx512f", "avx512dq", "avx512bw", "avx512vl", "avx512_vnni"} {
 		if !flags[f] {
+			if flags["avx2"] && flags["fma"] && flags["f16c"] {
+				return avx2CPU
+			}
 			return ""
 		}
 	}
@@ -115,12 +125,12 @@ func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string)
 	}
 	cpu := fastPromptCPU(cpuinfo)
 	if cpu == "" {
-		return c.EngineArgs, "exact", "no AMX-INT8, not AMD"
+		return c.EngineArgs, "exact", "no fast mode measured on this CPU"
 	}
 	if qwen35Model(c.ModelPath) {
 		return c.EngineArgs, "exact", "Qwen3.5 model"
 	}
-	if cpu == amdVNNI {
+	if cpu == amdVNNI || cpu == avx2CPU {
 		return strings.TrimSpace(c.EngineArgs + " --fast-native"), "fast-native", cpu
 	}
 	return strings.TrimSpace(c.EngineArgs + " --fast-prompt"), "fast-prompt", cpu
