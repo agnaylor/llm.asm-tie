@@ -1,0 +1,8 @@
+Model weights: @MODEL_NAME@ (@QUANT@), built by their owner with scripts/tie build
+  Base model: https://huggingface.co/@MODEL_UPSTREAM@ @MODEL_REVISION@
+  License: WEIGHTS-LICENSE.TXT, supplied by the owner
+  The owner's own notice, if any: MODEL-NOTICE.TXT
+  The model file's sha256, sources and build recipe: BUILD.JSON
+  This project did not make or change the weights. The file is the owner's,
+  as given to scripts/tie build, except where BUILD.JSON records that its
+  chat template text was replaced by a known equivalent (template.action).

@@ -2,6 +2,8 @@
 # raw-image.sh [--dry-run] ROW -- the bare-metal UEFI disk image for one
 # model row: the canonical artifact the cloud images are made from.
 #   WEIGHTS=FILE   the model file (.asmbin or stock .gguf), under 4 GiB
+#   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: on the FAT
+#                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json
 #   RAW_ARCH=arm64 (default) or amd64 (x86-64)
 #   STEPS="build" (default), or any of: build pack sign upload
 #
@@ -119,9 +121,12 @@ step_build() {
 	ISHA=$(sha256_of "$IMG")
 	IBYTES=$(wc -c < "$IMG" | tr -d ' ')
 	printf '%s  %s\n' "$ISHA" "$NAME" > "$IMG.sha256"
-	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND Apache-2.0","token_baked":%s}\n' \
+	MANIFEST_SHA=""
+	[ -z "${BUILD_MANIFEST:-}" ] || MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
+	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND Apache-2.0","token_baked":%s%s}\n' \
 		"$NAME" "$IBYTES" "$ISHA" "$RAW_ARCH" "$ROW" "$R_MODEL" "$R_QUANT" "${WEIGHTS##*.}" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" \
-		"$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" > "$IMG.json"
+		"$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
+		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$IMG.json"
 	say "$IMG: $IBYTES bytes, sha256 $ISHA"
 }
 

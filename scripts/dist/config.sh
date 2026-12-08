@@ -99,11 +99,15 @@ dist_revision() {
 }
 
 # row ROW: the fields of scripts/dist/models.tsv as R_MODEL R_QUANT R_KIND
-# R_ARCH R_UPSTREAM R_REVISION R_EXTRA R_PLATFORMS R_FORMS R_SHIP
+# R_ARCH R_UPSTREAM R_REVISION R_EXTRA R_PLATFORMS R_FORMS R_SHIP.
+# MODELS_TSV names another file of the same columns: scripts/tie build writes
+# one row there for a model of the user's own (kind user).
 row() {
 	ROW=${1:?the model row (first column of scripts/dist/models.tsv)}
-	_line=$(awk -F '\t' -v r="$ROW" 'NR > 1 && $1 == r' "$DIST/models.tsv")
-	[ -n "$_line" ] || die "no row '$ROW' in scripts/dist/models.tsv; rows: $(awk -F '\t' 'NR > 1 {printf "%s ", $1}' "$DIST/models.tsv")"
+	_tsv=${MODELS_TSV:-$DIST/models.tsv}
+	[ -f "$_tsv" ] || die "MODELS_TSV=$_tsv is not a file"
+	_line=$(awk -F '\t' -v r="$ROW" 'NR > 1 && $1 == r' "$_tsv")
+	[ -n "$_line" ] || die "no row '$ROW' in $_tsv; rows: $(awk -F '\t' 'NR > 1 {printf "%s ", $1}' "$_tsv")"
 	_tab=$(printf '\t')
 	IFS=$_tab read -r _r R_MODEL R_QUANT R_KIND R_ARCH R_UPSTREAM R_REVISION R_EXTRA R_PLATFORMS R_FORMS R_SHIP <<EOF
 $_line

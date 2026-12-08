@@ -10,6 +10,11 @@
 #                  takes none: its server image (target server-fetch) carries
 #                  the URL, size and sha256 of its pin file and downloads the
 #                  file on first start.
+#   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: copied into
+#                  /licenses as BUILD.JSON (licenses.sh), its sha256 in the label
+#                  LABEL_NS.build.manifest.sha256 and in the model attestation.
+#                  scripts/tie build is the way in: it checks the model file,
+#                  records the reference answer and calls this script.
 #   MODEL_REVISION, EXTRA_REVISION   the commits of the upstream and of the
 #                  extra upstream the file was made from, where models.tsv
 #                  does not pin them (fetch-weights.sh sets both for a Kev row)
@@ -23,6 +28,8 @@
 # Only the version tag (KIND-ROW-vVERSION) is pushed, and never over an
 # existing one. The moving tags are set by promote.sh, after signing.
 #   OCI_OUT=file.tar   write an OCI layout archive instead of pushing
+#   BUILD_PLATFORMS=linux/ARCH   build only these of the row's platforms (a
+#                      test build on one architecture's runner); never on a tag
 #   FORCE_TAG=1        push although the version tag exists
 #
 # A version tag that exists already is taken up again, without a build, when
@@ -61,8 +68,8 @@ else
 	need_var WEIGHTS "the model file of row $ROW (.asmbin or .gguf)"
 	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file (export the model first: docs/MODELS.md)"
 	case "$R_KIND:$WEIGHTS" in
-	gguf:*.gguf|export:*.asmbin|kev:*.asmbin) ;;
-	*) die "row $ROW is of kind $R_KIND: WEIGHTS must be $([ "$R_KIND" = gguf ] && echo a .gguf || echo an .asmbin) file" ;;
+	gguf:*.gguf|user:*.gguf|export:*.asmbin|kev:*.asmbin) ;;
+	*) die "row $ROW is of kind $R_KIND: WEIGHTS must be $(case $R_KIND in gguf|user) echo a .gguf ;; *) echo an .asmbin ;; esac) file" ;;
 	esac
 	if [ "$R_KIND" = kev ]; then
 		[ -f "$WEIGHTS.kev" ] || die "row $ROW needs the head file $WEIGHTS.kev (export_weights.py --kev writes it)"
@@ -110,11 +117,18 @@ else
 	sh "$DIST/licenses.sh" "$ROW" "$KIND" "$LIC"
 fi
 
+# the build manifest of scripts/tie build, if any
+MANIFEST_SHA=""
+if [ -n "${BUILD_MANIFEST:-}" ]; then
+	[ -f "$BUILD_MANIFEST" ] || die "BUILD_MANIFEST=$BUILD_MANIFEST is not a file"
+	MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
+	say "# build manifest $BUILD_MANIFEST: sha256 $MANIFEST_SHA"
+fi
 # the attestation sign.sh attaches, written beside the digest
 model_json() {
-	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"}\n' \
+	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"%s}\n' \
 		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$MODEL_REVISION" "$R_EXTRA" "$EXTRA_REVISION" "$VERSION" "$REVISION" "$LICENSES" \
-		> "$WORK/$KIND.model.json"
+		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
 }
 LICENSES="MIT AND Apache-2.0"
 [ "$KIND" = server ] && LICENSES="MIT AND Apache-2.0 AND BSD-3-Clause"
@@ -198,6 +212,7 @@ label "$LABEL_NS.model.format" "$EXT"
 label "$LABEL_NS.model.upstream" "$R_UPSTREAM${MODEL_REVISION:+@$MODEL_REVISION}"
 [ -n "$R_EXTRA" ] && label "$LABEL_NS.model.upstream.extra" "$R_EXTRA${EXTRA_REVISION:+@$EXTRA_REVISION}"
 [ -n "$RUN_URL" ] && label "$LABEL_NS.build.run" "$RUN_URL"
+[ -n "$MANIFEST_SHA" ] && label "$LABEL_NS.build.manifest.sha256" "$MANIFEST_SHA"
 flag --build-context; flag "licenses=$LIC"
 flag --build-arg; flag "MODEL_ARCH=$R_ARCH"
 if [ "$R_KIND" = kev ] && [ "$KIND" = server ]; then flag --build-arg; flag "KEV_HEAD=/model/model.asmbin.kev"; fi
@@ -216,8 +231,17 @@ if [ -z "$DRY_RUN" ]; then
 	: > "$META"
 	: > "${WORK:?}/${KIND:?}.digest"
 fi
+PLATS=$R_PLATFORMS
+if [ -n "${BUILD_PLATFORMS:-}" ]; then
+	[ "${GITHUB_REF_TYPE:-}" != tag ] || die "BUILD_PLATFORMS is for test builds, not a release tag"
+	for _p in $(printf '%s' "$BUILD_PLATFORMS" | tr ',' ' '); do
+		case ",$R_PLATFORMS," in *",$_p,"*) ;; *) die "BUILD_PLATFORMS: row $ROW has no $_p ($R_PLATFORMS)" ;; esac
+	done
+	PLATS=$BUILD_PLATFORMS
+	say "# only $PLATS of $R_PLATFORMS (BUILD_PLATFORMS)"
+fi
 set -- make -C "$REPO" "image-$KIND-multi" "IMAGE=$IMAGE" "WEIGHTS=$STAGE" "MODEL_NAME=$R_MODEL" \
-	"PLATFORMS=$R_PLATFORMS" "DOCKER_FLAGS=$FLAGS"
+	"PLATFORMS=$PLATS" "DOCKER_FLAGS=$FLAGS"
 [ "$R_KIND" = fetch ] && set -- "$@" SERVER_TARGET=server-fetch
 [ -n "$OCI_OUT" ] && set -- "$@" "OCI_OUT=$OCI_OUT"
 run "$@"
