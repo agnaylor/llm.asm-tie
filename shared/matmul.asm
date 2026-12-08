@@ -1507,8 +1507,10 @@ q4_batch_range:
 .b0:
 %ifdef QWEN35
     jmp     q4b_avx2
-%else
+%elif Q8V
     jmp     q4b_any                     ; (q4kf on AVX2 where fast mode is on)
+%else
+    jmp     q4b_avx2                    ; no fast mode in this build
 %endif
     times 139 - ($ - .b0) int3          ; the size of the tile loop it replaces
 %endif
