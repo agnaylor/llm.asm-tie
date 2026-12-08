@@ -87,6 +87,8 @@ container:
     - "Give it about 25 GiB of memory (24.5 GiB peak on Graviton3) and 16 vCPU for the speeds under [Sizing and speed](#sizing)."
     - "Without network access to Hugging Face, put the file into the volume first; it is checked the same way."
     - "The release workflow does not start this image with the real model (a hosted runner has neither the disk nor the memory), so this command has not been run as written."
+  k8s_gotchas:
+    - "The chart's download path runs in CI on kind with a 2 GB model file in place of this one; the 22.1 GB file has not been run under the chart."
   disk_gb: 64
   cloud_gotchas:
     - "The boot disk is 64 GB, not the usual 30: the 22.1 GB model file goes into the `tie-models` Docker volume on it, next to the OS and the image. The volume outlives container restarts and reboots, so only the first start downloads."

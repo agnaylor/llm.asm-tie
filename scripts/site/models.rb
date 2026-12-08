@@ -16,6 +16,9 @@ require 'fileutils'
 DATA = File.join(__dir__, 'families')
 # Sigstore's own cosign image, for checking our images with Docker alone.
 COSIGN_IMAGE = 'ghcr.io/sigstore/cosign/cosign:v3.1.6'
+# The Helm chart's per-model presets (memory, download), for the Kubernetes recipe.
+CHART_VALUES = File.expand_path('../../deploy/helm/tie/values.yaml', __dir__)
+CHART_PRESETS = YAML.load_file(CHART_VALUES)['presets']
 
 out = ARGV[0] or abort 'usage: models.rb OUTDIR'
 abort "#{out}: not a directory" unless File.directory?(out)
@@ -136,6 +139,36 @@ class Page
       "and the same with `--resource-name cores`, where `SUB=$(az account show --query id -o tsv)` (once per subscription first: `az provider register --namespace Microsoft.Quota`)."
   end
 
+  # The Helm chart in deploy/helm/tie, for the image's row. Its presets give
+  # the memory and whether the pod downloads its model.
+  def kubernetes_recipe(c, img)
+    row = img['tag'].delete_prefix('server-')
+    p = CHART_PRESETS[row] or abort "#{f['slug']}: no preset for #{row} in #{CHART_VALUES}"
+    kind = p['fetch'] ? 'statefulset' : 'deployment'
+    cores = p['cpu'] || 4
+    gib = ->(q) { q.to_s.sub(/Gi\z/, ' GiB') }
+    {
+      'id' => 'kubernetes', 'title' => 'Kubernetes (Helm)', 'status' => c['k8s_status'] || 'untested',
+      'text' => "The Helm chart in the repository: a #{p['fetch'] ? 'StatefulSet' : 'Deployment'}, a ClusterIP Service and a generated bearer token, " \
+                "on arm64 or x86-64 (AVX2) nodes. #{cores} cores and #{gib.(p['memory'])} per pod. " \
+                "The pod runs as a non-root user with a read-only root filesystem.",
+      'code' => "git clone --depth 1 https://github.com/jpr5/llm.asm.git\n" \
+                "helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \\\n" \
+                "  --set model=#{row}\n" \
+                "kubectl -n tie rollout status #{kind}/tie --timeout #{p['fetch'] ? '60m' : '15m'}   # #{p['fetch'] ? 'the download and ' : ''}the model load\n" \
+                "TOKEN=$(kubectl -n tie get secret tie -o jsonpath='{.data.api-key}' | base64 -d)\n" \
+                "kubectl -n tie port-forward svc/tie 8080:8080 >/dev/null &\n" \
+                'HOST=localhost',
+      'gotchas' => [
+        "`--set cpu=N` gives each pod N cores, as both request and limit, and the engine runs N threads. Whole cores give the pod the Guaranteed QoS class.",
+        (p['fetch'] ? "Each replica downloads the model file into its own #{gib.(p['storage'])} ReadWriteOnce volume before it turns ready, and keeps it across restarts and upgrades. Set `persistence.storageClass` where the cluster has no default." : nil),
+        "Plain HTTP inside the cluster. To reach it from outside, `--set ingress.enabled=true` with an ingress controller that terminates TLS.",
+        "Pin a release with `--set image.tag=#{img['tag']}-v<release>`. Node selection, the NetworkPolicy, the PodDisruptionBudget and every other value: [docs/kubernetes.md](https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md)."
+      ].compact + (c['k8s_gotchas'] || []),
+      'teardown' => 'helm uninstall tie --namespace tie && kubectl delete namespace tie'
+    }
+  end
+
   # The ways to stand a container image up; the same for every family that ships one.
   def container_recipes(c)
     img = image(c['image'])
@@ -175,6 +208,7 @@ class Page
         'teardown' => 'docker rm -f tie'
       }
     end
+    out << kubernetes_recipe(c, img)
     if c['aci']
       out << {
         'id' => 'aci', 'title' => 'Azure Container Instances', 'status' => c['aci_status'] || 'untested',
@@ -498,8 +532,8 @@ class Page
 
   # "Stand it up": one tab per platform, in this order; a recipe goes under
   # its `platform:` if it names one, else by id, else "Your own server".
-  PLATFORMS = [%w[docker Docker], %w[aws AWS], %w[azure Azure], ['gcp', 'Google Cloud'], ['server', 'Your own server']].freeze
-  PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
+  PLATFORMS = [%w[docker Docker], %w[k8s Kubernetes], %w[aws AWS], %w[azure Azure], ['gcp', 'Google Cloud'], ['server', 'Your own server']].freeze
+  PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'kubernetes' => 'k8s', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
                   'aws-import' => 'aws', 'aci' => 'azure', 'azure-vm' => 'azure', 'azure-bm' => 'azure',
                   'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp' }.freeze
   def platform_tabs

@@ -124,6 +124,7 @@ container:
   image: server-qwen3-0.6b-q8_0
   image_size: the model plus a few MB
   docker_status: tested
+  k8s_status: tested
   aci_status: tested
   vm_status: tested
   docker_gotchas:
