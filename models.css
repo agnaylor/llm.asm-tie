@@ -181,3 +181,28 @@ html:has(body.model-page) { scroll-behavior: smooth; }
   .model-page .bench.tiers tr.none { display: block; padding-top: 4px; }
   .model-page .bench.tiers tr.none td { padding: 0; }
 }
+
+/* arm64 | x86-64 inside a recipe: a small switch over one command per architecture.
+   Without JavaScript the switch stays hidden and every command shows under its label. */
+.arch-tabs { display: inline-flex; flex-wrap: wrap; gap: 2px; margin-top: 14px; padding: 3px; max-width: 100%; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); }
+.arch-tabs[hidden] { display: none; }
+.arch-tabs [role="tab"] { font: inherit; font-size: 13px; font-weight: 500; line-height: 1.2; padding: 7px 12px; min-height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; transition: color .15s, background-color .15s; }
+.arch-tabs [role="tab"]:hover { color: var(--text); }
+.arch-tabs [role="tab"][aria-selected="true"] { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--violet); }
+.arch-tabs [role="tab"]:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.arch.tabbed .arch-panel > .cmd-label { margin-top: 12px !important; }
+.arch-panel .cmd-label .badge { margin-left: 4px; }
+
+/* Fast enough?, folded: the other rows wait behind "Show all"; a row that now leads
+   its group shows the model name. */
+.model-page .bench.tiers.folded tr.more { display: none; }
+.model-page .bench.tiers .lead { display: none; }
+.model-page .bench.tiers.folded td.k.rep .lead { display: inline; }
+.tiers-more { margin: 12px 0 0 !important; }
+.more-toggle { font: inherit; font-size: 13.5px; font-weight: 500; line-height: 1.2; padding: 7px 14px; min-height: 34px; border: 1px solid var(--edge); border-radius: 999px; background: transparent; color: var(--violet); cursor: pointer; transition: color .15s, border-color .15s; }
+.more-toggle:hover { color: var(--ink); border-color: var(--violet); }
+.more-toggle:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.more-toggle[hidden] { display: none; }
+@media (max-width: 640px) {
+  .model-page .bench.tiers.folded td.k.rep:has(.lead) { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+}

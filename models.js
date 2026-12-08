@@ -66,7 +66,7 @@
 // recipe inside one (#aws-ami) opens that tab.
 (() => {
   const box = document.querySelector('[data-platforms]');
-  const list = box && box.querySelector('[role="tablist"]');
+  const list = box && box.querySelector('.platform-tabs');
   if (!list) return;
   const tabs = [...list.querySelectorAll('[role="tab"]')];
   const panels = tabs.map(t => document.getElementById(t.getAttribute('aria-controls')));
@@ -118,5 +118,68 @@
     if (j === undefined) return;
     e.preventDefault();
     pick(j, true);
+  });
+})();
+
+// arm64 | x86-64 inside a recipe. Without JavaScript every command shows under its label.
+// Picking one picks it in every recipe on the page, and is kept across model pages.
+(() => {
+  const boxes = [...document.querySelectorAll('[data-arch-switch]')];
+  if (!boxes.length) return;
+  const KEY = 'tie.arch';
+  const load = () => { try { return localStorage.getItem(KEY); } catch (e) { return null; } };
+  const save = v => { try { localStorage.setItem(KEY, v); } catch (e) { /* private mode, storage off */ } };
+  const sets = boxes.map(box => {
+    const list = box.querySelector('.arch-tabs');
+    const tabs = [...list.querySelectorAll('[role="tab"]')];
+    const panels = tabs.map(t => document.getElementById(t.getAttribute('aria-controls')));
+    panels.forEach((p, i) => { p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', tabs[i].id); });
+    list.hidden = false;
+    box.classList.add('tabbed');
+    return { list, tabs, panels };
+  });
+  const show = arch => sets.forEach(({ tabs, panels }) => {
+    const i = Math.max(0, tabs.findIndex(t => t.dataset.arch === arch));
+    tabs.forEach((t, j) => {
+      const on = j === i;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      panels[j].hidden = !on;
+    });
+  });
+  show(load());
+  sets.forEach(({ list, tabs }) => {
+    const pick = (i, focus) => {
+      show(tabs[i].dataset.arch);
+      save(tabs[i].dataset.arch);
+      if (focus) tabs[i].focus();
+    };
+    tabs.forEach((t, i) => t.addEventListener('click', () => pick(i)));
+    list.addEventListener('keydown', e => {
+      const i = tabs.indexOf(document.activeElement);
+      if (i < 0) return;
+      const n = tabs.length;
+      const j = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+      if (j === undefined) return;
+      e.preventDefault();
+      pick(j, true);
+    });
+  });
+})();
+
+// Fast enough?: only the recommended and best-measured rows until "Show all" is pressed.
+// Without JavaScript every row shows and the button stays hidden.
+(() => {
+  document.querySelectorAll('.more-toggle[aria-controls]').forEach(btn => {
+    const table = document.getElementById(btn.getAttribute('aria-controls'));
+    if (!table) return;
+    const set = open => {
+      table.classList.toggle('folded', !open);
+      btn.setAttribute('aria-expanded', String(open));
+      btn.textContent = open ? btn.dataset.hide : btn.dataset.show;
+    };
+    set(false);
+    btn.hidden = false;
+    btn.addEventListener('click', () => set(btn.getAttribute('aria-expanded') !== 'true'));
   });
 })();
