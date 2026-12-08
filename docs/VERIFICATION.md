@@ -215,6 +215,19 @@ Every file loaded on its instances and answered `-p "What is the capital of Fran
 | Real Qwen3-0.6B Q8_0 through the server, fourteen prompts, x86 engine natively and fast A64 under qemu | development host | 11 of 14 as expected in both ([server/README.md](../server/README.md#decide-on-the-real-model)) |
 | Real Qwen3-0.6B Q8_0, exact A64 against the x86 engine: one SCORE request (82 passes) and one GENERATE with `top_logprobs` | development host | same payload bytes |
 
+## Structured output: `response_format`
+
+| Check | Where | Result |
+|---|---|---|
+| `test-jgram`: x86 and ARM grammar code against `scripts/jgram_ref.py`, synthetic vocabulary, five seeds | development host (ARM under qemu) | every mask equal to the brute-force mask, 59 refused schemas with the reference's messages, the two binaries the same bytes |
+| The same walks on Qwen3's vocabulary (151,936 tokens, `--vocab-from`) | development host | pass |
+| Worker `grammar` group, x86 engine and ARM engine under qemu | development host | pass; the token ids of the two engines equal |
+| `server/structured_test.go` with both engines | development host | pass |
+| `bm_test.py server`: 23 structured requests and refusals, image against the Go front end | development host, ARM64 and x86 images under QEMU | pass |
+| Invoice and claim extraction through the Go front end, Qwen3-0.6B Q8_0 (`test_structured.py`), 1, 2 and 4 threads | development host (x86, natively), Apple M (ARM64, Linux container) | every reply parses and passes the validator; the same bytes on both machines and at every thread count |
+| The same with Qwen3-8B Q8_0, 4 and 12 threads | Apple M (ARM64, Linux container) | pass; every extracted value right in the greedy replies |
+| CI `structured` jobs (runs 47972240269 and 47974941067): `test-jgram`, worker `grammar` group, Go tests, then extraction on Qwen3-0.6B and 1.7B Q8_0 at 1 and 4 threads | GitHub ubuntu-latest (x86-64) and ubuntu-24.04-arm | pass; `structured-compare`: the same reply hashes on x86-64 and arm64 for both models |
+
 ## Kev decision models: POINT, `/v1/systemone`
 
 | Check | Where | Result |
@@ -358,6 +371,12 @@ Deployment and platforms:
 - Assemblers other than GNU binutils 2.41 and 2.42 and clang 18 for A64, nasm 2.16 for x86, and the Debian bookworm packages the Dockerfile installs.
 - The release workflow (`release.yml`) end to end: no tag has been pushed.
 - `scripts/tie build --ami`, `--push` to a registry other than one on the runner, and `--raw` for a model of a user's own (the raw path was run for release rows only); booting a raw image built through `scripts/tie` (its boot file, model and `LLM.CFG` are byte-identical to the previous path's); a user build signed with a user's key.
+
+Structured output:
+
+- Families other than Qwen3: the grammar works on any vocabulary the engine loads, but only Qwen3's was walked and only Qwen3 models generated with it. Mistral's control tokens (`[INST]`) are not "<|...|>" tokens and would be allowed as text inside a string.
+- The x86 engine under Rosetta (Docker Desktop on Apple silicon): it does not run there at all, with or without a schema.
+- Schemas from real deployments beyond the two extraction schemas of the tests and the synthetic corpus; how often a model's quality suffers from being held to a schema (Qwen3-0.6B files a burst pipe under "fire": valid, wrong).
 
 Server:
 

@@ -250,3 +250,93 @@ jobs:
           name: bench-logs-${{ matrix.size }}
           path: build/ci-logs/
           if-no-files-found: ignore
+
+  # Structured output (response_format): the grammar code against its reference
+  # model, the worker protocol's grammar block and the Go front end on the
+  # synthetic models, then document extraction through the Go front end on
+  # Qwen3 (scripts/test_structured.py): every reply parses and satisfies its
+  # schema, at 1 and 4 threads alike. structured-compare checks that x86 and
+  # arm64 wrote the same bytes (exact mode).
+  structured:
+    name: structured output (${{ matrix.arch }}, Qwen3-${{ matrix.size }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
+        size: ["0.6b", "1.7b"]
+    env:
+      SIZE: ${{ matrix.size }}
+      MODEL: models/qwen3-${{ matrix.size }}-q8_0.asmbin
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+
+      - name: Build the engine and the front end
+        run: make && make build/server/server
+
+      - name: Grammar code against the reference model
+        run: make ${{ matrix.arch == 'arm64' && 'test-jgram-a64' || 'test-jgram-x86' }}
+
+      - name: Worker protocol (grammar block) and Go front end, synthetic models
+        if: matrix.size == '0.6b'
+        run: |
+          make synth-models
+          python3 aarch64/tests/worker_test.py --bin build/asm-llm --models build/synth --group grammar
+          cd server && ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin \
+            go test -count=1 -run 'Structured|ResponseFormat|EncodeGrammar' .
+
+      - name: Restore converted model cache
+        id: model-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.MODEL }}
+          key: asmbin-${{ matrix.size }}-q8_0-${{ hashFiles('scripts/ci_fetch_model.sh', 'scripts/export_weights.py', 'scripts/merge_safetensors.py', 'scripts/imatrix/*.npz') }}
+
+      - name: Fetch Qwen3 from Hugging Face and convert to .asmbin
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: scripts/ci_fetch_model.sh "$SIZE" q8_0
+
+      - name: Document extraction through the Go front end
+        run: |
+          mkdir -p build/structured
+          make test-structured REAL_MODEL="$MODEL" STRUCTURED_OUT=build/structured/${{ matrix.arch }}-$SIZE.txt
+
+      - name: Per-token cost
+        run: make test-structured-perf REAL_MODEL="$MODEL"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: structured-${{ matrix.arch }}-${{ matrix.size }}
+          path: build/structured/
+
+  structured-compare:
+    name: structured output, x86 = arm64
+    needs: structured
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: structured-*
+          merge-multiple: true
+          path: hashes
+      - name: Same replies on both architectures
+        run: |
+          set -e
+          for s in 0.6b 1.7b; do
+            cat "hashes/x86-$s.txt"
+            diff "hashes/x86-$s.txt" "hashes/arm64-$s.txt"
+            echo "Qwen3-$s: x86 = arm64"
+          done

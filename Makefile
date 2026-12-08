@@ -1987,6 +1987,21 @@ test-server-x86: $(TARGET) $(WORKER_DEP)
 	cd server && ASMLLM_ENGINE=$(abspath $(TARGET)) ASMLLM_MODEL=$(abspath $(WORKER_MODELS))/synth-s1-v2.asmbin \
 		ENGINE_RUN="$(X86_RUN)" $(GO_ENV) $(GO) test -count=1 ./...
 
+# Structured output end to end (scripts/test_structured.py): extraction
+# requests with response_format through the Go front end on a real Qwen3
+# model, at 1 and 4 threads; STRUCTURED_OUT=file writes the replies' hashes
+# (CI compares x86 with arm64). test-structured-perf times the engine alone.
+#   make test-structured REAL_MODEL=models/qwen3-0.6b-q8_0.asmbin
+.PHONY: test-structured test-structured-perf
+test-structured: $(TARGET) $(BUILD)/server/server
+	@test -n "$(REAL_MODEL)" || { echo "$@: give REAL_MODEL=<Qwen3 .asmbin or .gguf>"; exit 1; }
+	$(PYTHON) scripts/test_structured.py server --engine $(TARGET) --server $(BUILD)/server/server \
+		--model $(abspath $(REAL_MODEL)) --threads 1,4 $(if $(STRUCTURED_OUT),--out $(STRUCTURED_OUT))
+
+test-structured-perf: $(TARGET)
+	@test -n "$(REAL_MODEL)" || { echo "$@: give REAL_MODEL=<Qwen3 .asmbin or .gguf>"; exit 1; }
+	$(PYTHON) scripts/test_structured.py perf --engine $(TARGET) --model $(abspath $(REAL_MODEL)) --threads 4
+
 # Container images (Dockerfile): linux/amd64 ships the x86 engine, linux/arm64
 # the A64 engine; every build step runs on the build platform (no emulation).
 # WEIGHTS: directory with the Hugging Face files of a Qwen3 model with tied

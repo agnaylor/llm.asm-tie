@@ -294,6 +294,19 @@ Qwen3-0.6B answers (x86-64 engine, numbers rounded):
 - `"messages": [...]` in place of `"input"` decides about the last user message of a conversation.
 - On `/v1/chat/completions`, `"logprobs": true` with `"top_logprobs": N` (up to 20) reports the same kind of scores for generated tokens, and `"logit_bias"` adjusts them.
 
+### Structured output
+
+For field extraction (invoices, claims, forms) `/v1/chat/completions` takes OpenAI's `response_format`: with `{"type": "json_schema", "json_schema": {"schema": {...}}}` the reply is a JSON value of the schema, with `{"type": "json_object"}` a JSON object. The engine allows only tokens that continue a valid value, so a reply that ends with `finish_reason` `"stop"` always parses and matches; a schema outside the supported subset is refused with a 400 that says where. The bare-metal image serves it too. Supported keywords, examples, cost and limits: [STRUCTURED.md](STRUCTURED.md).
+
+```bash
+curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "messages": [{"role": "user", "content": "Claim HP-4471902, Maria Gonzalez, burst pipe on 2026-01-22, estimate $7,850."}],
+  "response_format": {"type": "json_schema", "json_schema": {"name": "claim", "schema": {
+    "type": "object", "properties": {"policy": {"type": "string"}, "date_of_loss": {"type": "string", "format": "date"},
+                                     "estimate": {"type": "number"}},
+    "required": ["policy", "date_of_loss", "estimate"], "additionalProperties": false}}}}'
+```
+
 This reads a general chat model's scores. It is not a model trained or calibrated for decisions, and how good a 0.6B model's decisions are has not been measured: the request and answer in full, the cost, the limits and a benchmark that would measure it are in [server/README.md](../server/README.md#decisions-v1decide). The bare-metal image does not serve this route.
 
 The server can terminate TLS itself: `-tls-cert` and `-tls-key` (`TLS_CERT`, `TLS_KEY`) switch it to HTTPS (TLS 1.2 or later, HTTP/1.1 and HTTP/2), and `-tls-client-ca` (`TLS_CLIENT_CA`) requires client certificates. Renewed certificate files are picked up without a restart. Without these it serves plain HTTP. `API_KEY` or `API_KEY_FILE` (`-api-key`, `-api-key-file`) requires `Authorization: Bearer <token>` on everything except `/healthz` and `/readyz`. Details: [server/README.md](../server/README.md#tls). The bare-metal image has no TLS ([BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)); on a cloud it takes its bearer token from a `TIE_TOKEN=<token>` line in the instance's user data, falls back to `token=` in its `LLM.CFG`, and refuses every `/v1/` request without either ([BAREMETAL.md](BAREMETAL.md#token-from-the-instance-metadata)), so one released image serves every deployment.
