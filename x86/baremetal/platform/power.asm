@@ -23,7 +23,11 @@
 ; prompt reads the console itself and takes Ctrl-D as its end). After a request the TCP
 ; layer refuses new connections, the request in flight ends (cut short at
 ; stop_ms), and power_off() powers off or resets through plat_exit.
-; (Hyper-V's shutdown channel comes with phase 8.)
+; On Hyper-V (Azure) the stop and restart requests come on the host's
+; shutdown channel (hv_ic.asm), as on ARM: a generation 2 VM has no power
+; button (its FADT marks the buttons control-method devices). Without power=,
+; a machine whose fixed buttons cannot be watched tries that channel; a
+; restart request ends in a reset.
 ; ============================================================================
 
 %include "bm.inc"
@@ -36,14 +40,17 @@
 %define FADT_PWR_BUTTON (1 << 4)
 %define FADT_SLP_BUTTON (1 << 5)
 %define KIND_PM1        1
+%define KIND_HV         2
 %define WHY_BUTTON      1               ; g_power_why
 %define WHY_SLEEP       2
 %define WHY_HTTP_OFF    3
 %define WHY_HTTP_RESET  4
+%define WHY_HV_OFF      5
+%define WHY_HV_RESET    6
 %define WHY_CONSOLE     7
 
 extern plat_clock_ns, plat_exit, con_getc, k_atou, k_atox, kputs, kputu, kputx
-extern ob_s, ob_u, acpi_find, g_cfg
+extern ob_s, ob_u, acpi_find, g_cfg, hv_detect, hv_ic_init, hv_ic_poll
 
 section .text
 global power_init, power_poll, power_request, power_expired, power_late, power_off
@@ -159,15 +166,24 @@ power_init:
     KPUTS   `\n`
     jmp     .ret
 .absent:
+    call    power_hv
+    test    eax, eax
+    jz      .ret
     KPUTS   "power: no PM1 event block at port 0x"
     mov     edi, r12d
     call    kputx
     KPUTS   `; the stop signal is not watched\n`
     jmp     .ret
 .none_btn:
+    call    power_hv
+    test    eax, eax
+    jz      .ret
     KPUTS   `power: the buttons are control-method devices (FADT); the stop signal is not watched\n`
     jmp     .ret
 .none:
+    call    power_hv
+    test    eax, eax
+    jz      .ret
     KPUTS   `power: no PM1 event block in the FADT; the stop signal is not watched\n`
     jmp     .ret
 .bad:
@@ -179,6 +195,27 @@ power_init:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; power_hv() -> rax = 0 when Hyper-V's shutdown channel is open and
+; is now the stop signal; tried where the ACPI fixed buttons cannot be watched
+; (Azure's FADT marks its buttons control-method devices)
+power_hv:
+    sub     rsp, 8
+    call    hv_detect
+    test    rax, rax
+    jz      .no
+    call    hv_ic_init
+    test    rax, rax
+    jnz     .no
+    mov     qword [rel g_power_kind], KIND_HV
+    KPUTS   `power: Hyper-V shutdown channel\n`
+    xor     eax, eax
+    add     rsp, 8
+    ret
+.no:
+    mov     eax, 1
+    add     rsp, 8
     ret
 
 ; power_poll() -> rax = 1 once a stop has been requested. Looks at the
@@ -193,6 +230,14 @@ power_poll:
     cmp     rcx, POLL_NS
     jb      .no
     mov     [rel g_power_last], rax
+    cmp     qword [rel g_power_kind], KIND_HV
+    jne     .pm1
+    call    hv_ic_poll                  ; 1: shutdown, 2: restart
+    test    rax, rax
+    jz      .console
+    lea     edi, [rax + WHY_HV_OFF - 1]
+    jmp     .hit
+.pm1:
     cmp     qword [rel g_power_kind], KIND_PM1
     jne     .console
     mov     rdx, [rel g_power_base]
@@ -231,6 +276,10 @@ power_hit:
     xor     eax, eax                    ; reset instead of power off?
     cmp     ebx, WHY_HTTP_RESET
     sete    al
+    cmp     ebx, WHY_HV_RESET
+    jne     .s
+    mov     eax, 1
+.s:
     cmp     ebx, WHY_SLEEP
     jne     .r
     mov     rax, [rel g_sleep_reset]
@@ -270,6 +319,9 @@ power_json:
     lea     rdi, [rel s_j_src]
     call    ob_s
     lea     rdi, [rel s_k_none]
+    lea     rax, [rel s_k_hv]
+    cmp     qword [rel g_power_kind], KIND_HV
+    cmove   rdi, rax
     cmp     qword [rel g_power_kind], KIND_PM1
     jne     .src
     lea     rdi, [rel s_k_pm1]
@@ -386,6 +438,9 @@ s_sleep_off:    db " (power off)", 0
 s_sleep_reboot: db " (reboot)", 0
 s_k_none:       db "none", 0
 s_k_pm1:        db "pm1", 0
+s_k_hv:         db "hyperv", 0
+s_w_hv_off:     db "Hyper-V shutdown", 0
+s_w_hv_reset:   db "Hyper-V restart", 0
 s_w_none:       db "none", 0
 s_w_button:     db "power button", 0
 s_w_sleep:      db "sleep button", 0
@@ -408,7 +463,7 @@ s_j_end:        db `"}`, 0
 
 section .data
 align 8
-why_names:      dq s_w_none, s_w_button, s_w_sleep, s_w_http, s_w_http, s_w_none, s_w_none, s_w_console
+why_names:      dq s_w_none, s_w_button, s_w_sleep, s_w_http, s_w_http, s_w_hv_off, s_w_hv_reset, s_w_console
 
 section .bss
 alignb 8

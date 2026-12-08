@@ -2652,7 +2652,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net net tcp http api metadata power siphash
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api metadata power siphash
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
@@ -2675,7 +2675,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
         test-baremetal-multi-x86
 baremetal-x86: $(BMX_EFI)
 
-$(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
+$(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
 
@@ -2700,7 +2700,7 @@ $(foreach t,echo asmllm,$(eval $(call BMX_IMAGE_RULES,$(t))))
 # The test image of the memory protection: the platform assembled with
 # BM_SELFTEST (selftest.asm, LLM.CFG selftest=) and the echo engine. Never shipped.
 BMX_ST_OBJS := $(foreach o,$(BMX_PLAT_SRC) selftest,$(BMX_BUILD)/platform-st/$(o).o)
-$(BMX_BUILD)/platform-st/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc
+$(BMX_BUILD)/platform-st/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_SELFTEST $< -o $@
 $(BMX_BUILD)/selftest/image.elf: $(BMX_ST_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
