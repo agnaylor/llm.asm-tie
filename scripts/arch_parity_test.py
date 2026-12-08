@@ -8,7 +8,7 @@ compares, byte for byte:
      fail the same way (no model, files the loaders refuse, a prompt past
      MAX_PROMPT_TOKENS);
   3. the generated text and the prompt logits in each mode (--exact, the
-     default; --fast; --fast-prompt; --fast-native), for the synthetic .asmbin files and the
+     default; --fast; --fast-prompt; --fast-native; --kv f16, f32, q8), for the synthetic .asmbin files and the
      generated GGUF files (Qwen3.5 with Q4_K matrices included), so the three
      flags mean the same on both
      (needs AVX-512 VNNI for the x86 fast modes);
@@ -92,7 +92,8 @@ def main():
     for name in sorted(n for n in os.listdir(md) if n.startswith("synth-s") and n.endswith(".asmbin")):
         m = os.path.join(md, name)
         for mode in ([], ["--exact"], ["--fast"], ["--fast-prompt"], ["--fast-native"],
-                     ["--exact", "--kv", "f16"], ["--fast", "--kv", "f32"]):
+                     ["--exact", "--kv", "f16"], ["--fast", "--kv", "f32"], ["--exact", "--kv", "q8"],
+                     ["--fast", "--kv", "q8"]):
             outs = []
             for b in (X, A):
                 with tempfile.TemporaryDirectory() as d:
@@ -101,6 +102,18 @@ def main():
                     outs.append((r[0], r[1], open(lf, "rb").read() if os.path.exists(lf) else b""))
             check("%s %s: same text, logits and exit status" % (name, " ".join(mode) or "(default)"),
                   outs[0] == outs[1], "exit %d vs %d" % (outs[0][0], outs[1][0]))
+
+    # --kv q8 past one attention chunk (512 positions) at other thread counts
+    m = os.path.join(md, "synth-s3-v2.asmbin")
+    longp = " ".join("word%d" % (i % 97) for i in range(900))
+    outs = []
+    for b, t in ((X, "1"), (A, "3")):
+        with tempfile.TemporaryDirectory() as d:
+            lf = os.path.join(d, "l")
+            r = run(b + ["-m", m, "-p", longp, "--raw", "-n", "40", "-t", t, "--kv", "q8", "--dump-logits", lf], T)
+            outs.append((r[0], r[1], open(lf, "rb").read() if os.path.exists(lf) else b""))
+    check("synth-s3-v2.asmbin --kv q8, %d-byte prompt, -t 1 vs -t 3: same text and logits" % len(longp),
+          outs[0] == outs[1], "exit %d vs %d" % (outs[0][0], outs[1][0]))
 
     m = os.path.join(md, "synth-s1-v2.asmbin")
     for k in ("avx2", "vnni", "r2pf512", "il16sdot"):
@@ -124,11 +137,12 @@ def main():
                         print("  SKIP %s: Qwen3.5, no --x86-q35" % name)
                         continue
                     xb = [a.x86_q35]
-                    # Qwen3.5 keeps a 32-bit KV cache: --kv f16 refused the same way
-                    rx, ra = run(xb + ["-m", g, "-p", "x", "--kv", "f16"], T), run(A + ["-m", g, "-p", "x", "--kv", "f16"], T)
-                    check("%s --kv f16: refused the same" % name,
-                          rx[0] == ra[0] == 2 and err_lines(rx[2]) == err_lines(ra[2]),
-                          "exit %d vs %d" % (rx[0], ra[0]))
+                    # Qwen3.5 keeps a 32-bit KV cache: --kv f16 and q8 refused the same way
+                    for kv in ("f16", "q8"):
+                        rx, ra = run(xb + ["-m", g, "-p", "x", "--kv", kv], T), run(A + ["-m", g, "-p", "x", "--kv", kv], T)
+                        check("%s --kv %s: refused the same" % (name, kv),
+                              rx[0] == ra[0] == 2 and err_lines(rx[2]) == err_lines(ra[2]),
+                              "exit %d vs %d" % (rx[0], ra[0]))
                 if name not in files.get("mixed35", []):  # (Qwen3.5 with Q4_K matrices: no .asmbin)
                     w = os.path.join(d, "w.asmbin")
                     gguf_to_asmbin.convert(gf, w, widen=True)
