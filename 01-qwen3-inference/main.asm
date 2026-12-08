@@ -33,6 +33,11 @@ default rel
 %define WT_CANCEL           0x02
 %define WT_SCORE            0x03
 %define WT_POINT            0x04
+%define WT_SPEC             0x05        ; speculative decoding step
+%define WT_SPECD            0x88
+%define SF_PROMPT           4           ; SPEC flags (RESET, THINK as GENERATE)
+%define SF_DRAFT            8
+%define W_SPEC_MAX          16          ; tokens per verify pass / draft
 %define PREFILL_SLICE       128         ; worker mode: prompt tokens between cancel polls
 %define WT_READY            0x81        ; engine -> front end
 %define WT_TOKEN            0x82
@@ -1310,6 +1315,8 @@ worker_main:
 %endif
     jmp     .loop
 .not_cancel:
+    cmp     ecx, WT_SPEC
+    je      .spec
     mov     dword [rel w_mode], 1       ; 1 SCORE, 2 POINT: same fixed part and segment list
     cmp     ecx, WT_SCORE
     je      .score
@@ -1505,6 +1512,8 @@ worker_main:
     mov     eax, [rel w_mode]
     test    eax, eax
     jz      .err
+    cmp     eax, 3                      ; SPEC: no markers
+    je      .err
     cmp     ecx, SEG_GROUP              ; GROUP: both; CAND: SCORE; MARK: POINT
     je      .seg_mark_ok
     add     eax, SEG_CAND - 1
@@ -1606,6 +1615,8 @@ worker_main:
     mov     edi, WE_SEGMENT
     cmp     r13, r12                    ; no trailing bytes
     jne     .err
+    cmp     dword [rel w_mode], 3
+    je      .spec_run
     cmp     dword [rel w_mode], 0
     jne     .score_run
     mov     edi, WE_EMPTY
@@ -1762,7 +1773,53 @@ worker_main:
     test    eax, eax
     jz      .w_done
     mov     edi, eax
-    ; fall through: request rejected
+    jmp     .err                        ; request rejected
+
+    ; ---- SPEC: {u32 flags, u32 max_tokens, u32 keep, u32 0, u64 0,
+    ; u32 n_segments, u32 0}, then segments (run_spec) ----
+.spec:
+    mov     edi, WE_TYPE                ; one sequence: not with --slots
+    cmp     dword [rel w_nslots], 1
+    ja      .err
+    mov     edi, WE_FIELD
+    cmp     r12d, W_REQ_FIXED
+    jb      .err
+    lea     rbx, [rel w_rx]
+    test    dword [rbx], ~(WF_RESET | WF_THINK | SF_PROMPT | SF_DRAFT)
+    jnz     .err
+    cmp     dword [rbx + 4], MAX_GEN_TOKENS
+    ja      .err
+    cmp     dword [rbx + 12], 0x3F800000 ; p_min: 0 <= p <= 1 (no NaN, no -0)
+    ja      .err
+    mov     rax, [rbx + 16]
+    mov     ecx, [rbx + 28]
+    or      rax, rcx
+    jnz     .err
+    mov     edi, WE_SEGMENT
+    mov     r15d, [rbx + 24]            ; n_segments
+    test    r15d, r15d
+    jz      .err
+    cmp     r15d, W_MAX_SEGMENTS
+    ja      .err
+    mov     dword [rel w_mode], 3
+    mov     dword [rel w_nbias], 0
+    mov     r13d, W_REQ_FIXED
+    xor     r14d, r14d
+    jmp     .seg
+.spec_run:
+    mov     dword [rel w_mode], 0
+    mov     rdi, r14
+    call    run_spec
+    mov     edi, eax
+    test    eax, eax
+    jnz     .err
+    mov     eax, [rel w_exit]
+    test    eax, eax
+    jz      .loop
+    cmp     eax, 1
+    je      _start.shutdown             ; stdin closed during the step
+    mov     edi, WE_PROTOCOL
+    jmp     .fatal
 
 .err:                                   ; edi = code; request rejected
 %if WS_ON
@@ -2114,6 +2171,7 @@ run_tokens:
 .decode_done_unfed:
     mov     dword [rsp], 1
 .decode_done:
+    mov     [rel w_next], r14           ; SPEC: the next token, not fed
     call    sys_clock_ns
     mov     [rel tm_decode_end], rax
 
@@ -2347,6 +2405,458 @@ run_tokens:
     mov     [rel w_n_gen], r15
     mov     [rel w_pos], r13
     jmp     .rt_done
+
+; ----------------------------------------------------------------------------
+; uint32 run_spec(uint64 n in rdi) -> 0, or an ERROR code (nothing sent). A
+; SPEC frame (worker mode, one slot), its n tokens in CTX_BUF_PROMPT, the
+; fixed part in w_rx. Greedy only. The ARM engine's run_spec (aarch64/main.s)
+; step for step; see aarch64/DESIGN.md "Speculative decoding".
+;   PROMPT (with RESET): the tokens are a prompt, read as run_tokens reads one.
+;   target (no DRAFT): PROMPT starts a sequence of at most max_tokens tokens;
+;     without PROMPT the tokens are drafts d1..dk after the pending token g,
+;     read with g in one pass with logits at each (transformer_decode_batch,
+;     every row the bytes of transformer_forward), and the target's own tokens
+;     are emitted while the drafts agree with them, with run_tokens' stops.
+;   DRAFT: without PROMPT back to KV position keep, the tokens fed; then
+;     max_tokens (1..16) greedy tokens, each but the last fed, listed in SPECD.
+; SPECD: {u32 stop (0: the sequence goes on), u32 tokens emitted / listed,
+; u32 drafts accepted, u32 KV position, u32 pending token, u32 generated in
+; the sequence, then the listed ids}.
+; Frame: [rsp] saved opt_raw, [rsp + 8] ids listed, [rsp + 16] tokens read.
+; ----------------------------------------------------------------------------
+%ifdef QWEN35
+%define SPEC_LIMIT CTX_SAMPLE_N
+%else
+%define SPEC_LIMIT CTX_VOCAB_SIZE
+%endif
+run_spec:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24                     ; 6 pushes + 24 + ret = 80
+    mov     r12, rdi                    ; n
+    lea     rbx, [rel w_rx]
+    lea     rbp, [rel g_ctx]
+    xor     eax, eax
+    mov     [rel w_stop], eax
+    mov     [rel w_flags], eax
+    mov     [rel w_exit], eax
+    mov     [rel w_lp_on], eax
+    mov     [rel opt_temp], eax         ; greedy
+    mov     [rel w_gram], rax           ; no grammar
+    mov     [rel spec_nemit], rax
+    mov     [rel spec_acc], rax
+    mov     [rsp + 8], rax
+    test    dword [rbx], SF_PROMPT
+    jz      .cont
+
+    ; ---- a prompt ----
+    mov     eax, WE_FIELD
+    test    dword [rbx], WF_RESET       ; with RESET only
+    jz      .err
+    mov     eax, WE_EMPTY
+    test    r12, r12
+    jz      .err
+    mov     eax, WE_PROMPT_LEN
+    cmp     r12, [rbp + CTX_MAX_SEQ]
+    ja      .err
+    xor     eax, eax
+    mov     [rel spec_on], rax
+    mov     [rel g_chat_pos], rax
+    mov     [rel opt_max_tok], rax      ; prefill and the first pick only
+    mov     eax, [rel opt_raw]          ; nothing fed after it
+    mov     [rsp], eax
+    mov     dword [rel opt_raw], 1
+    mov     rdi, r12
+    call    run_tokens
+    mov     eax, [rsp]
+    mov     [rel opt_raw], eax
+    mov     eax, [rel w_stop]           ; cancelled / EOF during the prompt
+    cmp     eax, WS_MAX_TOKENS
+    jne     .stopped
+    mov     dword [rel w_stop], 0
+    mov     r14, [rel w_next]
+    mov     r13, [rel g_chat_pos]
+    test    dword [rbx], SF_DRAFT
+    jnz     .gen
+    mov     eax, [rbx + 4]
+    mov     [rel spec_max], rax
+    mov     qword [rel spec_ngen], 0
+    mov     rdi, r14
+    mov     rsi, r13
+    call    spec_emit
+    test    eax, eax
+    jnz     .stopped
+    mov     [rel spec_pend], r14
+    mov     qword [rel spec_on], 1
+    ; SPECD's accepted field of a prompt: the drafts one pass can check (0:
+    ; none; a recurrent state, or no batched path, which would make a pass
+    ; cost a token each)
+    xor     eax, eax
+%if WS_ON
+    call    spec_batch_ok
+    test    rax, rax
+    jz      .kmax
+    mov     eax, W_SPEC_MAX - 1
+.kmax:
+%endif
+    mov     [rel spec_acc], rax
+    jmp     .reply
+
+.cont:
+    test    dword [rbx], SF_DRAFT
+    jnz     .dcont
+
+    ; ---- target: verify drafts d1..dk after the pending token g ----
+    mov     eax, WE_FIELD
+    cmp     qword [rel spec_on], 0
+    je      .err
+    mov     r13, [rel g_chat_pos]       ; pos (< max_seq)
+    mov     r14, [rel spec_pend]        ; g
+    mov     r15, r12                    ; k = min(n, 15, max_seq - 1 - pos)
+    cmp     r15, W_SPEC_MAX - 1
+    jbe     .k1
+    mov     r15d, W_SPEC_MAX - 1
+.k1:
+    mov     rax, [rbp + CTX_MAX_SEQ]
+    sub     rax, r13
+    dec     rax
+    cmp     r15, rax
+    jbe     .k2
+    mov     r15, rax
+.k2:
+%ifdef QWEN35
+    xor     r15d, r15d                  ; recurrent state: no way back yet
+%endif
+    lea     rdi, [rel spec_tok]
+    mov     [rdi], r14d
+    mov     rsi, [rbp + CTX_BUF_PROMPT]
+    xor     ecx, ecx
+.cp:
+    cmp     rcx, r15
+    jae     .cp_done
+    mov     eax, [rsi + rcx*4]
+    mov     [rdi + rcx*4 + 4], eax
+    inc     rcx
+    jmp     .cp
+.cp_done:
+    lea     rax, [r15 + 1]              ; tokens read: g, d1..dk
+    mov     [rsp + 16], rax
+%if WS_ON
+    cmp     rax, 2
+    jb      .one
+    call    spec_batch_ok
+    test    rax, rax
+    jz      .one
+    mov     rcx, [rsp + 16]             ; rows: positions, g_ctx's block table
+    lea     rdi, [rel spec_rpos]
+    lea     rsi, [rel spec_rkv]
+    mov     rdx, [rbp + CTX_KV_TABLE]
+    xor     r8d, r8d
+.rows:
+    lea     r9, [r13 + r8]
+    mov     [rdi + r8*8], r9
+    mov     [rsi + r8*8], rdx
+    inc     r8
+    cmp     r8, rcx
+    jb      .rows
+    lea     rdi, [rel spec_tok]
+    lea     rsi, [rel spec_rpos]
+    mov     rdx, rcx
+    lea     rcx, [rel spec_rkv]
+    mov     r8, rax                     ; logits rows
+    call    transformer_decode_batch
+    xor     r15d, r15d
+.pick_rows:
+    mov     rdi, [rbp + CTX_VOCAB_SIZE]
+    shl     rdi, 2
+    imul    rdi, r15
+    add     rdi, [rel spec_lbuf]
+    mov     rsi, [rbp + SPEC_LIMIT]
+    call    argmax_f32
+    lea     rcx, [rel spec_ids]
+    mov     [rcx + r15*4], eax
+    inc     r15
+    cmp     r15, [rsp + 16]
+    jb      .pick_rows
+    jmp     .acc
+%endif
+.one:
+    xor     r15d, r15d
+.one_lp:
+    lea     rax, [rel spec_tok]
+    mov     edi, [rax + r15*4]
+    lea     rsi, [r13 + r15]
+    mov     edx, 1
+    call    transformer_forward
+    mov     rdi, [rbp + CTX_BUF_LOGITS]
+    mov     rsi, [rbp + SPEC_LIMIT]
+    call    argmax_f32
+    lea     rcx, [rel spec_ids]
+    mov     [rcx + r15*4], eax
+    inc     r15
+    cmp     r15, [rsp + 16]
+    jb      .one_lp
+.acc:
+    ; generating alone would take ids[0]; then while the token it takes is
+    ; the next draft, the logits after that draft are ids[i]
+    mov     r14d, [rel spec_ids]
+    mov     r15d, 1                     ; i
+.acc_lp:
+    mov     rdi, r14
+    lea     rsi, [r13 + r15]
+    call    spec_emit
+    test    eax, eax
+    jnz     .acc_stop
+    cmp     r15, [rsp + 16]
+    jae     .acc_end
+    lea     rcx, [rel spec_tok]
+    cmp     [rcx + r15*4], r14d
+    jne     .acc_end
+    lea     rcx, [rel spec_ids]
+    mov     r14d, [rcx + r15*4]
+    inc     r15
+    jmp     .acc_lp
+.acc_stop:
+    add     r13, r15
+    mov     [rel g_chat_pos], r13
+    dec     r15
+    mov     [rel spec_acc], r15
+    jmp     .stopped
+.acc_end:
+    add     r13, r15
+    mov     [rel g_chat_pos], r13
+    dec     r15
+    mov     [rel spec_acc], r15
+    mov     [rel spec_pend], r14
+    jmp     .reply
+
+    ; ---- draft: back to keep, feed the tokens, then generate ----
+.dcont:
+    mov     eax, WE_EMPTY
+    test    r12, r12
+    jz      .err
+    mov     eax, WE_FIELD
+    mov     r13d, [rbx + 8]             ; keep
+    cmp     r13, [rel g_chat_pos]
+    ja      .err
+%ifdef QWEN35
+    jb      .err                        ; recurrent state: no way back yet
+%endif
+    mov     eax, WE_PROMPT_LEN
+    lea     rcx, [r13 + r12]
+    cmp     rcx, [rbp + CTX_MAX_SEQ]
+    ja      .err
+%ifndef QWEN35
+    ; the tokens in prompt chunks, logits at the last one (catching up costs
+    ; about a step)
+    mov     rdi, [rbp + CTX_BUF_PROMPT]
+    mov     rsi, r12
+    mov     rdx, r13
+    call    transformer_prefill
+    xor     edi, edi
+    call    q8_prompt                   ; the generating kernels again
+    add     r13, r12
+    jmp     .fed
+%endif
+    xor     r15d, r15d
+.feed:
+    lea     rax, [r15 + 1]
+    xor     edx, edx
+    cmp     rax, r12
+    sete    dl                          ; logits at the last one
+    mov     rax, [rbp + CTX_BUF_PROMPT]
+    mov     edi, [rax + r15*4]
+    mov     rsi, r13
+    call    transformer_forward
+    inc     r13
+    inc     r15
+    cmp     r15, r12
+    jb      .feed
+.fed:
+    mov     rdi, [rbp + CTX_BUF_LOGITS]
+    mov     rsi, [rbp + SPEC_LIMIT]
+    call    argmax_f32
+    mov     r14, rax
+.gen:
+    mov     r12d, [rbx + 4]             ; tokens to list, 1..16
+    cmp     r12, W_SPEC_MAX
+    jbe     .g1
+    mov     r12d, W_SPEC_MAX
+.g1:
+    test    r12, r12
+    jnz     .g2
+    mov     r12d, 1
+.g2:
+    xor     r15d, r15d
+.gen_lp:
+    ; r14: the next token, picked from the logits in CTX_BUF_LOGITS. With
+    ; p_min, a token the draft gives a probability below it ends the list
+    ; (llama.cpp's --draft-p-min): softmax in place.
+    cmp     dword [rbx + 12], 0
+    je      .gen_take
+    mov     rdi, [rbp + CTX_BUF_LOGITS]
+    mov     rsi, [rbp + SPEC_LIMIT]
+    call    softmax_avx2
+    mov     rax, [rbp + CTX_BUF_LOGITS]
+    vmovss  xmm0, [rax + r14*4]
+    vucomiss xmm0, [rbx + 12]
+    jb      .gen_done
+.gen_take:
+    lea     rax, [rel spec_ids]
+    mov     [rax + r15*4], r14d
+    inc     r15
+    cmp     r15, r12
+    jae     .gen_done
+    cmp     r14, [rbp + CTX_EOS_1]
+    je      .gen_done
+    cmp     r14, [rbp + CTX_EOS_2]
+    je      .gen_done
+    cmp     r13, [rbp + CTX_MAX_SEQ]
+    jae     .gen_done
+    mov     rdi, r14
+    mov     rsi, r13
+    mov     edx, 1
+    call    transformer_forward
+    inc     r13
+    mov     rdi, [rbp + CTX_BUF_LOGITS]
+    mov     rsi, [rbp + SPEC_LIMIT]
+    call    argmax_f32
+    mov     r14, rax
+    jmp     .gen_lp
+.gen_done:
+    mov     [rel g_chat_pos], r13
+    mov     [rsp + 8], r15
+    xor     r14d, r14d
+    jmp     .reply
+
+.stopped:                               ; eax = stop reason
+    mov     qword [rel spec_on], 0
+    mov     r13, [rel g_chat_pos]
+    xor     r14d, r14d
+    jmp     .send
+.reply:
+    xor     eax, eax
+.send:
+    lea     rdi, [rel w_tx]
+    mov     [rdi + 8], eax
+    mov     rax, [rel spec_nemit]
+    mov     rcx, [rsp + 8]
+    test    rcx, rcx
+    cmovnz  rax, rcx
+    mov     [rdi + 12], eax
+    mov     rax, [rel spec_acc]
+    mov     [rdi + 16], eax
+    mov     [rdi + 20], r13d
+    mov     [rdi + 24], r14d
+    mov     rax, [rel spec_ngen]
+    mov     [rdi + 28], eax
+    lea     rsi, [rel spec_ids]
+    xor     edx, edx
+.ids:
+    cmp     rdx, rcx
+    jae     .ids_done
+    mov     eax, [rsi + rdx*4]
+    mov     [rdi + 32 + rdx*4], eax
+    inc     rdx
+    jmp     .ids
+.ids_done:
+    mov     edi, WT_SPECD
+    lea     rsi, [rcx*4 + 24]
+    call    w_send_tx
+    xor     eax, eax
+.ret:
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.err:
+    mov     qword [rel spec_on], 0
+    jmp     .ret
+
+; uint32 spec_emit(uint64 token in rdi, uint64 the position it would be fed
+; at in rsi) -> 0, or the stop reason: run_tokens' checks around one generated
+; token, in its order (max_tokens, EOS, TOKEN frame and cancel poll,
+; max_tokens, context).
+spec_emit:
+    push    rbx
+    push    r12
+    sub     rsp, 8                      ; 2 pushes + 8 + ret = 32
+    mov     rbx, rdi
+    mov     r12, rsi
+    lea     rcx, [rel g_ctx]
+    mov     eax, WS_MAX_TOKENS
+    mov     rdx, [rel spec_ngen]
+    cmp     rdx, [rel spec_max]
+    jae     .r
+    mov     eax, WS_EOS
+    cmp     rbx, [rcx + CTX_EOS_1]
+    je      .r
+    cmp     rbx, [rcx + CTX_EOS_2]
+    je      .r
+    mov     rdi, rbx
+    call    w_emit_token
+    test    eax, eax
+    jz      .sent
+    mov     eax, [rel w_stop]           ; cancelled, EOF or another frame
+    jmp     .r
+.sent:
+    inc     qword [rel spec_ngen]
+    inc     qword [rel spec_nemit]
+    mov     eax, WS_MAX_TOKENS
+    mov     rdx, [rel spec_ngen]
+    cmp     rdx, [rel spec_max]
+    jae     .r
+    lea     rcx, [rel g_ctx]
+    mov     eax, WS_CTX_FULL
+    cmp     r12, [rcx + CTX_MAX_SEQ]
+    jae     .r
+    xor     eax, eax
+.r:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+%if WS_ON
+; void *spec_batch_ok(void) -> the logits rows of a verify pass (W_SPEC_MAX
+; rows, mapped at the first call), or 0 when it runs token by token: no
+; batched buffers, --no-batch, or a Q4 LM head (transformer_decode_batch
+; reads the LM head as Q8_0).
+spec_batch_ok:
+    sub     rsp, 8
+    lea     rcx, [rel g_ctx]
+    xor     eax, eax
+    cmp     qword [rcx + CTX_BB_X], 0
+    je      .r
+    cmp     dword [rel g_prefill_batch], 1
+    je      .r
+    cmp     dword [rcx + CTX_Q4_EMBED], 0
+    jne     .r
+    mov     rax, [rel spec_lbuf]
+    test    rax, rax
+    jnz     .r
+    mov     rdi, [rcx + CTX_VOCAB_SIZE]
+    shl     rdi, 2
+    imul    rdi, rdi, W_SPEC_MAX
+    call    sys_mmap_anon
+    test    rax, rax
+    jns     .map_ok
+    xor     eax, eax
+    jmp     .r
+.map_ok:
+    mov     [rel spec_lbuf], rax
+.r:
+    add     rsp, 8
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; int64 read_stdin_line(char *buf in rdi, uint64 max_len in rsi)
@@ -4932,6 +5442,18 @@ tm_decode_end:    resq 1
 tm_tmp:           resq 1
 w_n_prompt:       resq 1
 w_n_gen:          resq 1
+w_next:           resq 1                ; run_tokens: the token after the last one fed
+spec_on:          resq 1                ; SPEC: a target sequence is running
+spec_pend:        resq 1                ; its pending token (emitted, not fed)
+spec_max:         resq 1                ; its max_tokens
+spec_ngen:        resq 1                ; tokens it emitted
+spec_nemit:       resq 1                ; tokens this step emitted
+spec_acc:         resq 1                ; drafts this step accepted
+spec_lbuf:        resq 1                ; logits rows of a verify pass
+spec_rpos:        resq W_SPEC_MAX       ; positions of its rows
+spec_rkv:         resq W_SPEC_MAX       ; their block tables
+spec_tok:         resd W_SPEC_MAX       ; g, d1..dk
+spec_ids:         resd W_SPEC_MAX       ; the pick after each
 w_pos:            resq 1
 w_stop:           resd 1
 w_flags:          resd 1

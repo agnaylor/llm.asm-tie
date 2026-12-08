@@ -2532,16 +2532,27 @@ tfb_copy:
 // their activation buffers and are put back as they were (other sequences
 // of a worker with several slots live in them), and so is g_ctx.
 // ----------------------------------------------------------------------------
+// tfb_verify(x0 tokens, x1 n (1..TFB_MAX), x2 pos, x3 u32 *ids): the same,
+// with each token's final norm and LM head (the batched path's, each row
+// the 1-token kernel's) and Q4_K rows on the one-vector kernels (no q4kb),
+// so each token's logits are those of transformer_forward; ids[s] = the
+// greedy pick of token s's logits (argmax over the sampling limit).
         .global tfb_prefill
+        .global tfb_verify
         .type tfb_prefill, %function
-        .equ    TP_POS, 48                      // u64[TFB_PF_MAX] positions
+        .equ    TP_IDS, 48                      // tfb_verify: ids (0: no logits)
+        .equ    TP_Q4KB, 56                     // tfb_verify: q4kb_on before
+        .equ    TP_POS, 64                      // u64[TFB_PF_MAX] positions
         .equ    TP_FRAME, (TP_POS + 8 * TFB_PF_MAX)
 tfb_prefill:
+        mov     x3, #0
+tfb_verify:
         sub     sp, sp, #TP_FRAME
         stp     x29, x30, [sp]
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
+        str     x3, [sp, #TP_IDS]
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
@@ -2590,9 +2601,16 @@ tfb_prefill:
         ADDR    x9, tfb_n
         ldr     x22, [x9]
         str     x20, [x9]
+        ldr     x10, [sp, #TP_IDS]
+        cmp     x10, #0
+        cset    x10, eq                         // tfb_verify: logits
         ADDR    x9, tfb_nolm
-        mov     x10, #1
         str     x10, [x9]
+        cbnz    x10, 7f
+        mov     x0, #0
+        bl      q4kb_hold
+        str     x0, [sp, #TP_Q4KB]
+7:
         .ifdef  A64_TRACE
         bl      trc_chunk_begin
         .endif
@@ -2606,6 +2624,25 @@ tfb_prefill:
         .endif
         ADDR    x9, tfb_nolm
         str     xzr, [x9]
+        ldr     x10, [sp, #TP_IDS]
+        cbz     x10, 9f
+        ldr     x0, [sp, #TP_Q4KB]
+        bl      q4kb_hold
+        mov     x21, #0                         // each token's greedy pick
+8:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x21, x10, x9
+        ldr     x0, [x9, #(CTX_BUF_LOGITS - TFB_LO)]
+        ADDR    x9, g_ctx
+        ldr     x1, [x9, #CTX_SAMPLE_N]
+        bl      argmax_f32
+        ldr     x10, [sp, #TP_IDS]
+        str     w0, [x10, x21, lsl #2]
+        add     x21, x21, #1
+        cmp     x21, x20
+        b.lo    8b
+9:
         ADDR    x9, tfb_n
         str     x22, [x9]
         ADDR    x0, tfb_slots
@@ -2874,6 +2911,20 @@ transformer_forward_batch:
         ldr     x2, [x27, #LT_SLOT + 6*8]       // conv_w
         ldr     x3, [x19, #CTX_CONV_DIM]
         bl      conv4_step_avx2
+        ADDR    x9, g_dn_snapv                  // a SPEC step: the history after
+        ldr     x9, [x9]                        // this token too (g_dn_snapv)
+        cbz     x9, 51f
+        ldr     x0, [x9, x21, lsl #3]
+        cbz     x0, 51f
+        ldr     x10, [x19, #CTX_BUF_DN_STATE]
+        sub     x10, x24, x10
+        add     x0, x0, x10
+        mov     x1, x24
+        ldr     x2, [x19, #CTX_CONV_DIM]
+        mov     x10, #12
+        mul     x2, x2, x10
+        bl      tfb_copy
+51:
         add     x21, x21, #1
         cmp     x21, x20
         b.lo    5b
@@ -3028,6 +3079,8 @@ ga_pair:  .skip  8
 ga_blk:   .skip  8                              // ga_attend: items of ga_block_range
 ga_nchunk: .skip 8                              // ga_attend: chunks of ATT_CHUNK positions (0: none)
 tfb_nolm: .skip  8
+        .global g_dn_snapv
+g_dn_snapv: .skip 8                         // SPEC: per chunk token, where its DeltaNet state goes (main.s)
 ca_nokv:  .skip  8                          // ctx_alloc_arena: no KV cache
         .ifdef  BM_KV
 tfb_nkv:  .skip  8                          // sequences with a KV cache
@@ -3448,6 +3501,24 @@ deltanet_heads_range:
         ldr     s0, [sp, #DH_DEC]
         ldr     s1, [sp, #DH_BETA]
         bl      deltanet_head_avx2
+        // tfb_verify of a SPEC step: the state after this token, for going
+        // back to it (g_dn_snapv[token]: where its copy goes, 0: none)
+        ADDR    x9, g_dn_snapv
+        ldr     x9, [x9]
+        cbz     x9, 5f
+        ldr     x10, [x20, #DN_NTOK]
+        cbz     x10, 5f
+        ldr     x0, [x9, x27, lsl #3]
+        cbz     x0, 5f
+        ldr     x9, [x19, #CTX_LIN_HEADS]
+        madd    x9, x23, x9, x21
+        lsl     x9, x9, #16
+        add     x0, x0, x9
+        ldr     x1, [x19, #CTX_BUF_DN_STATE]
+        add     x1, x1, x9
+        mov     x2, #65536
+        bl      tfb_copy
+5:
 
         // gated norm, first part: o_h = rmsnorm(o_h) * w (the silu(z) factor
         // is applied by deltanet_layer after the join)

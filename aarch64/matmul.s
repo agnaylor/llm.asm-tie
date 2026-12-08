@@ -2078,3 +2078,21 @@ mm_prompt:
         ret
         .size mm_prompt, . - mm_prompt
         .endif
+
+// uint64 q4kb_hold(x0 v): q4kb_on = v (0: Q4_K prompt chunks on the
+// one-vector kernels, the bytes of one token at a time), returning the value
+// before; 0 in builds without q4kb. Leaf, clobbers x9, x10.
+        .text
+        .global q4kb_hold
+        .type q4kb_hold, %function
+q4kb_hold:
+        .if     (A64_EXACT == 0) && Q8_RTSEL
+        adrp    x9, q4kb_on
+        ldr     x10, [x9, :lo12:q4kb_on]
+        str     x0, [x9, :lo12:q4kb_on]
+        mov     x0, x10
+        .else
+        mov     x0, #0
+        .endif
+        ret
+        .size q4kb_hold, . - q4kb_hold

@@ -1747,7 +1747,7 @@ WORKER_BIN    ?= $(A64_TARGET)
 WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
-.PHONY: synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 bench-a64 server test-server \
+.PHONY: synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
         test-server-x86 test-server-arch-a64 test-server-arch-x86 \
         image-eval image-server image-test
 
@@ -1786,6 +1786,34 @@ test-slots-x86: $(TARGET) $(WORKER_DEP) $(if $(wildcard $(GOLDEN_Q35)/models/syn
 	$(PYTHON) $(A64_DIR)/tests/slots_test.py --bin $(TARGET) --kernel "" --models $(WORKER_MODELS) \
 		$(if $(wildcard $(GOLDEN_Q35)/models/synth-q1-v3.asmbin),--q35-bin $(Q35_TARGET) --q35-models $(GOLDEN_Q35)/models) \
 		$(if $(REAL_MODEL),--real-model $(abspath $(REAL_MODEL))) --run "$(X86_RUN)"
+
+# Speculative decoding (SPEC frames, aarch64/DESIGN.md "Speculative
+# decoding"): greedy generation verifying a draft's tokens against the target
+# alone, token ids and stop reasons. Drafts: the target itself with every
+# third draft changed (verify passes end at every place), the target itself
+# (every draft kept), another model of the vocabulary (none kept), and a
+# p_min. The Qwen3.5 fixtures (DeltaNet state rollback) when present.
+SPEC_PY     = $(PYTHON) $(A64_DIR)/tests/spec_test.py --threads 2 --max 40 -k 6 \
+              --prompt "Explain how a CPU cache works." --prompt "List five uses of copper."
+SPEC_MODELS = synth-s1-v2 synth-q1-q4k synth-q1-mixk synth-q2-q40
+define spec_run
+	for m in $(SPEC_MODELS); do for a in $(2); do \
+		$(SPEC_PY) --engine $(1) --run "$(3)" --engine-args="$$a" --target $(WORKER_MODELS)/$$m.asmbin \
+			--draft $(WORKER_MODELS)/$$m.asmbin --perturb 3 || exit 1; done; done
+	$(SPEC_PY) --engine $(1) --run "$(3)" --target $(WORKER_MODELS)/synth-s1-v2.asmbin --draft $(WORKER_MODELS)/synth-s1-v2.asmbin
+	$(SPEC_PY) --engine $(1) --run "$(3)" --target $(WORKER_MODELS)/synth-s1-v2.asmbin --draft $(WORKER_MODELS)/synth-s3-v2.asmbin
+	$(SPEC_PY) --engine $(1) --run "$(3)" --target $(WORKER_MODELS)/synth-q1-q4k.asmbin --draft $(WORKER_MODELS)/synth-q1-q4k.asmbin \
+		--perturb 4 --pmin 0.5
+endef
+test-spec-a64: $(A64_TARGET) $(WORKER_DEP)
+	$(call spec_run,$(A64_TARGET),--exact --fast,$(A64_RUN))
+	$(if $(wildcard $(GOLDEN_Q35)/models/synth-q2-v3.asmbin),for m in synth-q1-v3 synth-q3-v3 synth-q6-v3-q40; do \
+		for p in 0 3; do $(SPEC_PY) --engine $(A64_TARGET) --run "$(A64_RUN)" --target $(GOLDEN_Q35)/models/$$m.asmbin \
+			--draft $(GOLDEN_Q35)/models/$$m.asmbin --perturb $$p || exit 1; done; done)
+
+test-spec-x86: $(TARGET) $(WORKER_DEP)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(call spec_run,$(TARGET),"" $(if $(shell grep -m1 -o avx512_vnni /proc/cpuinfo 2>/dev/null),--fast),$(X86_RUN))
 
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
 test-worker-x86: $(TARGET) $(WORKER_DEP)

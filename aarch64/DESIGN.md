@@ -3284,6 +3284,128 @@ cache and the sampler.
   EOF during a POINT. With `--arch qwen35` the same groups run on
   the DeltaNet fixtures, which is what tests the state copies.
 
+## Speculative decoding (SPEC frames)
+
+A front end runs two workers: the target model and a small draft model of
+the same tokenizer (Qwen3-0.6B for Qwen3-8B / 14B). For greedy requests
+the draft proposes k tokens, the target reads its pending token and the k
+drafts in one batched pass with logits at every position, and keeps the
+drafts for as long as each is the target's own next token. The method is
+llama.cpp's (`common/speculative.cpp`, `tools/server`): draft k, verify in
+one batch, accept the longest matching prefix, plus its `--draft-p-min`
+(the draft stops at a token it gives less than p_min). The tokens the
+target emits are those it generates alone, and its KV cache holds the same
+tokens: each logits row of the pass has the bytes of `transformer_forward`
+for that token, and the emitted tokens go through `run_tokens`' checks in
+its order. Greedy only; a front end sends sampling, LOGPROBS and BIAS
+requests as GENERATE. `server/spec.go` is the front end.
+
+### Frames
+
+**SPEC** (front end -> engine, type `0x05`; one slot only, error 4 with
+`--slots`): 32 fixed bytes, then segments as in GENERATE (TOKENS, TEXT,
+CHAT; no markers).
+
+| off | type | field |
+|---|---|---|
+| 0 | u32 | flags: bit 0 RESET, bit 1 THINK (as GENERATE), bit 2 PROMPT, bit 3 DRAFT; other bits 0 |
+| 4 | u32 | max_tokens, 0..8192 (DRAFT: tokens to propose, 1..16) |
+| 8 | u32 | keep (DRAFT without PROMPT): the KV position to go back to, at most the current one |
+| 12 | f32 | p_min (DRAFT), 0..1; 0: off |
+| 16 | u64 | 0 |
+| 24 | u32 | n_segments, 1..4096 |
+| 28 | u32 | 0 |
+
+- PROMPT (needs RESET): the tokens are a prompt, read through `run_tokens`
+  with max_tokens 0 (the same chunks and kernels as GENERATE, nothing fed
+  after it); the next token is the greedy pick of its last logits.
+- Target, PROMPT: starts a sequence of at most max_tokens generated tokens
+  and emits the first one (TOKEN frame) unless a stop applies.
+- Target, no PROMPT: the tokens are drafts d1..dk (k at most 15 and at
+  most `max_seq - 1 - pos`) after the pending token g. g, d1..dk are read
+  at positions pos.. in one pass with logits at each: ids[i], the pick after
+  token i. Then, as `run_tokens` would: take ids[0]; check max_tokens and
+  EOS, emit it, check max_tokens and the context; while the token taken is
+  d_{i+1}, its logits are already there (ids[i+1]). The first token that
+  is not the next draft becomes the pending token (emitted, not fed); the KV
+  cache keeps g and the drafts that matched. A CANCEL is read between
+  tokens as in GENERATE.
+- DRAFT, no PROMPT: back to KV position keep, the tokens fed (the last with
+  logits); DRAFT with PROMPT: the prompt as above. Then up to max_tokens
+  tokens, greedy, each but the last fed; with p_min a token whose
+  probability (softmax of the logits over the sampling limit) is below it
+  ends the list before it. Nothing is emitted.
+
+**SPECD** (engine -> front end, `0x88`): u32 stop (0: the sequence goes on;
+otherwise the DONE stop reason), u32 tokens emitted by this step (DRAFT:
+tokens listed), u32 drafts accepted (a target PROMPT step: how many drafts
+one pass can check, 0 when it would read them one token at a time), u32 KV
+position, u32 pending token, u32 tokens generated in the sequence, then the
+listed ids (DRAFT). Errors as for GENERATE (5 for the fixed part, a target
+step without a running sequence, keep past the position or a DeltaNet
+state the ring no longer holds; 12 when the ring cannot be mapped).
+
+A round of the front end: target PROMPT (the first token); draft PROMPT
+with the same segments plus the pending token, k tokens; then per round the
+target checks the draft's tokens, and the draft goes back to
+min(its position, the target's) and reads the target's tokens from there
+up to the pending one before proposing again. With `DRAFT_ADAPT` the
+server picks k per round by measured time per emitted token (0 included: no
+draft step); the number of drafts never changes the output, only the time.
+
+### Verify pass (`tfb_verify`)
+
+`tfb_prefill` with the final norm and LM head of every token
+(`transformer_forward_batch` with `tfb_nolm` 0: `tfb_run_lm`, one batched
+LM-head matmul into each slot's logits) and `q4kb_hold(0)`: in `--fast`,
+Q4_K rows of a chunk take the one-vector kernels (the bytes of one token at
+a time, as `--no-q4k-batch`) instead of q4kb's activations per 256 values.
+The pass runs with the generating kernels (not `mm_prompt`), so each row has
+the bytes of `transformer_forward` for its token in every mode and at every
+thread count. Each slot's ids are `argmax_f32` over the sampling limit, the
+greedy pick of `pick_next_token`. Without prompt chunks (`--no-batch`, a
+build without them) the tokens are read one at a time, and a PROMPT step
+says 0 drafts.
+
+### DeltaNet layers (Qwen3.5, Qwen3.6)
+
+Going back in the KV cache costs nothing for attention layers (rows are
+indexed by position); DeltaNet layers keep a recurrent state and conv
+history (`CTX_DN_ZERO_BYTES`), which a rejected draft has already changed.
+A ring of 17 copies (`spec_ring`, mapped at the first PROMPT step) holds
+the state after position p in slot p % 17 (`spec_ringpos`). During a verify
+pass the chunk's DeltaNet code copies, per token but the last, each head's
+state after the token (`deltanet_heads_range`, 64 KiB per head, on the
+pool) and the layer's conv history (`transformer_forward_batch`, main
+thread) into the token's slot (`g_dn_snapv`); after a rejection the state
+after the last kept token is copied back (`spec_restore`). A draft saves
+the state after every token it feeds (`spec_save`) and goes back the same
+way. Qwen3.6-35B-A3B: 63 MB a copy (30 DeltaNet layers x 32 heads x 64 KiB
+plus conv history).
+
+### x86 engine
+
+`run_spec` in `01-qwen3-inference/main.asm`, step for step the ARM one. The
+verify pass is `transformer_decode_batch` with every row on `g_ctx`'s block
+table at consecutive positions (the rows of slots' batched decode: each
+row the bytes of `transformer_forward`; Q4_K rows on the exact kernels,
+since q4kf is for prompt chunks only), the logits rows in `spec_lbuf`. It
+needs the default build's batched path and a Q8_0 LM head; otherwise, and
+in the Qwen3.5 build (no state ring there yet), a PROMPT step says 0
+drafts and the front end generates alone.
+
+### Tests
+
+`aarch64/tests/spec_test.py` (`make test-spec-a64`, `make test-spec-x86`):
+per prompt, GENERATE at temperature 0 against the SPEC rounds, token ids and
+stop reasons, on the synthetic Q8_0, Q4_0, Q4_K and mixed files in each
+mode, with the target as its own draft (every draft kept), every third
+draft changed (passes end at every place), another model of the
+vocabulary (none kept) and a p_min; on ARM also the Qwen3.5 fixtures
+(state ring). `server/spec_test.go`: the server with a draft writes the
+target's text and usage, greedy, for k = 1, 4, 15 and a p_min, and sends
+sampling requests to the target.
+
 ## Streaming loader (`aarch64/loader.s`)
 
 `model_load(ops, file size)` reads an `.asmbin` file (v1, v2, both v3

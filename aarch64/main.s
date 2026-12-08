@@ -66,6 +66,12 @@
         .equ    WT_CANCEL,      0x02
         .equ    WT_SCORE,       0x03
         .equ    WT_POINT,       0x04
+        .equ    WT_SPEC,        0x05            // speculative decoding step
+        .equ    WT_SPECD,       0x88
+        .equ    SF_PROMPT,      4               // SPEC flags (RESET, THINK as GENERATE)
+        .equ    SF_DRAFT,       8
+        .equ    W_SPEC_MAX,     16              // tokens per verify pass / draft
+        .equ    W_SPEC_RING,    17              // DeltaNet states kept for going back
         .equ    WT_READY,       0x81            // engine -> front end
         .equ    WT_TOKEN,       0x82
         .equ    WT_DONE,        0x83
@@ -1276,6 +1282,7 @@ run_tokens:
 .Ldec_done_unfed:
         mov     x25, #1
 .Ldec_done:
+        STQ     x22, w_next                     // SPEC: the next token, not fed
         bl      sys_clock_ns
         STQ     x0, tm_decode_end
 
@@ -1497,6 +1504,556 @@ run_tokens:
         STQ     x21, w_pos
         b       .Lrt_ret
         .size run_tokens, . - run_tokens
+
+// ----------------------------------------------------------------------------
+// uint64 run_spec(x0 n) -> 0, or an ERROR code (nothing sent). A SPEC frame
+// (worker mode, one slot), its n tokens in CTX_BUF_PROMPT, the fixed part in
+// w_rx. Greedy only. See DESIGN.md "Speculative decoding".
+//   PROMPT (with RESET): the tokens are a prompt, read as run_tokens reads
+//     one; the next token is the greedy pick of its last logits.
+//   target (no DRAFT): PROMPT starts a sequence of at most max_tokens
+//     generated tokens; without PROMPT the tokens are drafts d1..dk after the
+//     pending token g. g, d1..dk are read in one pass with logits at each
+//     (tfb_verify), and the target's own tokens are emitted (TOKEN frames)
+//     for as long as the drafts agree with them, with run_tokens' stop rules:
+//     the tokens and stops of generating alone. The KV cache keeps the tokens
+//     that agreed; the last emitted token is the new pending one, not fed.
+//   DRAFT: without PROMPT the KV position goes back to keep and the tokens
+//     are fed; then max_tokens (1..16) tokens are generated greedily, each
+//     but the last fed. Nothing is emitted; SPECD lists them.
+// SPECD: {u32 stop (0: the sequence goes on), u32 tokens emitted / listed,
+// u32 drafts accepted, u32 KV position, u32 pending token, u32 generated in
+// the sequence, then the listed ids}.
+// ----------------------------------------------------------------------------
+        .equ    RSP_RAW, 96
+        .equ    RSP_FRAME, 112
+        .type run_spec, %function
+run_spec:
+        stp     x29, x30, [sp, #-RSP_FRAME]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        mov     x20, x0                         // n
+        ADDR    x24, w_rx
+        ldr     w19, [x24, #0]                  // flags
+        ADDR    x23, g_ctx
+        STQ     wzr, w_stop
+        STQ     wzr, w_flags
+        STQ     wzr, w_exit
+        STQ     wzr, w_lp_on
+        STQ     wzr, opt_temp                   // greedy
+        STQ     xzr, w_gram                     // no grammar
+        STQ     xzr, spec_nemit
+        STQ     xzr, spec_acc
+        mov     x27, #0                         // ids listed (DRAFT)
+        tbz     w19, #2, .Lsp_cont              // SF_PROMPT
+
+        // ---- a prompt ----
+        mov     w0, #WE_FIELD
+        tbz     w19, #0, .Lsp_err               // with RESET only
+        mov     w0, #WE_EMPTY
+        cbz     x20, .Lsp_err
+        mov     w0, #WE_PROMPT_LEN
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        cmp     x20, x10
+        b.hi    .Lsp_err
+        STQ     xzr, spec_on
+        mov     w0, #WE_NOMEM                   // DeltaNet layers: the states to go back to
+        bl      spec_ring_map
+        cbnz    x0, .Lsp_err
+        STQ     xzr, g_chat_pos
+        STQ     xzr, opt_max_tok                // prefill and the first pick only
+        LDQ     w10, opt_raw                    // nothing fed after it
+        str     w10, [sp, #RSP_RAW]
+        mov     w10, #1
+        STQ     w10, opt_raw
+        mov     x0, x20
+        bl      run_tokens
+        ldr     w10, [sp, #RSP_RAW]
+        STQ     w10, opt_raw
+        LDQ     w0, w_stop                      // cancelled / EOF during the prompt
+        cmp     w0, #WS_MAX_TOKENS
+        b.ne    .Lsp_stopped
+        STQ     wzr, w_stop
+        LDQ     x22, w_next
+        LDQ     x21, g_chat_pos
+        sub     x0, x21, #1                     // the state after the prompt
+        bl      spec_save
+        tbnz    w19, #3, .Lsp_gen               // SF_DRAFT
+        ldr     w10, [x24, #4]
+        STQ     x10, spec_max
+        STQ     xzr, spec_ngen
+        mov     x0, x22
+        mov     x1, x21
+        bl      spec_emit
+        cbnz    x0, .Lsp_stopped
+        STQ     x22, spec_pend
+        mov     x10, #1
+        STQ     x10, spec_on
+        // SPECD's accepted field of a prompt: the drafts one pass can check
+        // (0: none; no batched path, which would make a pass cost a token
+        // each)
+        mov     x10, #(W_SPEC_MAX - 1)
+        ADDR    x11, tfb_pf_max
+        ldr     x11, [x11]
+        cmp     x11, #0
+        csel    x10, xzr, x10, eq
+        STQ     x10, spec_acc
+        b       .Lsp_reply
+
+.Lsp_cont:
+        tbnz    w19, #3, .Lsp_dcont
+
+        // ---- target: verify drafts d1..dk after the pending token g ----
+        mov     w0, #WE_FIELD
+        LDQ     x10, spec_on
+        cbz     x10, .Lsp_err
+        LDQ     x21, g_chat_pos                 // pos (< max_seq)
+        LDQ     x22, spec_pend                  // g
+        mov     x25, x20                        // k = min(n, 15, max_seq - 1 - pos)
+        cmp     x25, #(W_SPEC_MAX - 1)
+        mov     x10, #(W_SPEC_MAX - 1)
+        csel    x25, x10, x25, hi
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        sub     x10, x10, x21
+        sub     x10, x10, #1
+        cmp     x25, x10
+        csel    x25, x10, x25, hi
+        ADDR    x26, spec_tok
+        str     w22, [x26]
+        ldr     x11, [x23, #CTX_BUF_PROMPT]
+        mov     x12, #0
+1:
+        cmp     x12, x25
+        b.hs    2f
+        ldr     w13, [x11, x12, lsl #2]
+        add     x14, x12, #1
+        str     w13, [x26, x14, lsl #2]
+        add     x12, x12, #1
+        b       1b
+2:
+        add     x28, x25, #1                    // tokens read: g, d1..dk
+        ADDR    x10, tfb_pf_max
+        ldr     x10, [x10]
+        cbz     x10, .Lsp_one
+        cmp     x28, #2
+        b.lo    .Lsp_one
+        // DeltaNet layers: the state after each draft goes to the ring
+        // (spec_snapv, read by the chunk's DeltaNet code through g_dn_snapv)
+        ldr     x10, [x23, #CTX_DN_ZERO_BYTES]
+        cbz     x10, 12f
+        ADDR    x11, spec_snapv
+        LDQ     x12, spec_ring
+        ADDR    x13, spec_ringpos
+        mov     x14, #0
+11:
+        str     xzr, [x11, x14, lsl #3]
+        cmp     x14, x25                        // tokens 0..k-1 (k: the live state)
+        b.hs    13f
+        add     x15, x21, x14                   // its position
+        mov     x16, #W_SPEC_RING
+        udiv    x17, x15, x16
+        msub    x17, x17, x16, x15
+        str     x15, [x13, x17, lsl #3]
+        madd    x16, x17, x10, x12
+        str     x16, [x11, x14, lsl #3]
+13:
+        add     x14, x14, #1
+        cmp     x14, x28
+        b.lo    11b
+        ADDR    x10, g_dn_snapv
+        str     x11, [x10]
+12:
+        mov     x0, x26
+        mov     x1, x28
+        mov     x2, x21
+        ADDR    x3, spec_ids
+        bl      tfb_verify
+        ADDR    x10, g_dn_snapv
+        str     xzr, [x10]
+        b       .Lsp_acc
+.Lsp_one:
+        mov     x27, #0
+3:
+        ldr     w0, [x26, x27, lsl #2]
+        add     x1, x21, x27
+        mov     x2, #1
+        bl      transformer_forward
+        add     x0, x21, x27
+        bl      spec_save
+        ldr     x0, [x23, #CTX_BUF_LOGITS]
+        ldr     x1, [x23, #CTX_SAMPLE_N]
+        bl      argmax_f32
+        ADDR    x10, spec_ids
+        str     w0, [x10, x27, lsl #2]
+        add     x27, x27, #1
+        cmp     x27, x28
+        b.lo    3b
+        mov     x27, #0
+.Lsp_acc:
+        // generating alone would take ids[0]; then while the token it takes
+        // is the next draft, the logits after that draft are ids[i]
+        ADDR    x10, spec_ids
+        ldr     w22, [x10]
+        mov     x25, #1                         // i
+4:
+        mov     x0, x22
+        add     x1, x21, x25
+        bl      spec_emit
+        cbnz    x0, 5f
+        cmp     x25, x28
+        b.hs    6f
+        ldr     w10, [x26, x25, lsl #2]
+        cmp     w10, w22
+        b.ne    6f
+        ADDR    x10, spec_ids
+        ldr     w22, [x10, x25, lsl #2]
+        add     x25, x25, #1
+        b       4b
+5:
+        mov     x26, x0                         // stopped
+        add     x21, x21, x25
+        STQ     x21, g_chat_pos
+        sub     x10, x25, #1
+        STQ     x10, spec_acc
+        mov     x0, x26
+        b       .Lsp_stopped
+6:
+        cmp     x25, x28                        // a draft disagreed: the DeltaNet
+        b.hs    7f                              // state of the last token kept
+        add     x0, x21, x25
+        bl      spec_restore
+7:
+        add     x21, x21, x25
+        STQ     x21, g_chat_pos
+        sub     x10, x25, #1
+        STQ     x10, spec_acc
+        STQ     x22, spec_pend
+        b       .Lsp_reply
+
+        // ---- draft: back to keep, feed the tokens, then generate ----
+.Lsp_dcont:
+        mov     w0, #WE_EMPTY
+        cbz     x20, .Lsp_err
+        mov     w0, #WE_FIELD
+        ldr     w21, [x24, #8]                  // keep
+        LDQ     x10, g_chat_pos
+        cmp     x21, x10
+        b.hi    .Lsp_err
+        b.eq    1f
+        mov     x0, x21                         // DeltaNet layers: the state there
+        bl      spec_restore
+        mov     x10, x0
+        mov     w0, #WE_FIELD
+        cbnz    x10, .Lsp_err
+1:
+        mov     w0, #WE_PROMPT_LEN
+        add     x10, x21, x20
+        ldr     x11, [x23, #CTX_MAX_SEQ]
+        cmp     x10, x11
+        b.hi    .Lsp_err
+        ldr     x26, [x23, #CTX_BUF_PROMPT]
+        mov     x25, #0
+        // all but the last two in prompt chunks (catching up costs about a
+        // step); a DeltaNet draft never goes back before them, since it
+        // keeps the state after the last one and after each it generates
+15:
+        ADDR    x10, tfb_pf_max
+        ldr     x10, [x10]
+        cbz     x10, 2f
+        sub     x12, x20, x25
+        sub     x12, x12, #2
+        cmp     x12, #2
+        b.lt    2f
+        cmp     x12, x10
+        csel    x12, x10, x12, hi
+        mov     x27, x12
+        add     x0, x26, x25, lsl #2
+        mov     x1, x12
+        mov     x2, x21
+        bl      tfb_prefill
+        add     x21, x21, x27
+        add     x25, x25, x27
+        mov     x27, #0
+        b       15b
+2:
+        add     x10, x25, #1
+        cmp     x10, x20
+        cset    x2, eq                          // logits at the last one
+        ldr     w0, [x26, x25, lsl #2]
+        mov     x1, x21
+        bl      transformer_forward
+        mov     x0, x21
+        bl      spec_save
+        add     x21, x21, #1
+        add     x25, x25, #1
+        cmp     x25, x20
+        b.lo    2b
+        ldr     x0, [x23, #CTX_BUF_LOGITS]
+        ldr     x1, [x23, #CTX_SAMPLE_N]
+        bl      argmax_f32
+        mov     x22, x0
+.Lsp_gen:
+        ldr     w26, [x24, #4]                  // tokens to list, 1..16
+        cmp     x26, #W_SPEC_MAX
+        mov     x10, #W_SPEC_MAX
+        csel    x26, x10, x26, hi
+        cmp     x26, #1
+        csinc   x26, x26, xzr, hs
+        ADDR    x25, spec_ids
+        mov     x27, #0
+7:
+        // x22: the next token, picked from the logits in CTX_BUF_LOGITS.
+        // With p_min, a token the draft gives a probability below it ends
+        // the list (llama.cpp's --draft-p-min): softmax in place.
+        ldr     s0, [x24, #12]
+        fcmp    s0, #0.0
+        b.eq    14f
+        ldr     x0, [x23, #CTX_BUF_LOGITS]
+        ldr     x1, [x23, #CTX_SAMPLE_N]
+        bl      softmax_avx2
+        ldr     x10, [x23, #CTX_BUF_LOGITS]
+        ldr     s1, [x10, x22, lsl #2]
+        ldr     s0, [x24, #12]
+        fcmp    s1, s0
+        b.lt    8f
+14:
+        str     w22, [x25, x27, lsl #2]
+        add     x27, x27, #1
+        cmp     x27, x26
+        b.hs    8f
+        ldr     x10, [x23, #CTX_EOS_1]
+        cmp     x22, x10
+        b.eq    8f
+        ldr     x10, [x23, #CTX_EOS_2]
+        cmp     x22, x10
+        b.eq    8f
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        cmp     x21, x10
+        b.hs    8f
+        mov     x0, x22
+        mov     x1, x21
+        mov     x2, #1
+        bl      transformer_forward
+        mov     x0, x21
+        bl      spec_save
+        add     x21, x21, #1
+        ldr     x0, [x23, #CTX_BUF_LOGITS]
+        ldr     x1, [x23, #CTX_SAMPLE_N]
+        bl      argmax_f32
+        mov     x22, x0
+        b       7b
+8:
+        STQ     x21, g_chat_pos
+        mov     x22, #0
+        b       .Lsp_reply
+
+.Lsp_stopped:                                   // w0 = stop reason
+        STQ     xzr, spec_on
+        LDQ     x21, g_chat_pos
+        mov     x22, #0
+        b       .Lsp_send
+.Lsp_reply:
+        mov     w0, #0
+.Lsp_send:
+        ADDR    x15, w_tx
+        str     w0, [x15, #8]
+        LDQ     x10, spec_nemit
+        cmp     x27, #0
+        csel    x10, x27, x10, ne
+        str     w10, [x15, #12]
+        LDQ     x10, spec_acc
+        str     w10, [x15, #16]
+        str     w21, [x15, #20]
+        str     w22, [x15, #24]
+        LDQ     x10, spec_ngen
+        str     w10, [x15, #28]
+        ADDR    x10, spec_ids
+        mov     x11, #0
+9:
+        cmp     x11, x27
+        b.hs    10f
+        ldr     w12, [x10, x11, lsl #2]
+        add     x13, x15, x11, lsl #2
+        str     w12, [x13, #32]
+        add     x11, x11, #1
+        b       9b
+10:
+        mov     w0, #WT_SPECD
+        mov     x1, #24
+        add     x1, x1, x27, lsl #2
+        bl      w_send_tx
+        mov     x0, #0
+.Lsp_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #RSP_FRAME
+        ret
+.Lsp_err:
+        STQ     xzr, spec_on
+        b       .Lsp_ret
+        .size run_spec, . - run_spec
+
+// uint64 spec_emit(x0 token, x1 the position it would be fed at) -> 0, or
+// the stop reason: run_tokens' checks around one generated token, in its
+// order (max_tokens, EOS, TOKEN frame and cancel poll, max_tokens, context).
+        .type spec_emit, %function
+spec_emit:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, x1
+        LDQ     x10, spec_ngen
+        LDQ     x11, spec_max
+        mov     x0, #WS_MAX_TOKENS
+        cmp     x10, x11
+        b.hs    9f
+        ADDR    x12, g_ctx
+        mov     x0, #WS_EOS
+        ldr     x10, [x12, #CTX_EOS_1]
+        cmp     x19, x10
+        b.eq    9f
+        ldr     x10, [x12, #CTX_EOS_2]
+        cmp     x19, x10
+        b.eq    9f
+        mov     x0, x19
+        bl      w_emit_token
+        cbz     x0, 1f
+        LDQ     w0, w_stop                      // cancelled, EOF or another frame
+        b       9f
+1:
+        LDQ     x10, spec_ngen
+        add     x10, x10, #1
+        STQ     x10, spec_ngen
+        LDQ     x10, spec_nemit
+        add     x10, x10, #1
+        STQ     x10, spec_nemit
+        LDQ     x11, spec_max
+        mov     x0, #WS_MAX_TOKENS
+        LDQ     x10, spec_ngen
+        cmp     x10, x11
+        b.hs    9f
+        ADDR    x12, g_ctx
+        ldr     x10, [x12, #CTX_MAX_SEQ]
+        mov     x0, #WS_CTX_FULL
+        cmp     x20, x10
+        b.hs    9f
+        mov     x0, #0
+9:
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size spec_emit, . - spec_emit
+
+// DeltaNet state ring of SPEC steps: W_SPEC_RING copies of the recurrent
+// state and conv history (CTX_DN_ZERO_BYTES each), slot pos % W_SPEC_RING
+// holding the state after position pos (spec_ringpos), so that a step can
+// go back to any position of the last W_SPEC_RING - 1. Nothing for models
+// without DeltaNet layers.
+// uint64 spec_ring_map(void) -> 0, or WE_NOMEM: maps the ring once.
+        .type spec_ring_map, %function
+spec_ring_map:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x10, g_ctx
+        ldr     x0, [x10, #CTX_DN_ZERO_BYTES]
+        cbz     x0, 2f
+        LDQ     x10, spec_ring
+        cbnz    x10, 1f
+        mov     x10, #W_SPEC_RING
+        mul     x0, x0, x10
+        bl      sys_mmap_anon
+        tbnz    x0, #63, 3f
+        STQ     x0, spec_ring
+1:
+        ADDR    x10, spec_ringpos               // nothing kept yet
+        mov     x11, #-1
+        mov     x12, #W_SPEC_RING
+4:
+        str     x11, [x10], #8
+        subs    x12, x12, #1
+        b.ne    4b
+2:
+        mov     x0, #0
+        ldp     x29, x30, [sp], #16
+        ret
+3:
+        mov     x0, #WE_NOMEM
+        ldp     x29, x30, [sp], #16
+        ret
+        .size spec_ring_map, . - spec_ring_map
+
+// void spec_save(x0 pos): the state after position pos into the ring (leaf).
+        .type spec_save, %function
+spec_save:
+        ADDR    x10, g_ctx
+        ldr     x12, [x10, #CTX_DN_ZERO_BYTES]  // multiple of 64
+        cbz     x12, 2f
+        LDQ     x14, spec_ring
+        cbz     x14, 2f
+        mov     x11, #W_SPEC_RING
+        udiv    x13, x0, x11
+        msub    x13, x13, x11, x0
+        ADDR    x15, spec_ringpos
+        str     x0, [x15, x13, lsl #3]
+        madd    x14, x13, x12, x14
+        ldr     x13, [x10, #CTX_BUF_DN_STATE]
+1:
+        ldp     q0, q1, [x13]
+        ldp     q2, q3, [x13, #32]
+        stp     q0, q1, [x14]
+        stp     q2, q3, [x14, #32]
+        add     x13, x13, #64
+        add     x14, x14, #64
+        subs    x12, x12, #64
+        b.ne    1b
+2:
+        ret
+        .size spec_save, . - spec_save
+
+// uint64 spec_restore(x0 keep) -> 0, or 1 when the ring does not hold the
+// state after position keep - 1: that state back (leaf).
+        .type spec_restore, %function
+spec_restore:
+        ADDR    x10, g_ctx
+        ldr     x12, [x10, #CTX_DN_ZERO_BYTES]
+        cbz     x12, 2f
+        cbz     x0, 3f
+        sub     x0, x0, #1
+        LDQ     x14, spec_ring
+        cbz     x14, 3f
+        mov     x11, #W_SPEC_RING
+        udiv    x13, x0, x11
+        msub    x13, x13, x11, x0
+        ADDR    x15, spec_ringpos
+        ldr     x15, [x15, x13, lsl #3]
+        cmp     x15, x0
+        b.ne    3f
+        madd    x14, x13, x12, x14
+        ldr     x13, [x10, #CTX_BUF_DN_STATE]
+1:
+        ldp     q0, q1, [x14]
+        ldp     q2, q3, [x14, #32]
+        stp     q0, q1, [x13]
+        stp     q2, q3, [x13, #32]
+        add     x13, x13, #64
+        add     x14, x14, #64
+        subs    x12, x12, #64
+        b.ne    1b
+2:
+        mov     x0, #0
+        ret
+3:
+        mov     x0, #1
+        ret
+        .size spec_restore, . - spec_restore
 
 
 // ----------------------------------------------------------------------------
@@ -2147,6 +2704,8 @@ worker_main:
         b.eq    .Lw_score
         cmp     w21, #WT_POINT
         b.eq    .Lw_score                       // same fixed part and segment list
+        cmp     w21, #WT_SPEC
+        b.eq    .Lw_spec
         mov     w0, #WE_TYPE
         cmp     w21, #WT_GENERATE
         b.ne    .Lw_err
@@ -2322,6 +2881,8 @@ worker_main:
 .Lw_seg_mark:
         LDQ     w10, w_mode
         cbz     w10, .Lw_err
+        cmp     w10, #3                         // SPEC: no markers
+        b.eq    .Lw_err
         cmp     w20, #SEG_GROUP                 // GROUP: both; CAND: SCORE; MARK: POINT
         b.eq    17f
         add     w10, w10, #SEG_CAND - 1
@@ -2419,6 +2980,8 @@ worker_main:
         cmp     x25, x19                        // no trailing bytes
         b.ne    .Lw_err
         LDQ     w10, w_mode
+        cmp     w10, #3
+        b.eq    .Lw_spec_run
         cbnz    w10, .Lw_score_run
         mov     w0, #WE_EMPTY
         cbz     x26, .Lw_err
@@ -2573,7 +3136,56 @@ worker_main:
 18:
         bl      run_point
         cbz     x0, .Lw_done
-        // fall through: request rejected
+        b       .Lw_err                         // request rejected
+
+        // ---- SPEC: {u32 flags, u32 max_tokens, u32 keep, u32 0, u64 0,
+        // u32 n_segments, u32 0}, then segments (run_spec) ----
+.Lw_spec:
+        mov     w0, #WE_TYPE                    // one sequence: not with --slots
+        LDQ     w10, w_nslots
+        cmp     w10, #1
+        b.hi    .Lw_err
+        mov     w0, #WE_FIELD
+        cmp     x19, #W_REQ_FIXED
+        b.lo    .Lw_err
+        ADDR    x24, w_rx
+        ldr     w10, [x24, #0]                  // flags
+        tst     w10, #0xFFFFFFF0
+        b.ne    .Lw_err
+        ldr     w10, [x24, #4]                  // max_tokens
+        cmp     w10, #MAX_GEN_TOKENS
+        b.hi    .Lw_err
+        ldr     w10, [x24, #12]                 // p_min: 0 <= p <= 1 (no NaN, no -0)
+        mov     w11, #0x3F800000
+        cmp     w10, w11
+        b.hi    .Lw_err
+        ldr     x11, [x24, #16]
+        ldr     w12, [x24, #28]
+        orr     x10, x11, x12
+        cbnz    x10, .Lw_err
+        mov     w0, #WE_SEGMENT
+        ldr     w27, [x24, #24]                 // n_segments
+        cbz     w27, .Lw_err
+        cmp     w27, #W_MAX_SEGMENTS
+        b.hi    .Lw_err
+        mov     w10, #3
+        STQ     w10, w_mode
+        STQ     wzr, w_nbias
+        mov     x25, #W_REQ_FIXED
+        mov     x26, #0
+        ldr     x28, [x23, #CTX_BUF_PROMPT]
+        b       .Lw_seg
+.Lw_spec_run:
+        STQ     wzr, w_mode
+        mov     x0, x26
+        bl      run_spec
+        cbnz    x0, .Lw_err
+        LDQ     w10, w_exit
+        cbz     w10, .Lw_loop
+        cmp     w10, #1
+        b.eq    .Lshutdown                      // stdin closed during the step
+        mov     w0, #WE_PROTOCOL
+        b       .Lw_fatal
 
 .Lw_err:                                        // w0 = code; request rejected
         LDQ     w10, w_nslots
@@ -4990,6 +5602,18 @@ tm_decode_end:    .skip 8
 tm_tmp:           .skip 8
 w_n_prompt:       .skip 8
 w_n_gen:          .skip 8
+w_next:           .skip 8                       // run_tokens: the token after the last one fed
+spec_on:          .skip 8                       // SPEC: a target sequence is running
+spec_pend:        .skip 8                       // its pending token (emitted, not fed)
+spec_max:         .skip 8                       // its max_tokens
+spec_ngen:        .skip 8                       // tokens it emitted
+spec_nemit:       .skip 8                       // tokens this step emitted
+spec_acc:         .skip 8                       // drafts this step accepted
+spec_tok:         .skip W_SPEC_MAX * 4          // g, d1..dk
+spec_ids:         .skip W_SPEC_MAX * 4          // the pick after each
+spec_ring:        .skip 8                       // DeltaNet states (spec_ring_map)
+spec_ringpos:     .skip W_SPEC_RING * 8         // the position each slot holds, -1: none
+spec_snapv:       .skip W_SPEC_MAX * 8          // a verify pass: each token's slot, 0: none
 w_pos:            .skip 8
 w_stop:           .skip 4
 w_flags:          .skip 4
