@@ -1763,7 +1763,7 @@ WORKER_BIN    ?= $(A64_TARGET)
 WORKER_ARGS   ?=
 WORKER_DEP    := $(if $(filter $(SYNTH_DIR),$(WORKER_MODELS)),$(SYNTH_DIR)/models.json)
 
-.PHONY: synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
+.PHONY: tie-attest test-attest synth-models test-worker-a64 test-worker-x86 test-slots-a64 test-slots-x86 test-spec-a64 test-spec-x86 bench-a64 server test-server \
         test-server-x86 test-server-arch-a64 test-server-arch-x86 \
         image-eval image-server image-test
 
@@ -1985,14 +1985,14 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 	LLAMA_BENCH="$(LLAMA_BENCH)" GGUFS="$(GGUFS)" OVERSUB="$(OVERSUB)" MICRO="$(A64_RDIR)/q8_bench" \
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_q4.sh
 
-# HTTP front end (server/, Go standard library only).
+# HTTP front end (server/, Go standard library; go-tpm for attestation).
 #   build/server/server              host build
 #   build/server/server-linux-arm64  static linux/arm64 build
 #   build/server/server-linux-amd64  static linux/amd64 build
 # test-server: go vet + unit tests + an integration test that drives the real
 # A64 engine (under A64_RUN when cross) with a synthetic model; test-server-x86
 # the same with the x86 engine (x86_64 host).
-SERVER_SRC := $(wildcard server/*.go) server/go.mod
+SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go) server/go.mod
 # Without HOME (cloud-init, some CI runners) go has no build cache directory.
 GO_ENV     := $(if $(HOME)$(GOCACHE),,GOCACHE=$(abspath $(BUILD))/gocache)
 
@@ -2003,6 +2003,19 @@ $(BUILD)/server/server: $(SERVER_SRC)
 
 $(BUILD)/server/server-linux-%: $(SERVER_SRC)
 	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -ldflags="-s -w" -o ../$@ .
+
+# tie-attest: the attestation verifier (scripts/tie verify --attest) for this host.
+# test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
+# simulator; needs cgo and libcrypto headers, e.g. libssl-dev).
+tie-attest: $(BUILD)/tie-attest
+
+$(BUILD)/tie-attest: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/cmd/tie-attest/*.go)
+	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-attest
+
+test-attest:
+	cd server && $(GO_ENV) $(GO) vet -tags tpmsim ./...
+	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim ./internal/... ./cmd/...
+	cd server && $(GO_ENV) CGO_ENABLED=1 $(GO) test -count=1 -tags tpmsim -run 'Attest|Receipt' .
 
 test-server: $(A64_TARGET) $(WORKER_DEP)
 	cd server && $(GO_ENV) $(GO) vet ./...

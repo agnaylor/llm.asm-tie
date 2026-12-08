@@ -22,6 +22,12 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                       | --model FILE) [--manifest BUILD.JSON]
       check a running server, an image or a model file against its manifest
 
+  scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--receipt]
+                     [--snp-measurement HEX]... [--save DIR]
+      check a server's hardware-rooted attestation: which engine and model it
+      runs (docs/ATTESTATION.md); --receipt also checks an answer's receipt.
+      Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
+
 Needs python3 (standard library); docker with buildx for build; jinja2 only
 to test an unknown chat template. Settings of the release scripts (PROJECT,
 OWNER, VERSION, COPYRIGHT_NOTICE, ...) are read from the environment as
@@ -852,7 +858,37 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
+def tie_attest():
+    """The verifier binary (server/cmd/tie-attest), or go run of it."""
+    for c in (os.environ.get("TIE_ATTEST_BIN"), shutil.which("tie-attest"), os.path.join(REPO, "build", "tie-attest")):
+        if c and os.access(c, os.X_OK):
+            return [c], None
+    if shutil.which("go"):
+        return ["go", "run", "./cmd/tie-attest"], os.path.join(REPO, "server")
+    raise Refused("tie-attest not found: make tie-attest, or set TIE_ATTEST_BIN")
+
+
+def verify_attest(a):
+    cmd, cwd = tie_attest()
+    args = ["verify", "--url", a.attest]
+    if a.token:
+        args += ["--token", a.token]
+    if a.manifest:
+        args += ["--manifest", os.path.abspath(a.manifest)]
+    for m in a.snp_measurement or []:
+        args += ["--snp-measurement", m]
+    if a.receipt:
+        args += ["--chat", REF_CHAT_PROMPT]
+    if a.save:
+        args += ["--save", os.path.abspath(a.save)]
+    if a.allow_no_platform:
+        args += ["--allow-no-platform"]
+    return subprocess.run(cmd + args, cwd=cwd).returncode
+
+
 def verify(a):
+    if a.attest:
+        return verify_attest(a)
     ok = True
     man = json.load(open(a.manifest)) if a.manifest else None
 
@@ -966,6 +1002,11 @@ def main(argv):
     v.add_argument("--rerun", action="store_true")
     v.add_argument("--model")
     v.add_argument("--manifest")
+    v.add_argument("--attest", metavar="URL", help="check the server's attestation (docs/ATTESTATION.md)")
+    v.add_argument("--receipt", action="store_true", help="with --attest: also check an answer's receipt")
+    v.add_argument("--snp-measurement", action="append", help="with --attest: an accepted SEV-SNP launch measurement")
+    v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
+    v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and answer")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "check":
