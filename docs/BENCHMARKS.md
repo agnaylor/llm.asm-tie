@@ -65,6 +65,61 @@ What a verify pass costs decides it: the time of a pass over g and k drafts, as 
 - The x86 build does not draft for Qwen3.5 / Qwen3.6 targets (no DeltaNet rollback there; the target reports k = 0), so that row has no x86 number.
 - Not measured: an EPYC instance at 16 threads (no c7a Spot capacity that day; EPYC only on the 4-vCPU runners above), against llama.cpp's speculative decoding.
 
+## Long contexts, December 2026
+
+What stopped long prompts before this change, all on the engines' own side (`scripts/load/longctx.py` drives the worker as the server does):
+
+- A prompt held at most 8,192 tokens whatever `-c` said (`MAX_PROMPT_TOKENS`: `-p`, `--tokens`, a worker request), and a worker frame at most 65,536 bytes.
+- A TEXT segment, which is how the server sends message text, needed as many free slots as it had bytes, so one request carried at most about 8 KB of text (some 2,500 tokens of English); longer chats came back 400 `context_length_exceeded`. A 12,288-token request of text: refused (error 8) on Graviton4, where the same text goes through in one request now.
+- Context itself was not the limit: a GGUF file's `context_length` is honoured (Qwen3 40,960, Qwen3.6 262,144) and `-c` sizes the cache. Neither was attention: positions are split into chunks of 512 across the threads, and prompt chunks walk K and V once per 8 tokens.
+- Memory: the cache is 32-bit floats in exact mode, the default (Qwen3-8B 288 KiB a token for K and V, 9 GiB at 32k; Qwen3-14B 320 KiB, 10 GiB; `--kv q8` takes 17/64 of that). On a 16 GiB machine Qwen3-14B Q4_K_M with a 32-bit cache ran out of memory between 16k and 32k tokens; with `--kv q8` it held 16.7k tokens in 11.5 GiB.
+
+Graviton4 (m8g.4xlarge, 16 vCPU, 16 threads), Qwen3-8B Q4_K_M, one context filled to each depth in turn, exact mode, one machine; prompt tok/s / decode tok/s / peak RSS (the 16-bit run at 31k was lost to a Spot interruption):
+
+| Depth | 32-bit | 16-bit | 8-bit |
+|---:|---:|---:|---:|
+| 3,869 | 115.2 / 27.9 / 6.8 GiB | 114.1 / 31.6 / 6.3 GiB | 113.2 / 30.4 / 6.0 GiB |
+| 8,146 | 70.8 / 20.8 / 8.1 GiB | 69.7 / 24.5 / 6.9 GiB | 68.6 / 21.8 / 6.4 GiB |
+| 16,632 | 44.4 / 13.8 / 10.6 GiB | 43.4 / 16.9 / 8.3 GiB | 42.5 / 15.7 / 7.2 GiB |
+| 31,261 | 26.4 / 8.7 / 14.9 GiB | | 25.2 / 10.1 / 8.5 GiB |
+
+At 31k tokens the 8-bit cache takes 6.3 GiB less than the 32-bit one and decodes 16% faster; prompts read 4% slower. The 16-bit cache stays ahead of it in decode on ARM (7% at 16k).
+
+Qwen3.6-35B-A3B UD-Q4_K_M (its attention layers keep a 32-bit cache: 40 KiB a token, 5 GiB at 128k), Graviton3 (r7g.4xlarge, 16 threads), exact mode, one context:
+
+| Depth | prompt tok/s | decode tok/s | peak RSS |
+|---:|---:|---:|---:|
+| 3,933 | 132.8 | 43.9 | 24.7 GiB |
+| 16,496 | 94.8 | 30.2 | 25.3 GiB |
+| 31,521 | 63.7 | 23.3 | 26.1 GiB |
+| 73,870 | 37.6 | 13.5 | 28.2 GiB |
+
+The step to 131k tokens was lost to a Spot interruption; at 73,870 tokens the cache is 2.9 GiB, and reading the prompt is what grows (attention over all earlier positions).
+
+Qwen3-8B Q4_K_M, one context filled to each depth in turn, exact mode, all on one 4-vCPU GitHub runner per architecture (run 47989681020); prompt tok/s is the speed of reading the text added since the depth before, decode tok/s is 32 tokens written at that depth, peak RSS after it:
+
+| Machine | Depth | 32-bit (main) | 32-bit | 16-bit | 8-bit |
+|---|---:|---:|---:|---:|---:|
+| Neoverse V3, 4 vCPU | 4k to 5k | 28.1 / 6.60 / 6.8 GiB | 26.2 / 6.24 / 7.2 GiB | 23.2 / 6.47 / 6.5 GiB | 24.8 / 6.22 / 6.1 GiB |
+| | 8k | 17.9 / 5.16 / 8.1 GiB | 17.1 / 4.93 / 8.1 GiB | 14.1 / 5.26 / 7.0 GiB | 15.6 / 5.14 / 6.4 GiB |
+| | 16k | 11.5 / 3.11 / 10.5 GiB | 11.5 / 3.21 / 10.5 GiB | 9.1 / 3.47 / 8.2 GiB | 10.3 / 3.17 / 7.2 GiB |
+| Xeon 6975P, 4 vCPU | 4k to 5k | 47.6 / 4.07 / 6.8 GiB | 43.0 / 3.82 / 7.1 GiB | 44.7 / 4.29 / 6.4 GiB | 44.1 / 4.46 / 6.1 GiB |
+| | 8k | 29.3 / 3.22 / 8.0 GiB | 27.6 / 3.18 / 8.0 GiB | 28.6 / 3.75 / 6.9 GiB | 27.0 / 3.98 / 6.3 GiB |
+| | 16k | 18.7 / 2.30 / 10.4 GiB | 18.9 / 2.32 / 10.4 GiB | 19.4 / 2.88 / 8.2 GiB | 18.7 / 3.17 / 7.1 GiB |
+
+Each cell is prompt tok/s / decode tok/s / peak RSS. "main" is the engine before the change, fed in requests of 1,900 tokens (its limit), so its first depth is 4,000 tokens where the others' is 5,074; the 32-bit columns agree within run-to-run noise at 8k and 16k. The 8-bit cache saves 3.3 GiB at 16k on both. On x86 it decodes 37% faster than the 32-bit cache at 16k (10% faster than 16-bit) at the same prompt speed. On ARM its widening costs: prompts 10% slower than 32-bit at 16k (13% faster than 16-bit), decode level with 32-bit and 9% behind 16-bit.
+
+Retrieval at depth (`longctx.py needle`, run 48016531897, 4-vCPU runners, exact mode, one request each; [VERIFICATION.md](VERIFICATION.md#8-bit-kv-cache)):
+
+| Machine | Model, cache | Tokens | Depth | Found | Prompt tok/s | Peak RSS |
+|---|---|---:|---|---|---:|---:|
+| x86 runner | Qwen3-8B Q4_K_M, 8-bit | 29,366 | 10%, 90% | both | 16.9 | 8.30 GiB |
+| ARM runner | Qwen3-8B Q4_K_M, 8-bit | 29,366 | 50% | yes | 5.6 | 8.29 GiB |
+| ARM runner | Qwen3-8B Q4_K_M, 32-bit | 15,174 | 50% | yes | 7.7 | 10.03 GiB |
+| ARM runner | Qwen3-14B Q4_K_M, 8-bit | 15,174 | 90% | yes | 4.0 | 11.31 GiB |
+
+Prompt tok/s here is the whole prompt in one request, so it is lower than the per-step figures above.
+
 ## AMD `--fast-native`, December 2026
 
 `--fast-native` ([USAGE.md](USAGE.md#exact-and-fast-mode)) is `--fast-prompt`, and while generating it reads a GGUF file's Q6_K matrices, and the q|k|v groups whose attn_v is Q6_K next to Q4_K attn_q and attn_k, as the file's rows (6.56 and 4.5 bits a weight) instead of the 8.5-bit rows they become at load. A Q4_K_M file has them in half its layers (attn_v, ffn_down) and as its LM head, so each generated token reads about as many bytes as llama.cpp's. The server turns it on by itself on AMD CPUs with AVX-512 VNNI. Decode tok/s writing 64 tokens after a one-word prompt and after one of about 2,300 tokens (`-c 8192`), all 16 vCPUs, best of 5 interleaved rounds: main's server mode (`--fast-prompt`) / `--fast-native` / llama.cpp b12855 `llama-bench -t 16` at depth 0 or 2,048, the faster of `-fa 0` and `-fa 1`, on the same instance:

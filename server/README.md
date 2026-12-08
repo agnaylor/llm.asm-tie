@@ -444,14 +444,13 @@ asked alone.
 
 ### Limits of `/v1/systemone`
 
-- Kev-0.8B is validated by its author to 8,192 tokens of context. This server
-  takes less: one request must fit one engine frame (65,536 bytes) and the
-  engine's prompt buffer of 8,192 slots, of which every delimiter takes one
-  and every piece of text needs as many free slots as it has bytes when it is
-  encoded. In practice: about 8,000 bytes of state and questions together
-  (some 2,000 tokens of English text). The state plus any one question must
-  also fit the context (`CTX_LEN`, default 2048 tokens; the export's
-  `--max-seq-len`, default 4096, is the ceiling). Longer requests get 422.
+- Kev-0.8B is validated by its author to 8,192 tokens of context. One
+  request must fit one engine frame (1 MiB) and the engine's prompt buffer
+  (the larger of 8,192 tokens and `CTX_LEN`); every delimiter takes one slot
+  and every piece of text as many as it has tokens. The state plus any one
+  question must also fit the context (`CTX_LEN`, default 2048 tokens; the
+  export's `--max-seq-len`, default 4096, is the ceiling). Longer requests
+  get 422.
 - At most 1024 markers per request: one per question, one per option and one
   more per question (four questions of 255 options do not fit; three do).
 - Kev-0.8B is the smallest Kev and is weak outside what it was trained on.
@@ -563,8 +562,8 @@ request's timeout or when its client goes away.
 Each busy slot holds a KV cache of up to `CTX_LEN` tokens, in 16-bit
 floats where the server starts the engine with `--fast`, `--fast-prompt` or
 `--fast-native` (Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
-and in 32-bit floats in exact mode, twice that; `--kv f16` or `--kv f32`
-in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
+and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
+`--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
 follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
 the model plus `SLOTS` full caches fit.
 
@@ -699,7 +698,7 @@ more memory (prompts still read the 8-bit rows, at `--fast-prompt`'s speed); see
   why="AMD AVX-512 VNNI"` on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`,
   and the `listening` line shows the engine's full command.
 - The engine's own default (`asm-llm` on the command line) stays exact.
-- The KV cache follows the mode: 16-bit floats with `--fast`, `--fast-prompt` and `--fast-native`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16` or `--kv f32` in `ENGINE_ARGS` is passed as given.
+- The KV cache follows the mode: 16-bit floats with `--fast`, `--fast-prompt` and `--fast-native`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16`, `--kv f32` or `--kv q8` in `ENGINE_ARGS` is passed as given.
 
 ## Workers
 
@@ -888,10 +887,10 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 
 ## Limits
 
-- Prompt length: the context (`CTX_LEN` tokens) and the engine's 8192-slot
-  prompt buffer. The engine's BPE starts from one token per byte, so each
-  message's UTF-8 length must also fit the buffer slots still free when it is
-  encoded. Over-long prompts get 400 `context_length_exceeded`.
+- Prompt length: the context (`CTX_LEN` tokens; the engine's prompt buffer
+  holds the larger of that and 8,192), and one engine frame of 1 MiB for the
+  whole prompt (`MAX_BODY_BYTES`, 1 MiB by default, bounds the request body).
+  Over-long prompts get 400 `context_length_exceeded`.
 - Generated tokens: at most 8192 per request, and generation stops when the
   context is full.
 - Up to `SLOTS` requests at a time per engine where it has slots, otherwise

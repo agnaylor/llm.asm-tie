@@ -2125,6 +2125,32 @@ the 4 outputs per pass (one V load per 4 queries); the positions only some
 queries reach follow one query at a time, before the next block. Each output
 element is still the fused multiply-adds of p_t * v_t from +0, t ascending.
 
+### 8-bit KV cache (`--kv q8`)
+
+Each cached K or V row of one head is `head_dim` int8 values followed by
+one 16-bit float scale per block of 32 (`head_dim * 17 / 16` bytes: 136 for
+`head_dim` 128). A row is written as llama.cpp's q8_0 writes a block, with
+the rounding of its SIMD paths, on both engines (`KVQ_ROW` here, `kvq_row`
+on x86): amax = the largest |x| of the block, d = amax / 127 (a float32
+division), the stored scale is d rounded to a 16-bit float (to nearest
+even), q = x * (1 / d) rounded to the nearest integer, ties to even, and
+saturated to int8; when the stored scale is 0 the block's q are 0.
+
+Attention reads a row by widening it exactly: int8 * scale is a product of
+an 8-bit integer and an 11-bit significand, which float32 holds without
+rounding. The widened values then go through the float32 arithmetic of the
+32-bit cache in the same order (`KV_LD8Q` in the pair path, `dot_f32q` /
+`saxpy_f32q` for one head, `GB_WIDENQ` for prompt chunks, which always
+widen a block of `GB_VBLK` rows into `GB_KW`), so the output is the same on
+every machine and thread count, and depends only on the stored rows. The
+x86 engine reads them in its AVX2 paths (its AVX-512 attention, `gbz_*`,
+stays off with `--kv q8`); the AVX1 and SSE2 builds refuse the flag.
+
+`g_kv_f16` holds the format (0 float32, 1 16-bit, 2 8-bit; `main.s` passes 3
+for `--kv q8`, `model_init` settles it). `KVHALF` turns float32 byte counts
+into cache byte counts (`* 17 / 64` for 8-bit). Qwen3.5 layers and
+`head_dim` over 128 refuse `--kv q8` with the same message on both engines.
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per
@@ -2276,8 +2302,9 @@ q_dim 4096 > dim), both engines:
 - Copy table (`q8il.inc`, 1024 entries): 4 matrices per layer plus the LM
   head, 145 for 36 layers. A full table would only skip the copy (same
   bytes); the load check caps layers at 255 so that it never fills.
-- KV cache: `n_layers * max_seq * kv_dim * 4` per K and V, anonymous,
-  64-bit size (4B at the default context of 2048: 576 MiB together).
+- KV cache: `n_layers * max_seq * kv_dim * 4` per K and V (half with `--kv
+  f16`, `* 17 / 64` with `--kv q8`), anonymous, 64-bit size (4B at the
+  default context of 2048: 576 MiB together in float32).
 - Worker protocol: no field depends on the model size beyond u32 vocab,
   context length and token ids.
 - Exporter: reads shards via each shard's own header (index file
@@ -2834,7 +2861,7 @@ All integers little-endian. Every frame is an 8-byte header plus payload:
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | payload length (bytes after the header), at most 65536 |
+| 0 | u32 | payload length (bytes after the header): at most 1,048,576 for a frame the engine reads, 65,536 for one it sends |
 | 4 | u8 | protocol version, 1 |
 | 5 | u8 | frame type |
 | 6 | u16 | reserved, 0 |
@@ -2846,7 +2873,8 @@ Engine -> front end: `0x81` READY, `0x82` TOKEN, `0x83` DONE, `0x84` ERROR,
 
 **READY** (sent once after the model is loaded and the pool started;
 36 bytes): u32 protocol version, vocab size, context length (`max_seq`
-after `-c`), max prompt tokens (8192), max generated tokens (8192), EOS id 1,
+after `-c`), max prompt tokens (the larger of 8192 and the context length),
+max generated tokens (8192), EOS id 1,
 EOS id 2, threads (the pool size as printed in `threads=`; since the merge
 of upstream 47808f6 both engines store `tp_init`'s result in `opt_threads`,
 before it this was the raw `-t` value), threads in the pool.
@@ -2920,10 +2948,11 @@ block unless THINK). Segments are concatenated into the prompt.
 Validation, in order; a failure answers with ERROR and the worker keeps
 serving: fixed part present, flags, max_tokens, temperature, top_p (NaN is
 rejected), reserved, segment count; every segment header and its data must
-lie inside the payload; token ids < vocab; the prompt buffer (8192 tokens)
-must hold every segment without truncation (TEXT: n bytes <= free slots,
-since BPE starts from one token per byte; CHAT: n + 16 <= free slots, the
-template's reserve); the bias block (count, inside the payload, ids, values;
+lie inside the payload; token ids < vocab; the prompt buffer (the larger of
+8192 tokens and the context length) must hold every segment without
+truncation (TEXT: its tokens <= free slots, the encoder answering
+TOK_TOO_LONG otherwise; CHAT: n + 16 <= free slots, the template's
+reserve); the bias block (count, inside the payload, ids, values;
 NaN and infinity are rejected); the grammar block (kind, inside the payload,
 the schema); no bytes after the last segment, the bias block or the grammar
 block; total tokens >= 1 and <= context length.
@@ -2963,7 +2992,7 @@ and no data, structure the list:
     GROUP ...
 
 Limits: at least one group, at least one candidate per group, at most 1024
-GROUP and CAND markers together, 8192 tokens in all; prefix + a group's own
+GROUP and CAND markers together, the prompt buffer's tokens in all; prefix + a group's own
 tokens: 1..context length; prefix + own + a candidate's tokens minus its
 last: at most the context length; candidate ids below the sampling limit.
 Errors: 5 for the fixed part, 6 for the structure (a marker with data, a

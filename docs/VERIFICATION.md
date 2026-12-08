@@ -39,6 +39,20 @@ Same bytes (December 2026): Qwen3-1.7B Q8_0 and Mistral-7B-Instruct-v0.3 Q4_K_M,
 
 Against the 32-bit cache, exact mode, last-position logits after prompts of 450 to 6,700 tokens (two texts per length; Qwen3-0.6B, 1.7B and 8B Q8_0, Mistral-7B Q4_K_M): the same top token in 24 of 24 cases, KL divergence 1.0e-4 to 3.3e-3 (median 5.5e-4), largest logit difference 0.11 to 0.45. Greedy writing of 256 tokens after a 450- or 730-token prompt first differs at token 11 to 59 in six of eight cases and not at all in two (Mistral, Qwen3-8B), as with any change of rounding.
 
+## 8-bit KV cache
+
+`--kv q8` stores each K and V row of a head as blocks of 32 int8 values with a 16-bit scale, written as llama.cpp's q8_0 writes them, and widens every value exactly (int8 times scale) before the arithmetic of the 32-bit cache ([DESIGN.md](../aarch64/DESIGN.md#8-bit-kv-cache---kv-q8)). The same bytes on every machine and thread count, as with 32 and 16 bits.
+
+Same bytes (December 2026):
+
+- Real files, a 11,922-token prompt of this repository's docs, 32 tokens written, `--exact --kv q8`: Qwen3-0.6B Q8_0 gives one md5 of the text and one of the logits at 1, 2 and 4 threads on a Neoverse N2 runner and on an x86-64 runner (GitHub Actions runs 47967000831 and 47973781565). Qwen3-4B Q4_K_M, 6,861 tokens, at 2 and 4 threads on both; `--fast --kv q8` on Qwen3-0.6B at 2 and 4 threads on both.
+- Generated models (`make test-arch-parity`'s): every shape, `--exact --kv q8` and `--fast --kv q8`, x86 against ARM; one model with a 900-word prompt (two attention chunks) at 1 thread on x86 against 3 on ARM. Prompts of 23,244 tokens (head_dim 32) and 11,311 tokens (head_dim 64, the x86 AVX-512 attention path) give the x86 engine's logits on the ARM engine and at 1 and 2 threads.
+- The x86 engine reads the 8-bit cache in its AVX2 paths and in its AVX-512 attention (both checked against ARM above); the 32-bit and 16-bit caches give the bytes of the engine before the change in every mode, on both engines (Qwen3-0.6B Q8_0 and Qwen3-4B Q4_K_M, 6,861 tokens; the generated models).
+
+Against the 32-bit cache, exact mode, last-position logits of Qwen3-8B Q4_K_M after prompts of 1,036 to 4,512 tokens (two texts at about 1,000 and 4,000 tokens; ARM engine on an Apple M5 Max): KL divergence 2.1e-7 to 5.5e-3 (16-bit cache: 2.3e-8 to 3.5e-3), largest logit difference 0.22 to 0.49 (16-bit: 0.14 to 0.35); the same top token in 3 of 4 cases (16-bit: 4 of 4).
+
+Retrieval (`scripts/load/longctx.py needle`: a code placed at a given depth of this repository's docs, asked for after them, greedy, exact mode, 4-vCPU GitHub runners, run 48016531897): Qwen3-8B Q4_K_M with `--kv q8` gave it back at 29,366 tokens at 10% and 90% depth (x86) and at 50% (ARM); with the 32-bit cache at 15,174 tokens at 50% (ARM); Qwen3-14B Q4_K_M with `--kv q8` at 15,174 tokens at 90% (ARM). Every run found it. None was run at 64k or 128k.
+
 ## Same output on every machine: Qwen3
 
 | Check | Where | Result |
@@ -386,6 +400,13 @@ Deployment and platforms:
 - Assemblers other than GNU binutils 2.41 and 2.42 and clang 18 for A64, nasm 2.16 for x86, and the Debian bookworm packages the Dockerfile installs.
 - The release workflow (`release.yml`) end to end: no tag has been pushed.
 - `scripts/tie build --ami`, `--push` to a registry other than one on the runner, and `--raw` for a model of a user's own (the raw path was run for release rows only); booting a raw image built through `scripts/tie` (its boot file, model and `LLM.CFG` are byte-identical to the previous path's); a user build signed with a user's key.
+
+Long contexts and the 8-bit KV cache:
+
+- `--kv q8` on Graviton2 to 5 and on x86 CPUs with AVX-512 or AMX against ARM with real files (its AVX-512 attention path was checked against ARM on generated models only), on Qwen3.5 / Qwen3.6 (refused), and in the bare-metal image and the server under load.
+- Speed on ARM: the 8-bit cache's widening makes decode slower than the 16-bit cache's there; reading K as int8 dot products (llama.cpp's way) is not done.
+- Contexts past 73,870 tokens on any model (Qwen3.6 at 131k was cut short by a Spot interruption), Qwen3-14B past 16.7k tokens, and Qwen3 past its native 40,960 positions (no YaRN yet).
+- Requests over 64 KiB through the bare-metal image's HTTP front end, which still sends frames of at most 64 KiB.
 
 Structured output:
 
