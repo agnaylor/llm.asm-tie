@@ -40,3 +40,5 @@ images:
     kind: API server
   server-granite-3.1-2b-instruct-q8_0:
     kind: API server
+  server-gemma-4-12b-it-q4_k_m:
+    kind: API server, from release 0.6.2

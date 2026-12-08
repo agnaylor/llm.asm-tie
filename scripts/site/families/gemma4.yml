@@ -3,16 +3,17 @@ order: 7
 name: Gemma 4
 title: Gemma 4 12B and 31B (GGUF)
 summary: Google's Gemma 4 12B and 31B chat models, text only, from the standard GGUF files on both engines. Their answers match llama.cpp's on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.
-card: 12B and 31B from GGUF files, 8-bit or 4-bit. Both engines.
+card: 12B 4-bit ships as a server image from release 0.6.2. 12B and 31B from GGUF files. Both engines.
 lede: >-
   Gemma 4 12B and 31B run on both TIE engines straight from the published GGUF files: ggml-org's 8-bit files
   and unsloth's 4-bit Q4_K_M. On the 8-bit files their answers match llama.cpp's word for word on 8 of 8 (12B)
-  and 7 of 8 (31B) prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. There is
-  no prebuilt image yet: download the file and point the server at it.
+  and 7 of 8 (31B) prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. From
+  release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the file and point the
+  server at it.
 glance:
   What it is: 12- and 31-billion-parameter chat models from Google, text only (the image and audio parts are separate files TIE doesn't read). Apache-2.0.
   Good for: "A stronger chat model than the 7B and 8B families: 12B on a 16 vCPU machine with 16 GB of memory or more, 31B with 40 GB."
-  Shipped: "Not as an image. Download the GGUF file and point the server at it."
+  Shipped: "From release 0.6.2, the 4-bit 12B file as a server image: `server-gemma-4-12b-it-q4_k_m` (linux/amd64 and linux/arm64). For the 8-bit and 31B files, download the file and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 what:
@@ -30,9 +31,9 @@ variants:
     notes: "Apple M5 Max (ARM64): the answers to 8 prompts and after a 3,539-token prompt equal llama.cpp's on the same file; text split into tokens the same way. ARM64 and x86-64 the same bytes."
   - name: "[gemma-4-12b-it-GGUF](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF), Q4_K_M (4-bit)"
     recipe: gemma4-12b-q4
-    status: source
+    status: next
     size: 7.12 GB
-    notes: "Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (`--fast-native` writes from them as they are), so 6 of 8 answers equal llama.cpp's and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+    notes: "Server image from release 0.6.2. Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (`--fast-native` writes from them as they are), so 6 of 8 answers equal llama.cpp's and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
   - name: "[gemma-4-31B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF), Q8_0"
     recipe: gemma4-31b
     status: source
@@ -72,6 +73,25 @@ source:
         curl -L --create-dirs -o models/gemma-4-31B-it-Q8_0.gguf \
           https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF/resolve/f39d380138390ea246513ff0f087352f3cfc3a1b/gemma-4-31B-it-Q8_0.gguf
         build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.gguf
+images: [server-gemma-4-12b-it-q4_k_m]
+container:
+  image: server-gemma-4-12b-it-q4_k_m
+  image_size: about 7.1 GB
+  docker_status: next
+  docker_gotchas:
+    - "From release 0.6.2: the tag does not exist before that release is out."
+    - "Give it at least 10 GB of memory: the model takes about 7.6 GB once loaded (its 6-bit matrices become 8-bit), plus the context."
+    - "The image is about 7.1 GB; the first pull takes a while."
+  byo:
+    image: server-qwen3-0.6b-q8_0
+    file: gemma-4-12B-it-Q8_0.gguf
+    url: https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/501d13dba70e3c02b1b12c78fd9e6b08ad413960/gemma-4-12B-it-Q8_0.gguf
+    model_name: gemma-4-12b-it
+    text: >-
+      The 8-bit file, for answers closest to llama.cpp's: mount it into the small Qwen3 server image and point
+      `MODEL_PATH` at it. Needs 16 GB of memory.
+    gotchas:
+      - "This exact command has not been run."
 endpoints:
   - path: POST /v1/chat/completions
     status: tested
