@@ -30,7 +30,7 @@ Run as `make <target>`. On x86-64 they run the A64 binaries under `qemu-aarch64`
 | `test-jgram-a64` | structured output: the ARM grammar code (`aarch64/jgram.s`) against the reference model, as `test-jgram-x86` |
 | `check-a64-clang` | every A64 source assembles with clang |
 | `test-bigfile` | a model file larger than 4 GiB (sparse) on the x86 engine, exact mode and every fast kernel |
-| `test-export` | the exporter on fabricated single-file and sharded checkpoints, byte-identical to upstream's exporter (Qwen3 and Qwen3.5) |
+| `test-export` | the exporter on fabricated single-file and sharded checkpoints, byte-identical to upstream's exporter (Qwen3 and Qwen3.5); a shallow clone fetches its history first |
 
 ## ARMv8.0 build
 

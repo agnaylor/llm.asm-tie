@@ -1887,6 +1887,9 @@ EXPORT_REF35Q4 ?= 22f9298
 Q4_EXPORT_REF ?= $(COMPAT_REF)
 test-export: $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET))
 	mkdir -p $(BUILD)/export-test
+	@git cat-file -e $(EXPORT_REF)^{commit} 2>/dev/null \
+		|| { test "$$(git rev-parse --is-shallow-repository)" = true && echo "test-export: shallow clone, fetching history" && git fetch -q --unshallow; } \
+		|| { echo "test-export: $(EXPORT_REF) is not in this clone"; exit 1; }
 	git show $(EXPORT_REF):scripts/export_weights.py > $(BUILD)/export-test/export_weights_ref.py
 	rm -f $(BUILD)/export-test/export_weights_ref35.py $(BUILD)/export-test/export_weights_q4ref.py
 	-git show $(EXPORT_REF35):scripts/export_weights.py > $(BUILD)/export-test/export_weights_ref35.py 2>/dev/null \
