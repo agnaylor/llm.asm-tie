@@ -31,7 +31,7 @@ variants:
     notes: "Apple M5 Max (ARM64): the answers to 8 prompts and after a 3,539-token prompt equal llama.cpp's on the same file; text split into tokens the same way. ARM64 and x86-64 the same bytes."
   - name: "[gemma-4-12b-it-GGUF](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF), Q4_K_M (4-bit)"
     recipe: gemma4-12b-q4
-    status: next
+    status: shipped
     size: 7.12 GB
     notes: "Server image from release 0.6.2. Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (`--fast-native` writes from them as they are), so 6 of 8 answers equal llama.cpp's and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
   - name: "[gemma-4-31B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF), Q8_0"
@@ -77,11 +77,11 @@ images: [server-gemma-4-12b-it-q4_k_m]
 container:
   image: server-gemma-4-12b-it-q4_k_m
   image_size: about 7.1 GB
-  docker_status: next
+  docker_status: tested
   docker_gotchas:
-    - "From release 0.6.2: the tag does not exist before that release is out."
     - "Give it at least 10 GB of memory: the model takes about 7.6 GB once loaded (its 6-bit matrices become 8-bit), plus the context."
     - "The image is about 7.1 GB; the first pull takes a while."
+    - "Run from release 0.6.2 as linux/arm64 (Docker on an Apple Mac, 12 GB limit): ready in 25 s, answered the chat request below. The linux/amd64 image has not been run."
   byo:
     image: server-qwen3-0.6b-q8_0
     file: gemma-4-12B-it-Q8_0.gguf
