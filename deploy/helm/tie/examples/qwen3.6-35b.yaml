@@ -1,0 +1,8 @@
+# Qwen3.6-35B-A3B: the image downloads the 22.1 GB model file into a 32 GiB
+# volume per replica on first start, then loads it. 16 cores, 28 GiB.
+#   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/qwen3.6-35b.yaml
+model: qwen3.6-35b-a3b-ud-q4_k_m
+persistence:
+  storageClass: ""   # e.g. gp3 on EKS
+nodeSelector:
+  kubernetes.io/arch: arm64

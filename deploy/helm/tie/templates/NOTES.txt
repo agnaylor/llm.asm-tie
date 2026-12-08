@@ -1,0 +1,29 @@
+TIE {{ .Values.model }} ({{ include "tie.image" . }}), {{ .Values.replicaCount }} replica(s).
+{{- if include "tie.fetch" . }}
+
+On first start each pod downloads its model file into its volume; it is
+ready once that and the model load are done:
+  kubectl -n {{ .Release.Namespace }} logs -f {{ if include "tie.statefulset" . }}statefulset{{ else }}deployment{{ end }}/{{ include "tie.fullname" . }}
+{{- end }}
+
+Wait until it is ready:
+  kubectl -n {{ .Release.Namespace }} rollout status {{ if include "tie.statefulset" . }}statefulset{{ else }}deployment{{ end }}/{{ include "tie.fullname" . }} --timeout=30m
+
+Ask it something:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "tie.fullname" . }} 8080:{{ .Values.service.port }} &
+{{- if .Values.apiKey.enabled }}
+  TOKEN=$(kubectl -n {{ .Release.Namespace }} get secret {{ include "tie.secretName" . }} -o jsonpath='{.data.{{ ternary .Values.apiKey.existingSecretKey "api-key" (ne .Values.apiKey.existingSecret "") }}}' | base64 -d)
+  curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+{{- else }}
+  curl -s localhost:8080/v1/chat/completions \
+{{- end }}
+    -H 'Content-Type: application/json' \
+    -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":64}'
+{{- if not .Values.apiKey.enabled }}
+
+apiKey.enabled is false: anyone who can reach the service can use it.
+{{- end }}
+{{- if .Values.ingress.enabled }}
+
+TIE speaks plain HTTP: terminate TLS at the ingress (ingress.tls).
+{{- end }}

@@ -1,0 +1,24 @@
+# Graviton, Axion, Ampere: arm64 nodes only.
+#   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/arm64.yaml
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: [arm64]
+# Graviton4 and later, where a cluster labels the instance type (EKS does).
+#   preferredDuringSchedulingIgnoredDuringExecution:
+#     - weight: 50
+#       preference:
+#         matchExpressions:
+#           - key: node.kubernetes.io/instance-type
+#             operator: In
+#             values: [c8g.4xlarge, c8g.8xlarge]
+# Tainted arm64 node groups:
+# tolerations:
+#   - key: kubernetes.io/arch
+#     operator: Equal
+#     value: arm64
+#     effect: NoSchedule

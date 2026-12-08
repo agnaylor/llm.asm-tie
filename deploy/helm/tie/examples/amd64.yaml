@@ -1,0 +1,14 @@
+# Intel and AMD: amd64 nodes only. The x86-64 engine needs AVX2, FMA and F16C.
+#   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/amd64.yaml
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: [amd64]
+# Node Feature Discovery labels, where it runs, to skip pre-AVX2 machines:
+#       - key: feature.node.kubernetes.io/cpu-cpuid.AVX2
+#         operator: In
+#         values: ["true"]

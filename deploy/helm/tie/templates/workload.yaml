@@ -1,0 +1,179 @@
+{{- $p := include "tie.preset" . | fromYaml -}}
+{{- $sts := include "tie.statefulset" . -}}
+{{- $vol := include "tie.persistence" . -}}
+{{- $threads := include "tie.threads" . -}}
+apiVersion: apps/v1
+kind: {{ if $sts }}StatefulSet{{ else }}Deployment{{ end }}
+metadata:
+  name: {{ include "tie.fullname" . }}
+  labels:
+    {{- include "tie.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "tie.selectorLabels" . | nindent 6 }}
+  {{- if $sts }}
+  serviceName: {{ include "tie.fullname" . }}
+  podManagementPolicy: Parallel
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: {{ ternary "Retain" "Delete" .Values.persistence.retain }}
+    whenScaled: {{ ternary "Retain" "Delete" .Values.persistence.retain }}
+  {{- else if .Values.persistence.existingClaim }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "tie.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "tie.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.runtimeClassName }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: tie
+          image: {{ include "tie.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: LISTEN
+              value: ":8080"
+            {{- if .Values.apiKey.enabled }}
+            - name: API_KEY_FILE
+              value: /run/secrets/tie/api-key
+            {{- end }}
+            {{- with $threads }}
+            - name: THREADS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $p.startupTimeout }}
+            - name: ENGINE_STARTUP_TIMEOUT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.modelFile }}
+            {{- if .url }}
+            - name: MODEL_URL
+              value: {{ .url | quote }}
+            - name: MODEL_SHA256
+              value: {{ required "modelFile.sha256 is needed with modelFile.url" .sha256 | quote }}
+            - name: MODEL_SIZE
+              {{- /* a number from a values file or --set arrives as a float */}}
+              value: {{ required "modelFile.size is needed with modelFile.url" .size | int64 | toString | quote }}
+            - name: MODEL_PATH
+              value: {{ printf "/models/%s" .name | quote }}
+            {{- end }}
+            {{- with .modelName }}
+            - name: MODEL_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.probes.startup }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.probes.liveness }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.probes.readiness }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- include "tie.resources" . | nindent 12 }}
+          volumeMounts:
+            {{- if .Values.apiKey.enabled }}
+            - name: api-key
+              mountPath: /run/secrets/tie
+              readOnly: true
+            {{- end }}
+            {{- if $vol }}
+            - name: models
+              mountPath: /models
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        {{- if .Values.apiKey.enabled }}
+        - name: api-key
+          secret:
+            secretName: {{ include "tie.secretName" . }}
+            defaultMode: 0440
+            items:
+              - key: {{ ternary .Values.apiKey.existingSecretKey "api-key" (ne .Values.apiKey.existingSecret "") }}
+                path: api-key
+        {{- end }}
+        {{- if .Values.persistence.existingClaim }}
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if $sts }}
+  volumeClaimTemplates:
+    - metadata:
+        name: models
+        labels:
+          {{- include "tie.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size | default $p.storage | default "8Gi" | quote }}
+  {{- end }}

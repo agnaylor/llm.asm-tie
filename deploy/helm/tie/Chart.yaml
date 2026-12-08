@@ -1,0 +1,18 @@
+apiVersion: v2
+name: tie
+description: TIE (Trusted Inference Engine), an OpenAI-compatible CPU inference server
+type: application
+# The release workflow packages the chart with the release number as both
+# version and appVersion. appVersion "latest" makes the image tag the moving
+# server-<model>; a number pins server-<model>-v<number>.
+version: 0.1.0
+appVersion: latest
+kubeVersion: ">=1.25.0-0"
+home: https://trustedinference.ai
+sources:
+  - https://github.com/jpr5/llm.asm
+icon: https://trustedinference.ai/favicon.svg
+keywords: [llm, inference, cpu, openai, arm64]
+maintainers:
+  - name: Jordan Ritter
+    url: https://github.com/jpr5

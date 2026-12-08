@@ -1,0 +1,198 @@
+# TIE on Kubernetes. Every key is optional; docs/kubernetes.md has the guide.
+
+# The model: a row of scripts/dist/models.tsv that ships a server image. The
+# image is <image.repository>:server-<model>, and the row's preset below
+# sets the memory, and for an image that downloads its model, the volume.
+model: qwen3-0.6b-q8_0
+
+image:
+  repository: ghcr.io/jpr5/tie
+  # Empty: server-<model>, or server-<model>-v<appVersion> in a released
+  # chart. Set it to run any other tag.
+  tag: ""
+  # sha256:... pins the image by digest (the tag is then ignored).
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Per model: memory (limit and request), cpu where 4 cores are too few and,
+# for an image that downloads its model on first start, fetch, storage (the
+# volume) and startupTimeout (the engine's model load). Memory is the model plus SLOTS x CTX_LEN of cache at
+# the defaults (4 x 2048) with headroom; raise it with those.
+presets:
+  qwen3-0.6b-q8_0: {memory: 2Gi}
+  qwen3-1.7b-q8_0: {memory: 4Gi}
+  qwen3-4b-q8_0: {memory: 8Gi}
+  qwen3.5-2b-q8_0: {memory: 4Gi}
+  qwen3.6-35b-a3b-ud-q4_k_m: {memory: 28Gi, cpu: 16, fetch: true, storage: 32Gi, startupTimeout: 15m}
+  kev-4b-q8_0: {memory: 8Gi}
+  qwen3-embedding-0.6b-q8_0: {memory: 2Gi}
+  qwen3-reranker-0.6b-q8_0: {memory: 2Gi}
+  qwen2.5-0.5b-instruct-q8_0: {memory: 2Gi}
+  mistral-7b-instruct-v0.3-q8_0: {memory: 10Gi}
+  phi-4-mini-instruct-q8_0: {memory: 6Gi}
+  granite-3.1-2b-instruct-q8_0: {memory: 4Gi}
+
+replicaCount: 1
+
+# CPU cores per pod, as both request and limit; empty: the preset's, else 4.
+# The engine runs one thread per core of its CPU limit (the server reads the cgroup quota), so this is
+# the number of cores TIE uses. Whole cores give the pod the Guaranteed QoS
+# class, and exclusive cores under the kubelet's static CPU manager policy.
+cpu: ""
+# Memory per pod, request and limit. Empty: the model's preset.
+memory: ""
+# Replaces the cpu/memory settings above when set. Without limits.cpu the
+# engine thread count comes from requests.cpu, or set threads.
+resources: {}
+
+# Engine threads per pod (THREADS); 0: one per core of the CPU limit.
+threads: 0
+
+# The bearer token every request but /healthz and /readyz needs.
+apiKey:
+  enabled: true
+  # A Secret of yours, and its key holding the token.
+  existingSecret: ""
+  existingSecretKey: api-key
+  # The token itself; empty: the chart generates one and keeps it across upgrades.
+  value: ""
+
+# Other server settings as environment variables (server/README.md, Flags),
+# e.g. SLOTS: "4", CTX_LEN: "4096", QUEUE_SIZE: "16", LOG_FORMAT: json.
+env: {}
+# Extra env entries as Kubernetes writes them (valueFrom and the like).
+extraEnv: []
+
+# A model file the server downloads into the volume on first start, for an
+# image other than the one the row names. url must be https; sha256 and
+# size are checked. Only the fetch images carry a CA bundle.
+modelFile:
+  url: ""
+  sha256: ""
+  size: ""
+  # file name inside the volume
+  name: model.gguf
+  # model id in the API (MODEL_NAME); empty: the image's
+  modelName: ""
+
+# The volume at /models, for an image that downloads its model. enabled:
+# empty turns it on for a fetch preset or modelFile.url. With a volume the
+# pods run as a StatefulSet, one ReadWriteOnce claim (and one download) per
+# replica; existingClaim runs a Deployment on your claim instead.
+persistence:
+  enabled: null
+  size: ""
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  existingClaim: ""
+  # StatefulSet only: keep the claims (and the downloaded model) on uninstall and scale-down.
+  retain: true
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+  nodePort: null
+
+# TIE speaks plain HTTP; the ingress controller terminates TLS.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # nginx, for streamed answers and long prompts:
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+  #   nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  hosts:
+    - host: tie.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: tie-tls
+  #    hosts: [tie.example.com]
+
+# Probes: /healthz answers 200 while the process runs, through the model
+# download and load, so liveness never restarts a pod that is still
+# starting; /readyz turns 200 once the engine has loaded the model.
+probes:
+  startup:
+    httpGet: {path: /healthz, port: http}
+    periodSeconds: 5
+    failureThreshold: 60
+  liveness:
+    httpGet: {path: /healthz, port: http}
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readiness:
+    httpGet: {path: /readyz, port: http}
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 2
+
+# The server drains for SHUTDOWN_TIMEOUT (25s) on SIGTERM.
+terminationGracePeriodSeconds: 35
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+# The images run as user 65532 from scratch and write only to /models.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# The images are multi-arch (linux/arm64 and linux/amd64). To pick one:
+#   nodeSelector:
+#     kubernetes.io/arch: arm64
+# examples/arm64.yaml and examples/amd64.yaml do the same with affinity.
+nodeSelector: {}
+affinity: {}
+tolerations: []
+topologySpreadConstraints: []
+priorityClassName: ""
+# e.g. a confidential-computing runtime class
+runtimeClassName: ""
+
+extraVolumes: []
+extraVolumeMounts: []
+
+podDisruptionBudget:
+  enabled: false
+  # one of the two
+  minAvailable: 1
+  maxUnavailable: null
+
+# Ingress to port 8080 from podSelector/namespaceSelector peers (empty: any
+# pod in the release's namespace); egress to DNS and, while the model
+# downloads, HTTPS. The kubelet's probes are not affected.
+networkPolicy:
+  enabled: false
+  from: []
+  #  - namespaceSelector:
+  #      matchLabels:
+  #        kubernetes.io/metadata.name: ingress-nginx
+  # Egress to port 443 anywhere: empty turns it on when the model downloads.
+  allowHttpsEgress: null
+  extraEgress: []
+
+# helm test: a pod that checks the token and asks for the model list.
+tests:
+  image: curlimages/curl:8.11.1

@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "tie.fullname" . }}-test
+  # not the server's selector labels: the Service and the NetworkPolicy
+  # must not select this pod
+  labels:
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/name: {{ include "tie.name" . }}-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: test
+      image: {{ .Values.tests.image }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      env:
+        - name: URL
+          value: {{ printf "http://%s:%v" (include "tie.fullname" .) .Values.service.port | quote }}
+      command:
+        - sh
+        - -ec
+        - |
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/readyz")
+          [ "$code" = 200 ] || { echo "/readyz: $code"; exit 1; }
+          {{- if .Values.apiKey.enabled }}
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/v1/models")
+          [ "$code" = 401 ] || { echo "/v1/models without the token: $code, expected 401"; exit 1; }
+          curl -fsS -H "Authorization: Bearer $(cat /run/secrets/tie/api-key)" "$URL/v1/models"
+          {{- else }}
+          curl -fsS "$URL/v1/models"
+          {{- end }}
+      {{- if .Values.apiKey.enabled }}
+      volumeMounts:
+        - name: api-key
+          mountPath: /run/secrets/tie
+          readOnly: true
+  volumes:
+    - name: api-key
+      secret:
+        secretName: {{ include "tie.secretName" . }}
+        defaultMode: 0440
+        items:
+          - key: {{ ternary .Values.apiKey.existingSecretKey "api-key" (ne .Values.apiKey.existingSecret "") }}
+            path: api-key
+      {{- end }}
