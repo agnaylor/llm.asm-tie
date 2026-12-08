@@ -1,0 +1,167 @@
+name: Helm chart
+
+# Lints and renders deploy/helm/tie, then installs it on a kind cluster on
+# both architectures with the released Qwen3-0.6B image: waits until ready,
+# asks for a chat answer and checks the token is enforced. A second install
+# runs the download path: a StatefulSet whose pod fetches a model file into
+# its volume (the Qwen3.6 image, given Qwen3.5-2B's 2 GB file in place of
+# its own 22 GB one).
+
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/helm/**", ".github/workflows/helm.yml"]
+  pull_request:
+    paths: ["deploy/helm/**", ".github/workflows/helm.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CHART: deploy/helm/tie
+
+jobs:
+  lint:
+    name: lint and render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: helm lint
+        run: |
+          helm version --short
+          helm lint --strict "$CHART"
+          for f in "$CHART"/examples/*.yaml; do helm lint --strict "$CHART" -f "$f"; done
+          helm lint --strict "$CHART" --set ingress.enabled=true,podDisruptionBudget.enabled=true,networkPolicy.enabled=true,replicaCount=2
+      - name: helm template, every model
+        run: |
+          for m in $(yq '.presets | keys | .[]' "$CHART/values.yaml"); do
+            helm template t "$CHART" --set model="$m" > /dev/null || { echo "model $m"; exit 1; }
+          done
+          # a model without a preset needs memory
+          if helm template t "$CHART" --set model=none > /dev/null 2>&1; then exit 1; fi
+          helm template t "$CHART" --set model=none,memory=1Gi | grep -q 'image: "ghcr.io/jpr5/tie:server-none"'
+          # threads from requests.cpu when there is no CPU limit
+          helm template t "$CHART" --set resources.requests.cpu=1500m,resources.requests.memory=2Gi \
+            | grep -A1 'name: THREADS' | grep -q '"2"'
+          # a fetch preset runs a StatefulSet with a claim per replica
+          helm template t "$CHART" --set model=qwen3.6-35b-a3b-ud-q4_k_m | grep -q '^kind: StatefulSet'
+          # a large model size stays an integer, from --set or a values file
+          helm template t "$CHART" --set modelFile.url=https://x/y,modelFile.sha256=ab,modelFile.size=22134528992 \
+            | grep -A1 'name: MODEL_SIZE' | grep -q '"22134528992"'
+          # the test pod is outside the Service's and NetworkPolicy's selector
+          helm template t "$CHART" --show-only templates/tests/test-api.yaml | grep -q 'app.kubernetes.io/name: tie-test'
+          # a released chart pins the image to its version
+          helm package "$CHART" --version 9.9.9 --app-version 9.9.9 -d /tmp/chart
+          helm template t /tmp/chart/tie-9.9.9.tgz | grep -q 'image: "ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0-v9.9.9"'
+
+  kind:
+    name: kind (${{ matrix.arch }})
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Tools
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # pinned versions, checked against these sums, on both runner images
+          kind=v0.33.0 helm=v4.3.3 kubectl=v1.37.3
+          case "$ARCH" in
+            amd64) s_kind=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+                   s_helm=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+                   s_kubectl=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c ;;
+            arm64) s_kind=20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+                   s_helm=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
+                   s_kubectl=da160b41491cc5c5e575d78bb665810fb900f70fad666d834094b24ec56d304f ;;
+          esac
+          cd "$RUNNER_TEMP"
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/$kind/kind-linux-$ARCH"
+          curl -fsSLo helm.tgz "https://get.helm.sh/helm-$helm-linux-$ARCH.tar.gz"
+          curl -fsSLo kubectl "https://dl.k8s.io/release/$kubectl/bin/linux/$ARCH/kubectl"
+          printf '%s  kind\n%s  helm.tgz\n%s  kubectl\n' "$s_kind" "$s_helm" "$s_kubectl" | sha256sum -c
+          tar xzf helm.tgz "linux-$ARCH/helm"
+          sudo install kind kubectl "linux-$ARCH/helm" /usr/local/bin/
+          kind version; helm version --short; kubectl version --client
+      - name: Cluster
+        run: kind create cluster --name tie --wait 120s
+      - name: Every optional object passes the API server's validation
+        run: |
+          helm template t "$CHART" --set ingress.enabled=true,podDisruptionBudget.enabled=true,networkPolicy.enabled=true,replicaCount=2 \
+            | kubectl apply --dry-run=server -f -
+          helm template t "$CHART" --set model=qwen3.6-35b-a3b-ud-q4_k_m,networkPolicy.enabled=true \
+            | kubectl apply --dry-run=server -f -
+      - name: Install Qwen3-0.6B
+        run: |
+          # 2 of the runner's 4 CPUs: the cluster's own pods take the rest
+          helm install tie "$CHART" -n tie --create-namespace --set cpu=2 --wait --timeout 10m
+          kubectl -n tie get pods -o wide
+      - name: Chat answers, and 401 without the token
+        run: |
+          kubectl -n tie port-forward svc/tie 8080:8080 > /tmp/pf.log 2>&1 &
+          for _ in $(seq 30); do curl -fs localhost:8080/readyz >/dev/null && break; sleep 1; done
+          TOKEN=$(kubectl -n tie get secret tie -o jsonpath='{.data.api-key}' | base64 -d)
+          code=$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/v1/models)
+          echo "without the token: $code"; [ "$code" = 401 ]
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' localhost:8080/v1/models)
+          echo "with a wrong token: $code"; [ "$code" = 401 ]
+          curl -fsS localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            -d '{"messages":[{"role":"user","content":"What is the capital of France? One word."}],"max_tokens":200}' \
+            | tee /tmp/chat.json
+          echo
+          jq -e '.choices[0].message.content | length > 0' /tmp/chat.json
+          jq -e '.choices[0].message.content | test("Paris")' /tmp/chat.json
+          kill %1
+      - name: helm test
+        run: helm test tie -n tie --timeout 2m --logs
+      - name: Logs
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl -n tie describe pods
+          kubectl -n tie logs -l app.kubernetes.io/instance=tie --tail=200 || true
+      - name: Remove Qwen3-0.6B
+        run: helm uninstall tie -n tie --wait
+      - name: Install the download path
+        run: |
+          helm install fetch "$CHART" -n tie --set model=qwen3.6-35b-a3b-ud-q4_k_m \
+            --set cpu=2,memory=4Gi,persistence.size=4Gi \
+            --set modelFile.url=https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q8_0.gguf \
+            --set modelFile.sha256=1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1 \
+            --set modelFile.size=2012012800,modelFile.name=Qwen3.5-2B-Q8_0.gguf,modelFile.modelName=qwen3.5-2b \
+            --set networkPolicy.enabled=true --wait --timeout 15m
+          kubectl -n tie get pods,pvc,networkpolicy -o wide
+          helm test fetch -n tie --timeout 2m --logs
+      - name: The NetworkPolicy keeps other namespaces out
+        run: |
+          kubectl create namespace other
+          kubectl -n other run probe --image=curlimages/curl:8.11.1 --restart=Never --command -- \
+            curl -s -m 5 -o /dev/null -w '%{http_code}' http://fetch-tie.tie:8080/readyz
+          kubectl -n other wait --for=jsonpath='{.status.phase}'=Failed pod/probe --timeout 2m
+          kubectl -n other logs probe; echo
+      - name: An upgrade reuses the downloaded file
+        run: |
+          helm upgrade fetch "$CHART" -n tie --reuse-values --set env.LOG_FORMAT=json --wait --timeout 5m
+          kubectl -n tie logs fetch-tie-0 | grep -q '"model file present"'
+          helm test fetch -n tie --timeout 2m
+      - name: Download logs
+        if: always()
+        run: kubectl -n tie logs statefulset/fetch-tie --tail=50 || true
+      - name: Cleanup
+        if: always()
+        run: kind delete cluster --name tie
