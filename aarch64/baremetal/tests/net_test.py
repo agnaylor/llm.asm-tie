@@ -9,8 +9,8 @@ from the wire, on the wire of tcp_test.py (this script is the network).
            in a row: all different, no constant step, every bit set in
            about half; the same peer and port again a moment later: a
            number a little ahead of the first (RFC 6528's clock); twice on
-           a CPU without RNDR (the fallback secret), where two boots must
-           not give the same numbers for the same peer and port
+           a CPU without RNDR (the fallback secret), where two boots'
+           numbers for the same peer and ports must not move together
   flood    40 handshakes nobody finishes (more than the records), then a
            client: answered through a SYN cookie; made-up cookies and a
            cookie brought back on another port are refused; the peer's MSS
@@ -126,7 +126,7 @@ def case_isn(args, t):
                        (NO_RNDR_CPU[args.arch], "no RNDR" if args.arch == "a64" else "no RDSEED or RDRAND")):
         if cpu is None:
             continue
-        firsts = []
+        boots = []
         for n in range(2 if label.startswith("no ") else 1):
             net, m = boot(args, cpu=cpu)
             t.net = net
@@ -138,11 +138,13 @@ def case_isn(args, t):
                 if net.arp() is None:
                     t.check(False, "%s: ARP answered" % label)
                     continue
+                t0 = time.time()
                 seqs = isns(t, range(30000, 30064))
+                swept = time.time() - t0
                 judge_isns(t, "%s boot %d" % (label, n + 1), seqs)
                 if seqs is None:
                     continue
-                firsts.append(seqs[0])
+                boots.append((seqs, swept))
                 t0 = time.time()
                 again = isns(t, [30000])
                 dt = time.time() - t0 + 1.0
@@ -152,10 +154,30 @@ def case_isn(args, t):
                 t.healthy("%s: ISNs" % label)
             finally:
                 m.close()
-        if len(firsts) == 2:
-            d = (firsts[1] - firsts[0]) & 0xFFFFFFFF
-            d = min(d, 2 ** 32 - d)
-            t.check(d > 2 ** 24, "%s: two boots give unrelated numbers for the same peer and port (%d apart)" % (label, d))
+        if len(boots) == 2:
+            t.check(*boots_unrelated(label, *boots))
+
+
+def boots_unrelated(label, boot1, boot2):
+    """Two boots' ISNs for the same peer and ports 30000-30063. Under one key,
+    port i's two numbers differ by the clock between the boots plus how far
+    each boot's clock moved during its own sweep: every port's difference is
+    port 30000's give or take 250000 per second of the sweeps (as measured).
+    Under unrelated keys each port's difference is its own random number,
+    within that window of port 30000's with a chance of about w / 2^31. A
+    single port pair is not enough: two random numbers fall within 2^24 of
+    each other once in 128 boots."""
+    (s1, e1), (s2, e2) = boot1, boot2
+    w = int(250000 * (e1 + e2 + 1))             # the 4 us clock, a second to spare
+    diffs = [(b - a) & 0xFFFFFFFF for a, b in zip(s1, s2)]
+    near = 0
+    for d in diffs[1:]:
+        x = (d - diffs[0]) & 0xFFFFFFFF
+        near += min(x, 2 ** 32 - x) <= w
+    # one key: all 63 near; unrelated keys: about 63 * w / 2^31 (here well under 1)
+    return (near < len(diffs) // 2,
+            "%s: two boots give unrelated numbers for the same peer and port "
+            "(%d of %d ports' differences within %d of the first's)" % (label, near, len(diffs) - 1, w))
 
 
 def cookie_get(t, c, path="/healthz", tries=6):
