@@ -24,7 +24,8 @@
 ;   2. token= in LLM.CFG;
 ;   3. none: every /v1/ request is refused. A cloud instance never serves
 ;      without a token unless LLM.CFG says metadata=off.
-; The token is never printed.
+; The token is never printed. A line TIE_ALLOW_UNPROTECTED=1 lets the image
+; serve without memory protection (md_allow, main.asm).
 ;
 ; The HTTP client is one TCP connection at a time with its own small state
 ; machine (tcp.asm only accepts connections): active open, the request in one
@@ -63,6 +64,7 @@
 %define R_FAIL          2               ;           no usable answer
 
 extern net_rand
+extern g_allow_unprot
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
 extern plat_alloc, plat_clock_ns, net_poll, parse_ip, ip_send, inet_sum, nic_tx
 extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_find
@@ -203,6 +205,9 @@ md_token:
 .result:
     cmp     r14d, R_FOUND
     jne     .not_found
+    mov     rdi, r15
+    mov     rsi, rbp
+    call    md_allow
     mov     rdi, r15
     mov     rsi, rbp
     call    md_userdata
@@ -1214,6 +1219,70 @@ md_b64:
     mov     rax, -1
     ret
 
+; md_allow(rdi = user data, rsi = length): the last line that starts with
+; TIE_ALLOW_UNPROTECTED= sets g_allow_unprot (main.asm) to 1 if its value,
+; trailing CR and blanks aside, is "1", else 2; no such line leaves it 0.
+md_allow:
+    push    rbx
+    push    rbp
+    push    r12
+    mov     rbx, rdi                    ; line start
+    lea     r12, [rdi + rsi]            ; end
+.line:
+    cmp     rbx, r12
+    jae     .done
+    mov     rbp, rbx                    ; line end
+.eol:
+    cmp     rbp, r12
+    jae     .have
+    cmp     byte [rbp], `\n`
+    je      .have
+    inc     rbp
+    jmp     .eol
+.have:
+    mov     rax, rbp
+    sub     rax, rbx
+    cmp     rax, 22
+    jb      .next
+    mov     rdi, rbx
+    lea     rsi, [rel s_allow]
+    mov     edx, 22
+    call    k_memeq
+    test    eax, eax
+    jz      .next
+    lea     rdx, [rbx + 22]             ; value
+    mov     rcx, rbp                    ; trailing CR and blanks are not the value's
+.trim:
+    cmp     rcx, rdx
+    jbe     .trimmed
+    movzx   eax, byte [rcx - 1]
+    cmp     eax, `\r`
+    je      .t
+    cmp     eax, ' '
+    je      .t
+    cmp     eax, `\t`
+    jne     .trimmed
+.t: dec     rcx
+    jmp     .trim
+.trimmed:
+    mov     eax, 2
+    sub     rcx, rdx
+    cmp     rcx, 1
+    jne     .set
+    cmp     byte [rdx], '1'
+    jne     .set
+    mov     eax, 1
+.set:
+    mov     [rel g_allow_unprot], rax
+.next:
+    lea     rbx, [rbp + 1]
+    jmp     .line
+.done:
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
 ; md_userdata(rdi = user data, rsi = length) -> rax = 0 if no line starts with
 ; TIE_TOKEN=, 1 if the last such line holds a usable token (now in
 ; g_md_token), 2 if it does not (g_md_token is empty)
@@ -1329,6 +1398,7 @@ s_w_big:        db "answer larger than 256 KiB", 0
 s_w_b64:        db "user data not base64", 0
 s_w_arp:        db "no ARP answer from the next hop", 0
 s_key:          db "TIE_TOKEN="
+s_allow:        db "TIE_ALLOW_UNPROTECTED="
 s_http1:        db "HTTP/1."
 s_h_len:        db "content-length:", 0
 s_h_te:         db "transfer-encoding:", 0

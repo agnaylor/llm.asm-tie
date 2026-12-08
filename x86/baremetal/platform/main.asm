@@ -19,10 +19,84 @@ extern engine_init, engine_info, engine_generate
 %ifdef BM_SELFTEST
 extern selftest_run
 %endif
-extern g_cfg, g_payload, g_payload_len, g_load, g_mmu_fw, g_x2apic, g_tsc_hz
+extern g_cfg, g_payload, g_payload_len, g_load, g_mmu_fw, g_x2apic, g_tsc_hz, g_nx, k_streq
 
 section .text
-global plat_main, env_fill, cfg_num, g_engine_info
+global plat_main, env_fill, cfg_num, g_engine_info, g_unprot, g_allow_unprot
+
+; ----------------------------------------------------------------------------
+; Memory protection, as on ARM (main.s): without page tables of our own
+; (mmu.asm found no memory for them) or without NX (data executable), the
+; image refuses to serve unless TIE_ALLOW_UNPROTECTED=1 is in the cloud's
+; user data (metadata.asm; any other value there refuses), else
+; allow_unprotected=1 in LLM.CFG. Allowed, it serves with a warning, and
+; /readyz names what is missing.
+; ----------------------------------------------------------------------------
+
+; prot_note(): what is missing, in g_unprot (0: nothing)
+prot_note:
+    sub     rsp, 8
+    xor     eax, eax
+    lea     rcx, [rel s_no_pt_nx]
+    lea     rdx, [rel s_no_pt]
+    cmp     qword [rel g_nx], 0
+    cmove   rdx, rcx
+    cmp     qword [rel g_mmu_fw], 0
+    cmovne  rax, rdx
+    lea     rcx, [rel s_no_nx]
+    jne     .set
+    cmp     qword [rel g_nx], 0
+    cmove   rax, rcx
+.set:
+    mov     [rel g_unprot], rax
+    test    rax, rax
+    jz      .r
+    KPUTS   "warning: no memory protection ("
+    mov     rdi, [rel g_unprot]
+    call    kputs
+    KPUTS   `): the image will not serve unless TIE_ALLOW_UNPROTECTED=1\n`
+.r: add     rsp, 8
+    ret
+
+; prot_gate(): returns if protected or allowed, otherwise refuses and stops
+prot_gate:
+    push    rbx
+    mov     rbx, [rel g_unprot]
+    test    rbx, rbx
+    jz      .ok
+    mov     rax, [rel g_allow_unprot]   ; from the user data: 1 allowed, 2 not
+    test    rax, rax
+    jnz     .have
+    mov     eax, 2
+    mov     rdi, [rel g_cfg + CFG_UNPROT]
+    test    rdi, rdi
+    jz      .have
+    lea     rsi, [rel s_one]
+    call    k_streq
+    test    rax, rax
+    mov     eax, 2
+    jz      .have
+    mov     eax, 1
+.have:
+    cmp     eax, 1
+    jne     .refuse
+    KPUTS   `\n**********************************************************************\n`
+    KPUTS   "WARNING: SERVING WITHOUT MEMORY PROTECTION ("
+    mov     rdi, rbx
+    call    kputs
+    KPUTS   `)\nTIE_ALLOW_UNPROTECTED is set: a memory-safety bug in the request path\n`
+    KPUTS   `can take over the machine. /readyz reports it.\n`
+    KPUTS   `**********************************************************************\n`
+.ok:
+    pop     rbx
+    ret
+.refuse:
+    KPUTS   "error: refusing to serve without memory protection ("
+    mov     rdi, rbx
+    call    kputs
+    KPUTS   `); TIE_ALLOW_UNPROTECTED=1 in the user data or allow_unprotected=1 in LLM.CFG overrides\n`
+    mov     edi, 3
+    jmp     plat_exit
 
 plat_main:
     push    rbx
@@ -46,10 +120,7 @@ plat_main:
     mov     rdi, [rel g_load + LOAD_MEM]
     call    kputu
     KPUTS   ` bytes\n`
-    cmp     qword [rel g_mmu_fw], 0
-    je      .pt_ok
-    KPUTS   `warning: no memory for page tables, using the firmware's\n`
-.pt_ok:
+    call    prot_note
     lea     r12, [rel g_cfg]
 %ifdef BM_SELFTEST
     mov     rdi, [r12 + CFG_SELFTEST]
@@ -119,6 +190,7 @@ plat_main:
     test    rax, rax
     jnz     .no_net
     call    md_token                    ; TIE_TOKEN from the cloud's user data
+    call    prot_gate
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
     call    http_serve                  ; does not return
 .no_net:
@@ -127,6 +199,7 @@ plat_main:
     call    boot_print
 
 .console:
+    call    prot_gate
     lea     r14, [rel g_req]
     lea     r15, [rel g_msg]
     mov     qword [r14 + GR_NMSG], 1
@@ -290,7 +363,16 @@ cfg_num:
     jmp     k_atou
 .r: ret
 
+section .rodata
+s_no_pt:        db "no page tables", 0
+s_no_nx:        db "no NX", 0
+s_no_pt_nx:     db "no page tables, no NX", 0
+s_one:          db "1", 0
+
 section .bss
+alignb 8
+g_unprot:       resq 1                  ; what memory protection is missing (text), 0: none
+g_allow_unprot: resq 1                  ; TIE_ALLOW_UNPROTECTED in the user data: 1 = "1", 2 = other
 alignb 16
 g_env:          resb ENV_SIZE
 g_engine_info:  resb EI_SIZE

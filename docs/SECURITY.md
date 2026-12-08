@@ -103,12 +103,17 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   `CR0.WP`). Every stack has an unmapped page below it, and a fault is
   reported from a separate exception stack, so a stack overflow stops the
   machine instead of writing over other memory
-  ([BAREMETAL.md](BAREMETAL.md#memory-protection)).
+  ([BAREMETAL.md](BAREMETAL.md#memory-protection)). Where that cannot be
+  set up (no memory for the page tables; x86 without NX) the image refuses
+  to serve. `TIE_ALLOW_UNPROTECTED=1` in the user data (or
+  `allow_unprotected=1` in `LLM.CFG`) overrides it: the console prints a
+  warning and `/readyz` answers `ready; unprotected: ...`.
 - Tests: `make test-baremetal-sec-a64` (malformed frames and requests, the
   slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`,
   `make test-baremetal-md-a64` (the token from stand-in metadata
   services), `make test-baremetal-wx-a64` / `-x86` (faults made on
-  purpose: writes to code, execution of data, stack overflow) and
+  purpose: writes to code, execution of data, stack overflow; refusal
+  without page tables or NX, and the override) and
   `make test-baremetal-net-a64` / `-x86` (SipHash vectors, ISNs, a SYN
   flood, spoofed DHCP and ARP answers).
 

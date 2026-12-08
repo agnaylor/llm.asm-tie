@@ -37,6 +37,9 @@
 //                         engines without batched decode run one)
 //   queue=N               requests that may wait for a slot (default 16);
 //                         one more is answered 503
+//   allow_unprotected=1   serve even without memory protection (no page
+//                         tables of our own; x86: no NX), with a warning;
+//                         TIE_ALLOW_UNPROTECTED in the user data wins (main.s)
 // ============================================================================
 
         .include "bm.inc"
@@ -144,6 +147,7 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "metadata_addr"
         .asciz  "slots"
         .asciz  "queue"
+        .asciz  "allow_unprotected"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif

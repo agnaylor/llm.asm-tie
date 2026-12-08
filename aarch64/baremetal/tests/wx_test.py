@@ -18,13 +18,22 @@ fault the image reports:
 
 The faulting address the image reports must be the one the case named.
 
+Then the image without memory protection (PROT_CASES): selftest=
+no_page_tables makes mmu_init act as if there were no memory for its page
+tables, and on x86 selftest=no_nx as if the CPU had no NX (a CPU really
+without it, -cpu max,-nx, too). The image must refuse to serve, unless
+TIE_ALLOW_UNPROTECTED=1 is in the user data (served by a stand-in metadata
+service, md_test.py) or allow_unprotected=1 in LLM.CFG; allowed, it warns
+on the console and /readyz names what is missing.
+
     wx_test.py --efi build/a64/bm/selftest/BOOTAA64.EFI [--machine "virt;virt,virtualization=on"] [case ...]
     wx_test.py --arch x86 --efi build/x86/bm/selftest/BOOTX64.EFI [case ...]
 """
-import argparse, os, re, sys
+import argparse, http.client, http.server, os, re, sys, threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bm_test
+import md_test
 
 CASES = ["none", "write_text", "write_rodata", "exec_data", "exec_heap", "exec_stack",
          "stack_overflow", "stack_overflow_cpu"]
@@ -76,6 +85,79 @@ def judge(arch, case, log):
     return ok, seen + ("" if addr is None else " (case named %#x)" % addr)
 
 
+# (name, selftest= case or None, LLM.CFG lines, user data or None (no metadata
+#  lookup: console mode), served, x86 only, QEMU -cpu)
+PROT_CASES = [
+    ("protected", None, "", b"TIE_TOKEN=t0k3n-1\n", True, False, "max"),
+    ("refuse_no_page_tables", "no_page_tables", "", None, False, False, "max"),
+    ("allow_no_page_tables_cfg", "no_page_tables", "allow_unprotected=1\n", None, True, False, "max"),
+    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\nTIE_ALLOW_UNPROTECTED=1 \r\n", True, False, "max"),
+    ("refuse_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\n", False, False, "max"),
+    ("refuse_userdata_wins", "no_page_tables", "allow_unprotected=1\n", b"TIE_ALLOW_UNPROTECTED=yes\n", False, False, "max"),
+    ("refuse_no_nx", "no_nx", "", None, False, True, "max"),
+    ("allow_no_nx_userdata", "no_nx", "", b"TIE_ALLOW_UNPROTECTED=1\n", True, True, "max"),
+    ("refuse_cpu_without_nx", None, "", None, False, True, "max,-nx"),
+    ("allow_cpu_without_nx_cfg", None, "allow_unprotected=1\n", None, True, True, "max,-nx"),
+]
+REFUSED = b"error: refusing to serve without memory protection ("
+WARNED = b"WARNING: SERVING WITHOUT MEMORY PROTECTION ("
+
+
+def readyz(port):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    c.request("GET", "/readyz")
+    r = c.getresponse()
+    body = r.read()
+    c.close()
+    return r.status, body
+
+
+def run_prot(args, mport, case):
+    """-> (ok, what was seen)"""
+    name, st, extra, userdata, served, _, cpu = case
+    missing = {"no_page_tables": b"no page tables", "no_nx": b"no NX"}.get(st, b"no NX" if "-nx" in cpu else None)
+    cfg = "onexit=poweroff\nmodel=LLM.CFG\n" + extra + ("selftest=%s\n" % st if st else "")
+    port = None
+    if userdata is None:
+        cfg = "mode=console\nprompt=hi\n" + cfg
+    else:
+        md_test.Meta.cloud, md_test.Meta.userdata, md_test.Meta.asked = "aws", userdata, []
+        port = bm_test.free_port()
+        cfg = "mode=server\nport=8080\nmetadata=aws\nmetadata_addr=10.0.2.2:%d\n" % mport + cfg
+    m = bm_test.Machine(args, cfg, 1, None, "virt", net_port=port, cpu=cpu)
+    try:
+        if served and port:
+            log = m.wait_for(b"http: listening")
+            status, body = readyz(port)
+            want = b"ready\n" if missing is None else b"ready; unprotected: " + missing + b"\n"
+            ok = status == 200 and body == want
+            seen = "/readyz %d %r" % (status, body)
+            log = m.serial()
+        else:
+            try:
+                log = m.wait_exit()
+            except RuntimeError as e:
+                log = str(e).encode()
+            seen = ""
+            ok = True
+        if missing is None:
+            ok = ok and WARNED not in log and REFUSED not in log
+        elif served:
+            ok = ok and WARNED + missing + b")" in log and REFUSED not in log
+            if not port:
+                ok = ok and b"[exit 0]" in log
+        else:
+            ok = ok and REFUSED + missing + b")" in log and b"[exit 3]" in log and \
+                b"http: listening" not in log and WARNED not in log
+        ok = ok and b"*** " not in log and b"t0k3n-1" not in log
+        if not ok or not seen:
+            tail = [l for l in log.decode("latin1").splitlines() if "memory protection" in l or "[exit" in l]
+            seen = (seen + " " if seen else "") + "; ".join(x.strip() for x in tail)
+        return ok, seen
+    finally:
+        m.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--efi", required=True)
@@ -91,7 +173,7 @@ def main():
     machines = [None] if args.arch == "x86" else args.machine.split(";")
     fails = 0
     for mach in machines:
-        for case in args.cases or CASES:
+        for case in [c for c in args.cases if c not in [p[0] for p in PROT_CASES]] if args.cases else CASES:
             cfg = "mode=console\nprompt=hi\nonexit=poweroff\nselftest=%s\n" % case
             kw = {} if mach is None else {"machine": mach}
             m = bm_test.Machine(args, cfg, args.smp, timeout=args.timeout, **kw)
@@ -105,6 +187,15 @@ def main():
             name = case if mach is None else "%s [%s]" % (case, mach)
             print("%s %s: %s" % ("ok  " if ok else "FAIL", name, seen))
             fails += not ok
+    prot = [c for c in PROT_CASES if (not args.cases or c[0] in args.cases) and (args.arch == "x86" or not c[5])]
+    if prot:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), md_test.H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        for c in prot:
+            ok, seen = run_prot(args, srv.server_address[1], c)
+            print("%s %s: %s" % ("ok  " if ok else "FAIL", c[0], seen))
+            fails += not ok
+        srv.shutdown()
     print("all passed" if not fails else "%d FAILED" % fails)
     sys.exit(1 if fails else 0)
 

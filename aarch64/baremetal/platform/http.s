@@ -4,7 +4,8 @@
 // answered. Routes:
 //
 //   GET  /healthz              "ok"
-//   GET  /readyz               "ready"
+//   GET  /readyz               "ready" ("ready; unprotected: WHAT" when
+//                              serving without memory protection, main.s)
 //   GET  /v1/models            the one model
 //   POST /v1/chat/completions  api.s (JSON or server-sent events)
 //   GET  /v1/internal/boot     boot timings and memory use (boot.s)
@@ -360,7 +361,24 @@ http_conn:
         ADRL    x1, s_p_ready
         bl      k_streq
         cbz     x0, 15f
-        ADRL    x28, s_ready
+        bl      is_get
+        cbz     x0, .Lhc_405get
+        bl      ob_reset
+        ADRL    x0, s_ready_w
+        bl      ob_s
+        LDG     x28, g_unprot                   // serving without memory protection (main.s)
+        cbz     x28, 141f
+        ADRL    x0, s_unprot
+        bl      ob_s
+        mov     x0, x28
+        bl      ob_s
+141:    ADRL    x0, s_nl_txt
+        bl      ob_s
+        mov     w0, #200
+        ADRL    x1, s_ct_text
+        mov     x2, #0
+        bl      http_reply
+        b       .Lhc_close
 .Lhc_text:
         bl      is_get
         cbz     x0, .Lhc_405get
@@ -1119,7 +1137,9 @@ s_m_waiters:    .asciz "too many connections wait for the power event"
 s_c_forbidden:  .asciz "forbidden"
 s_m_off:        .asciz "needs a token (TIE_TOKEN in the user data or token= in LLM.CFG)"
 s_ok:           .asciz "ok\n"
-s_ready:        .asciz "ready\n"
+s_ready_w:      .asciz "ready"
+s_unprot:       .asciz "; unprotected: "
+s_nl_txt:       .asciz "\n"
 s_nl:           .asciz "\n"
 s_sp:           .asciz " "
 s_null:         .asciz "null"

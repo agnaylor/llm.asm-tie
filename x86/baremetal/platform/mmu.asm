@@ -55,6 +55,12 @@
 
 extern plat_alloc, plat_alloc_low, plat_free, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 extern g_ncpus, g_tramp_page, _image_base, _text, _etext, _erodata, _end
+%ifdef BM_SELFTEST
+extern g_cfg, k_streq
+section .rodata
+s_st_nonx:      db "no_nx", 0
+s_st_nopt:      db "no_page_tables", 0
+%endif
 
 section .text
 global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top, g_nx
@@ -69,6 +75,16 @@ mmu_init:
     push    r14
     push    r15
     ; no-execute: EFER.NXE on this core, bit 63 in every page that is not code
+%ifdef BM_SELFTEST
+    mov     rdi, [rel g_cfg + CFG_SELFTEST] ; selftest=no_nx: as if the CPU had none
+    test    rdi, rdi
+    jz      .st_nx
+    lea     rsi, [rel s_st_nonx]
+    call    k_streq
+    test    rax, rax
+    jnz     .nonx
+.st_nx:
+%endif
     mov     eax, 0x80000000
     cpuid
     cmp     eax, 0x80000001
@@ -84,6 +100,16 @@ mmu_init:
     or      eax, 1 << 11
     wrmsr
 .nonx:
+%ifdef BM_SELFTEST
+    mov     rdi, [rel g_cfg + CFG_SELFTEST] ; selftest=no_page_tables: as if there
+    test    rdi, rdi                    ; were no memory for them
+    jz      .st_pt
+    lea     rsi, [rel s_st_nopt]
+    call    k_streq
+    test    rax, rax
+    jnz     .keep
+.st_pt:
+%endif
     ; the stack arena: cores x STACK_ARENA_PER_CPU + STACK_ARENA_FIXED,
     ; rounded up to 2 MiB (and so 2 MiB aligned by plat_alloc)
     mov     rax, [rel g_ncpus]

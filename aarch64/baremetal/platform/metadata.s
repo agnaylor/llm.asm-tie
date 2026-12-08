@@ -21,7 +21,8 @@
 //   2. token= in LLM.CFG;
 //   3. none: every /v1/ request is refused. A cloud instance never serves
 //      without a token unless LLM.CFG says metadata=off.
-// The token is never printed.
+// The token is never printed. A line TIE_ALLOW_UNPROTECTED=1 lets the image
+// serve without memory protection (md_allow, main.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
 // machine (tcp.s only accepts connections): active open, the request in one
@@ -170,6 +171,9 @@ md_token:
 .Lresult:
         cmp     w23, #R_FOUND
         b.ne    3f
+        mov     x0, x25
+        mov     x1, x26
+        bl      md_allow
         mov     x0, x25
         mov     x1, x26
         bl      md_userdata
@@ -1077,6 +1081,64 @@ md_b64:
 8:      mov     x0, #-1
         ret
 
+// md_allow(x0 = user data, x1 = length): the last line that starts with
+// TIE_ALLOW_UNPROTECTED= sets g_allow_unprot (main.s) to 1 if its value,
+// trailing CR and blanks aside, is "1", else 2; no such line leaves it 0.
+md_allow:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0                         // line start
+        add     x20, x0, x1                     // end
+1:      cmp     x19, x20
+        b.hs    9f
+        mov     x21, x19                        // line end
+2:      cmp     x21, x20
+        b.hs    3f
+        ldrb    w9, [x21]
+        cmp     w9, #'\n'
+        b.eq    3f
+        add     x21, x21, #1
+        b       2b
+3:      sub     x9, x21, x19
+        cmp     x9, #22
+        b.lo    8f
+        mov     x0, x19
+        ADRL    x1, s_allow
+        mov     x2, #22
+        bl      k_memeq
+        cbz     x0, 8f
+        mov     x9, x21                         // trailing CR and blanks are not the value's
+4:      add     x10, x19, #22
+        cmp     x9, x10
+        b.ls    5f
+        ldrb    w10, [x9, #-1]
+        cmp     w10, #'\r'
+        b.eq    41f
+        cmp     w10, #' '
+        b.eq    41f
+        cmp     w10, #'\t'
+        b.ne    5f
+41:     sub     x9, x9, #1
+        b       4b
+5:      mov     x22, #2
+        add     x10, x19, #22
+        sub     x11, x9, x10
+        cmp     x11, #1
+        b.ne    6f
+        ldrb    w11, [x10]
+        cmp     w11, #'1'
+        b.ne    6f
+        mov     x22, #1
+6:      STG     x22, g_allow_unprot
+8:      add     x19, x21, #1
+        b       1b
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+
 // md_userdata(x0 = user data, x1 = length) -> x0 = 0 if no line starts with
 // TIE_TOKEN=, 1 if the last such line holds a usable token (now in
 // g_md_token), 2 if it does not (g_md_token is empty)
@@ -1174,6 +1236,7 @@ s_w_big:        .asciz "answer larger than 256 KiB"
 s_w_b64:        .asciz "user data not base64"
 s_w_arp:        .asciz "no ARP answer from the next hop"
 s_key:          .ascii "TIE_TOKEN="
+s_allow:        .ascii "TIE_ALLOW_UNPROTECTED="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
 s_h_te:         .asciz "transfer-encoding:"

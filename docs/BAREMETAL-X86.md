@@ -190,7 +190,9 @@ firmware treats the image as relocatable.
   overlaps RAM in the map is write-back, every other one uncacheable (PCD,
   PWT); the firmware's MTRRs are left alone, so their UC ranges hold as well.
   The tables come from below 4 GiB because the start sequence loads CR3 in
-  32-bit mode; without memory for them the firmware's tables are kept.
+  32-bit mode; without memory for them the firmware's tables would stay,
+  and the image refuses to serve unless allowed
+  ([BAREMETAL.md](BAREMETAL.md#memory-protection)).
 - Device memory above that end (64-bit PCI BARs the map does not list) is
   mapped on request: `plat_map_mmio(address, bytes)` gives every 1 GiB slot
   the range touches that the map lacks a page directory of uncacheable
@@ -210,8 +212,13 @@ firmware treats the image as relocatable.
   advance so the CPU need not write them), and the firmware's runtime code,
   made executable by `plat_exit` just before it calls `ResetSystem`.
   Another core's TLB is not shot down (no interrupts); a core drops stale
-  entries when it starts its next job. `make test-baremetal-wx-x86` runs
-  the ARM cases: page faults with the expected error codes.
+  entries when it starts its next job. A CPU without NX (CPUID
+  0x80000001 EDX bit 20) leaves data executable: the image then refuses to
+  serve, as without page tables, unless `TIE_ALLOW_UNPROTECTED=1` or
+  `allow_unprotected=1` allows it (`/readyz`: `ready; unprotected: no NX`).
+  `make test-baremetal-wx-x86` runs the ARM cases: page faults with the
+  expected error codes, and the refusal cases, plus `selftest=no_nx` and
+  `-cpu max,-nx`.
 - The network stack's secret (`siphash.asm`, as `siphash.s` on ARM) comes
   from `RDSEED`, else `RDRAND`, else from TSC jitter and boot data; `make
   test-baremetal-net-x86` checks SipHash and the ISNs as on ARM, the

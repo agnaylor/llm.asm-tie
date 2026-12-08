@@ -4,7 +4,8 @@
 ; answered. Routes:
 ;
 ;   GET  /healthz              "ok"
-;   GET  /readyz               "ready"
+;   GET  /readyz               "ready" ("ready; unprotected: WHAT" when
+;                              serving without memory protection, main.asm)
 ;   GET  /v1/models            the one model
 ;   POST /v1/chat/completions  api.asm (JSON or server-sent events)
 ;   GET  /v1/internal/boot     boot timings and memory use (boot.asm)
@@ -45,6 +46,7 @@ extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
 extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
+extern g_unprot
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
 
 section .text
@@ -419,9 +421,29 @@ http_conn:
     lea     rdi, [rel g_http_path]
     lea     rsi, [rel s_p_ready]
     call    k_streq
-    lea     rbp, [rel s_ready]
     test    rax, rax
     jz      .v1
+    call    is_get
+    test    rax, rax
+    jz      .e405get
+    call    ob_reset
+    lea     rdi, [rel s_ready_w]
+    call    ob_s
+    mov     rbp, [rel g_unprot]         ; serving without memory protection (main.asm)
+    test    rbp, rbp
+    jz      .ready_nl
+    lea     rdi, [rel s_unprot]
+    call    ob_s
+    mov     rdi, rbp
+    call    ob_s
+.ready_nl:
+    lea     rdi, [rel s_nl_txt]
+    call    ob_s
+    mov     edi, 200
+    lea     rsi, [rel s_ct_text]
+    xor     edx, edx
+    call    http_reply
+    jmp     .close
 .text:
     call    is_get
     test    rax, rax
@@ -1202,7 +1224,9 @@ s_m_waiters:    db "too many connections wait for the power event", 0
 s_c_forbidden:  db "forbidden", 0
 s_m_off:        db "needs a token (TIE_TOKEN in the user data or token= in LLM.CFG)", 0
 s_ok:           db `ok\n`, 0
-s_ready:        db `ready\n`, 0
+s_ready_w:      db "ready", 0
+s_unprot:       db "; unprotected: ", 0
+s_nl_txt:       db `\n`, 0
 s_nl:           db `\n`, 0
 s_sp:           db " ", 0
 s_null:         db "null", 0

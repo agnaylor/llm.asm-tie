@@ -99,11 +99,12 @@ default rel
 %define CFG_X2APIC      176             ; x86: 1 = switch the local APIC to x2APIC mode
 %define CFG_SLOTS       184             ; requests the engine runs at once (api.asm)
 %define CFG_QUEUE       192             ; requests that may wait for a slot (api.asm)
+%define CFG_UNPROT      200             ; allow_unprotected=1: serve without memory protection
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    200             ; test image only: selftest.asm
-%define CFG_COUNT       26
+%define CFG_SELFTEST    208             ; test image only: selftest.asm
+%define CFG_COUNT       27
 %else
-%define CFG_COUNT       25
+%define CFG_COUNT       26
 %endif
 %define CFG_BUF_SIZE    4096
 

@@ -89,6 +89,14 @@ ram_in:
         .type mmu_init, %function
 mmu_init:
         ENTER
+.ifdef BM_SELFTEST
+        LDG     x0, g_cfg + CFG_SELFTEST        // selftest=no_page_tables: as if
+        cbz     x0, 0f                          // there were no memory for them
+        ADRL    x1, s_st_nopt
+        bl      k_streq
+        cbnz    x0, .Lfail
+0:
+.endif
         // physical address bits, at most 48
         mrs     x9, id_aa64mmfr0_el1
         and     x19, x9, #15                    // PARange
@@ -516,6 +524,9 @@ plat_in_stack_arena:
 
         .section .rodata
 pa_bits:        .byte 32, 36, 40, 42, 44, 48
+.ifdef BM_SELFTEST
+s_st_nopt:      .asciz "no_page_tables"
+.endif
 
         .bss
         .balign 8

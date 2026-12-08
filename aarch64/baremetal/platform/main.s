@@ -10,7 +10,64 @@
         .equ    LINE_MAX,       4096
 
         .text
-        .global plat_main, g_engine_info, env_fill
+        .global plat_main, g_engine_info, env_fill, g_unprot, g_allow_unprot
+
+// ----------------------------------------------------------------------------
+// Memory protection. Without page tables of our own (mmu.s found no memory
+// for them) the firmware's map stays: no write-xor-execute, no guard pages.
+// The image then refuses to serve unless told otherwise: a line
+// TIE_ALLOW_UNPROTECTED=1 in the cloud's user data (metadata.s; any other
+// value there refuses), else allow_unprotected=1 in LLM.CFG. Allowed, it
+// serves with a warning, and /readyz names what is missing.
+// ----------------------------------------------------------------------------
+
+// prot_note(): what is missing, in g_unprot (0: nothing)
+        .type prot_note, %function
+prot_note:
+        ENTER
+        LDG     x9, g_mmu_fw
+        cbz     x9, 1f
+        ADRL    x9, s_no_pt
+        STG     x9, g_unprot
+        KPUTS   "warning: no memory protection (no page tables): the image will not serve unless TIE_ALLOW_UNPROTECTED=1\n"
+1:      LEAVE
+        .size prot_note, . - prot_note
+
+// prot_gate(): returns if protected or allowed, otherwise refuses and stops
+        .type prot_gate, %function
+prot_gate:
+        ENTER
+        LDG     x19, g_unprot
+        cbz     x19, 9f
+        LDG     x9, g_allow_unprot              // from the user data: 1 allowed, 2 not
+        cbnz    x9, 2f
+        ADRL    x9, g_cfg
+        ldr     x0, [x9, #CFG_UNPROT]
+        ADRL    x1, s_one
+        cbz     x0, 1f
+        bl      k_streq
+        cbz     x0, 1f
+        mov     x9, #1
+        b       2f
+1:      mov     x9, #2
+2:      cmp     x9, #1
+        b.ne    3f
+        KPUTS   "\n**********************************************************************\n"
+        KPUTS   "WARNING: SERVING WITHOUT MEMORY PROTECTION ("
+        mov     x0, x19
+        bl      kputs
+        KPUTS   ")\nTIE_ALLOW_UNPROTECTED is set: a memory-safety bug in the request path\n"
+        KPUTS   "can take over the machine. /readyz reports it.\n"
+        KPUTS   "**********************************************************************\n"
+        b       9f
+3:      KPUTS   "error: refusing to serve without memory protection ("
+        mov     x0, x19
+        bl      kputs
+        KPUTS   "); TIE_ALLOW_UNPROTECTED=1 in the user data or allow_unprotected=1 in LLM.CFG overrides\n"
+        mov     x0, #3
+        bl      plat_exit
+9:      LEAVE
+        .size prot_gate, . - prot_gate
 
         .type plat_main, %function
 plat_main:
@@ -34,10 +91,7 @@ plat_main:
         ldr     x0, [x9, #LOAD_MEM]
         bl      kputu
         KPUTS   " bytes\n"
-        LDG     x9, g_mmu_fw
-        cbz     x9, 0f
-        KPUTS   "warning: no memory for page tables, using the firmware's\n"
-0:
+        bl      prot_note
         ADRL    x19, g_cfg
 .ifdef BM_SELFTEST
         ldr     x0, [x19, #CFG_SELFTEST]
@@ -111,12 +165,14 @@ plat_main:
         bl      net_start
         cbnz    x0, 3f
         bl      md_token                        // TIE_TOKEN from the cloud's user data
+        bl      prot_gate
         bl      http_serve                      // does not return
 3:      KPUTS   "no network: serial console\n"
         mov     w0, #0
         bl      boot_print
 
 .Lconsole:
+        bl      prot_gate
         ADRL    x22, g_req
         ADRL    x23, g_msg
         mov     x9, #1
@@ -274,8 +330,14 @@ cfg_num:
         b       k_atou
 1:      ret
 
+        .section .rodata
+s_no_pt:        .asciz "no page tables"
+s_one:          .asciz "1"
+
         .bss
         .balign 16
+g_unprot:       .quad 0                         // what memory protection is missing (text), 0: none
+g_allow_unprot: .quad 0                         // TIE_ALLOW_UNPROTECTED in the user data: 1 = "1", 2 = other
 g_env:          .skip ENV_SIZE
 g_engine_info:  .skip EI_SIZE
 g_req:          .skip GR_SIZE

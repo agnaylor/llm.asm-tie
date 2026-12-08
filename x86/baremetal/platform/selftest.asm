@@ -4,7 +4,8 @@
 ; test-baremetal-wx-x86); the release images do not contain it. The x86
 ; counterpart of aarch64/baremetal/platform/selftest.s, same cases:
 ;   none, write_text, write_rodata, exec_data, exec_heap, exec_stack,
-;   stack_overflow, stack_overflow_cpu, siphash
+;   stack_overflow, stack_overflow_cpu, siphash, no_page_tables, plus
+;   no_nx: mmu_init acts as if the CPU had no NX (mmu.asm)
 ; Each prints "selftest: NAME at ADDRESS" first; the fault's report follows.
 ; ============================================================================
 
@@ -60,6 +61,9 @@ st_say:
     add     rsp, 8
     pop     r12
     pop     rbx
+    ret
+
+st_nothing:
     ret
 
 st_none:
@@ -199,6 +203,8 @@ n_exec_stack:   db "exec_stack", 0
 n_overflow:     db "stack_overflow", 0
 n_overflow_cpu: db "stack_overflow_cpu", 0
 n_siphash:      db "siphash", 0
+n_nopt:         db "no_page_tables", 0
+n_nonx:         db "no_nx", 0
 align 8
 st_sipkey:
 %assign i 0
@@ -225,6 +231,8 @@ st_table:
     dq      n_overflow, st_overflow
     dq      n_overflow_cpu, st_overflow_cpu
     dq      n_siphash, st_siphash
+    dq      n_nopt, st_nothing
+    dq      n_nonx, st_nothing
     dq      0, 0
 
 section .bss

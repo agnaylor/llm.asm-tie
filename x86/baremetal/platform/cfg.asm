@@ -139,6 +139,7 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "x2apic", 0
     db      "slots", 0
     db      "queue", 0
+    db      "allow_unprotected", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif
