@@ -193,6 +193,7 @@ extern g_kv_f16
 extern g_kv_f16_ok
 extern g_prompt_cap
 extern msg_err_kv16
+extern msg_err_kvq8
 extern matmul_isa_init
 extern g_gg_q4any
 extern g_q4kf_off
@@ -608,6 +609,12 @@ _start:
     call    str_eq
     test    eax, eax
     jnz     .arg_next
+    mov     dword [rel opt_kv], 3
+    mov     rdi, [r13 + rbx*8]
+    lea     rsi, [rel kv_q8n]
+    call    str_eq
+    test    eax, eax
+    jnz     .arg_next
     jmp     .usage
 .chk_noq4kb2:
     ; --no-q4k-batch: prompt chunks read Q4_K matrices with the exact kernels
@@ -805,6 +812,7 @@ _start:
 .kv_set:
     cmp     eax, 2
     je      .kv_16
+    ja      .kv_q8
     xor     eax, eax                        ; --kv f32
     jmp     .kv_go
 .kv_16:
@@ -813,6 +821,16 @@ _start:
 %ifdef QWEN35
     mov     edi, 2
     lea     rsi, [rel msg_err_kv16]
+    jmp     .err_model_msg
+%else
+    jmp     .usage
+%endif
+.kv_q8:                                     ; --kv q8: the builds with the 16-bit
+    cmp     dword [rel g_kv_f16_ok], 0      ; readers also have the 8-bit ones
+    jne     .kv_go
+%ifdef QWEN35
+    mov     edi, 2
+    lea     rsi, [rel msg_err_kvq8]
     jmp     .err_model_msg
 %else
     jmp     .usage
@@ -5325,6 +5343,7 @@ flg_exact:      db "--exact", 0
 flg_kv:         db "--kv", 0
 kv_f16n:        db "f16", 0
 kv_f32n:        db "f32", 0
+kv_q8n:         db "q8", 0
 flg_noq4kb:     db "--no-q4k-batch", 0
 msg_err_fast:   db "error: --fast, --fast-prompt and --fast-native need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
@@ -5401,7 +5420,7 @@ msg_usage:
     db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
     db "  --fast-prompt        The same as --fast", 10
     db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
-    db "  --kv f16|f32         KV cache in 16- or 32-bit floats (default: f16 with --fast, f32 with --exact)", 10
+    db "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)", 10
     db "  -h, --help           Show this help", 10, 0
 
 section .bss
@@ -5434,7 +5453,7 @@ opt_print_toks:   resd 1
 opt_worker:       resd 1
 opt_isa_mode:     resd 1                  ; --kernel: 0 auto, 1 avx2, 2 vnni
 opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
-opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16
+opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_slots:        resd 1
 w_nslots:         resd 1                ; worker slots (1 without --slots)
 w_active:         resd 1                ; slots with a request

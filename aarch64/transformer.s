@@ -63,12 +63,148 @@
         add     \reg, \reg, :lo12:\sym
 .endm
 
-// KVHALF reg, tmp: reg >>= g_kv_f16 (bytes of the KV cache: 2 a value with
-// --kv f16, 4 without). Clobbers tmp.
+// KVHALF reg, tmp: reg (bytes of float32 values, a multiple of 128) -> the
+// bytes of those values in the KV cache: 4 a value, 2 with --kv f16, 17 per
+// 16 with --kv q8 (32 int8 and a 16-bit scale a block). Clobbers tmp, flags.
 .macro  KVHALF reg, tmp
         adrp    \tmp, g_kv_f16
         ldr     \tmp, [\tmp, :lo12:g_kv_f16]
+        cmp     \tmp, #2
+        b.eq    .Lkvq\@
         lsr     \reg, \reg, \tmp
+        b       .Lkvd\@
+.Lkvq\@:
+        lsr     \tmp, \reg, #6
+        add     \reg, \tmp, \reg, lsr #2
+.Lkvd\@:
+.endm
+
+// KV_LD8Q aq, as: v0-v7 = the 32 values of the 8-bit block at aq (int8) with
+// the 16-bit scale at as, widened exactly to float32: int8 * scale, a product
+// float32 holds exactly. Clobbers v8-v11, v13.
+.macro  KV_LD8Q aq, as
+        ldr     h13, [\as]
+        fcvt    s13, h13
+        ldp     q10, q11, [\aq]
+        sxtl    v8.8h, v10.8b
+        sxtl2   v9.8h, v10.16b
+        sxtl    v0.4s, v8.4h
+        sxtl2   v1.4s, v8.8h
+        sxtl    v2.4s, v9.4h
+        sxtl2   v3.4s, v9.8h
+        sxtl    v8.8h, v11.8b
+        sxtl2   v9.8h, v11.16b
+        sxtl    v4.4s, v8.4h
+        sxtl2   v5.4s, v8.8h
+        sxtl    v6.4s, v9.4h
+        sxtl2   v7.4s, v9.8h
+        scvtf   v0.4s, v0.4s
+        scvtf   v1.4s, v1.4s
+        scvtf   v2.4s, v2.4s
+        scvtf   v3.4s, v3.4s
+        scvtf   v4.4s, v4.4s
+        scvtf   v5.4s, v5.4s
+        scvtf   v6.4s, v6.4s
+        scvtf   v7.4s, v7.4s
+        fmul    v0.4s, v0.4s, v13.s[0]
+        fmul    v1.4s, v1.4s, v13.s[0]
+        fmul    v2.4s, v2.4s, v13.s[0]
+        fmul    v3.4s, v3.4s, v13.s[0]
+        fmul    v4.4s, v4.4s, v13.s[0]
+        fmul    v5.4s, v5.4s, v13.s[0]
+        fmul    v6.4s, v6.4s, v13.s[0]
+        fmul    v7.4s, v7.4s, v13.s[0]
+.endm
+
+// KVQ_ROW src, dst: one row of head_dim (x12 / 4) float32 values at src into
+// the 8-bit cache row at dst, llama.cpp's q8_0 per block of 32: amax = the
+// largest |x|, d = amax / 127 (float32 division), the scale is d rounded to
+// a 16-bit float (to nearest even), stored after the row's head_dim int8;
+// q = x * (1 / d) rounded to the nearest integer, ties to even (0 when the
+// scale is 0). The same operations as x86 (vdivps, vcvtps2ph, vcvtps2dq).
+// Clobbers x9, x10, x15, x16, v0-v7, v16-v23.
+.macro  KVQ_ROW src, dst
+        lsr     x15, x12, #2
+        add     x16, \dst, x15                  // the row's scales
+        mov     x9, #0
+.Lkvqr\@:
+        add     x10, \src, x9
+        ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x10], #64
+        ld1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x10]
+        fabs    v16.4s, v0.4s
+        fabs    v17.4s, v1.4s
+        fabs    v18.4s, v2.4s
+        fabs    v19.4s, v3.4s
+        fabs    v20.4s, v4.4s
+        fabs    v21.4s, v5.4s
+        fabs    v22.4s, v6.4s
+        fabs    v23.4s, v7.4s
+        fmax    v16.4s, v16.4s, v17.4s
+        fmax    v18.4s, v18.4s, v19.4s
+        fmax    v20.4s, v20.4s, v21.4s
+        fmax    v22.4s, v22.4s, v23.4s
+        fmax    v16.4s, v16.4s, v18.4s
+        fmax    v20.4s, v20.4s, v22.4s
+        fmax    v16.4s, v16.4s, v20.4s
+        fmaxv   s16, v16.4s                     // amax
+        movz    w10, #0x42FE, lsl #16
+        fmov    s17, w10                        // 127.0
+        fdiv    s18, s16, s17                   // d
+        fcvt    h19, s18
+        str     h19, [x16], #2
+        fcvt    s19, h19
+        fmov    s20, #1.0
+        fdiv    s21, s20, s18                   // 1 / d
+        movi    d22, #0
+        fcmp    s19, #0.0
+        fcsel   s21, s21, s22, ne
+        fmul    v0.4s, v0.4s, v21.s[0]
+        fmul    v1.4s, v1.4s, v21.s[0]
+        fmul    v2.4s, v2.4s, v21.s[0]
+        fmul    v3.4s, v3.4s, v21.s[0]
+        fmul    v4.4s, v4.4s, v21.s[0]
+        fmul    v5.4s, v5.4s, v21.s[0]
+        fmul    v6.4s, v6.4s, v21.s[0]
+        fmul    v7.4s, v7.4s, v21.s[0]
+        fcvtns  v0.4s, v0.4s
+        fcvtns  v1.4s, v1.4s
+        fcvtns  v2.4s, v2.4s
+        fcvtns  v3.4s, v3.4s
+        fcvtns  v4.4s, v4.4s
+        fcvtns  v5.4s, v5.4s
+        fcvtns  v6.4s, v6.4s
+        fcvtns  v7.4s, v7.4s
+        sqxtn   v0.4h, v0.4s
+        sqxtn2  v0.8h, v1.4s
+        sqxtn   v2.4h, v2.4s
+        sqxtn2  v2.8h, v3.4s
+        sqxtn   v4.4h, v4.4s
+        sqxtn2  v4.8h, v5.4s
+        sqxtn   v6.4h, v6.4s
+        sqxtn2  v6.8h, v7.4s
+        sqxtn   v0.8b, v0.8h
+        sqxtn2  v0.16b, v2.8h
+        sqxtn   v4.8b, v4.8h
+        sqxtn2  v4.16b, v6.8h
+        add     x10, \dst, x9, lsr #2
+        stp     q0, q4, [x10]
+        add     x9, x9, #128
+        cmp     x9, x12
+        b.lo    .Lkvqr\@
+.endm
+
+// KV_STORE_Q: KV_STORE_H with --kv q8 (KVQ_ROW for each head's K and V row).
+// Clobbers x9, x10, x15, x16, v0-v7, v16-v23.
+.macro  KV_STORE_Q
+2010:
+        KVQ_ROW x1, x0
+        KVQ_ROW x3, x2
+        add     x1, x1, x12
+        add     x3, x3, x12
+        add     x0, x0, x13
+        add     x2, x2, x13
+        subs    x14, x14, #1
+        b.ne    2010b
 .endm
 
 // KV_LD8H addr: v0-v7 = the 32 16-bit floats at addr widened exactly to
@@ -208,8 +344,9 @@ model_init:
         b.hi    .Lmi_arena
         str     x20, [x19, #CTX_MAX_SEQ]
 .Lmi_arena:
-        // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16):
-        // Qwen3.5 (DeltaNet layers) and head_dim > 256 keep 32 bits, as on x86
+        // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16,
+        // 3 --kv q8 -> 0 f32, 1 f16, 2 q8): Qwen3.5 (DeltaNet layers) and
+        // head_dim > 256 keep 32 bits; q8 needs head_dim <= 128 (as on x86)
         ADDR    x10, g_kv_f16
         ldr     x11, [x10]
         ldr     x9, [x19, #CTX_N_LIN]
@@ -219,10 +356,19 @@ model_init:
         cbz     x9, 1f
         cmp     x11, #2
         b.eq    .Lmi_err_kv
+        b.hi    .Lmi_err_kvq
         mov     x11, #0
 1:
+        cmp     x11, #3
+        b.ne    2f
+        cmp     x12, #128
+        b.hi    .Lmi_err_kvq
+        mov     x11, #2
+        b       3f
+2:
         cmp     x11, #0
         cset    x11, ne
+3:
         str     x11, [x10]
         // prompt buffer: the larger of MAX_PROMPT_TOKENS and the context
         ldr     x9, [x19, #CTX_MAX_SEQ]
@@ -233,8 +379,12 @@ model_init:
         str     x9, [x10]
         bl      ctx_alloc_arena
         b       .Lmi_ret
+.Lmi_err_kvq:
+        ADDR    x0, msg_err_kvq8
+        b       1f
 .Lmi_err_kv:
         ADDR    x0, msg_err_kv16
+1:
         adrp    x9, g_model_err
         str     x0, [x9, :lo12:g_model_err]
         mov     x0, #-5
@@ -1175,6 +1325,7 @@ model_check:
 // model_check messages (byte-identical in shared/transformer.asm)
 me_trunc:  .asciz "error: model file is shorter than its header says (truncated or incomplete copy)\n"
 msg_err_kv16: .asciz "error: --kv f16: this model keeps its KV cache in 32-bit floats\n"
+msg_err_kvq8: .asciz "error: --kv q8: not for this model (Qwen3.5 layers, or head_dim over 128)\n"
 me_short:  .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
 me_tiedhead: .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
 me_lmhead: .asciz "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header\n"
@@ -1533,7 +1684,14 @@ transformer_forward:
         // --kv f16: each value rounded to the nearest 16-bit float, ties to
         // even (as x86 vcvtps2ph)
 .Ltf_kvh:
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    .Ltf_kvq
         KV_STORE_H
+        b       .Ltf_kv_done
+.Ltf_kvq:
+        KV_STORE_Q
 .Ltf_kv_done:
 
         // 3f. GQA attention over heads 0 .. n_heads - 1
@@ -2220,7 +2378,14 @@ tfb_phase_one:
         b.ne    3b
         b       .Lph_done
 .Lph_kvh:
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    .Lph_kvq
         KV_STORE_H
+        b       .Lph_done
+.Lph_kvq:
+        KV_STORE_Q
 .Lph_done:
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
@@ -3826,7 +3991,14 @@ gqa_attn_range:
         bl      dot_f32_avx2
         b       .Lga_scr
 .Lga_sch:
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    .Lga_scq
         bl      dot_f32h_avx2                   // --kv f16: the same on the widened row
+        b       .Lga_scr
+.Lga_scq:
+        bl      dot_f32q                        // --kv q8: the same on the widened row
 .Lga_scr:
         ldr     s1, [sp, #GA_SCALE]
         fmul    s0, s0, s1
@@ -3882,7 +4054,14 @@ gqa_attn_range:
         bl      saxpy_f32_avx2
         b       .Lga_vr
 .Lga_vh:
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    .Lga_vq
         bl      saxpy_f32h_avx2                 // --kv f16: the same on the widened row
+        b       .Lga_vr
+.Lga_vq:
+        bl      saxpy_f32q                      // --kv q8: the same on the widened row
 .Lga_vr:
         ldr     x9, [sp, #GA_RB]
         add     x24, x24, x9
@@ -3909,8 +4088,8 @@ gqa_attn_range:
         add     x24, x24, x22
         ldr     x26, [sp, #GA_T0]
         ldr     x17, [sp, #GA_RB]               // bytes of a cached row
-        cmp     x17, x20
-        cset    x16, ne                         // 1: --kv f16
+        ADDR    x16, g_kv_f16
+        ldr     x16, [x16]                      // 1: --kv f16, 2: --kv q8
         madd    x24, x26, x17, x24              // k of t0
         ldr     x12, [sp, #GA_T1]
         ldr     s12, [sp, #GA_SCALE]
@@ -3945,8 +4124,16 @@ gqa_attn_range:
         ldp     q6, q7, [x13, #96]
         b       .Lgp_cl
 .Lgp_ch:
+        cmp     x16, #2
+        b.eq    .Lgp_cq
         add     x13, x24, x9, lsr #1            // --kv f16: widened as read
         KV_LD8H x13
+        b       .Lgp_cl
+.Lgp_cq:
+        add     x13, x24, x9, lsr #2            // --kv q8: the block's int8,
+        add     x0, x24, x20, lsr #2            // its scale after the row's
+        add     x0, x0, x9, lsr #6              // values, widened as read
+        KV_LD8Q x13, x0
 .Lgp_cl:
         add     x13, x23, x9
         ldp     q8, q9, [x13]
@@ -4042,8 +4229,8 @@ gqa_attn_range:
         add     x11, x11, x22
         ldr     x9, [sp, #GA_T0]
         ldr     x17, [sp, #GA_RB]               // bytes of a cached row
-        cmp     x17, x20
-        cset    x16, ne                         // 1: --kv f16
+        ADDR    x16, g_kv_f16
+        ldr     x16, [x16]                      // 1: --kv f16, 2: --kv q8
         madd    x11, x9, x17, x11               // v of t0
         mov     x10, #0                         // column byte offset
 .Lgp_vc:
@@ -4064,6 +4251,9 @@ gqa_attn_range:
         movi    v30.2d, #0
         movi    v31.2d, #0
         lsr     x24, x10, x16                   // column offset in a cached row
+        lsr     x13, x20, #2                    // q8: from the block's int8 to
+        add     x13, x13, x10, lsr #6           // its scale, head_dim + 2 * block
+        sub     x13, x13, x24                   // - the column offset
         add     x24, x11, x24
         ldr     x26, [sp, #GA_T0]
 .Lgp_vt:
@@ -4074,7 +4264,13 @@ gqa_attn_range:
         ldp     q6, q7, [x24, #96]
         b       .Lgp_vtl
 .Lgp_vth:
+        cmp     x16, #2
+        b.eq    .Lgp_vtq
         KV_LD8H x24                             // --kv f16: widened as read
+        b       .Lgp_vtl
+.Lgp_vtq:
+        add     x0, x24, x13
+        KV_LD8Q x24, x0                         // --kv q8: widened as read
 .Lgp_vtl:
         ldr     s8, [x25, x26, lsl #2]
         ldr     s9, [x14, x26, lsl #2]
@@ -5057,6 +5253,56 @@ ga_block_range:
         b.ne    .Lgbw\@
 .endm
 
+// GB_WIDENQ src, dst, rows, ta, tb: rows (> 0) 8-bit cached rows at src
+// (--kv q8: head_dim int8, then a 16-bit scale per block of 32) widened
+// exactly to float32 rows of head_bytes (x20) at dst, as KV_LD8Q. Advances
+// src and dst; clobbers rows, ta, tb, v0-v4, v6, v7.
+.macro  GB_WIDENQ src, dst, rows, ta, tb
+.Lgwqr\@:
+        add     \ta, \src, x20, lsr #2          // the row's scales
+        mov     \tb, #0
+.Lgwqb\@:
+        ldr     h4, [\ta], #2
+        fcvt    s4, h4
+        ldp     q6, q7, [\src], #32
+        sxtl    v2.8h, v6.8b
+        sxtl2   v3.8h, v6.16b
+        sxtl    v0.4s, v2.4h
+        sxtl2   v1.4s, v2.8h
+        sxtl    v2.4s, v3.4h
+        sxtl2   v3.4s, v3.8h
+        scvtf   v0.4s, v0.4s
+        scvtf   v1.4s, v1.4s
+        scvtf   v2.4s, v2.4s
+        scvtf   v3.4s, v3.4s
+        fmul    v0.4s, v0.4s, v4.s[0]
+        fmul    v1.4s, v1.4s, v4.s[0]
+        fmul    v2.4s, v2.4s, v4.s[0]
+        fmul    v3.4s, v3.4s, v4.s[0]
+        st1     {v0.4s, v1.4s, v2.4s, v3.4s}, [\dst], #64
+        sxtl    v2.8h, v7.8b
+        sxtl2   v3.8h, v7.16b
+        sxtl    v0.4s, v2.4h
+        sxtl2   v1.4s, v2.8h
+        sxtl    v2.4s, v3.4h
+        sxtl2   v3.4s, v3.8h
+        scvtf   v0.4s, v0.4s
+        scvtf   v1.4s, v1.4s
+        scvtf   v2.4s, v2.4s
+        scvtf   v3.4s, v3.4s
+        fmul    v0.4s, v0.4s, v4.s[0]
+        fmul    v1.4s, v1.4s, v4.s[0]
+        fmul    v2.4s, v2.4s, v4.s[0]
+        fmul    v3.4s, v3.4s, v4.s[0]
+        st1     {v0.4s, v1.4s, v2.4s, v3.4s}, [\dst], #64
+        add     \tb, \tb, #32
+        cmp     \tb, x20, lsr #2
+        b.lo    .Lgwqb\@
+        mov     \src, \ta                       // the next row
+        subs    \rows, \rows, #1
+        b.ne    .Lgwqr\@
+.endm
+
 // ----------------------------------------------------------------------------
 // gb_scores_tiled: the scores step of a ga_block_range item, register-blocked
 // like a GEMM micro-kernel: 4 queries (a quad) x 2 cached K rows per pass,
@@ -5184,6 +5430,10 @@ gb_scores_tiled:
         b.ne    .Lgbt_h
         GBT_QLOOP 0
 .Lgbt_h:
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    .Lgbt_w                         // --kv q8: always widened (head_dim <= 128)
         ADDR    x9, g_gb_widen
         ldr     x9, [x9]
         cbz     x9, .Lgbt_h1
@@ -5209,9 +5459,19 @@ gb_scores_tiled:
         csel    x1, x1, x9, ls                  // block end
         madd    x6, x0, x3, x2
         mov     x7, x4
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.ne    1f
+        sub     x17, x1, x0
+        add     x17, x17, #1                    // its rows
+        GB_WIDENQ x6, x7, x17, x9, x10
+        b       2f
+1:
         sub     x17, x1, x0
         madd    x17, x17, x3, x3                // its bytes
         GB_WIDEN x6, x7, x17
+2:
         msub    x28, x0, x20, x4                // row t at x28 + t * head_bytes
         mov     x13, x20
         mov     x22, #0
@@ -5254,20 +5514,35 @@ gb_v_tiled:
         str     x10, [x8, #GB_RBV]
         cmp     x10, x20
         b.eq    10f
+        ADDR    x9, g_kv_f16
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    9f                              // --kv q8: always widened (head_dim <= 128)
         ADDR    x9, g_gb_widen
         ldr     x9, [x9]
         cbz     x9, 10f
         cmp     x20, #(GB_KWHD * 4)
         b.hi    10f
+9:
         // 16-bit rows, head_dim <= GB_KWHD, g_gb_widen: the block's rows widened once
         // into GB_KW, then every quad's outputs read them as float32 rows
         madd    x9, x27, x10, x28
         add     x11, x8, #(GB_KW & ~0xfff)
         add     x11, x11, #(GB_KW & 0xfff)
         mov     x12, x11
+        ADDR    x13, g_kv_f16
+        ldr     x13, [x13]
+        cmp     x13, #2
+        b.ne    11f
+        sub     x13, x26, x27
+        add     x13, x13, #1
+        GB_WIDENQ x9, x12, x13, x14, x15
+        b       12f
+11:
         sub     x13, x26, x27
         madd    x13, x13, x10, x10
         GB_WIDEN x9, x12, x13
+12:
         msub    x28, x27, x20, x11              // row t at x28 + t * head_bytes
         str     x20, [x8, #GB_RBV]
 10:
@@ -5872,6 +6147,124 @@ mm_prompt_q6:
         str     x0, [x9]
         mov     x0, x10
         ret
+
+// ----------------------------------------------------------------------------
+// float dot_f32q(const float *a, const int8 *row, uint64 n) -> s0
+// void saxpy_f32q(float *dst, const int8 *row, uint64 n, float alpha)
+// dot_f32_avx2 and saxpy_f32_avx2 with b / src an 8-bit cached row (--kv
+// q8: n int8, then a 16-bit scale per block of 32): each value is widened
+// exactly to float32 (int8 * scale) and goes through the same operations in
+// the same order. Leaf; clobbers x9-x12, v0-v7, v16-v31.
+// ----------------------------------------------------------------------------
+.macro  DQ32H raw, scale
+        sxtl    v31.8h, \raw\().8b
+        sxtl    v24.4s, v31.4h
+        sxtl2   v25.4s, v31.8h
+        sxtl2   v31.8h, \raw\().16b
+        sxtl    v26.4s, v31.4h
+        sxtl2   v27.4s, v31.8h
+        scvtf   v24.4s, v24.4s
+        scvtf   v25.4s, v25.4s
+        scvtf   v26.4s, v26.4s
+        scvtf   v27.4s, v27.4s
+        fmul    v24.4s, v24.4s, \scale\().s[0]
+        fmul    v25.4s, v25.4s, \scale\().s[0]
+        fmul    v26.4s, v26.4s, \scale\().s[0]
+        fmul    v27.4s, v27.4s, \scale\().s[0]
+.endm
+
+        .type dot_f32q, %function
+dot_f32q:
+        movi    v16.2d, #0
+        movi    v17.2d, #0
+        movi    v18.2d, #0
+        movi    v19.2d, #0
+        movi    v20.2d, #0
+        movi    v21.2d, #0
+        movi    v22.2d, #0
+        movi    v23.2d, #0
+        add     x12, x1, x2                     // the scales
+        lsl     x2, x2, #2
+        mov     x9, #0
+1:
+        cmp     x9, x2
+        b.hs    2f
+        add     x10, x0, x9
+        ldp     q0, q1, [x10]
+        ldp     q2, q3, [x10, #32]
+        ldp     q4, q5, [x10, #64]
+        ldp     q6, q7, [x10, #96]
+        add     x11, x1, x9, lsr #2
+        ldp     q28, q29, [x11]
+        ldr     h30, [x12], #2
+        fcvt    s30, h30
+        DQ32H   v28, v30
+        fmla    v16.4s, v0.4s, v24.4s
+        fmla    v17.4s, v1.4s, v25.4s
+        fmla    v18.4s, v2.4s, v26.4s
+        fmla    v19.4s, v3.4s, v27.4s
+        DQ32H   v29, v30
+        fmla    v20.4s, v4.4s, v24.4s
+        fmla    v21.4s, v5.4s, v25.4s
+        fmla    v22.4s, v6.4s, v26.4s
+        fmla    v23.4s, v7.4s, v27.4s
+        add     x9, x9, #128
+        b       1b
+2:
+        fadd    v16.4s, v16.4s, v18.4s
+        fadd    v17.4s, v17.4s, v19.4s
+        fadd    v20.4s, v20.4s, v22.4s
+        fadd    v21.4s, v21.4s, v23.4s
+        fadd    v16.4s, v16.4s, v20.4s
+        fadd    v17.4s, v17.4s, v21.4s
+        fadd    v16.4s, v16.4s, v17.4s
+        faddp   v16.4s, v16.4s, v16.4s
+        faddp   s0, v16.2s
+        fmov    w9, s0
+        movz    w10, #0x7FC0, lsl #16
+        movz    w11, #0xFFC0, lsl #16
+        cmp     w9, w10
+        csel    w9, w11, w9, eq
+        fmov    s0, w9
+        ret
+        .size dot_f32q, . - dot_f32q
+
+        .type saxpy_f32q, %function
+saxpy_f32q:
+        add     x12, x1, x2                     // the scales
+        lsl     x2, x2, #2
+        mov     x9, #0
+1:
+        cmp     x9, x2
+        b.hs    2f
+        add     x10, x0, x9
+        add     x11, x1, x9, lsr #2
+        ldp     q1, q2, [x10]
+        ldp     q3, q4, [x10, #32]
+        ldp     q5, q6, [x10, #64]
+        ldp     q7, q16, [x10, #96]
+        ldp     q28, q29, [x11]
+        ldr     h30, [x12], #2
+        fcvt    s30, h30
+        DQ32H   v28, v30
+        fmla    v1.4s, v24.4s, v0.s[0]
+        fmla    v2.4s, v25.4s, v0.s[0]
+        fmla    v3.4s, v26.4s, v0.s[0]
+        fmla    v4.4s, v27.4s, v0.s[0]
+        DQ32H   v29, v30
+        fmla    v5.4s, v24.4s, v0.s[0]
+        fmla    v6.4s, v25.4s, v0.s[0]
+        fmla    v7.4s, v26.4s, v0.s[0]
+        fmla    v16.4s, v27.4s, v0.s[0]
+        stp     q1, q2, [x10]
+        stp     q3, q4, [x10, #32]
+        stp     q5, q6, [x10, #64]
+        stp     q7, q16, [x10, #96]
+        add     x9, x9, #128
+        b       1b
+2:
+        ret
+        .size saxpy_f32q, . - saxpy_f32q
 
         .include "moe.inc"
 

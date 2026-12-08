@@ -179,6 +179,10 @@ global dot_f32_avx2
 global saxpy_f32_avx2
 global dot_f32h_avx2
 global saxpy_f32h_avx2
+%if AVX1 == 0
+global dot_f32q_avx2
+global saxpy_f32q_avx2
+%endif
 global matmul_isa_init
 global q8_prompt
 %if Q8V
@@ -3084,6 +3088,105 @@ saxpy_f32h_avx2:
     jmp     .lp
 .done:
     ret
+
+; ----------------------------------------------------------------------------
+; float dot_f32q_avx2(const float *a, const int8 *row, uint64 n) -> xmm0
+; void saxpy_f32q_avx2(float *dst, const int8 *row, uint64 n, float alpha)
+; dot_f32_avx2 and saxpy_f32_avx2 with b / src an 8-bit cached row (--kv
+; q8: n int8, then a 16-bit scale per block of 32): each value is widened
+; exactly to float32 (int8 * scale, a product float32 holds exactly) and
+; goes through the same operations in the same order. Not in the AVX1 build
+; (--kv q8 is refused there).
+; ----------------------------------------------------------------------------
+%if AVX1 == 0
+dot_f32q_avx2:
+    vxorps  ymm0, ymm0, ymm0
+    vxorps  ymm1, ymm1, ymm1
+    vxorps  ymm2, ymm2, ymm2
+    vxorps  ymm3, ymm3, ymm3
+    lea     rcx, [rsi + rdx]            ; the scales
+    shr     rdx, 5                      ; blocks of 32
+.lp:
+    test    rdx, rdx
+    jz      .red
+    vmovups ymm4, [rdi]
+    vmovups ymm5, [rdi + 32]
+    vmovups ymm6, [rdi + 64]
+    vmovups ymm7, [rdi + 96]
+    vpbroadcastw xmm12, [rcx]
+    vcvtph2ps ymm12, xmm12
+    vpmovsxbd ymm8, [rsi]
+    vpmovsxbd ymm9, [rsi + 8]
+    vpmovsxbd ymm10, [rsi + 16]
+    vpmovsxbd ymm11, [rsi + 24]
+    vcvtdq2ps ymm8, ymm8
+    vcvtdq2ps ymm9, ymm9
+    vcvtdq2ps ymm10, ymm10
+    vcvtdq2ps ymm11, ymm11
+    vmulps  ymm8, ymm8, ymm12
+    vmulps  ymm9, ymm9, ymm12
+    vmulps  ymm10, ymm10, ymm12
+    vmulps  ymm11, ymm11, ymm12
+    VFMADD231PS ymm0, ymm4, ymm8, ymm4
+    VFMADD231PS ymm1, ymm5, ymm9, ymm5
+    VFMADD231PS ymm2, ymm6, ymm10, ymm6
+    VFMADD231PS ymm3, ymm7, ymm11, ymm7
+    add     rdi, 128
+    add     rsi, 32
+    add     rcx, 2
+    dec     rdx
+    jmp     .lp
+.red:
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vextractf128 xmm1, ymm0, 1
+    vaddps  xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    ret
+
+saxpy_f32q_avx2:
+    VBROADCASTSS_R ymm0, xmm0
+    lea     rcx, [rsi + rdx]            ; the scales
+    shr     rdx, 5
+.lp:
+    test    rdx, rdx
+    jz      .done
+    vmovups ymm1, [rdi]
+    vmovups ymm2, [rdi + 32]
+    vmovups ymm3, [rdi + 64]
+    vmovups ymm4, [rdi + 96]
+    vpbroadcastw xmm13, [rcx]
+    vcvtph2ps ymm13, xmm13
+    vpmovsxbd ymm9, [rsi]
+    vpmovsxbd ymm10, [rsi + 8]
+    vpmovsxbd ymm11, [rsi + 16]
+    vpmovsxbd ymm12, [rsi + 24]
+    vcvtdq2ps ymm9, ymm9
+    vcvtdq2ps ymm10, ymm10
+    vcvtdq2ps ymm11, ymm11
+    vcvtdq2ps ymm12, ymm12
+    vmulps  ymm9, ymm9, ymm13
+    vmulps  ymm10, ymm10, ymm13
+    vmulps  ymm11, ymm11, ymm13
+    vmulps  ymm12, ymm12, ymm13
+    VFMADD231PS ymm1, ymm0, ymm9, ymm5
+    VFMADD231PS ymm2, ymm0, ymm10, ymm6
+    VFMADD231PS ymm3, ymm0, ymm11, ymm7
+    VFMADD231PS ymm4, ymm0, ymm12, ymm8
+    vmovups [rdi], ymm1
+    vmovups [rdi + 32], ymm2
+    vmovups [rdi + 64], ymm3
+    vmovups [rdi + 96], ymm4
+    add     rdi, 128
+    add     rsi, 32
+    add     rcx, 2
+    dec     rdx
+    jmp     .lp
+.done:
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; uint32 matmul_isa_init(uint64 mode)
