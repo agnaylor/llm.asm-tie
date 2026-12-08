@@ -218,12 +218,12 @@ def linux_cli(args, model, prompt, n, threads, extra=""):
     return r.stdout
 
 
-FAST_FLAGS = ("avx512f", "avx512dq", "avx512bw", "avx512vl", ("avx512vnni", "avx512-vnni"))
+VNNI_FLAGS = ("avx512f", "avx512dq", "avx512bw", "avx512vl", ("avx512vnni", "avx512-vnni"))
 
 
-def guest_fast_x86(args):
+def guest_vnni_x86(args):
     """Whether the x86 guest CPU (-cpu max under this --qemu: the host's CPU with KVM, QEMU's
-    model under TCG) has what --fast and --fast-prompt need: AVX-512 F, DQ, BW, VL, VNNI.
+    model under TCG) has the AVX-512 fast kernels' features: AVX-512 F, DQ, BW, VL, VNNI.
     Asked of QEMU itself (QMP query-cpu-model-expansion)."""
     q = shlex.split(args.qemu) + ["-M", "none", "-nodefaults", "-display", "none", "-qmp", "stdio"]
     cmds = [{"execute": "qmp_capabilities"},
@@ -236,16 +236,8 @@ def guest_fast_x86(args):
         if isinstance(j.get("return"), dict) and "model" in j["return"]:
             props = j["return"]["model"]["props"]
             # (a feature may be listed under either QEMU spelling)
-            return all(any(props.get(n) is True for n in ((f,) if isinstance(f, str) else f)) for f in FAST_FLAGS)
+            return all(any(props.get(n) is True for n in ((f,) if isinstance(f, str) else f)) for f in VNNI_FLAGS)
     raise RuntimeError("QEMU did not expand -cpu max:\n" + r.stdout[-1000:])
-
-
-def linux_refusal(args, model, opts):
-    """The Linux binary's error line and exit code for opts on a CPU without AVX-512 VNNI:
-    run under qemu-x86_64 -cpu max (QEMU's TCG model, as the guest's)."""
-    cmd = ["qemu-x86_64", "-cpu", "max", args.linux, "-m", model, "-p", "hello", "-n", "1"] + opts.split()
-    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600)
-    return r.stderr.strip().split(b"\n")[-1], r.returncode
 
 
 CONSOLE_PROMPTS = [("hello world", 12), ("The quick brown fox", 40),
@@ -254,14 +246,12 @@ CONSOLE_PROMPTS = [("hello world", 12), ("The quick brown fox", 40),
 
 def cmd_console(args):
     fails = 0
-    # x86: --fast / --fast-prompt on a guest CPU without AVX-512 VNNI (QEMU's TCG model) must be
-    # refused as the Linux binary refuses them on such a CPU; on one with it (KVM on such a
-    # host), give the Linux binary's bytes
-    fast_ok = True
+    # x86: every mode gives the Linux binary's bytes; the fast modes run on the AVX-512 kernels
+    # where the guest CPU has AVX-512 VNNI (KVM on such a host), else on the AVX2 ones (QEMU's
+    # TCG model), with the same bytes either way
     if args.arch == "x86" and any(w in ("--fast", "--fast-prompt") for o in (args.engine_opts or []) for w in o.split()):
-        fast_ok = guest_fast_x86(args)
-        print("guest CPU (-cpu max, %s): %s" % (args.qemu, "AVX-512 VNNI, fast modes compared" if fast_ok else
-              "no AVX-512 VNNI, fast modes must be refused as the Linux binary refuses them"))
+        print("guest CPU (-cpu max, %s): fast modes on the %s kernels" %
+              (args.qemu, "AVX-512 VNNI" if guest_vnni_x86(args) else "AVX2"))
     for model in args.model:
         for smp in args.smp:
             for machine in args.machine:
@@ -276,18 +266,6 @@ def cmd_console(args):
                     finally:
                         m.close()
                     name = "%s smp=%d %s %r%s" % (os.path.basename(model), smp, machine, prompt, " [%s]" % opts if opts else "")
-                    if not fast_ok and any(w in ("--fast", "--fast-prompt") for w in opts.split()):
-                        # (the image's own exit status for a failed engine_init is 2)
-                        line, rc = linux_refusal(args, model, opts)
-                        t = s.replace(b"\r\n", b"\n")
-                        if (rc != 0 and line.startswith(b"error: ") and line + b"\nengine_init failed\n" in t
-                                and b"[exit 2]" in t and b"[generate]" not in t):
-                            print("ok   %s refused: %s" % (name, line.decode()))
-                        else:
-                            print("FAIL %s: not refused as the Linux binary (%r, exit %d)\n%s"
-                                  % (name, line, rc, s.decode("latin1")[-1500:]))
-                            fails += 1
-                        continue
                     a = s.find(b"[generate]\r\n")
                     b = s.rfind(b"\r\n[done status=0 ")
                     if a < 0 or b < 0 or (b"threads %d\r" % smp) not in s:

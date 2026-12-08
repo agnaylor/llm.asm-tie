@@ -662,12 +662,12 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
   default), `--fast` or `--fast-prompt`. The platform turns on the AVX-512
   state in XCR0, so the fast kernels run on CPUs with AVX-512 VNNI; AMX
   stays off (the guest's `arch_prctl` answers `-ENOSYS`), and the VNNI
-  kernels give the same bytes. `make test-baremetal-modes-x86` compares each
-  mode with the Linux binary. QEMU's TCG CPU model has no AVX-512, so there
-  the fast modes must be refused with the Linux binary's error line; with
-  `BMX_QEMU="qemu-system-x86_64 -accel kvm"` on a host with AVX-512 VNNI
-  their bytes are compared (c7i with nested virtualization: all 24 cases
-  identical).
+  kernels give the same bytes. Without AVX-512 VNNI the fast modes run on
+  the AVX2 kernels, as in the Linux binary, with the same bytes.
+  `make test-baremetal-modes-x86` compares each mode with the Linux binary:
+  under QEMU's TCG CPU model (no AVX-512) on the AVX2 kernels, with
+  `BMX_QEMU="qemu-system-x86_64 -accel kvm"` on a host with AVX-512 VNNI on
+  the VNNI ones (c7i with nested virtualization: all 24 cases identical).
 - Speed under QEMU's TCG is not the image's: the engine's AVX2 kernels run
   at about 2 s per token of the synthetic models, in the image and for the
   Linux binary under `qemu-x86_64` alike (a second for 494 tokens on the
