@@ -35,7 +35,7 @@ def clean(raw):
 
 class Boot:
     def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max", netdev=None,
-                 nicdev="virtio-net-pci"):
+                 nicdev="virtio-net-pci", machine="q35"):
         self.args = args
         self.dir = tempfile.mkdtemp(prefix="bmx-")
         cfgf = os.path.join(self.dir, "llm.cfg")
@@ -51,7 +51,7 @@ class Boot:
         self.vars = os.path.join(self.dir, "vars.fd")
         shutil.copy(vars_src, self.vars)
         self.log = os.path.join(self.dir, "serial.log")
-        q = shlex.split(args.qemu) + ["-M", "q35", "-cpu", cpu, "-smp", str(smp), "-m", mem,
+        q = shlex.split(args.qemu) + ["-M", machine, "-cpu", cpu, "-smp", str(smp), "-m", mem,
              "-drive", "if=pflash,format=raw,readonly=on,file=" + args.fw,
              "-drive", "if=pflash,format=raw,file=" + self.vars,
              "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
@@ -314,15 +314,29 @@ def main():
                   want=["[generate]\nHELLO FROM THE X86 IMAGE, POOL A\n[done status=0 stop=2 prompt=39 completion=2]"])
     if want("dhcp"):
         # QEMU's user network has a DHCP server (10.0.2.2 hands out 10.0.2.15);
-        # the transitional card QEMU gives by default, then a modern-only one
-        for name, dev in (("dhcp", "virtio-net-pci"), ("dhcp, modern-only card", "virtio-net-pci,disable-legacy=on")):
-            b = Boot(args, "trace=1\n", smp=2, stdin=True, netdev="user,id=n0", nicdev=dev)
+        # the transitional card QEMU gives by default, then a modern-only one,
+        # a legacy-only one (the legacy transport), and the i440FX machine
+        # (no MCFG table: configuration through ports 0xCF8 / 0xCFC) with
+        # each transport. On a machine whose ACPI tables say "Google" the
+        # token is asked of Google's metadata service (none answers here).
+        for name, dev, mach, seen in (
+                ("dhcp", "virtio-net-pci", "q35", "common configuration at"),
+                ("dhcp, modern-only card", "virtio-net-pci,disable-legacy=on", "q35", "common configuration at"),
+                ("dhcp, legacy-only card", "virtio-net-pci,disable-modern=on", "q35", "legacy transport at port"),
+                ("dhcp, i440FX machine", "virtio-net-pci", "pc", "common configuration at"),
+                ("dhcp, i440FX machine, legacy-only card", "virtio-net-pci,disable-modern=on", "pc",
+                 "legacy transport at port"),
+                ("dhcp, Google's ACPI OEM id", "virtio-net-pci,disable-modern=on", "pc,x-oem-id=Google",
+                 "metadata: nothing from the Google")):
+            b = Boot(args, "trace=1\n", smp=2, stdin=True, netdev="user,id=n0", nicdev=dev, machine=mach)
             try:
                 ok = b.wait_for("http: listening", args.timeout)
                 t = b.text()
                 check(name + ": address from the DHCP server", ok and
                       "net: address 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" in t
-                      and "dhcp: message type 5 for 10.0.2.15" in t, t[-2500:])
+                      and "dhcp: message type 5 for 10.0.2.15" in t and seen in t, t[-2500:])
+                if mach.startswith("pc"):
+                    check(name + ": bus 0 through the ports", "pci: no MCFG table; bus 0 through ports" in t, t[-2500:])
                 b.send(b"\x04")
                 check(name + ": Ctrl-D powers off", b.wait_exit(60) and b.p.returncode == 0, b.text()[-500:])
                 if args.verbose:

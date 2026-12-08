@@ -13,9 +13,10 @@
 ;   gvnic  Google GET /computeMetadata/v1/instance/attributes/user-data
 ;                 with Metadata-Flavor: Google
 ;
-; all on 169.254.169.254:80, plain HTTP. Other cards (virtio-net, the only
-; one this image has so far) ask nobody unless metadata= in LLM.CFG names a
-; cloud.
+; all on 169.254.169.254:80, plain HTTP. virtio-net is Google's too when
+; the ACPI tables were made by Google (FADT OEM id "Google": the card of its
+; x86 machine types before gVNIC); elsewhere (QEMU, KVM hosts) it asks nobody
+; unless metadata= in LLM.CFG names a cloud.
 ;
 ; Which token the server requires, first match wins:
 ;   1. TIE_TOKEN in the user data (empty or not 1 to 256 printable
@@ -64,7 +65,7 @@
 extern net_rand
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
 extern plat_alloc, plat_clock_ns, net_poll, parse_ip, ip_send, inet_sum, nic_tx
-extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu
+extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_find
 
 section .text
 global md_token, md_arp_input, md_tcp_input, g_md_lport, g_md_ip
@@ -137,6 +138,14 @@ md_token:
     call    k_streq
     test    eax, eax
     jnz     .cloud
+    mov     edi, 'FACP'                 ; another card on Google's tables
+    call    acpi_find
+    test    rax, rax
+    jz      .ret
+    cmp     dword [rax + 10], 'Goog'    ; OEM id
+    jne     .ret
+    cmp     word [rax + 14], 'le'
+    je      .cloud                      ; (r12d is C_GCP)
     jmp     .ret                        ; no cloud: LLM.CFG alone, as before
 
 .cloud:

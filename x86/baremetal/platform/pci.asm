@@ -7,16 +7,23 @@
 ; The counterpart of aarch64/baremetal/platform/pci.s, with its BAR placement
 ; (pci_bar_fix): the firmware of an EC2 x86 instance, like Graviton's, leaves
 ; the ENA function's BARs at 0 behind a bridge whose windows it did set.
-; Not done: configuration through ports 0xCF8 / 0xCFC for a machine without
-; an MCFG table.
+; A machine without an MCFG table (the i440FX-style machine of Google Cloud's
+; x86 VMs, for one) has configuration through ports 0xCF8 / 0xCFC only. Then
+; bus 0 is read through the ports into pages of RAM laid out as an ECAM
+; window (pci_shadow), so a function is still named by the address of its
+; page and read the same way; pci_enable and pci_enable_io write the command
+; register through the ports as well. Writes elsewhere (the BAR placement of
+; pci_bar_fix and pci_bar_size, for ENA, which comes with an MCFG table) reach
+; only the copy.
 ; ============================================================================
 
 %include "bm.inc"
 
-extern acpi_find, plat_map_mmio, kputs, kputu, kputx
+extern acpi_find, plat_map_mmio, plat_alloc, kputs, kputu, kputx
 
 section .text
-global pci_find, pci_bar, pci_bar_size, pci_bar_fix, pci_enable, pci_bdf, pci_dump
+global pci_find, pci_bar, pci_bar_size, pci_bar_fix, pci_enable, pci_enable_io, pci_bar_io
+global pci_bdf, pci_dump
 
 ; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8, r9.
 pci_ecam:
@@ -26,7 +33,7 @@ pci_ecam:
     mov     edi, 'MCFG'
     call    acpi_find
     test    rax, rax
-    jz      .r
+    jz      pci_shadow
     cmp     dword [rax + 4], 60
     jb      .none
     movzx   ecx, byte [rax + 54]        ; first bus
@@ -78,6 +85,73 @@ pci_ecam:
 .none:
     xor     eax, eax
     ret
+
+; pci_shadow() -> rax = the first page of a copy of bus 0's configuration
+; spaces read through ports 0xCF8 / 0xCFC (256 functions, 256 bytes each in
+; a 4 KiB page; absent functions read all ones), or 0 if nothing answers
+; there (no host bridge at 0:0.0) or there is no memory for it. Once.
+pci_shadow:
+    cmp     qword [rel g_pci_tried], 0
+    jne     .none
+    mov     qword [rel g_pci_tried], 1
+    mov     eax, 0x80000000
+    mov     edx, 0xCF8
+    out     dx, eax
+    mov     edx, 0xCFC
+    in      eax, dx
+    cmp     ax, 0xFFFF
+    je      .none
+    push    rbx
+    mov     edi, 256 * 4096
+    call    plat_alloc
+    test    rax, rax
+    jz      .nomem
+    mov     rbx, rax
+    xor     esi, esi                    ; devfn << 8 | register
+.d: mov     eax, esi
+    or      eax, 0x80000000
+    mov     edx, 0xCF8
+    out     dx, eax
+    mov     edx, 0xCFC
+    in      eax, dx
+    mov     ecx, esi
+    shr     ecx, 8
+    shl     rcx, 12                     ; the function's page
+    movzx   edx, sil
+    add     rcx, rdx
+    mov     [rbx + rcx], eax
+    add     esi, 4
+    cmp     esi, 0x10000
+    jb      .d
+    mov     qword [rel g_pci_bus0], 0
+    mov     qword [rel g_pci_busn], 0
+    mov     qword [rel g_pci_ports], 1
+    mov     [rel g_pci_ecam], rbx
+    mov     rax, rbx
+    pop     rbx
+    ret
+.nomem:
+    pop     rbx
+.none:
+    xor     eax, eax
+    ret
+
+; pci_cmd_out(rdi = function's page): the command register of the copy
+; written to the function through the ports (no MCFG). Clobbers rax, rdx.
+pci_cmd_out:
+    cmp     qword [rel g_pci_ports], 0
+    je      .r
+    mov     rax, rdi
+    sub     rax, [rel g_pci_ecam]
+    shr     rax, 12                     ; devfn on bus 0
+    shl     eax, 8
+    or      eax, 0x80000004
+    mov     edx, 0xCF8
+    out     dx, eax
+    mov     ax, [rdi + 4]
+    mov     edx, 0xCFC
+    out     dx, ax
+.r: ret
 
 ; pci_next(rdi = function's page, or 0 to start) -> rax = the next function
 ; that exists, or 0. Skips functions 1..7 of single-function devices.
@@ -331,6 +405,23 @@ pci_bar_fix:
 ; pci_enable(rdi = function's page): memory space, bus master, no INTx
 pci_enable:
     or      word [rdi + 4], 0x406
+    jmp     pci_cmd_out
+
+; pci_enable_io(rdi = function's page): I/O space decoding on as well
+pci_enable_io:
+    or      word [rdi + 4], 0x407
+    jmp     pci_cmd_out
+
+; pci_bar_io(rdi = function's page, esi = BAR index) -> rax = the I/O port
+; base an I/O BAR holds, or 0
+pci_bar_io:
+    mov     eax, [rdi + 0x10 + rsi * 4]
+    test    eax, 1
+    jz      .no
+    and     eax, 0xFFFC
+    ret
+.no:
+    xor     eax, eax
     ret
 
 ; pci_dump(): every function on the console (trace=1)
@@ -339,10 +430,16 @@ pci_dump:
     call    pci_ecam
     test    rax, rax
     jnz     .have
-    KPUTS   `pci: no MCFG table, no configuration access\n`
+    KPUTS   `pci: no MCFG table and nothing at ports 0xCF8 / 0xCFC: no configuration access\n`
     jmp     .r
 .have:
+    cmp     qword [rel g_pci_ports], 0
+    je      .ecam
+    KPUTS   "pci: no MCFG table; bus 0 through ports 0xCF8 / 0xCFC, copied to "
+    jmp     .at
+.ecam:
     KPUTS   "pci: ecam "
+.at:
     mov     rdi, [rel g_pci_ecam]
     call    kputx
     KPUTS   " buses "
@@ -379,3 +476,5 @@ alignb 8
 g_pci_ecam:     resq 1                  ; the first bus's configuration pages
 g_pci_bus0:     resq 1
 g_pci_busn:     resq 1
+g_pci_ports:    resq 1                  ; 1: the pages are a copy read through ports 0xCF8 / 0xCFC
+g_pci_tried:    resq 1
