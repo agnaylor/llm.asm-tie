@@ -445,6 +445,7 @@ class Page
         "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
         "./0-check.sh && ./1-make-vhd.sh ../../../../${F%.gz}\n" \
         "./2-upload.sh && USERDATA=$PWD/ud.txt ./3-launch.sh\n" \
+        "until curl -fs -m 5 http://$(cat .state/ip):8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
         "./5-http-test.sh     # /healthz, /v1/models, a chat"
     end
     out << {
@@ -468,10 +469,10 @@ class Page
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/gcp\n" \
         "export PROJECT=your-project\n#{env}" \
-        "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+        "export TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
         "./0-check.sh #{type} && ./1-prebuilt.sh ../../../../${F%.gz}\n" \
         "USERDATA=$PWD/ud.txt ./3-launch.sh #{type}\n" \
-        "TOKEN=$TOKEN ./5-http-test.sh     # through an IAP tunnel"
+        "./5-http-test.sh     # through an IAP tunnel"
     end
     out << {
       'id' => 'gcp-bm', 'title' => 'Google Cloud, bare-metal image',
