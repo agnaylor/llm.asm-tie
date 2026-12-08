@@ -93,6 +93,20 @@ class Page
     [flags, fetch]
   end
 
+  # An Azure VM size counts against two vCPU quotas in its region: the regional
+  # total (`cores`) and its size family; a new subscription gets 4 of each.
+  # Standard_E8ps_v5 -> 8 vCPU, standardEPSv5Family.
+  def azure_quota_note(size)
+    size =~ /\AStandard_([A-Z])(\d+)([a-z]+)_v5\z/ or abort "#{f['slug']}: no quota family known for #{size}"
+    vcpu, fam = $2.to_i, "standard#{$1}#{$3.upcase}v5Family"
+    scope = '/subscriptions/$SUB/providers/Microsoft.Compute/locations/westus2'
+    base = "#{size} counts against two vCPU quotas in westus2: Total Regional vCPUs (`cores`) and its family, `#{fam}`. A new subscription gets 4 of each; `az vm list-usage --location westus2 -o table` shows them."
+    return "#{base} A bigger size, or a second VM, needs more: Portal, Quotas, Compute." if vcpu <= 4
+    "#{base} This size needs both raised to #{vcpu}: in the Portal under Quotas, Compute (region West US 2), or with " \
+      "`az quota update --resource-name #{fam} --scope #{scope} --limit-object value=#{vcpu} --resource-type dedicated` " \
+      "and the same with `--resource-name cores`, where `SUB=$(az account show --query id -o tsv)` (once per subscription first: `az provider register --namespace Microsoft.Quota`)."
+  end
+
   # The ways to stand a container image up; the same for every family that ships one.
   def container_recipes(c)
     img = image(c['image'])
@@ -192,7 +206,8 @@ class Page
         ]).compact.join("\n"),
         'gotchas' => [
           "#{c['vm']['size']}: #{c['vm']['desc']}. #{c['vm']['speed']}",
-          "A new subscription gets 4 vCPU per region and often can't use the v6 (Cobalt 100) sizes yet. With more quota, a bigger size gives the engine more cores.",
+          azure_quota_note(c['vm']['size']),
+          "`SkuNotAvailable` means the size isn't offered in that region: `az vm list-skus --location westus2 --size #{c['vm']['size']} -o table` lists it where it is, and an empty Restrictions column means your subscription can use it.",
           "Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.",
           "`az vm open-port` opens 8080 to the whole internet. Narrow it to your address with an NSG rule (`az network nsg rule update --source-address-prefixes`).",
           c['volume'] ? pull : "Docker installs and pulls the image after the VM reports running; give it a few minutes."

@@ -98,9 +98,9 @@ container:
     desc: AWS Graviton3, 8 vCPU, 64 GiB
     speed: "The cheapest Graviton3 size with the memory, the family we measured on. Not measured on this size: an r7g.4xlarge (16 vCPU, 128 GiB) writes 40.4 tok/s at 8 threads and 50.5 at 16. Use that size for the 16-thread speed."
   vm:
-    size: Standard_E8ps_v6
-    desc: Azure Cobalt 100 (Arm), 8 vCPU, 64 GiB
-    speed: "Not measured on Azure. Where the v6 sizes aren't offered, Standard_E8ps_v5 (Ampere Altra, 8 vCPU, 64 GiB) has the same memory."
+    size: Standard_E8ps_v5
+    desc: Ampere Altra (Arm), 8 vCPU, 64 GiB
+    speed: "Not measured on Azure. Standard_E8ps_v7 (8 vCPU, 64 GiB) is offered in westus2 too, under its own family quota, `StandardEpsv7Family`."
   gce:
     size: c4a-highmem-8
     t2a: t2a-standard-16
