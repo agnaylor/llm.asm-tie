@@ -70,9 +70,11 @@ baremetal:
   # x86-64 AMI: the instance type the release's boot test launches for amd64
   instance_x86: c7i.large
   x86_status: tested
-  # Azure and Google Cloud x86-64: run from main, not yet from a released file
-  azure_x86_note: "these scripts booted Qwen3-0.6B, built from main, on Standard_D2s_v7 (Intel) and D2as_v7 (AMD): listening 38 s after the VM was created (most of it reading the model from disk), 401 without the token, a chat answer, and `az vm stop` seen by the image. The released files predate the Azure driver: use a release made after it."
-  gcp_x86_note: "the driver for these machine types runs under QEMU but has not been run on Google Cloud yet, and the released files predate it."
+  # Azure and Google Cloud x86-64: the commands above, run on the 0.6.1 release's file
+  azure_x86_status: tested
+  azure_x86_note: "we ran these commands on the 0.6.1 release's Qwen3-0.6B file on a Standard_D2s_v7 (Intel, 2 vCPU) in westus2: `/healthz` answered 50 s after `az vm create` started (most of it the first read of the model from the new disk; 5 s on a restart), then `5-http-test.sh` passed (401 without the token, a chat answer, a streamed one), and `az vm stop` reached the image 1.5 s after the command (`7-stop-test.sh`). D2as_v7 (AMD) has run these scripts with an image built from main."
+  gcp_x86_status: tested
+  gcp_x86_note: "we ran these commands on the 0.6.1 release's Qwen3-0.6B file on an n2-standard-2 (Intel, 2 vCPU) in us-central1-a: `3-launch.sh` returned in 26 s and `5-http-test.sh` passed through the IAP tunnel (401 without the token, a chat answer, a streamed one); the image listened 5 to 7 s after the firmware started it, the model read in 4 to 6.5 s. `gcloud compute instances stop` reached the image as the power button (`7-stop.sh`), and after a start it answered `/healthz` again in 18 s."
 source:
   text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (`build-essential` on Ubuntu), and Go 1.22 or newer for the server (`golang-go`). On x86-64, run `make inference` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
@@ -150,7 +152,7 @@ container:
     desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 4 vCPU, 8 GB
     speed: "Not measured on Google Cloud. For the larger models, pick a size from [Sizing and speed](#sizing)."
 structured:
-  status: next
+  status: tested
   answer_label: "Qwen3-0.6B's answer in exact mode, the same bytes on ARM and x86, trimmed:"
   answer: |-
     {"choices": [{"finish_reason": "stop", "index": 0, "message": {"role": "assistant",
@@ -409,7 +411,7 @@ licence:
 limits:
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
-  - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a) and, built from main, on Azure's v7 sizes (Intel and AMD); not on Google Cloud yet. The released x86-64 files run on AWS only."
+  - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure's v7 sizes (Intel and AMD) and Google Cloud's N2; the 0.6.1 release's file has run on all three. Google's C3 and later machine types need a gVNIC driver, which it doesn't have yet."
   - "Qwen3-8B, 14B and 32B: run from Qwen's GGUF files with the engine; not yet through the server. On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance's disk, 2 to 7 s once it is in the page cache."
   - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:

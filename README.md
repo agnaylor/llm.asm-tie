@@ -3,11 +3,11 @@
 **An LLM server with almost nothing under it.** It serves an OpenAI-compatible API on AWS, Azure or Google Cloud, CPU only, inside your own network, in two forms:
 
 - **A container:** the assembly engine behind a small Go server, one multi-arch image for ARM64 and x86-64. Runs anywhere containers run, with TLS and a bearer token built in.
-- **A bare-metal image:** the same engine with no operating system at all. One UEFI image holding the engine, network drivers, TCP/IP and an HTTP server, all in assembly. ARM64 on AWS, Azure and Google Cloud; x86-64 on AWS and Azure, Google Cloud in progress.
+- **A bare-metal image:** the same engine with no operating system at all. One UEFI image holding the engine, network drivers, TCP/IP and an HTTP server, all in assembly. ARM64 on AWS, Azure and Google Cloud; x86-64 on AWS, Azure and Google Cloud (N2 and the other virtio-net machine types).
 
 Site: [trustedinference.ai](https://trustedinference.ai).
 
-TIE grew out of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm): Qwen3 inference in x86-64 assembly, its `.asmbin` weight format and exporter, and an experimental bare-metal OS. TIE adds the ARM64 engine, stock GGUF loading, the OpenAI-compatible HTTP server, multi-arch container images, and the bootable cloud image with its own drivers and network stack. The server and the container images run the x86-64 engine as well as the ARM64 one (the x86-64 bare-metal image runs on AWS and Azure, Google Cloud in progress), so both architectures ship from one project. The repository keeps its original name.
+TIE grew out of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm): Qwen3 inference in x86-64 assembly, its `.asmbin` weight format and exporter, and an experimental bare-metal OS. TIE adds the ARM64 engine, stock GGUF loading, the OpenAI-compatible HTTP server, multi-arch container images, and the bootable cloud image with its own drivers and network stack. The server and the container images run the x86-64 engine as well as the ARM64 one (the x86-64 bare-metal image runs on AWS, Azure and Google Cloud), so both architectures ship from one project. The repository keeps its original name.
 
 Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-64) with no libc and no runtime dependencies, small enough to read end to end.
 
@@ -189,7 +189,7 @@ Exact mode on Graviton2 to Graviton5 and an Apple M5 gives the same output as th
 
 In rough order:
 
-- **The x86-64 bare-metal image on Google Cloud.** It boots AWS (c7i, c7a) and Azure (the v7 sizes) into the inference server today; for Google Cloud, its virtio-net driver now covers the older machine types (N2, E2) and runs under QEMU, with the cloud run and gVNIC for C3 and later next ([docs/BAREMETAL-X86.md](docs/BAREMETAL-X86.md)).
+- **gVNIC for the x86-64 bare-metal image.** It boots AWS (c7i, c7a), Azure (the v7 sizes) and Google Cloud's N2 into the inference server today; Google's C3 and later machine types need a gVNIC driver ([docs/BAREMETAL-X86.md](docs/BAREMETAL-X86.md)).
 - **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills (their GGUF files run on both engines and through the server, on Graviton4, EPYC Genoa and Sapphire Rapids; the architecture flags are a first step toward the table; SmolLM2 and Granite 3.x run on the ARM64 engine), Phi-4-mini, Mistral and Ministral, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Then Gemma and mixture-of-experts models small enough for CPU. On the decision side, Kev-4B runs, with a server image (as do Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B).
 - **TLS in the image**, then hardening (more connections, SYN-flood protection) and an outside security audit.
 - **Prebuilt images** of the common models, for the container and the bare-metal image.

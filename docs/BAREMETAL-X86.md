@@ -25,9 +25,11 @@ boots a c7i or c7a instance into the inference server with a real model
 Hyper-V, so the image boots an Azure generation 2 x86 VM into the inference
 server (phase 8); virtio-net's legacy transport and PCI configuration
 through ports 0xCF8 / 0xCFC, for Google Cloud's x86 machine types that
-predate gVNIC (the first half of phase 7; not run on Google Cloud yet, and
-no gVNIC driver yet). What was checked: [Verified under QEMU](#verified-under-qemu),
-[Phase 6](#phase-6-ena-on-aws-nitro-x86) and [Phase 8](#phase-8-hyper-v-azure).
+predate gVNIC, so the image boots an N2 instance into the inference server
+(the first half of phase 7; no gVNIC driver yet). What was checked:
+[Verified under QEMU](#verified-under-qemu),
+[Phase 6](#phase-6-ena-on-aws-nitro-x86), [Phase 8](#phase-8-hyper-v-azure)
+and [Phase 7](#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
@@ -578,19 +580,19 @@ networking off, the token as user data):
 | Standard_D2ls_v7 (Intel, 2 vCPU, 4 GiB) | echo engine | boot to listening 2.0 s after entry; the token from the user data (61 ms); `/healthz`, `/v1/models` with and without the token (401), the echo answer, a streamed answer; `az vm stop`: seen 1.8 s after the command, off; `az vm restart`: arrives as a shutdown (Azure restarts the VM itself), as on ARM |
 | Standard_D2s_v7 (Intel, 2 vCPU, 8 GiB) | Qwen3-0.6B Q8_0 `.asmbin` | the model read through the firmware in 36.6 s (643 MB, 17.6 MB/s from a StandardSSD disk), listening 38.0 s after entry and 38 s after `az vm create` returned; `/readyz` 200; `/v1/chat/completions` 401 without and with a wrong token; `5-http-test.sh` passed (48-token answer, a streamed one); "What is the capital of France?" answered "Paris" in 0.23 s; 92 tokens in 3.0 s; `/v1/internal/power` names `hyperv`; `az vm stop` seen 1.2 s after the command, `az vm restart` 15.7 s |
 | Standard_D2as_v7 (AMD, 2 vCPU, 8 GiB) | the same VHD | `5-http-test.sh` passed (401 without the token, a 48-token answer, a streamed one); 92 tokens in 2.3 s. The serial log of this boot was not kept (the rig reused the previous VM's name and read its log) |
+| Standard_D2s_v7 | the 0.6.1 release's Qwen3-0.6B raw image, as given to `1-make-vhd.sh` | `/healthz` 50 s after `az vm create` started (the first read of the model from a new disk took 54 s on another run, 5.3 s on a restart); the token from the user data (64 ms); `5-http-test.sh` passed (401 without the token, a 48-token answer, a streamed one); `az vm stop` seen 1.5 s after the command, `az vm restart` 77 s |
 
 Not run on Azure: a byte comparison of the answers with the Linux binary on
 the same VM, larger sizes and more than 2 cores, accelerated networking on,
 the v5 sizes (not offered to the subscription used), the released raw image
-(it predates the driver).
+on D2as_v7.
 
 ## Phase 7, first half: virtio-net on Google Cloud's older x86 machine types
 
 Google Cloud's x86 machine types before the third generation (N1, N2,
 N2D, E2, C2) give the guest a virtio-net card; the third generation on
 (C3, C3D, C4, N4) gives gVNIC only. The virtio-net driver now covers the
-two ways that card may be presented, whichever Google Cloud uses (not run
-there yet):
+two ways that card may be presented:
 
 - **No MCFG table:** an i440FX-style machine (QEMU's `pc`, and as far as
   is known Google Cloud's x86 VMs) has PCI configuration through ports
@@ -611,6 +613,17 @@ The Google Cloud rig (`scripts/baremetal/gcp/`) takes `ARCH=x86_64`: an
 X86_64 image with `UEFI_COMPATIBLE` and without `GVNIC`, instances with
 `nic-type=VIRTIO_NET` on Persistent Disk. gVNIC on x86 (C3 and later, the
 second half of phase 7) is not built.
+
+What ran on Google Cloud (us-central1-a, the 0.6.1 release's Qwen3-0.6B
+Q8_0 raw image through `1-prebuilt.sh`, no external address, the token as
+user data, reached through an IAP tunnel):
+
+| machine type | checked |
+|---|---|
+| n2-standard-2 (Intel, 2 vCPU, 8 GB) | the firmware boots the image; virtio-net up, an address by DHCP; the token from the user data (3 ms); the model read through the firmware in 4.4 s (6.5 s after a restart), listening 5.1 s after entry; `5-http-test.sh` passed (`/healthz`, 401 without the token, `/v1/models`, a 48-token answer equal to the Azure VM's, a streamed one); `gcloud compute instances stop`: the image answered the power-button request and powered off (17 s), `/healthz` again 18 s after a start; clock: TSC 2800035 kHz from the PM timer; console on COM1 (`get-serial-port-output`) |
+
+Not run on Google Cloud: N1, N2D, E2 and C2, more than 2 cores, a byte
+comparison with the Linux binary on the same instance.
 
 ## Hosting the x86 engine (phase 4)
 
@@ -794,7 +807,7 @@ Each row of the ARM verification tables
 | ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs | 6, 7, 8 | ENA passes; Hyper-V's mock not ported (the driver ran on Azure instead); gVNIC not built |
 | virtio-net's legacy transport, configuration through ports 0xCF8 / 0xCFC | `test-baremetal-boot-x86`: QEMU's `pc` machine (no MCFG) and `disable-modern=on` cards, DHCP and the HTTP server | 7 | passes |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
-| cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig) and Azure (the rig, `ARCH=x64`) run; Google Cloud (the rig, `ARCH=x86_64`) not run |
+| cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig), Azure (the rig, `ARCH=x64`) and Google Cloud (the rig, `ARCH=x86_64`) run |
 
 ## Phases
 
@@ -810,7 +823,7 @@ QEMU first, then the engine, then one cloud at a time.
 | 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, Q4_K / Q4_0 models (GGUF, Qwen3.5 and the big model left for later) | 1380 + 60 test | done |
 | 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | 1800 + 230 test | done |
 | 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; runs on c7i and c7a with AMI boot mode `uefi` | 1600 + 724 test (the repository's EC2 rig left arm64-only) | done |
-| 7 | virtio-net on the older shapes (legacy transport, configuration through the 0xCF8 ports, Google's tables name the cloud), image import with `UEFI_COMPATIBLE`; then gVNIC (Google Cloud x86, C3 on) and `UEFI_COMPATIBLE,GVNIC` | 250 + scripts so far; gVNIC about 2000 | virtio-net half built, not run on Google Cloud; gVNIC not built |
+| 7 | virtio-net on the older shapes (legacy transport, configuration through the 0xCF8 ports, Google's tables name the cloud), image import with `UEFI_COMPATIBLE`; then gVNIC (Google Cloud x86, C3 on) and `UEFI_COMPATIBLE,GVNIC` | 250 + scripts so far; gVNIC about 2000 | virtio-net half done, run on Google Cloud (n2-standard-2); gVNIC not built |
 | 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); Azure generation 2 x86 VHD | 2200 + scripts (the host-model test left out) | done, run on Azure |
 | 9 | cold start and Linux baseline on x86 instance types; docs, verification tables | scripts and runs | |
 
@@ -852,10 +865,10 @@ was printed and that QEMU exited by itself after the power-off):
 
 ## Not tested and limits
 
-- Hardware: c7i.large and c7a.large on AWS (phase 6) and Standard_D2ls_v7, D2s_v7 and D2as_v7 on
-  Azure (phase 8), 2 cores each; the rest is TCG. Google Cloud's firmware
-  and virtio-net, gVNIC, cores beyond 4, x2APIC, the `cpuid` clock source,
-  the ACPI S5 fallback and the reboot path have not run.
+- Hardware: c7i.large and c7a.large on AWS (phase 6), Standard_D2ls_v7, D2s_v7 and D2as_v7 on
+  Azure (phase 8) and n2-standard-2 on Google Cloud (phase 7), 2 cores
+  each; the rest is TCG. gVNIC, cores beyond 4, x2APIC, the `cpuid` clock
+  source, the ACPI S5 fallback and the reboot path have not run.
 - Azure: accelerated networking stays off in the rig; with it on, the
   host offers a MANA or Mellanox function beside netvsc, which this image
   leaves unused (`netvsc: the host has a VF ...` on the console), but that
@@ -863,7 +876,7 @@ was printed and that QEMU exited by itself after the power-off):
   restarts the VM itself), as on ARM. Hyper-V's host-model test
   (`hv_mock.s`) has no x86 counterpart.
 - The engine has run the synthetic models (fp16 v2, Q4_K, Q4_0) under TCG
-  and Qwen3-0.6B Q8_0 on AWS (answers read as sense, not compared byte for
+  and Qwen3-0.6B Q8_0 on AWS, Azure and Google Cloud (answers read as sense, not compared byte for
   byte): no GGUF, no Qwen3.5, no big model through the image yet, and no
   speed figure that means anything.
 - The network stack has met QEMU's user network, the test peers (which
@@ -888,9 +901,9 @@ was printed and that QEMU exited by itself after the power-off):
   passed in full on its last runs. Left for a look at QEMU's
   `virtio_net_handle_tx_bh` (`tx_waiting` left set) or a run under KVM.
 - The metadata client has met the stand-in services of `md_test.py`, the
-  AWS service with no user data (the `token=` fall-back) and the Azure
-  service with a `TIE_TOKEN=` line; real AWS user data and Google Cloud
-  have not run.
+  AWS service with no user data (the `token=` fall-back) and the Azure and
+  Google Cloud services with a `TIE_TOKEN=` line; real AWS user data has
+  not run.
 - Requests at once: under TCG only, as on ARM; no load on hardware.
 - 64 cores at most (`MAX_CPUS`), as on ARM.
 - Cores that never answer the start-up IPIs are left out after 200 ms; a
@@ -906,12 +919,12 @@ was printed and that QEMU exited by itself after the power-off):
 
 | | where |
 |---|---|
-| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 seen (c7i, c7a), Azure generation 2 seen (Standard_D2ls_v7); Google Cloud UEFI not yet |
-| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | Nitro x86: `hv` (2400000 kHz on a c7i, 2600000 on a c7a), with HPET, PM timer and PIT present and within 0.005 %; Azure: `hv` (2600000 kHz on a D2ls_v7), PM timer within 0.002 %, no HPET or PIT; Google not yet |
+| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 seen (c7i, c7a), Azure generation 2 seen (Standard_D2ls_v7); Google Cloud UEFI seen (n2-standard-2) |
+| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | Nitro x86: `hv` (2400000 kHz on a c7i, 2600000 on a c7a), with HPET, PM timer and PIT present and within 0.005 %; Azure: `hv` (2600000 kHz on a D2ls_v7), PM timer within 0.002 %, no HPET or PIT; Google (n2-standard-2): the TSC timed against the PM timer, 2800035 kHz |
 | x2APIC: large EC2 and Google types start in x2APIC mode (more than 255 ids) | EC2 / Google types with many vCPUs, or KVM with `-cpu host,+x2apic` |
-| COM1 as the serial console on each cloud, or the SPCR's address | EC2 x86: COM1, read with `get-console-output`; Azure: the SPCR names COM1 (I/O 0x3f8), read as boot diagnostics; Google not yet |
-| ACPI power-off and the stop signal on each cloud | power-off seen on EC2 x86 (the route); Azure's `az vm stop` / `restart` through the shutdown channel seen; the ACPI button pressed by a cloud not yet |
-| ENA LLQ with WC mapping on Nitro x86 (seen on c7i, c7a); netvsc on Hyper-V x86 (seen on Azure); virtio-net on Google's N2 / E2; gVNIC on C3 / C4 | phase 7 |
+| COM1 as the serial console on each cloud, or the SPCR's address | EC2 x86: COM1, read with `get-console-output`; Azure: the SPCR names COM1 (I/O 0x3f8), read as boot diagnostics; Google: COM1, read with `get-serial-port-output` |
+| ACPI power-off and the stop signal on each cloud | power-off seen on EC2 x86 (the route); Azure's `az vm stop` / `restart` through the shutdown channel seen; Google's `instances stop` seen as the ACPI power button (n2-standard-2) |
+| ENA LLQ with WC mapping on Nitro x86 (seen on c7i, c7a); netvsc on Hyper-V x86 (seen on Azure); virtio-net on Google's N2 (seen) / E2; gVNIC on C3 / C4 | phase 7 |
 | real timing of the start-up IPIs and the boot | any of the above, or KVM |
 
 ## Decisions Jordan can overturn
