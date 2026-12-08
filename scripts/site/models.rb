@@ -222,7 +222,7 @@ class Page
     if c['vm']
       out << {
         'id' => 'azure-vm', 'title' => 'Azure ARM VM running the container', 'status' => c['vm_status'] || 'untested',
-        'text' => "An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM.",
+        'text' => "An Arm64 Ubuntu VM that installs Docker and starts the container at boot (cloud-init). Use this when you want more than 4 vCPU or ARM. Port 8080 and SSH are open to your address only.",
         'code' => (cloud_init + [
           'az group create --name tie-rg --location westus2',
           'az vm create --resource-group tie-rg --name tie \\',
@@ -230,16 +230,22 @@ class Page
           '  --custom-data cloud-init.yaml --admin-username azureuser --generate-ssh-keys' + (c['disk_gb'] ? ' \\' : ''),
           (c['disk_gb'] ? "  --os-disk-size-gb #{disk}" : nil),
           'az vm open-port --resource-group tie-rg --name tie --port 8080',
+          '# 8080 and SSH from your address only (az vm create named the NSG tieNSG)',
+          'az network nsg rule update -g tie-rg --nsg-name tieNSG -n open-port-8080 \\',
+          '  --source-address-prefixes $(curl -s https://checkip.amazonaws.com)/32',
+          'az network nsg rule update -g tie-rg --nsg-name tieNSG -n default-allow-ssh \\',
+          '  --source-address-prefixes $(curl -s https://checkip.amazonaws.com)/32',
           'HOST=$(az vm show -d --resource-group tie-rg --name tie --query publicIps -o tsv)',
-          (c['volume'] ? ready : nil)
+          ready
         ]).compact.join("\n"),
         'gotchas' => [
           "#{c['vm']['size']}: #{c['vm']['desc']}. #{c['vm']['speed']}",
           azure_quota_note(c['vm']['size']),
           "`SkuNotAvailable` means the size isn't offered in that region: `az vm list-skus --location westus2 --size #{c['vm']['size']} -o table` lists it where it is, and an empty Restrictions column means your subscription can use it.",
           "Custom data, and the token in it, is readable by anyone with read access to the VM in the subscription. Use a Key Vault secret for anything that matters.",
-          "`az vm open-port` opens 8080 to the whole internet. Narrow it to your address with an NSG rule (`az network nsg rule update --source-address-prefixes`).",
-          c['volume'] ? pull : "Docker installs and pulls the image after the VM reports running; give it a few minutes."
+          "Only your current address can reach 8080 and SSH. Add other clients by listing them all: `az network nsg rule update -g tie-rg --nsg-name tieNSG -n open-port-8080 --source-address-prefixes <cidr> <cidr>`; for anything public, put a load balancer that terminates TLS in front.",
+          "`--generate-ssh-keys` writes a key pair to `~/.ssh/id_rsa` if you have none. Nothing here uses SSH.",
+          pull
         ] + vm_notes,
         'teardown' => 'az group delete --name tie-rg --yes --no-wait'
       }
