@@ -112,9 +112,9 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   machine instead of writing over other memory
   ([BAREMETAL.md](BAREMETAL.md#memory-protection)). Where that cannot be
   set up (no memory for the page tables; x86 without NX) the image refuses
-  to serve. `TIE_ALLOW_UNPROTECTED=1` in the user data (or
-  `allow_unprotected=1` in `LLM.CFG`) overrides it: the console prints a
-  warning and `/readyz` answers `ready; unprotected: ...`.
+  to serve. `TIE_ALLOW_UNPROTECTED_MEMORY=1` in the user data (or
+  `allow_unprotected_memory=1` in `LLM.CFG`) overrides it: the console prints a
+  warning and `/readyz` answers `ready; no memory protection: ...`.
 - Tests: `make test-baremetal-sec-a64` (malformed frames and requests, the
   slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`,
   `make test-baremetal-md-a64` (the token from stand-in metadata

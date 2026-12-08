@@ -27,9 +27,9 @@ global plat_main, env_fill, cfg_num, g_engine_info, g_unprot, g_allow_unprot
 ; ----------------------------------------------------------------------------
 ; Memory protection, as on ARM (main.s): without page tables of our own
 ; (mmu.asm found no memory for them) or without NX (data executable), the
-; image refuses to serve unless TIE_ALLOW_UNPROTECTED=1 is in the cloud's
+; image refuses to serve unless TIE_ALLOW_UNPROTECTED_MEMORY=1 is in the cloud's
 ; user data (metadata.asm; any other value there refuses), else
-; allow_unprotected=1 in LLM.CFG. Allowed, it serves with a warning, and
+; allow_unprotected_memory=1 in LLM.CFG. Allowed, it serves with a warning, and
 ; /readyz names what is missing.
 ; ----------------------------------------------------------------------------
 
@@ -54,7 +54,7 @@ prot_note:
     KPUTS   "warning: no memory protection ("
     mov     rdi, [rel g_unprot]
     call    kputs
-    KPUTS   `): the image will not serve unless TIE_ALLOW_UNPROTECTED=1\n`
+    KPUTS   `): the image will not serve unless TIE_ALLOW_UNPROTECTED_MEMORY=1\n`
 .r: add     rsp, 8
     ret
 
@@ -84,7 +84,7 @@ prot_gate:
     KPUTS   "WARNING: SERVING WITHOUT MEMORY PROTECTION ("
     mov     rdi, rbx
     call    kputs
-    KPUTS   `)\nTIE_ALLOW_UNPROTECTED is set: a memory-safety bug in the request path\n`
+    KPUTS   `)\nTIE_ALLOW_UNPROTECTED_MEMORY is set: a memory-safety bug in the request path\n`
     KPUTS   `can take over the machine. /readyz reports it.\n`
     KPUTS   `**********************************************************************\n`
 .ok:
@@ -94,7 +94,7 @@ prot_gate:
     KPUTS   "error: refusing to serve without memory protection ("
     mov     rdi, rbx
     call    kputs
-    KPUTS   `); TIE_ALLOW_UNPROTECTED=1 in the user data or allow_unprotected=1 in LLM.CFG overrides\n`
+    KPUTS   `); TIE_ALLOW_UNPROTECTED_MEMORY=1 in the user data or allow_unprotected_memory=1 in LLM.CFG overrides\n`
     mov     edi, 3
     jmp     plat_exit
 
@@ -372,7 +372,7 @@ s_one:          db "1", 0
 section .bss
 alignb 8
 g_unprot:       resq 1                  ; what memory protection is missing (text), 0: none
-g_allow_unprot: resq 1                  ; TIE_ALLOW_UNPROTECTED in the user data: 1 = "1", 2 = other
+g_allow_unprot: resq 1                  ; TIE_ALLOW_UNPROTECTED_MEMORY in the user data: 1 = "1", 2 = other
 alignb 16
 g_env:          resb ENV_SIZE
 g_engine_info:  resb EI_SIZE

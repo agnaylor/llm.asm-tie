@@ -4,7 +4,7 @@
 // answered. Routes:
 //
 //   GET  /healthz              "ok"
-//   GET  /readyz               "ready" ("ready; unprotected: WHAT" when
+//   GET  /readyz               "ready" ("ready; no memory protection: WHAT" when
 //                              serving without memory protection, main.s)
 //   GET  /v1/models            the one model
 //   POST /v1/chat/completions  api.s (JSON or server-sent events)
@@ -1138,7 +1138,7 @@ s_c_forbidden:  .asciz "forbidden"
 s_m_off:        .asciz "needs a token (TIE_TOKEN in the user data or token= in LLM.CFG)"
 s_ok:           .asciz "ok\n"
 s_ready_w:      .asciz "ready"
-s_unprot:       .asciz "; unprotected: "
+s_unprot:       .asciz "; no memory protection: "
 s_nl_txt:       .asciz "\n"
 s_nl:           .asciz "\n"
 s_sp:           .asciz " "

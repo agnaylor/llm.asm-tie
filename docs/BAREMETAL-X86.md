@@ -214,8 +214,8 @@ firmware treats the image as relocatable.
   Another core's TLB is not shot down (no interrupts); a core drops stale
   entries when it starts its next job. A CPU without NX (CPUID
   0x80000001 EDX bit 20) leaves data executable: the image then refuses to
-  serve, as without page tables, unless `TIE_ALLOW_UNPROTECTED=1` or
-  `allow_unprotected=1` allows it (`/readyz`: `ready; unprotected: no NX`).
+  serve, as without page tables, unless `TIE_ALLOW_UNPROTECTED_MEMORY=1` or
+  `allow_unprotected_memory=1` allows it (`/readyz`: `ready; no memory protection: no NX`).
   `make test-baremetal-wx-x86` runs the ARM cases: page faults with the
   expected error codes, and the refusal cases, plus `selftest=no_nx` and
   `-cpu max,-nx`.

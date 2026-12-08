@@ -112,7 +112,7 @@
 .equ    CFG_MD_ADDR,    160             // metadata service address (tests)
 .equ    CFG_SLOTS,      168             // requests the engine runs at once (api.s)
 .equ    CFG_QUEUE,      176             // requests that may wait for a slot (api.s)
-.equ    CFG_UNPROT,     184             // allow_unprotected=1: serve without memory protection
+.equ    CFG_UNPROT,     184             // allow_unprotected_memory=1: serve without memory protection
 .ifdef BM_SELFTEST
 .equ    CFG_SELFTEST,   192             // test image only: selftest.s
 .equ    CFG_COUNT,      25

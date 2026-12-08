@@ -22,8 +22,8 @@ Then the image without memory protection (PROT_CASES): selftest=
 no_page_tables makes mmu_init act as if there were no memory for its page
 tables, and on x86 selftest=no_nx as if the CPU had no NX (a CPU really
 without it, -cpu max,-nx, too). The image must refuse to serve, unless
-TIE_ALLOW_UNPROTECTED=1 is in the user data (served by a stand-in metadata
-service, md_test.py) or allow_unprotected=1 in LLM.CFG; allowed, it warns
+TIE_ALLOW_UNPROTECTED_MEMORY=1 is in the user data (served by a stand-in metadata
+service, md_test.py) or allow_unprotected_memory=1 in LLM.CFG; allowed, it warns
 on the console and /readyz names what is missing.
 
     wx_test.py --efi build/a64/bm/selftest/BOOTAA64.EFI [--machine "virt;virt,virtualization=on"] [case ...]
@@ -90,14 +90,14 @@ def judge(arch, case, log):
 PROT_CASES = [
     ("protected", None, "", b"TIE_TOKEN=t0k3n-1\n", True, False, "max"),
     ("refuse_no_page_tables", "no_page_tables", "", None, False, False, "max"),
-    ("allow_no_page_tables_cfg", "no_page_tables", "allow_unprotected=1\n", None, True, False, "max"),
-    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\nTIE_ALLOW_UNPROTECTED=1 \r\n", True, False, "max"),
+    ("allow_no_page_tables_cfg", "no_page_tables", "allow_unprotected_memory=1\n", None, True, False, "max"),
+    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\nTIE_ALLOW_UNPROTECTED_MEMORY=1 \r\n", True, False, "max"),
     ("refuse_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\n", False, False, "max"),
-    ("refuse_userdata_wins", "no_page_tables", "allow_unprotected=1\n", b"TIE_ALLOW_UNPROTECTED=yes\n", False, False, "max"),
+    ("refuse_userdata_wins", "no_page_tables", "allow_unprotected_memory=1\n", b"TIE_ALLOW_UNPROTECTED_MEMORY=yes\n", False, False, "max"),
     ("refuse_no_nx", "no_nx", "", None, False, True, "max"),
-    ("allow_no_nx_userdata", "no_nx", "", b"TIE_ALLOW_UNPROTECTED=1\n", True, True, "max"),
+    ("allow_no_nx_userdata", "no_nx", "", b"TIE_ALLOW_UNPROTECTED_MEMORY=1\n", True, True, "max"),
     ("refuse_cpu_without_nx", None, "", None, False, True, "max,-nx"),
-    ("allow_cpu_without_nx_cfg", None, "allow_unprotected=1\n", None, True, True, "max,-nx"),
+    ("allow_cpu_without_nx_cfg", None, "allow_unprotected_memory=1\n", None, True, True, "max,-nx"),
 ]
 REFUSED = b"error: refusing to serve without memory protection ("
 WARNED = b"WARNING: SERVING WITHOUT MEMORY PROTECTION ("
@@ -129,7 +129,7 @@ def run_prot(args, mport, case):
         if served and port:
             log = m.wait_for(b"http: listening")
             status, body = readyz(port)
-            want = b"ready\n" if missing is None else b"ready; unprotected: " + missing + b"\n"
+            want = b"ready\n" if missing is None else b"ready; no memory protection: " + missing + b"\n"
             ok = status == 200 and body == want
             seen = "/readyz %d %r" % (status, body)
             log = m.serial()

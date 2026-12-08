@@ -21,7 +21,7 @@
 //   2. token= in LLM.CFG;
 //   3. none: every /v1/ request is refused. A cloud instance never serves
 //      without a token unless LLM.CFG says metadata=off.
-// The token is never printed. A line TIE_ALLOW_UNPROTECTED=1 lets the image
+// The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 // serve without memory protection (md_allow, main.s).
 //
 // The HTTP client is one TCP connection at a time with its own small state
@@ -47,6 +47,7 @@
         .equ    BUF_SIZE,       266240          // 256 KiB of user data (Google's limit) and its header
         .equ    REQ_MAX,        768
         .equ    TOKEN_MAX,      256
+        .equ    ALLOW_LEN,      29              // "TIE_ALLOW_UNPROTECTED_MEMORY="
         .equ    SESS_MAX,       128
         .equ    ATTEMPTS,       3
         .equ    RETRY_NS,       1000000000      // pause between attempts
@@ -1082,7 +1083,7 @@ md_b64:
         ret
 
 // md_allow(x0 = user data, x1 = length): the last line that starts with
-// TIE_ALLOW_UNPROTECTED= sets g_allow_unprot (main.s) to 1 if its value,
+// TIE_ALLOW_UNPROTECTED_MEMORY= sets g_allow_unprot (main.s) to 1 if its value,
 // trailing CR and blanks aside, is "1", else 2; no such line leaves it 0.
 md_allow:
         stp     x29, x30, [sp, #-48]!
@@ -1102,15 +1103,15 @@ md_allow:
         add     x21, x21, #1
         b       2b
 3:      sub     x9, x21, x19
-        cmp     x9, #22
+        cmp     x9, #ALLOW_LEN
         b.lo    8f
         mov     x0, x19
         ADRL    x1, s_allow
-        mov     x2, #22
+        mov     x2, #ALLOW_LEN
         bl      k_memeq
         cbz     x0, 8f
         mov     x9, x21                         // trailing CR and blanks are not the value's
-4:      add     x10, x19, #22
+4:      add     x10, x19, #ALLOW_LEN
         cmp     x9, x10
         b.ls    5f
         ldrb    w10, [x9, #-1]
@@ -1123,7 +1124,7 @@ md_allow:
 41:     sub     x9, x9, #1
         b       4b
 5:      mov     x22, #2
-        add     x10, x19, #22
+        add     x10, x19, #ALLOW_LEN
         sub     x11, x9, x10
         cmp     x11, #1
         b.ne    6f
@@ -1236,7 +1237,7 @@ s_w_big:        .asciz "answer larger than 256 KiB"
 s_w_b64:        .asciz "user data not base64"
 s_w_arp:        .asciz "no ARP answer from the next hop"
 s_key:          .ascii "TIE_TOKEN="
-s_allow:        .ascii "TIE_ALLOW_UNPROTECTED="
+s_allow:        .ascii "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_http1:        .ascii "HTTP/1."
 s_h_len:        .asciz "content-length:"
 s_h_te:         .asciz "transfer-encoding:"

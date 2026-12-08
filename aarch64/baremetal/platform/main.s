@@ -16,8 +16,8 @@
 // Memory protection. Without page tables of our own (mmu.s found no memory
 // for them) the firmware's map stays: no write-xor-execute, no guard pages.
 // The image then refuses to serve unless told otherwise: a line
-// TIE_ALLOW_UNPROTECTED=1 in the cloud's user data (metadata.s; any other
-// value there refuses), else allow_unprotected=1 in LLM.CFG. Allowed, it
+// TIE_ALLOW_UNPROTECTED_MEMORY=1 in the cloud's user data (metadata.s; any other
+// value there refuses), else allow_unprotected_memory=1 in LLM.CFG. Allowed, it
 // serves with a warning, and /readyz names what is missing.
 // ----------------------------------------------------------------------------
 
@@ -29,7 +29,7 @@ prot_note:
         cbz     x9, 1f
         ADRL    x9, s_no_pt
         STG     x9, g_unprot
-        KPUTS   "warning: no memory protection (no page tables): the image will not serve unless TIE_ALLOW_UNPROTECTED=1\n"
+        KPUTS   "warning: no memory protection (no page tables): the image will not serve unless TIE_ALLOW_UNPROTECTED_MEMORY=1\n"
 1:      LEAVE
         .size prot_note, . - prot_note
 
@@ -56,14 +56,14 @@ prot_gate:
         KPUTS   "WARNING: SERVING WITHOUT MEMORY PROTECTION ("
         mov     x0, x19
         bl      kputs
-        KPUTS   ")\nTIE_ALLOW_UNPROTECTED is set: a memory-safety bug in the request path\n"
+        KPUTS   ")\nTIE_ALLOW_UNPROTECTED_MEMORY is set: a memory-safety bug in the request path\n"
         KPUTS   "can take over the machine. /readyz reports it.\n"
         KPUTS   "**********************************************************************\n"
         b       9f
 3:      KPUTS   "error: refusing to serve without memory protection ("
         mov     x0, x19
         bl      kputs
-        KPUTS   "); TIE_ALLOW_UNPROTECTED=1 in the user data or allow_unprotected=1 in LLM.CFG overrides\n"
+        KPUTS   "); TIE_ALLOW_UNPROTECTED_MEMORY=1 in the user data or allow_unprotected_memory=1 in LLM.CFG overrides\n"
         mov     x0, #3
         bl      plat_exit
 9:      LEAVE
@@ -337,7 +337,7 @@ s_one:          .asciz "1"
         .bss
         .balign 16
 g_unprot:       .quad 0                         // what memory protection is missing (text), 0: none
-g_allow_unprot: .quad 0                         // TIE_ALLOW_UNPROTECTED in the user data: 1 = "1", 2 = other
+g_allow_unprot: .quad 0                         // TIE_ALLOW_UNPROTECTED_MEMORY in the user data: 1 = "1", 2 = other
 g_env:          .skip ENV_SIZE
 g_engine_info:  .skip EI_SIZE
 g_req:          .skip GR_SIZE

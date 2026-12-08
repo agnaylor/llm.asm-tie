@@ -97,9 +97,9 @@ exists even if the platform's own console does not come up.
 | `gvnic` | the driver's choice | gVNIC queue format: `gqi-qpl`, `gqi-rda`, `dqo-qpl` or `dqo-rda`, whether or not the device offers it (see [Google Cloud](#google-cloud)) |
 | `metadata` | `auto` | where the token at boot comes from: `auto` (the cloud of the network card: ENA AWS, netvsc Azure, gVNIC Google Cloud; virtio-net none), `aws`, `azure`, `gcp`, or `off` (`token=` alone, as on QEMU) |
 | `metadata_addr` | `169.254.169.254:80` | `A.B.C.D[:PORT]` of the metadata service; for tests |
-| `allow_unprotected` | off | `1`: serve even when memory protection could not be set up, with a warning ([Memory protection](#memory-protection)); `TIE_ALLOW_UNPROTECTED` in the user data wins over it |
+| `allow_unprotected_memory` | off | `1`: serve even when memory protection could not be set up, with a warning ([Memory protection](#memory-protection)); `TIE_ALLOW_UNPROTECTED_MEMORY` in the user data wins over it |
 
-HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; unprotected: WHAT`
+HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protection: WHAT`
 when the image serves without memory protection), `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`, structured output with
@@ -308,17 +308,17 @@ writable and executable everywhere, no guard pages); on x86 the same goes
 for a CPU without NX ([BAREMETAL-X86.md](BAREMETAL-X86.md#memory-and-page-tables-kernelasm-mmuasm)).
 The console then says
 
-    error: refusing to serve without memory protection (no page tables); TIE_ALLOW_UNPROTECTED=1 in the user data or allow_unprotected=1 in LLM.CFG overrides
+    error: refusing to serve without memory protection (no page tables); TIE_ALLOW_UNPROTECTED_MEMORY=1 in the user data or allow_unprotected_memory=1 in LLM.CFG overrides
 
 and the machine stops as `onexit=` says (`[exit 3]`). An operator who
 accepts the risk lets it serve anyway with a line
-`TIE_ALLOW_UNPROTECTED=1` in the instance's user data, read like
+`TIE_ALLOW_UNPROTECTED_MEMORY=1` in the instance's user data, read like
 `TIE_TOKEN` ([Token from the instance metadata](#token-from-the-instance-metadata);
 the last such line counts, and any value but `1` refuses even if
-`LLM.CFG` allows), or with `allow_unprotected=1` in `LLM.CFG` when the
+`LLM.CFG` allows), or with `allow_unprotected_memory=1` in `LLM.CFG` when the
 user data has no such line. It then prints a banner,
 `WARNING: SERVING WITHOUT MEMORY PROTECTION (no page tables)`, and
-`GET /readyz` answers `ready; unprotected: no page tables` (x86: `no NX`,
+`GET /readyz` answers `ready; no memory protection: no page tables` (x86: `no NX`,
 or `no page tables, no NX`) instead of `ready`, so a health check can see
 it. The decision is made after the user data is read and before the HTTP
 server starts (console mode: before the prompt).
@@ -331,7 +331,7 @@ on the main stack and on a second core. Each must fault with the expected
 exception class and status at the address the case names. Then, with
 `selftest=no_page_tables` (`mmu_init` acts as if there were no memory for
 its tables): refused without an override, served with
-`allow_unprotected=1` and with `TIE_ALLOW_UNPROTECTED=1` from a stand-in
+`allow_unprotected_memory=1` and with `TIE_ALLOW_UNPROTECTED_MEMORY=1` from a stand-in
 metadata service (`/readyz` names what is missing), refused when the user
 data says anything else or has no such line; and a protected boot whose
 `/readyz` says `ready`. The x86 run adds `selftest=no_nx` and a CPU

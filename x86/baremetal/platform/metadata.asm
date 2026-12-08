@@ -24,7 +24,7 @@
 ;   2. token= in LLM.CFG;
 ;   3. none: every /v1/ request is refused. A cloud instance never serves
 ;      without a token unless LLM.CFG says metadata=off.
-; The token is never printed. A line TIE_ALLOW_UNPROTECTED=1 lets the image
+; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm).
 ;
 ; The HTTP client is one TCP connection at a time with its own small state
@@ -49,6 +49,7 @@
 %define BUF_SIZE        266240          ; 256 KiB of user data (Google's limit) and its header
 %define REQ_MAX         768
 %define TOKEN_MAX       256
+%define ALLOW_LEN       29              ; "TIE_ALLOW_UNPROTECTED_MEMORY="
 %define SESS_MAX        128
 %define ATTEMPTS        3
 %define RETRY_NS        1000000000      ; pause between attempts
@@ -1220,7 +1221,7 @@ md_b64:
     ret
 
 ; md_allow(rdi = user data, rsi = length): the last line that starts with
-; TIE_ALLOW_UNPROTECTED= sets g_allow_unprot (main.asm) to 1 if its value,
+; TIE_ALLOW_UNPROTECTED_MEMORY= sets g_allow_unprot (main.asm) to 1 if its value,
 ; trailing CR and blanks aside, is "1", else 2; no such line leaves it 0.
 md_allow:
     push    rbx
@@ -1242,15 +1243,15 @@ md_allow:
 .have:
     mov     rax, rbp
     sub     rax, rbx
-    cmp     rax, 22
+    cmp     rax, ALLOW_LEN
     jb      .next
     mov     rdi, rbx
     lea     rsi, [rel s_allow]
-    mov     edx, 22
+    mov     edx, ALLOW_LEN
     call    k_memeq
     test    eax, eax
     jz      .next
-    lea     rdx, [rbx + 22]             ; value
+    lea     rdx, [rbx + ALLOW_LEN]      ; value
     mov     rcx, rbp                    ; trailing CR and blanks are not the value's
 .trim:
     cmp     rcx, rdx
@@ -1398,7 +1399,7 @@ s_w_big:        db "answer larger than 256 KiB", 0
 s_w_b64:        db "user data not base64", 0
 s_w_arp:        db "no ARP answer from the next hop", 0
 s_key:          db "TIE_TOKEN="
-s_allow:        db "TIE_ALLOW_UNPROTECTED="
+s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_http1:        db "HTTP/1."
 s_h_len:        db "content-length:", 0
 s_h_te:         db "transfer-encoding:", 0
