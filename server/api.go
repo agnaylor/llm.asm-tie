@@ -340,6 +340,7 @@ type chatRequest struct {
 	Logprobs            *bool               `json:"logprobs"`
 	TopLogprobs         *int64              `json:"top_logprobs"`
 	LogitBias           map[string]*float64 `json:"logit_bias"`
+	ResponseFormat      json.RawMessage     `json:"response_format"` // structured output (structured.go)
 	Think               *bool               `json:"think"` // extension: enable Qwen3 thinking
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
@@ -501,6 +502,14 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e != nil {
 		return nil, e
 	}
+	grammar, e := parseResponseFormat(req.ResponseFormat)
+	if e != nil {
+		return nil, e
+	}
+	if grammar != nil && think {
+		return nil, badRequest("response_format", "unsupported_parameter",
+			"response_format cannot be combined with thinking (think / enable_thinking)")
+	}
 
 	maxGen := int64(info.MaxGen)
 	if maxGen == 0 {
@@ -545,6 +554,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 			Segments: BuildPromptFor(info, msgs, think), MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
 			Reset: true, Think: think, Logprobs: logprobs, TopN: topN, Bias: bias,
+			Grammar: grammar,
 		},
 		stream: req.Stream, logprobs: logprobs, model: s.cfg.ModelName,
 		trimSpace: info.Arch != nil && info.Arch.TrimsReplySpace(),
@@ -604,6 +614,8 @@ func (s *Server) engineFailure(ctx context.Context, err error) *apiError {
 	case errors.As(err, &ee) && ee.Code == errPromptLen:
 		return badRequest("messages", "context_length_exceeded",
 			"the prompt does not fit the context (%d tokens) or the engine's prompt buffer", s.eng.Info().MaxSeq)
+	case errors.As(err, &ee) && ee.Code == errSchema:
+		return schemaError(ee.Msg)
 	case errors.As(err, &ee) && ee.BadRequest():
 		return badRequest("messages", "invalid_value", "engine rejected the request: %s", ee.Msg)
 	case errors.Is(err, errEngineUnavailable):
@@ -869,32 +881,50 @@ var sseDone = []byte("data: [DONE]\n\n")
 func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.Request, p *parsedChat,
 	id string, created int64, info *logInfo, release func()) {
 	rc := http.NewResponseController(w)
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	h.Set("Connection", "keep-alive")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
 	// The engine writes into q and never waits on the client's socket: a
 	// writer goroutine drains q to the connection. A client that stops
 	// reading costs its own buffer (bounded) and, at the limit, its own
-	// request, not the engine.
-	q := newSSEQueue(func(b []byte) error {
-		if _, err := w.Write(b); err != nil {
-			return err
+	// request, not the engine. With a grammar the head waits for the first
+	// token, so that a schema the engine refuses is still a plain 400.
+	var q *sseQueue
+	headSent := false
+	head := func() error {
+		headSent = true
+		h := w.Header()
+		h.Set("Content-Type", "text/event-stream")
+		h.Set("Cache-Control", "no-cache")
+		h.Set("Connection", "keep-alive")
+		h.Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		q = newSSEQueue(func(b []byte) error {
+			if _, err := w.Write(b); err != nil {
+				return err
+			}
+			return rc.Flush()
+		})
+		return q.push(sseChunk(id, created, p.model, map[string]any{"role": "assistant", "content": ""}, nil, nil))
+	}
+	send := func(b []byte) error {
+		if !headSent {
+			if err := head(); err != nil {
+				return err
+			}
 		}
-		return rc.Flush()
-	})
-	send := q.push
+		return q.push(b)
+	}
 	finish := func() { // after the engine is done: release it, then drain
 		release()
-		q.close()
+		if q != nil {
+			q.close()
+		}
 	}
 	defer finish()
-	if err := send(sseChunk(id, created, p.model, map[string]any{"role": "assistant", "content": ""}, nil, nil)); err != nil {
-		info.errCode = "client_closed"
-		s.metrics.Request(499)
-		return
+	if p.gen.Grammar == nil {
+		if err := head(); err != nil {
+			info.errCode = "client_closed"
+			s.metrics.Request(499)
+			return
+		}
 	}
 	var u utf8Stream
 	// With logprobs every content chunk carries the entries of the tokens
@@ -946,12 +976,16 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		err = ctx.Err()
 		if err == nil { // a write to the client failed, or it fell too far behind
 			info.errCode, info.stop = "client_closed", "cancelled"
-			if errors.Is(q.failure(), errClientTooSlow) {
+			if q != nil && errors.Is(q.failure(), errClientTooSlow) {
 				info.errCode = "client_too_slow"
 			}
 			s.metrics.Request(499)
 			return
 		}
+	}
+	if err != nil && !headSent { // nothing sent yet (a grammar request): a plain error answer
+		s.fail(w, r, s.engineFailure(ctx, err))
+		return
 	}
 	if err != nil {
 		e := s.engineFailure(ctx, err)

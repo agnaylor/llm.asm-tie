@@ -33,6 +33,7 @@ const (
 	flagSeed     = 4
 	flagLogprobs = 8
 	flagBias     = 16
+	flagGrammar  = 32 // a grammar block follows: structured output
 
 	segTokens = 1
 	segText   = 2
@@ -78,6 +79,12 @@ const (
 	errProtocol  = 10
 	errTruncated = 11
 	errNoMem     = 12
+	errSchema    = 14 // the grammar block's schema is refused; Msg says why
+
+	// Grammar kinds of a GENERATE's grammar block, and the longest schema.
+	grammarJSONObject = 1
+	grammarJSONSchema = 2
+	maxSchemaBytes    = 16384
 )
 
 // Segment is one piece of a prompt: token ids, raw text (BPE without
@@ -125,6 +132,17 @@ type GenRequest struct {
 	TopN       uint32
 	OnLogprobs func(*TokenLogprob)
 	Bias       []TokenBias
+	// Grammar constrains the reply (response_format): the engine allows
+	// only tokens that continue a value of the schema, and the end of text
+	// only once the value is complete.
+	Grammar *Grammar
+}
+
+// Grammar is a GENERATE's grammar block: any JSON object, or a JSON Schema
+// (its text, compiled by the engine).
+type Grammar struct {
+	Kind   uint32
+	Schema []byte
 }
 
 // ScoreGroup is one question of a SCORE frame: its own prompt segments after
@@ -227,6 +245,9 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	if len(r.Bias) > 0 {
 		n += 4 + 8*len(r.Bias)
 	}
+	if r.Grammar != nil {
+		n += 8 + len(r.Grammar.Schema)
+	}
 	for _, s := range r.Segments {
 		n += 8
 		if s.Kind == segTokens {
@@ -254,6 +275,9 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	if r.UseSeed {
 		flags |= flagSeed
 	}
+	if r.Grammar != nil {
+		flags |= flagGrammar
+	}
 	b := make([]byte, 0, 8+n)
 	b = appendFrameHeader(b, frameGenerate, n)
 	b = binary.LittleEndian.AppendUint32(b, flags)
@@ -272,6 +296,11 @@ func (r *GenRequest) Encode() ([]byte, error) {
 			b = binary.LittleEndian.AppendUint32(b, e.ID)
 			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(e.Bias))
 		}
+	}
+	if r.Grammar != nil {
+		b = binary.LittleEndian.AppendUint32(b, r.Grammar.Kind)
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(r.Grammar.Schema)))
+		b = append(b, r.Grammar.Schema...)
 	}
 	return b, nil
 }
