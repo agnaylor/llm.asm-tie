@@ -20,6 +20,9 @@ package main
 //   9 Granite     <|start_of_role|> <|end_of_role|> <|end_of_text|> (its default system
 //                 message; <|end_of_text|> is token 0 in Granite's vocabulary)
 //  10 Phi-4-mini  <|user|> <|end|> <|assistant|> <|system|>
+//  11 Gemma 4     <bos> <|turn> <turn|> <|channel> <channel|> (thinking off: the
+//                 generation prompt ends in an empty thought channel)
+//  12 Gemma 4     <bos> <|turn> <turn|> (a template without that channel)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -39,7 +42,10 @@ package main
 // every other message as it is, each followed by <|end_of_text|> and a space
 // (Granite 3.0 / 3.1, no tools or documents); Phi-4-mini writes every
 // message as <|role|>content<|end|>, no newlines and no default system
-// message.
+// message; Gemma 4 writes <|turn>role\ncontent<turn|>\n with the role
+// "model" for an assistant, every content trimmed, an assistant's without
+// its thought channels (<|channel>...<channel|>), and assistant messages in
+// a row as one turn (no tools, thinking off).
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -67,6 +73,8 @@ const (
 	tplSmolLM  = 8
 	tplGranite = 9
 	tplPhi4    = 10
+	tplGemma4  = 11
+	tplGemma4N = 12
 )
 
 const (
@@ -78,7 +86,7 @@ const (
 
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
-	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4}
+	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -125,6 +133,8 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<|end_of_text|>"}
 	case tplPhi4:
 		return []string{"<|end|>", "<|endoftext|>"}
+	case tplGemma4, tplGemma4N:
+		return []string{"<turn|>", "<eos>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
 }
@@ -303,6 +313,29 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			}
 			b.tok(id[1])
 		}
+	case tplGemma4, tplGemma4N:
+		bos, turn, eot := id[0], id[1], id[2]
+		b.tok(bos)
+		for i, m := range msgs {
+			role, c := m.Role, strings.TrimSpace(m.Content)
+			if role == "assistant" {
+				role, c = "model", gemmaStripThought(m.Content)
+			}
+			if i == 0 || role != "model" || msgs[i-1].Role != "assistant" {
+				b.tok(turn)
+				b.text(role + "\n")
+			}
+			if openLast && i == len(msgs)-1 {
+				b.text(strings.TrimLeftFunc(m.Content, unicode.IsSpace))
+				break
+			}
+			b.text(c)
+			if i+1 < len(msgs) && role == "model" && msgs[i+1].Role == "assistant" {
+				continue
+			}
+			b.tok(eot)
+			b.text("\n")
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -344,6 +377,9 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 		b.text(" ")
 	case tplPhi4:
 		b.tok(t.IDs[1])
+	case tplGemma4, tplGemma4N:
+		b.tok(t.IDs[2])
+		b.text("\n")
 	}
 }
 
@@ -367,6 +403,14 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[1])
 	case tplPhi4:
 		b.tok(t.IDs[2])
+	case tplGemma4, tplGemma4N:
+		b.tok(t.IDs[1])
+		b.text("model\n")
+		if t.Kind == tplGemma4 {
+			b.tok(t.IDs[3])
+			b.text("thought\n")
+			b.tok(t.IDs[4])
+		}
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")
@@ -389,4 +433,18 @@ func (t *ArchTemplate) OpenPrompt(msgs []Message) (prefix, reply []Segment) {
 	t.closeUser(&r)
 	t.generationPrompt(&r)
 	return b.done(), r.done()
+}
+
+// gemmaStripThought: an assistant message without its thought channels, as
+// Gemma 4's template writes earlier answers (strip_thinking): of each piece
+// up to a <channel|>, the text before its <|channel>; then trimmed.
+func gemmaStripThought(s string) string {
+	var r strings.Builder
+	for _, part := range strings.Split(s, "<channel|>") {
+		if j := strings.Index(part, "<|channel>"); j >= 0 {
+			part = part[:j]
+		}
+		r.WriteString(part)
+	}
+	return strings.TrimSpace(r.String())
 }

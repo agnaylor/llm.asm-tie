@@ -303,9 +303,9 @@ func (sp *Speculator) generate(ctx context.Context, req *GenRequest, onToken fun
 		return done(d), nil
 	}
 	// a prompt step's Accepted: the drafts the target can check in one pass
-	if d.Accepted == 0 { // none (recurrent layers on this engine): generate alone from here on
+	if d.Accepted == 0 { // none (recurrent layers on this engine, Gemma 4): generate alone from here on
 		sp.off.Store(true)
-		sp.log.Warn("speculative decoding off: the target model cannot verify drafts (recurrent layers on this engine)")
+		sp.log.Warn("speculative decoding off: the target model cannot verify drafts (recurrent layers on this engine, or Gemma 4)")
 	}
 	kmax := min(sp.k, int(d.Accepted))
 	if sp.off.Load() {

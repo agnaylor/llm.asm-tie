@@ -18,7 +18,8 @@ import (
 // Template ids as the engine reports them for real files (READY), per kind:
 // Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct, Mistral-7B-Instruct-v0.3; the
 // DeepSeek-R1-Distill-Qwen, SmolLM2-1.7B-Instruct, granite-3.1-2b-instruct and
-// Phi-4-mini-instruct ids are those of their vocabularies.
+// Phi-4-mini-instruct ids are those of their vocabularies; Gemma 4: those of
+// gemma-4-12B-it.
 var testArch = map[uint32]struct {
 	vocab, eos1, eos2 uint32
 	ids               []uint32
@@ -33,6 +34,8 @@ var testArch = map[uint32]struct {
 	tplSmolLM:  {49152, 2, 0, []uint32{1, 2}},
 	tplGranite: {49155, 0, 0, []uint32{49152, 49153, 0}},
 	tplPhi4:    {200064, 200020, 199999, []uint32{200021, 200020, 200019, 200022}},
+	tplGemma4:  {262144, 106, 1, []uint32{2, 105, 106, 100, 101}},
+	tplGemma4N: {262144, 106, 1, []uint32{2, 105, 106}},
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -201,6 +204,14 @@ func TestArchTemplates(t *testing.T) {
 			`[200021]"What is the capital of France?"[200020 200019]`,
 			`[200022]" Be brief. "[200020 200021]" Hi "[200020 200019]"<think>\nx\n</think>\n\nHello. "` +
 				`[200020 200021]"What is the capital of France?"[200020 200019]`},
+		{tplGemma4,
+			`[2 105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"[100]"thought\n"[101]`,
+			`[2 105]"system\n""Be brief."[106]"\n"[105]"user\n""Hi"[106]"\n"[105]"model\n""<think>\nx\n</think>\n\nHello."` +
+				`[106]"\n"[105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"[100]"thought\n"[101]`},
+		{tplGemma4N,
+			`[2 105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"`,
+			`[2 105]"system\n""Be brief."[106]"\n"[105]"user\n""Hi"[106]"\n"[105]"model\n""<think>\nx\n</think>\n\nHello."` +
+				`[106]"\n"[105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"`},
 	}
 	for _, c := range cases {
 		info := archInfo(c.kind)
@@ -228,6 +239,13 @@ func TestArchTemplates(t *testing.T) {
 		false)); got != `[1 3]"  a "[4 2 3]"  b "[4]` {
 		t.Errorf("Mistral, empty answer: %s", got)
 	}
+	// Gemma 4: an answer's thought channels dropped, assistant messages in a
+	// row one turn (strip_thinking, continue_same_model_turn)
+	if got := dumpSegs(BuildPromptFor(archInfo(tplGemma4N), []Message{{"user", "a"},
+		{"assistant", "<|channel>thought\nhmm<channel|> b "}, {"assistant", "c"}, {"user", "d"}}, false)); got !=
+		`[2 105]"user\n""a"[106]"\n"[105]"model\n""b""c"[106]"\n"[105]"user\n""d"[106]"\n"[105]"model\n"` {
+		t.Errorf("Gemma 4, answers: %s", got)
+	}
 	// Qwen2.5, SmolLM2, Granite: a system message replaces the default one;
 	// ChatML has none. DeepSeek-R1: every system message, joined by a blank
 	// line. (SmolLM2 and Granite: as the files' jinja templates render them.)
@@ -239,6 +257,7 @@ func TestArchTemplates(t *testing.T) {
 		tplSmolLM:  `[1]"system\n""A"[2]"\n"[1]"user\n""B"[2]"\n"[1]"system\n""C"[2]"\n"[1]"user\n""D"[2]"\n"[1]"assistant\n"`,
 		tplGranite: `[49152]"system"[49153]"A"[0]" "[49152]"user"[49153]"B"[0]" "[49152]"system"[49153]"C"[0]" "[49152]"user"[49153]"D"[0]" "[49152]"assistant"[49153]`,
 		tplPhi4:    `[200022]"A"[200020 200021]"B"[200020 200022]"C"[200020 200021]"D"[200020 200019]`,
+		tplGemma4N: `[2 105]"system\n""A"[106]"\n"[105]"user\n""B"[106]"\n"[105]"system\n""C"[106]"\n"[105]"user\n""D"[106]"\n"[105]"model\n"`,
 		tplLlama31: `[128000 128006]"system"[128007]"\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n""A"` +
 			`[128009 128006]"user"[128007]"\n\n""B"[128009 128006]"system"[128007]"\n\n""C"[128009 128006]"user"[128007]"\n\n""D"` +
 			`[128009 128006]"assistant"[128007]"\n\n"`,

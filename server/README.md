@@ -27,7 +27,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/systemone` | typed questions about a state, answered by a Kev decision model (a trained pointer head, no generation), in the request and response shape of Kev's own server: [Kev decision models](#kev-decision-models-v1systemone). Only with `-kev-head` |
 | `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
-| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite or phi3 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
+| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3 or gemma4 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
@@ -55,7 +55,7 @@ OpenAI shape `{"error": {"message", "type", "param", "code"}}`.
 two its chat template names: `<|im_end|>` and `<|endoftext|>` for Qwen3,
 Qwen3.5, Qwen2.5, SmolLM2 and ChatML files, `<|eot_id|>` and `<|end_of_text|>` for
 Llama 3, `<｜end▁of▁sentence｜>` for DeepSeek-R1 distills, `<|end_of_text|>`
-for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini; neither is in
+for Granite, `<|end|>` and `<|endoftext|>` for Phi-4-mini, `<turn|>` and `<eos>` for Gemma 4; neither is in
 `content`) and `length` at
 `max_tokens` or when the context (`CTX_LEN`) is full. `usage` reports the
 engine's prompt and generated token counts.
@@ -91,7 +91,7 @@ the model then writes its reasoning as `<think>...</think>` at the start of
 messages everything up to the last `</think>` is dropped, as in the Qwen3
 template.
 
-Llama 3.x, SmolLM2, Qwen2.5, Granite and Phi-4-mini files have no thinking switch: `think` changes
+Llama 3.x, SmolLM2, Qwen2.5, Granite, Phi-4-mini and Gemma 4 files have no thinking switch (Gemma 4's stays off): `think` changes
 nothing. DeepSeek-R1 distills always reason first; their `<think>...</think>`
 text is passed through in `content` as Qwen3's is (with the later R1
 template the prompt already ends in `<think>\n`, so `content` starts with
@@ -115,7 +115,7 @@ with and without thinking (`make test-q35-server`, on a synthetic model).
 The rendering of system messages and earlier assistant turns for Qwen3.5 was
 not compared with the Hugging Face chat template.
 
-A Llama 3.x, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x or Phi-4-mini GGUF file (ARM64 engine) brings its own
+A Llama 3.x, SmolLM2, Qwen2 / Qwen2.5, Granite 3.x, Phi-4-mini or Gemma 4 GGUF file brings its own
 template, which the engine recognizes when it loads the file
 ([aarch64/DESIGN.md](../aarch64/DESIGN.md#llama-3x-and-qwen2-aarch64archs)).
 Its READY frame then names the template's kind and the ids of its special
@@ -134,6 +134,7 @@ special tokens as ids, role names and the template's other text as text.
 | SmolLM2 | ChatML with SmolLM's default system message ("You are a helpful AI assistant named SmolLM, trained by Hugging Face") when the first message is not a system message |
 | Granite 3.0 / 3.1 | `<\|start_of_role\|>system<\|end_of_role\|>` with the first system message or Granite's default one ("Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."), then every other message as `<\|start_of_role\|>role<\|end_of_role\|>` content, each followed by `<\|end_of_text\|>` and a space; no tools or documents. `<\|end_of_text\|>` is token 0 of Granite's vocabulary, so READY's third id is 0 |
 | Phi-4-mini (phi3) | every message as `<\|role\|>` content `<\|end\|>` (`<\|system\|>`, `<\|user\|>`, `<\|assistant\|>`), no newlines, contents as they are, no default system message; the prompt ends in `<\|assistant\|>` |
+| Gemma 4 (gemma4) | `<bos>`, then every message as `<\|turn>role\n` content `<turn\|>\n` with the role `model` for an assistant, contents trimmed, an earlier answer without its thought channels (`<\|channel>...<channel\|>`), answers in a row as one turn; the prompt ends in `<\|turn>model\n<\|channel>thought\n<channel\|>` (thinking off; kind 12, a template without that channel, ends in `<\|turn>model\n`). One request at a time: READY grants one slot |
 
 A single user message gives the tokens of `asm-llm -p TEXT` and the CLI's
 answer (`make test-server-arch-a64`, with the stock Llama-3.2-1B-Instruct and
@@ -144,7 +145,14 @@ expects are what the files' own templates give in jinja2). `/v1/decide` writes i
 prompt in the same template. `/v1/systemone` is for Kev models only.
 The Phi-4-mini template is checked against the file's own template on a
 generated model (`make test-phi3-a64`) and in `archtmpl_test.go`; no real
-Phi-4-mini file has been through the server.
+Phi-4-mini file has been through the server. The Gemma 4 template is
+checked in `archtmpl_test.go` against the file's own template (rendered by
+hand from its jinja: system turn, trimming, thought channels, answers in a
+row) and on a generated model through the server on both engines (one
+message, streamed and not: the CLI's bytes); with the real
+gemma-4-12B-it Q8_0 file on an Apple M5 Max (ARM64 engine, Linux container)
+the server answered "The capital of France is Paris." as the CLI does, and
+a system message plus a question, streamed, in one word.
 
 ## Embeddings and reranking (`/v1/embeddings`, `/v1/rerank`)
 
@@ -657,8 +665,8 @@ to the model as before.
 - Models with DeltaNet layers (Qwen3.5, Qwen3.6) need a draft of their own
   family (Qwen3.5-0.8B); the ARM engine keeps the last 17 recurrent states
   to go back to after a rejected draft (63 MB each for Qwen3.6-35B-A3B).
-  The x86 Qwen3.5 build cannot check drafts yet; the server then generates
-  alone and logs it.
+  The x86 Qwen3.5 build cannot check drafts yet, and neither engine checks
+  them for Gemma 4; the server then generates alone and logs it.
 - `/metrics`: `asmllm_spec_requests_total`, `asmllm_spec_rounds_total`
   (verify passes), `asmllm_spec_drafted_total`, `asmllm_spec_accepted_total`,
   `asmllm_spec_emitted_total`.
