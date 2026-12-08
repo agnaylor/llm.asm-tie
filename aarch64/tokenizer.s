@@ -354,7 +354,10 @@ tok_build_chat_prompt:
         bl      tok_tpl_chat
         ADDR    x9, g_spm                       // SentencePiece: the reply's first piece
         ldr     x10, [x9, #SPM_ON]              // loses its leading space (as llama.cpp's
-        str     x10, [x9, #SPM_STRIP]           // detokenizer has it)
+        ldr     x11, [x9, #SPM_RANK]            // detokenizer has it); not gemma4's, which
+        cmp     x11, #0                         // has no space prefix
+        csel    x10, x10, xzr, eq
+        str     x10, [x9, #SPM_STRIP]
         b       .Lcp_ret
 11:
         // Template ids from g_ctx: the v3 header's, or the Qwen3 ids (model_init)
@@ -718,8 +721,41 @@ tok_spm:
         mov     x28, #0
 7:
         ldrb    w11, [x19, x10]
+        ldr     x13, [x27, #SPM_RANK]           // gemma4: a run of newlines that is a
+        cbz     x13, 70f                        // token is one symbol (llama.cpp splits
+        cmp     w11, #10                        // the text into newline runs and the rest)
+        b.ne    70f
+        cbz     x10, 71f
+        sub     x13, x10, #1
+        ldrb    w13, [x19, x13]                 // (only where the run starts)
+        cmp     w13, #10
+        b.eq    70f
+71:
+        mov     x13, x10
+72:
+        add     x13, x13, #1
+        cmp     x13, x9
+        b.hs    73f
+        ldrb    w14, [x19, x13]
+        cmp     w14, #10
+        b.eq    72b
+73:
+        sub     x13, x13, x10
+        stp     x9, x10, [sp, #-32]!
+        stp     x12, x13, [sp, #16]
+        add     x0, x19, x10
+        mov     x1, x13
+        bl      tok_spm_find
+        ldp     x12, x13, [sp, #16]
+        ldp     x9, x10, [sp], #32
+        mov     x11, #1
+        cmp     x0, #0
+        csel    x11, x13, x11, ge
+        b       74f
+70:
         lsr     w11, w11, #4
         ldrb    w11, [x12, x11]
+74:
         sub     x13, x9, x10
         cmp     x11, x13
         csel    x11, x11, x13, ls
@@ -864,9 +900,11 @@ tok_spm:
 tok_spm_pair:
         tbnz    x0, #63, 9f
         tbnz    x1, #63, 9f
-        stp     x29, x30, [sp, #-32]!
+        stp     x29, x30, [sp, #-48]!
         mov     x29, sp
         stp     x0, x1, [sp, #16]
+        ldr     x9, [x27, #SPM_RANK]
+        cbnz    x9, 30f
         add     x9, x20, x0, lsl #4
         add     x10, x20, x1, lsl #4
         ldp     w11, w12, [x9]
@@ -876,6 +914,7 @@ tok_spm_pair:
         bl      tok_spm_find
         tbnz    x0, #63, 8f
         ldr     w2, [x23, x0, lsl #2]           // score key
+20:
         ldp     x3, x4, [sp, #16]
         add     x9, x20, x3, lsl #4
         add     x10, x20, x4, lsl #4
@@ -903,13 +942,68 @@ tok_spm_pair:
         add     x12, x21, x7, lsl #4
         stp     x5, x6, [x12]
 8:
-        ldp     x29, x30, [sp], #32
+        ldp     x29, x30, [sp], #48
 9:
         ret
+        // gemma4: the pair's merge rank by the two symbols' token ids (SPM_RANK,
+        // gguf.s gg_gm_ranks); key ~rank: the lowest rank first, then the
+        // leftmost pair, as llama.cpp's BPE queue. No pair across a newline
+        // run's edge, none where a side is no token or the two are no merge.
+30:
+        add     x9, x20, x0, lsl #4
+        add     x10, x20, x1, lsl #4
+        ldr     w11, [x9]
+        ldr     w12, [x10]
+        ldrb    w11, [x19, x11]
+        ldrb    w12, [x19, x12]
+        cmp     w11, #10
+        cset    w11, eq
+        cmp     w12, #10
+        cset    w12, eq
+        cmp     w11, w12
+        b.ne    8b
+        ldp     w11, w12, [x9]
+        add     x0, x19, x11
+        mov     x1, x12
+        bl      tok_spm_find
+        tbnz    x0, #63, 8b
+        str     x0, [sp, #32]                   // left id
+        ldr     x10, [sp, #24]
+        add     x10, x20, x10, lsl #4
+        ldp     w11, w12, [x10]
+        add     x0, x19, x11
+        mov     x1, x12
+        bl      tok_spm_find
+        tbnz    x0, #63, 8b
+        ldr     x2, [sp, #32]
+        orr     x3, x0, x2, lsl #32             // hash of left << 32 | right
+        movz    x4, #0x7C15
+        movk    x4, #0x7F4A, lsl #16
+        movk    x4, #0x79B9, lsl #32
+        movk    x4, #0x9E37, lsl #48            // FIB_MULT_64
+        mul     x5, x3, x4
+        lsr     x5, x5, #(64 - SPM_RBITS)
+        ror     x3, x3, #32                     // as stored: {u32 left, u32 right}
+        ldr     x6, [x27, #SPM_RANK]
+31:
+        add     x7, x6, x5, lsl #4
+        ldr     w8, [x7, #8]
+        cbz     w8, 8b
+        ldr     x9, [x7]
+        cmp     x9, x3
+        b.eq    32f
+        add     x5, x5, #1
+        and     x5, x5, #(SPM_RSLOTS - 1)
+        b       31b
+32:
+        sub     w8, w8, #1                      // rank
+        mvn     w2, w8
+        b       20b
         .size tok_spm_pair, . - tok_spm_pair
 
 // tok_spm_find(x0 bytes, x1 length) -> x0 = the token with this text, or -1.
-// Leaf; clobbers x1-x15.
+// Leaf; clobbers x1-x16.
+        .global tok_spm_find
         .type tok_spm_find, %function
 tok_spm_find:
         ADDR    x9, g_spm
@@ -932,7 +1026,8 @@ tok_spm_find:
         cmp     x3, x1
         b.lo    1b
         eor     x2, x2, x2, lsr #32
-        and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+        ldr     x16, [x9, #SPM_HMASK]
+        and     x2, x2, x16
 2:
         ldr     w3, [x10, x2, lsl #2]
         cbz     w3, 8f
@@ -956,7 +1051,7 @@ tok_spm_find:
         ret
 4:
         add     x2, x2, #1
-        and     x2, x2, #((1 << TOK_WHOLE_BITS) - 1)
+        and     x2, x2, x16
         b       2b
 8:
         mov     x0, #-1

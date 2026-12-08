@@ -421,7 +421,13 @@
 .equ SPM_BOS,               64          // 1 + BOS id when add_bos_token (default yes), 0: none
 .equ SPM_PFX,               72          // add_space_prefix (default yes)
 .equ SPM_STRIP,             80          // tok_write_stdout drops a leading space of the next piece
-.equ SPM_SIZE,              96
+.equ SPM_HMASK,             88          // slots of SPM_HASH - 1 (2^TOK_WHOLE_BITS, 2^SPM_HBITS_BIG for a large vocabulary)
+.equ SPM_RANK,              96          // Gemma 4 (tokenizer.ggml.model gemma4): merges by token pair,
+                                        //   {u32 left, u32 right, u32 1 + rank, u32 0} [SPM_RSLOTS]; 0: none
+.equ SPM_SIZE,              104
+.equ SPM_HBITS_BIG,         21          // a vocabulary of 2^(TOK_WHOLE_BITS - 1) tokens or more
+.equ SPM_RBITS,             20          // slots of SPM_RANK: 2^20 (at most 3/4 of them in use)
+.equ SPM_RSLOTS,            (1 << SPM_RBITS)
 .equ SPM_MAX_IN,            32768       // bytes of text tok_spm reads in one call (the rest is cut)
 .equ SPM_MAX_SYM,           SPM_MAX_IN + 8
 
@@ -460,3 +466,14 @@
 .equ LT_MOE_DOWN,           280         // the experts' down rows (E x dim, expert-major), K = F
 .equ LT_MOE_WT_GU,          288         // byte: weight type of LT_MOE_GU (0 Q8_0, 2 Q4_K)
 .equ LT_MOE_WT_DOWN,        289         // byte: of LT_MOE_DOWN
+.equ LT_GM_FL,              296         // Gemma 4 (gemma.inc): GMF_* of the layer
+.equ GMF_SWA,               1           //   a sliding-window layer (its head_dim, KV heads, RoPE)
+.equ GMF_V,                 2           //   attn_v present (else v is the raw k projection)
+.equ GM_CB_SHIFT,           7           // gemma_chunk (gemma.inc): up to GM_CB prompt tokens
+.equ GM_CB,                 128
+.equ GMP_NQ,                1           // gm_phase steps (gemma.inc)
+.equ GMP_AO,                2
+.equ GMP_PN,                3
+.equ GMP_GE,                4
+.equ GMP_PS,                5
+.equ GMP_RP,                6

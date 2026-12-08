@@ -713,6 +713,12 @@ q8_emb_row:
         adrp    x10, q4_repack_rows_0
         add     x10, x10, :lo12:q4_repack_rows_0
         cmp     x9, x10
+        b.eq    3f
+        adrp    x11, q4_unpack_row_k
+        add     x11, x11, :lo12:q4_unpack_row_k
+        adrp    x10, q4_repack_rows_k
+        add     x10, x10, :lo12:q4_repack_rows_k
+        cmp     x9, x10
         b.ne    8f                              // a plain copy: the file layout
         .else
         adrp    x11, q8_unpack_row_t

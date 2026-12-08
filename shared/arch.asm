@@ -55,6 +55,7 @@ extern g_tok_gpt4o
 extern rope_apply_avx2
 extern vec_add_avx2
 extern compute_rope_cs
+extern g_gm_on
 
 global arch_reset
 global arch_qk
@@ -99,6 +100,8 @@ arch_reset:
     mov     [rel g_arch_af], eax
     mov     [rel g_spm + SPM_ON], rax
     mov     [rel g_spm + SPM_STRIP], rax
+    mov     [rel g_spm + SPM_RANK], rax
+    mov     [rel g_gm_on], rax          ; no Gemma 4 model (gemma.inc)
     ret
 
 ; ----------------------------------------------------------------------------
@@ -466,6 +469,11 @@ arch_tpls:
     ; 10 Phi-4-mini: <|role|>content<|end|>, no newlines, no default
     ; system message; <|system|> for a front end's system message
     dq      tq_none, tp_pre, tp_suf, tp_close, tp_more, tp_end, tp_eot
+    ; 11 Gemma 4: <bos><|turn>user\n...<turn|>\n<|turn>model\n and an empty
+    ; thought channel (thinking off), as the file's template writes it
+    dq      tgm_start, tgm_pre, tgm_suf, tgm_close, tq_none, tgm_eot, tgm_eos
+    ; 12 Gemma 4, a template without the empty thought channel
+    dq      tgm_start, tgm_pre, tgm_suf12, tgm_close, tq_none, tgm_eot, tgm_eos
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -603,6 +611,35 @@ tp_more:
     db      0
 tp_end: TX  "<|end|>"
 tp_eot: TX  "<|endoftext|>"
+
+tgm_start:
+    TS      "<bos>"
+    db      0
+tgm_pre:
+    TS      "<|turn>"
+    TT      `user\n`
+    db      0
+tgm_suf:
+    TS      "<turn|>"
+    TT      `\n`
+    TS      "<|turn>"
+    TT      `model\n`
+    TS      "<|channel>"
+    TT      `thought\n`
+    TS      "<channel|>"
+    db      0
+tgm_suf12:
+    TS      "<turn|>"
+    TT      `\n`
+    TS      "<|turn>"
+    TT      `model\n`
+    db      0
+tgm_close:
+    TS      "<turn|>"
+    TT      `\n`
+    db      0
+tgm_eot: TX "<turn|>"
+tgm_eos: TX "<eos>"
 
 section .data
 align 8

@@ -1085,7 +1085,7 @@ model_init:
 %ifndef BARE_METAL
     ; KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16,
     ; 3 --kv q8 -> 0 f32, 1 f16, 2 q8): head_dim > 256 keeps 32 bits; q8
-    ; needs head_dim <= 128, as on ARM
+    ; needs head_dim <= 128 and not Gemma 4, as on ARM
     mov     eax, [rel g_kv_f16]
     mov     rcx, [rbx + CTX_HEAD_DIM]
     cmp     rcx, 256
@@ -1099,6 +1099,10 @@ model_init:
     jne     .kv_h16
     cmp     rcx, 128
     ja      .err_kvq8
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4: its own KV store (gemma.inc), f32 and f16
+    jne     .err_kvq8
+%endif
     mov     eax, 2
     jmp     .kv_hs
 .kv_h16:
@@ -1503,6 +1507,8 @@ model_check:
 %if ARCH_GG
     cmp     qword [rel g_arch_flags], 0 ; a GGUF file of another family: its template
     jne     .mc_vocab_ok                ; ids were found by text (gguf.asm)
+    cmp     qword [rel g_gm_on], 0      ; (Gemma 4 too)
+    jne     .mc_vocab_ok
 %endif
     cmp     edx, TOK_THINK_END
     jbe     .mc_ret
@@ -1604,9 +1610,16 @@ model_check:
     add     rax, Q4_PL_TAIL             ; the layer's tail word
 .mc_nopl:
     MC_STRIDE r8, r9, 16                ; r8 = row_stride(dim) of the embedding
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4: its own layer layout, checked
+    jne     .mc_gm_stride               ; as gguf.asm lays it out
+%endif
     cmp     rax, [rdi + HDR_LAYER_STRIDE]
     lea     rax, [rel me_stride]
     ja      .mc_ret
+%if ARCH_GG
+.mc_gm_stride:
+%endif
 
     ; every section inside the file: off <= size && len <= size - off
     mov     r15, r14                    ; .mc_in bound = file size
@@ -2551,6 +2564,10 @@ kv_discard:
 ; vector in buf_x
 ; ----------------------------------------------------------------------------
 transformer_forward:
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4 (gemma.inc)
+    jne     gemma_forward
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -3421,6 +3438,44 @@ transformer_prefill:
     mov     [rel pf_q8prev], eax
 %endif
     lea     rbx, [rel g_ctx]
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4: chunks of up to GM_CB tokens
+    je      .not_gm                     ; (gemma_chunk), a lone one through
+%if PREFILL_BATCHED                     ; transformer_forward
+    mov     r15d, [rel g_prefill_batch]
+    test    r15, r15
+    jz      .gm_max
+    cmp     r15, GM_CB
+    jbe     .gm_bsz
+.gm_max:
+    mov     r15, GM_CB
+.gm_bsz:
+    cmp     r15, 2
+    jb      .per_token
+.gm_lp:
+    cmp     r13, 2
+    jb      .per_token
+    mov     rsi, r15                    ; c = min(remaining, chunk)
+    cmp     r13, rsi
+    cmovb   rsi, r13
+    xor     ecx, ecx
+    cmp     r13, rsi
+    sete    cl                          ; logits only for the last chunk
+    mov     rdi, r12
+    mov     rdx, r14
+    push    rsi
+    sub     rsp, 8
+    call    gemma_chunk
+    add     rsp, 8
+    pop     rsi
+    lea     r12, [r12 + rsi*4]
+    add     r14, rsi
+    sub     r13, rsi
+    jmp     .gm_lp
+%endif
+    jmp     .per_token
+.not_gm:
+%endif
 %if PREFILL_BATCHED
     mov     r15d, [rel g_prefill_batch]
     test    r15, r15
@@ -6531,14 +6586,22 @@ gqa_attn_ctx:
     imul    rax, rcx
     add     rax, r8
     mov     r12, rax                    ; head unit
+    add     rdx, [rel g_att_c0]         ; (0 but for a sliding window)
     shl     rdx, ATT_CHUNK_SHIFT
-    mov     [rsp + 64], rdx             ; t0
+    mov     rax, rdx
+    cmp     rax, [rel g_att_lo]         ; t0: the chunk's start, or the first
+    jae     .t0_ok                      ; position attended
+    mov     rax, [rel g_att_lo]
+.t0_ok:
+    mov     [rsp + 64], rax             ; t0
     add     rdx, ATT_CHUNK - 1
     cmp     rdx, [rsp + 72]
     jbe     .t1_ok
     mov     rdx, [rsp + 72]
 .t1_ok:
     mov     [rsp + 8], rdx              ; t1
+    cmp     qword [rel g_att_gen], 0    ; Gemma 4: single heads, this path
+    jne     .gen_item
 %if AVX1 == 0 && PREFILL_BATCHED
 %ifndef BARE_METAL
     cmp     dword [rel g_gbz_dec], 0
@@ -6547,6 +6610,7 @@ gqa_attn_ctx:
 %endif
     cmp     qword [rel ga_pair], 0
     jne     .p_item
+.gen_item:
 %endif
 
     ; kv_h = h / gqa_ratio; r13 = layer_off + kv_h * kv_head_stride (offset inside a block)
@@ -6574,6 +6638,17 @@ gqa_attn_ctx:
     xor     ecx, ecx
 %else
     mov     rcx, [rsp + 64]
+    test    ecx, KV_BLOCK_MASK          ; t0 inside a block (a sliding window):
+    jz      .sc_lp                      ; its row's address
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13
+    mov     eax, ecx
+    and     eax, KV_BLOCK_MASK
+    imul    rax, [rsp + 96]
+    add     r15, rax
 %endif
 .sc_lp:
     cmp     rcx, [rsp + 8]
@@ -6683,6 +6758,18 @@ gqa_attn_ctx:
     xor     ecx, ecx
 %else
     mov     rcx, [rsp + 64]
+    test    ecx, KV_BLOCK_MASK          ; t0 inside a block: its row's address
+    jz      .v_lp
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     rdx, rcx
+    shr     rdx, KV_BLOCK_SHIFT
+    mov     r15, [rax + rdx*8]
+    add     r15, r13
+    add     r15, [rbx + CTX_KV_V_OFF]
+    mov     eax, ecx
+    and     eax, KV_BLOCK_MASK
+    imul    rax, [rsp + 96]
+    add     r15, rax
 %endif
 .v_lp:
     cmp     rcx, [rsp + 8]
@@ -8903,6 +8990,10 @@ ga_attend:
     mov     rax, rsi
     shr     rax, ATT_CHUNK_SHIFT
     inc     rax
+    mov     r8, [rel g_att_lo]          ; chunks from the one holding the first
+    shr     r8, ATT_CHUNK_SHIFT         ; position attended (0 but for a sliding
+    mov     [rel g_att_c0], r8          ; window: gemma.inc)
+    sub     rax, r8
     mov     [rbx + CTX_GA_NCHUNK], rax
     lea     r9, [rel ga_left]
     mov     [rbx + CTX_GA_LEFT], r9
@@ -8955,6 +9046,9 @@ ga_merge:
     mov     rax, r15
     imul    rax, r12
     add     r13, rax                    ; slots of head h
+    mov     rax, [rel g_att_c0]         ; from the first chunk attended
+    imul    rax, r14
+    add     r13, rax
     ; M
     vmovss  xmm9, [r13 + rbp]
     mov     rcx, 1
@@ -9037,6 +9131,9 @@ ga_merge:
 %include "moe.inc"
 %endif
 %endif
+%if ARCH_GG
+%include "gemma.inc"
+%endif
 
 section .rodata
 %if SSE2 == 0
@@ -9061,7 +9158,7 @@ g_kv_f16_ok:
 %endif
 %ifndef BARE_METAL
 msg_err_kv16: db "error: --kv f16: this model keeps its KV cache in 32-bit floats", 10, 0
-msg_err_kvq8: db "error: --kv q8: not for this model (Qwen3.5 layers, or head_dim over 128)", 10, 0
+msg_err_kvq8: db "error: --kv q8: not for this model (Qwen3.5 or Gemma 4 layers, or head_dim over 128)", 10, 0
 %endif
 %ifdef QWEN35
 align 16
@@ -9139,6 +9236,10 @@ mc_tok_default: dd TOK_ENDOFTEXT, TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK
 %endif
 
 section .bss
+alignb 8
+g_att_lo:  resq 1                       ; ga_attend: the first position attended (0: from the
+g_att_c0:  resq 1                       ; start), its chunk; 1: single heads on the generic
+g_att_gen: resq 1                       ; path (gemma.inc sets all three per layer)
 alignb 64
 g_ctx: resb CTX_GA_SIZE                ; the struct, then its attention state
 alignb 8

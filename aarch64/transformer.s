@@ -315,6 +315,8 @@ model_init:
         mov     x0, #-5
         b       .Lmi_ret
 1:
+        ADDR    x9, g_gm_on                     // no Gemma 4 model until gguf.s says so
+        str     xzr, [x9]
         // Open .asmbin read-only
         bl      sys_openat_ro
         tbnz    x0, #63, .Lmi_err
@@ -346,7 +348,8 @@ model_init:
 .Lmi_arena:
         // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16,
         // 3 --kv q8 -> 0 f32, 1 f16, 2 q8): Qwen3.5 (DeltaNet layers) and
-        // head_dim > 256 keep 32 bits; q8 needs head_dim <= 128 (as on x86)
+        // head_dim > 256 keep 32 bits; q8 needs head_dim <= 128 and not
+        // Gemma 4 (as on x86)
         ADDR    x10, g_kv_f16
         ldr     x11, [x10]
         ldr     x9, [x19, #CTX_N_LIN]
@@ -363,6 +366,9 @@ model_init:
         b.ne    2f
         cmp     x12, #128
         b.hi    .Lmi_err_kvq
+        ADDR    x9, g_gm_on                     // Gemma 4: its own KV store
+        ldr     x9, [x9]                        // (gemma.inc), f32 and f16
+        cbnz    x9, .Lmi_err_kvq
         mov     x11, #2
         b       3f
 2:
@@ -1325,7 +1331,7 @@ model_check:
 // model_check messages (byte-identical in shared/transformer.asm)
 me_trunc:  .asciz "error: model file is shorter than its header says (truncated or incomplete copy)\n"
 msg_err_kv16: .asciz "error: --kv f16: this model keeps its KV cache in 32-bit floats\n"
-msg_err_kvq8: .asciz "error: --kv q8: not for this model (Qwen3.5 layers, or head_dim over 128)\n"
+msg_err_kvq8: .asciz "error: --kv q8: not for this model (Qwen3.5 or Gemma 4 layers, or head_dim over 128)\n"
 me_short:  .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
 me_tiedhead: .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
 me_lmhead: .asciz "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header\n"
@@ -1433,6 +1439,9 @@ model_free:
 
         .type transformer_forward, %function
 transformer_forward:
+        adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc)
+        ldr     x9, [x9, :lo12:g_gm_on]
+        cbnz    x9, gemma_forward
         stp     x29, x30, [sp, #-TF_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -1918,6 +1927,26 @@ tfb_init:
 // them; Qwen3.5 layers too: DeltaNet layers and the attention output gate)
         .type tfb_setup, %function
 tfb_setup:
+        adrp    x9, g_gm_on                     // Gemma 4: one sequence; prompt chunks
+        ldr     x9, [x9, :lo12:g_gm_on]         // of its own (gemma_chunk, gemma.inc)
+        cbz     x9, 1f                          // where the kernel reads them
+        cbnz    x2, 2f                          // (0, else -1)
+        stp     x29, x30, [sp, #-32]!
+        str     x19, [sp, #16]
+        bl      q8b_pf_supported
+        cbz     x0, 3f
+        ADDR    x19, g_ctx                      // Q4_K rows: where the kernel reads
+        bl      pf_q4_sel                       // them in a chunk
+3:
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        cbz     x0, 2f
+        mov     x0, #0
+        ret
+2:
+        mov     x0, #-1
+        ret
+1:
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -2075,6 +2104,7 @@ tfb_setup:
         .equ    PH_RES_FIN, 6                   // x += xb; x = rmsnorm(x, final_norm); quantize x
         .equ    PH_DN_PRE, 7                    // DeltaNet: a, b; silu(conv out); l2norm q, k
         .equ    PH_DN_POST, 8                   // DeltaNet: z = silu(z) * o; quantize z
+        .equ    PH_GM, 9                        // Gemma 4: gm_phase (gemma.inc)
 
 .macro  SLOTP reg, field
         ldr     \reg, [x19, #(\field - TFB_LO)]
@@ -2147,6 +2177,8 @@ tfb_phase_one:
         b.eq    .Lph_dn_pre
         cmp     x23, #PH_DN_POST
         b.eq    .Lph_dn_post
+        cmp     x23, #PH_GM
+        b.eq    .Lph_gm
 .Lph_in:
         SLOTP   x0, CTX_BUF_XB
         SLOTP   x1, CTX_BUF_X
@@ -2227,6 +2259,10 @@ tfb_phase_one:
         ADDR    x9, tfb_n
         ldr     x3, [x9]
         bl      q8b_quant
+        b       .Lph_done
+.Lph_gm:
+        mov     x0, x22
+        bl      gm_phase
         b       .Lph_done
 .Lph_dn_pre:
         // as deltanet_layer, for this token: a[h] = W_a[h] . xb, b[h] =
@@ -2726,6 +2762,9 @@ tfb_copy:
         .equ    TP_POS, 64                      // u64[TFB_PF_MAX] positions
         .equ    TP_FRAME, (TP_POS + 8 * TFB_PF_MAX)
 tfb_prefill:
+        adrp    x9, g_gm_on                     // Gemma 4: GM_CB tokens at a time
+        ldr     x9, [x9, :lo12:g_gm_on]
+        cbnz    x9, .Ltp_gm
         mov     x3, #0
 tfb_verify:
         sub     sp, sp, #TP_FRAME
@@ -2840,6 +2879,42 @@ tfb_verify:
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp]
         add     sp, sp, #TP_FRAME
+        ret
+// Gemma 4: pieces of up to GM_CB tokens through gemma_chunk, a lone last
+// token through transformer_forward (no logits either way)
+.Ltp_gm:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x2
+1:
+        cbz     x20, 3f
+        cmp     x20, #1
+        b.eq    2f
+        mov     x1, #GM_CB
+        cmp     x20, x1
+        csel    x1, x20, x1, lo
+        str     x1, [sp, #40]
+        mov     x0, x19
+        mov     x2, x21
+        bl      gemma_chunk
+        ldr     x1, [sp, #40]
+        add     x19, x19, x1, lsl #2
+        add     x21, x21, x1
+        sub     x20, x20, x1
+        b       1b
+2:
+        ldr     w0, [x19]
+        mov     x1, x21
+        mov     x2, #0
+        bl      transformer_forward
+3:
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
+        ldp     x29, x30, [sp], #48
         ret
         .size tfb_prefill, . - tfb_prefill
 
@@ -3257,6 +3332,8 @@ tfb_phase: .skip  8
 tfb_lt:    .skip  8
 tfb_kvb:   .skip  8
 ga_pair:  .skip  8
+g_att_lo: .skip  8                              // ga_attend: the first position attended (0:
+g_att_c0: .skip  8                              // from the start), its chunk (gemma.inc)
 ga_blk:   .skip  8                              // ga_attend: items of ga_block_range
 ga_nchunk: .skip 8                              // ga_attend: chunks of ATT_CHUNK positions (0: none)
 tfb_nolm: .skip  8
@@ -3915,13 +3992,23 @@ gqa_attn_range:
         cbz     x11, 11f
         lsr     x10, x9, #ATT_CHUNK_SHIFT
         add     x10, x10, #1
+        adrp    x11, g_att_c0                   // from the chunk of the first position
+        ldr     x11, [x11, :lo12:g_att_c0]      // attended (0 but for a sliding window)
+        sub     x10, x10, x11
 11:
         ldr     x12, [sp, #GA_CH]
         cmp     x12, x10
         b.hs    .Lga_next                       // batch: past this sequence's chunks
-        lsl     x13, x12, #ATT_CHUNK_SHIFT
-        str     x13, [sp, #GA_T0]
+        adrp    x13, g_att_c0
+        ldr     x13, [x13, :lo12:g_att_c0]
+        add     x13, x13, x12
+        lsl     x13, x13, #ATT_CHUNK_SHIFT
         add     x14, x13, #(ATT_CHUNK - 1)
+        adrp    x15, g_att_lo                   // t0: the chunk's start, or the first
+        ldr     x15, [x15, :lo12:g_att_lo]      // position attended
+        cmp     x13, x15
+        csel    x13, x13, x15, hs
+        str     x13, [sp, #GA_T0]
         cmp     x14, x9
         csel    x14, x14, x9, ls
         str     x14, [sp, #GA_T1]
@@ -5817,6 +5904,12 @@ ga_attend:
         stp     x2, x3, [sp, #48]
         lsr     x19, x1, #ATT_CHUNK_SHIFT
         add     x19, x19, #1                    // chunks of 0..pos
+        ADDR    x9, g_att_lo                    // from the chunk holding the first position
+        ldr     x9, [x9]                        // attended (0 but for a sliding window:
+        lsr     x9, x9, #ATT_CHUNK_SHIFT        // gemma.inc)
+        ADDR    x10, g_att_c0
+        str     x9, [x10]
+        sub     x19, x19, x9
         ADDR    x9, tfb_mode
         ldr     x9, [x9]
         cbnz    x9, 3f
@@ -6293,3 +6386,5 @@ g_q6w:  .skip   8                               // weight type 3: the Q6_K rows 
 g_q6nq8: .skip  8                               // ... 1: no Q8_0 matrix besides them (the LM head)
 g_q4mw: .skip   8                               // weight type 4: the Q4_K rows (q6k.inc q6m_range)
 g_q6split: .skip 8                              // ... its first Q6_K row (at g_q6w + row * row bytes)
+
+        .include "gemma.inc"

@@ -1610,6 +1610,10 @@ run_spec:
         ldr     x11, [x11]
         cmp     x11, #0
         csel    x10, xzr, x10, eq
+        ADDR    x11, g_gm_on                    // Gemma 4: its prompt chunks keep no
+        ldr     x11, [x11]                      // logits but the last
+        cmp     x11, #0
+        csel    x10, xzr, x10, ne
         STQ     x10, spec_acc
         b       .Lsp_reply
 

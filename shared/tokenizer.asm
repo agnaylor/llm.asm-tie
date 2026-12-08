@@ -341,7 +341,10 @@ tok_build_chat_prompt:
     mov     rcx, r14
     call    tok_tpl_chat
     mov     rcx, [rel g_spm + SPM_ON]   ; SentencePiece: the reply's first piece
-    mov     [rel g_spm + SPM_STRIP], rcx ; loses its leading space (llama.cpp's detokenizer)
+    xor     edx, edx                    ; loses its leading space (llama.cpp's detokenizer);
+    cmp     qword [rel g_spm + SPM_RANK], 0 ; not gemma4's, which has no space prefix
+    cmovne  rcx, rdx
+    mov     [rel g_spm + SPM_STRIP], rcx
     jmp     .done
 .qwen_tpl:
 %endif
@@ -816,8 +819,45 @@ tok_spm:
     lea     rdx, [rel tok_u8len]
 .sym:
     movzx   eax, byte [rbx + r10]
+    cmp     qword [rel g_spm + SPM_RANK], 0 ; gemma4: a run of newlines that is a
+    je      .sym_c                      ; token is one symbol (llama.cpp splits the
+    cmp     al, 10                      ; text into newline runs and the rest)
+    jne     .sym_c
+    test    r10, r10
+    jz      .nl_run
+    cmp     byte [rbx + r10 - 1], 10    ; (only where the run starts)
+    je      .sym_c
+.nl_run:
+    mov     rcx, r10
+.nl:
+    inc     rcx
+    cmp     rcx, r9
+    jae     .nl_end
+    cmp     byte [rbx + rcx], 10
+    je      .nl
+.nl_end:
+    sub     rcx, r10
+    push    r9
+    push    r10
+    push    r11
+    push    rdx
+    push    rcx
+    lea     rdi, [rbx + r10]
+    mov     rsi, rcx
+    call    tok_spm_find
+    pop     rcx
+    pop     rdx
+    pop     r11
+    pop     r10
+    pop     r9
+    test    rax, rax
+    mov     eax, 1
+    cmovns  eax, ecx
+    jmp     .sym_n
+.sym_c:
     shr     eax, 4
     movzx   eax, byte [rdx + rax]
+.sym_n:
     mov     rcx, r9
     sub     rcx, r10
     cmp     rax, rcx
@@ -998,6 +1038,8 @@ tok_spm_pair:
     js      .ret
     test    rsi, rsi
     js      .ret
+    cmp     qword [rel g_spm + SPM_RANK], 0
+    jne     .rank
     push    rdi
     push    rsi
     mov     r8, rdi
@@ -1016,6 +1058,7 @@ tok_spm_pair:
     js      .ret
     mov     rcx, [rel g_spm + SPM_KEY]
     mov     ecx, [rcx + rax*4]          ; score key
+.key:
     mov     r8, rdi
     shl     r8, 4
     mov     r9, rsi
@@ -1054,6 +1097,73 @@ tok_spm_pair:
     mov     [r12 + rcx + 8], rdx
 .ret:
     ret
+    ; gemma4: the pair's merge rank, by the two symbols' token ids (SPM_RANK,
+    ; gguf.asm gg_gm_ranks); key ~rank: the lowest rank first, then the
+    ; leftmost pair, as llama.cpp's BPE queue. No pair across a newline run's
+    ; edge, and none where a side is no token or the two are no merge.
+.rank:
+    mov     r8, rdi
+    shl     r8, 4
+    mov     r9, rsi
+    shl     r9, 4
+    mov     eax, [rbp + r8]
+    mov     ecx, [rbp + r9]
+    movzx   eax, byte [rbx + rax]
+    movzx   ecx, byte [rbx + rcx]
+    cmp     eax, 10
+    sete    al
+    cmp     ecx, 10
+    sete    cl
+    cmp     al, cl
+    jne     .ret
+    push    rdi
+    push    rsi
+    mov     eax, [rbp + r8]
+    mov     esi, [rbp + r8 + 4]
+    lea     rdi, [rbx + rax]
+    call    tok_spm_find
+    test    rax, rax
+    js      .r_none
+    push    rax
+    mov     rsi, [rsp + 8]
+    shl     rsi, 4
+    mov     eax, [rbp + rsi]
+    mov     esi, [rbp + rsi + 4]
+    lea     rdi, [rbx + rax]
+    call    tok_spm_find
+    pop     rdx                         ; left id
+    test    rax, rax
+    js      .r_none
+    shl     rdx, 32                     ; hash of left << 32 | right
+    or      rdx, rax
+    mov     rcx, FIB_MULT_64
+    imul    rcx, rdx
+    shr     rcx, 64 - SPM_RBITS
+    rol     rdx, 32                     ; as stored: {u32 left, u32 right}
+    mov     r9, [rel g_spm + SPM_RANK]
+.r_probe:
+    mov     r10, rcx
+    shl     r10, 4
+    add     r10, r9
+    mov     eax, [r10 + 8]
+    test    eax, eax
+    jz      .r_none
+    cmp     [r10], rdx
+    je      .r_found
+    inc     ecx
+    and     ecx, SPM_RSLOTS - 1
+    jmp     .r_probe
+.r_found:
+    pop     rsi
+    pop     rdi
+    dec     eax                         ; rank
+    not     eax
+    mov     ecx, eax
+    jmp     .key
+.r_none:
+    pop     rsi
+    pop     rdi
+    ret
 
 ; tok_spm_find(rdi bytes, rsi length) -> rax = the token with this text, or
 ; -1. Clobbers rcx, rdx, r8-r11.
@@ -1076,7 +1186,7 @@ tok_spm_find:
     mov     rdx, rax
     shr     rdx, 32
     xor     rax, rdx
-    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    and     rax, [rel g_spm + SPM_HMASK]
 .probe:
     mov     ecx, [r9 + rax*4]
     test    ecx, ecx
@@ -1104,7 +1214,7 @@ tok_spm_find:
     pop     rbx
 .next:
     inc     eax
-    and     eax, (1 << TOK_WHOLE_BITS) - 1
+    and     rax, [rel g_spm + SPM_HMASK]
     jmp     .probe
 .none:
     mov     rax, -1

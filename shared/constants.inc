@@ -246,6 +246,36 @@
 %define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)
 %define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
 %define TOK_WHOLE_BITS      19          ; slots of the whole-token hash (g_tok_whole)
+; Gemma 4 layers (gemma.inc g_gm_lt, filled by gguf.asm gg_walk_gm / gg_publish):
+; addresses of the layer's tensors, then flags
+%define GM_AN               0           ; attn_norm [dim]
+%define GM_QN               8           ; attn_q_norm [head_dim]
+%define GM_KN               16          ; attn_k_norm [head_dim]
+%define GM_FN               24          ; ffn_norm [dim]
+%define GM_PA               32          ; post_attention_norm [dim]
+%define GM_PF               40          ; post_ffw_norm [dim]
+%define GM_OS               48          ; layer_output_scale (one float)
+%define GM_WQ               56          ; q | k | v rows (Q8_0), v absent where k is v
+%define GM_WO               64          ; attn_output
+%define GM_WG               72          ; ffn_gate | ffn_up rows
+%define GM_WD               80          ; ffn_down
+%define GM_FL               88          ; GMF_*
+%define GM_WT               96          ; engine weight types (0 Q8_0, 2 Q4_K): bytes q|k|v, o, gate|up, down
+%define GM_LT_SZ            104
+%define GMF_SWA             1           ; sliding-window layer (its head_dim, KV heads, RoPE)
+%define GMF_V               2           ; attn_v present (else v is the raw k projection)
+%ifdef BARE_METAL
+%define GM_CB_SHIFT 5                   ; gemma_chunk (gemma.inc): up to GM_CB prompt tokens
+%else
+%define GM_CB_SHIFT 7                   ; (= PREFILL_BATCH_MAX: one weight pass per 128 tokens)
+%endif
+%define GM_CB (1 << GM_CB_SHIFT)
+%define GMP_NQ 1                        ; gm_phase steps (gemma.inc)
+%define GMP_AO 2
+%define GMP_PN 3
+%define GMP_GE 4
+%define GMP_PS 5
+%define GMP_RP 6
 %define TPL_ITEMS           12          ; items per chat template sequence (g_tpl_seq)
 %define TPL_SEQS            5           ; sequences per template: start, user prefix, generation
                                         ; prompt, end of an assistant turn, more tokens (READY)
@@ -262,7 +292,13 @@
 %define SPM_BOS             64          ; 1 + BOS id when add_bos_token (default yes), 0: none
 %define SPM_PFX             72          ; add_space_prefix (default yes)
 %define SPM_STRIP           80          ; tok_write_stdout drops a leading space of the next piece
-%define SPM_SIZE            96
+%define SPM_HMASK           88          ; slots of SPM_HASH - 1 (2^TOK_WHOLE_BITS, 2^SPM_HBITS_BIG for a large vocabulary)
+%define SPM_RANK            96          ; Gemma 4 (tokenizer.ggml.model gemma4): merges by token pair,
+                                        ;   {u32 left, u32 right, u32 1 + rank, u32 0} [SPM_RSLOTS]; 0: none
+%define SPM_SIZE            104
+%define SPM_HBITS_BIG       21          ; a vocabulary of 2^(TOK_WHOLE_BITS - 1) tokens or more
+%define SPM_RBITS           20          ; slots of SPM_RANK: 2^20 (at most 3/4 of them in use)
+%define SPM_RSLOTS          (1 << SPM_RBITS)
 %define SPM_MAX_IN          32768       ; bytes of text tok_spm reads in one call (the rest is refused)
 %define SPM_MAX_SYM         (SPM_MAX_IN + 8)
 

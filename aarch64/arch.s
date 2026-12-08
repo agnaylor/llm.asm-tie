@@ -317,6 +317,11 @@ arch_tpls:
         // 10 Phi-4-mini: <|role|>content<|end|>, no newlines, no default
         // system message; <|system|> for a front end's system message
         .quad   tq_none, tp_pre, tp_suf, tp_close, tp_more, tp_end, tp_eot
+        // 11 Gemma 4: <bos><|turn>user\n...<turn|>\n<|turn>model\n and an empty
+        // thought channel (thinking off), as the file's template writes it
+        .quad   tgm_start, tgm_pre, tgm_suf, tgm_close, tq_none, tgm_eot, tgm_eos
+        // 12 Gemma 4, a template without the empty thought channel
+        .quad   tgm_start, tgm_pre, tgm_suf12, tgm_close, tq_none, tgm_eot, tgm_eos
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -455,6 +460,35 @@ tp_more:
         .byte   0
 tp_end: TX      "<|end|>"
 tp_eot: TX      "<|endoftext|>"
+
+tgm_start:
+        TS      "<bos>"
+        .byte   0
+tgm_pre:
+        TS      "<|turn>"
+        TT      "user\n"
+        .byte   0
+tgm_suf:
+        TS      "<turn|>"
+        TT      "\n"
+        TS      "<|turn>"
+        TT      "model\n"
+        TS      "<|channel>"
+        TT      "thought\n"
+        TS      "<channel|>"
+        .byte   0
+tgm_suf12:
+        TS      "<turn|>"
+        TT      "\n"
+        TS      "<|turn>"
+        TT      "model\n"
+        .byte   0
+tgm_close:
+        TS      "<turn|>"
+        TT      "\n"
+        .byte   0
+tgm_eot: TX     "<turn|>"
+tgm_eos: TX     "<eos>"
 
         .data
         .balign 8

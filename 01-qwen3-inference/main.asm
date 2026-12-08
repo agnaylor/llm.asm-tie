@@ -201,6 +201,7 @@ extern g_q4kf_off
 extern transformer_forward_batch
 extern transformer_q4kf_ok
 extern transformer_decode_batch
+extern g_gm_on
 extern kv_reserve
 extern kv_discard
 %endif
@@ -2856,6 +2857,10 @@ spec_batch_ok:
     sub     rsp, 8
     lea     rcx, [rel g_ctx]
     xor     eax, eax
+%if ARCH_GG
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4: its prompt chunks keep no logits but the last
+    jne     .r
+%endif
     cmp     qword [rcx + CTX_BB_X], 0
     je      .r
     cmp     dword [rel g_prefill_batch], 1
@@ -4301,6 +4306,8 @@ ws_init:
     mov     r12d, [rel opt_slots]
     cmp     r12d, 2
     jb      .out
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4: one sequence (gemma.inc)
+    jne     .out
     cmp     qword [rbx + CTX_BB_X], 0   ; batched buffers (transformer_forward_batch)
     je      .out
     mov     eax, [rbx + CTX_Q4_LAYERS]  ; the batched matmul is Q8_0 only (and the

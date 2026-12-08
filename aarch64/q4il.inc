@@ -448,3 +448,80 @@ q4_unpack_row_0:
         b.ne    1b
         ret
         .size q4_unpack_row_0, . - q4_unpack_row_0
+
+// ----------------------------------------------------------------------------
+// q4_unpack_row_k(x0 interleaved base, x1 row, x2 K, x3 dst): the reverse of
+// q4_repack_rows_k for one row (token lookups in an interleaved Q4_K
+// embedding: Gemma 4): the row in the plain layout, K/2 code bytes, then per
+// super-block {d, dmin, 8 x (sc low 4 bits | m low 4 bits << 4), u32 of the
+// high bits: sc j at 2j, m j at 16 + 2j}. Leaf; clobbers x3, x6-x17.
+// ----------------------------------------------------------------------------
+        .type q4_unpack_row_k, %function
+q4_unpack_row_k:
+        add     x9, x2, x2, lsl #2
+        add     x9, x9, x2, lsl #5
+        lsr     x9, x9, #4                      // group stride = K/256 * 592
+        lsr     x10, x2, #8                     // super-blocks
+        lsr     x12, x1, #2
+        madd    x15, x12, x9, x0                // group base -> super-block ptr
+        and     x13, x1, #3                     // r
+        mov     x14, x3                         // codes
+        add     x7, x3, x2, lsr #1              // headers
+1:
+        add     x6, x15, x13, lsl #1
+        ldrh    w17, [x6]
+        strh    w17, [x7]                       // d
+        ldrh    w17, [x6, #8]
+        strh    w17, [x7, #2]                   // dmin
+        add     x15, x15, #16
+        mov     w16, #0                         // high bits
+        mov     x12, #0                         // pair p: sub-blocks 2p, 2p+1
+2:
+        add     x6, x15, x13, lsl #2
+        ldr     w17, [x6]
+        ldr     w11, [x6, #16]
+        stp     w17, w11, [x14]
+        ldr     w17, [x6, #32]
+        ldr     w11, [x6, #48]
+        stp     w17, w11, [x14, #8]
+        ldr     w17, [x6, #64]
+        ldr     w11, [x6, #80]
+        stp     w17, w11, [x14, #16]
+        ldr     w17, [x6, #96]
+        ldr     w11, [x6, #112]
+        stp     w17, w11, [x14, #24]
+        add     x6, x15, x13
+        add     x9, x7, x12, lsl #1
+        lsl     w3, w12, #2                     // 2j for j = 2p
+        ldrb    w17, [x6, #128]                 // sc 2p
+        ldrb    w11, [x6, #136]                 // m 2p
+        and     w8, w17, #15
+        bfi     w8, w11, #4, #4
+        strb    w8, [x9, #4]
+        lsr     w17, w17, #4
+        lsr     w11, w11, #4
+        orr     w17, w17, w11, lsl #16
+        lsl     w17, w17, w3
+        orr     w16, w16, w17
+        add     w3, w3, #2                      // j = 2p + 1
+        ldrb    w17, [x6, #132]                 // sc 2p+1
+        ldrb    w11, [x6, #140]                 // m 2p+1
+        and     w8, w17, #15
+        bfi     w8, w11, #4, #4
+        strb    w8, [x9, #5]
+        lsr     w17, w17, #4
+        lsr     w11, w11, #4
+        orr     w17, w17, w11, lsl #16
+        lsl     w17, w17, w3
+        orr     w16, w16, w17
+        add     x14, x14, #32
+        add     x15, x15, #Q4I_PAIR
+        add     x12, x12, #1
+        cmp     x12, #4
+        b.lo    2b
+        str     w16, [x7, #12]
+        add     x7, x7, #16
+        subs    x10, x10, #1
+        b.ne    1b
+        ret
+        .size q4_unpack_row_k, . - q4_unpack_row_k
