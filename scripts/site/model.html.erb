@@ -220,6 +220,43 @@
   </table></div>
 <% end -%>
   <p class="note">llama.cpp keeps its KV cache in 16-bit by default; TIE's is 32-bit, which costs it most at long context. Method and every table: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">BENCHMARKS.md</a>. What was checked on which hardware: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">VERIFICATION.md</a>.</p>
+<% if (d = f['drafting']) -%>
+
+  <h3 id="drafting">Drafting</h3>
+<% d['text'].each do |para| -%>
+  <p><%= md para %></p>
+<% end -%>
+<% if d['table'] -%>
+  <div class="table-scroll wide"><table class="bench sizing drafting">
+    <thead><tr><th>Model</th><th>Alone → drafting</th><th>Faster</th><th>Where</th></tr></thead>
+    <tbody>
+<% d['table'].each do |t| -%>
+      <tr><td class="k"><%= md t['model'] %></td><td class="n"><%= h t['tok_s'] %></td><td class="n"><%= h t['x'] %></td><td class="q"><%= md t['where'] %></td></tr>
+<% end -%>
+    </tbody>
+  </table></div>
+  <p class="note"><%= md d['table_note'] %></p>
+<% end -%>
+<% if (rc = d['recipe']) -%>
+  <h4 id="drafting-run"><%= h rc['title'] %> <%= badge(rc['status'] || 'untested') %></h4>
+  <p><%= md rc['text'] %></p>
+  <%= cmd(rc['code']) %>
+<% if rc['check'] -%>
+  <%= cmd(rc['check'], rc['check_label']) %>
+<% end -%>
+<% if rc['answer'] -%>
+  <p class="cmd-label"><%= md rc['answer_label'] %></p>
+  <pre class="snippet out"><code><%= h rc['answer'].chomp %></code></pre>
+<% end -%>
+<% end -%>
+<% if d['caveats'] -%>
+  <ul class="gotchas">
+<% d['caveats'].each do |c| -%>
+    <li><%= md c %></li>
+<% end -%>
+  </ul>
+<% end -%>
+<% end -%>
 
 <% unless how.empty? -%>
   <h2 id="how">How it works and what's non-obvious</h2>

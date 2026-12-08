@@ -157,6 +157,27 @@ speed:
     where: r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads
     vcpu: 16
     tok_s: 50.5
+drafting:
+  text:
+    - >-
+      Drafting gives a big model a small helper from its own family: the helper guesses the next few tokens and
+      the big model checks them all in one pass, keeping those it would have written itself. The answer stays
+      the big model's own, byte for byte. [How it works, on the Qwen3 page](/models/qwen3/#drafting).
+    - >-
+      It doesn't help this model yet, most likely because Qwen3.6-35B-A3B already reads only about 3B weights
+      per token, so the 0.8B helper's own steps are large next to it, and checking several tokens at once wakes
+      up more experts than one token does. With Qwen3.5-0.8B as the helper it was a little slower than the model alone, even
+      when the big model kept 90% of the guesses. Leave `DRAFT_MODEL_PATH` unset.
+  table:
+    - model: Qwen3.6-35B-A3B, UD-Q4_K_M
+      tok_s: 61.1 → 56.5
+      x: 0.92x
+      where: m8g.4xlarge (AWS Graviton4, 16 vCPU), 3 guesses a pass
+    - model: Qwen3.6-35B-A3B, UD-Q4_K_M
+      tok_s: 61.3 → 58.7
+      x: 0.96x
+      where: m8g.4xlarge, up to 4 guesses, cut below 0.6
+  table_note: "Writing speed in tok/s, one request, Qwen3.5-0.8B Q8_0 as the helper, both at 16 threads, measured with the engine. The x86-64 build can't check guesses for this model yet: the server then writes without the helper and says so in its log. [BENCHMARKS.md](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#speculative-decoding-december-2026)"
 how: [terms, q8, threads, tiers]
 how_extra:
   - title: Same input, same output
