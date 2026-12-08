@@ -64,6 +64,7 @@ class Page
   def badge(status)
     case status
     when 'tested' then %(<span class="badge ok">verified</span>)
+    when 'next' then %(<span class="badge warn">next release</span>)
     when 'untested' then %(<span class="badge warn">needs verification</span>)
     when 'unshipped' then %(<span class="badge off">not shipped</span>)
     else ''
@@ -565,6 +566,45 @@ class Page
 
   def speed_none_usable?
     !speed.empty? && speed.none? { |s| speed_rank(s) >= 1 }
+  end
+
+  # The endpoints of "Call it". A family with `structured:` gets structured
+  # output (docs/STRUCTURED.md) after its chat completions: document field
+  # extraction with a JSON Schema, and the answer it gave.
+  STRUCTURED_SCHEMA = <<~JSON.chomp
+    {"type": "object",
+     "properties": {
+       "invoice_number": {"type": "string"},
+       "date": {"type": "string", "format": "date"},
+       "total": {"type": "number", "minimum": 0},
+       "currency": {"enum": ["USD", "EUR", "GBP"]},
+       "paid": {"type": "boolean"}},
+     "required": ["invoice_number", "date", "total", "currency", "paid"],
+     "additionalProperties": false}
+  JSON
+  def structured_endpoint(st)
+    doc = 'ACME Industrial Supply Co., INVOICE No. INV-20931, Date: 2026-03-14. ' \
+          'Bearings 124.00, bolts 55.50, gaskets 82.50; tax 22.93; TOTAL DUE (USD) 284.93. Payment received: no.'
+    code = "curl -s http://$HOST:8080/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" \\\n" \
+           "  -H 'Content-Type: application/json' -d '{\n" \
+           "  \"messages\": [{\"role\": \"user\", \"content\": \"Extract the invoice fields.\\n\\n#{doc}\"}],\n" \
+           "  \"response_format\": {\"type\": \"json_schema\", \"json_schema\": {\"name\": \"invoice\", \"strict\": true, \"schema\":\n" +
+           STRUCTURED_SCHEMA.lines.map { |l| "    #{l}" }.join.chomp + "}}}'"
+    e = { 'path' => 'POST /v1/chat/completions, structured', 'status' => st['status'] || 'untested',
+          'text' => 'For field extraction: with `response_format` `json_schema` the reply is JSON of the schema, ' \
+                    'checked token by token as it is written, so a reply that ends with `finish_reason` `stop` always ' \
+                    'parses and matches; `{"type": "json_object"}` asks for any JSON object. The schema subset and its limits: ' \
+                    '[STRUCTURED.md](https://github.com/jpr5/llm.asm/blob/main/docs/STRUCTURED.md).',
+          'code' => code }
+    e.merge!('answer_label' => st['answer_label'], 'answer' => st['answer']) if st['answer']
+    e
+  end
+
+  def endpoints
+    list = f['endpoints'] || []
+    return list unless f['structured']
+    i = list.index { |e| e['path'] == 'POST /v1/chat/completions' } or abort "#{f['slug']}: structured without chat completions"
+    list[0..i] + [structured_endpoint(f['structured'])] + list[(i + 1)..]
   end
 
   def recipes

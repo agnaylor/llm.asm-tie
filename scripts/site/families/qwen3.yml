@@ -149,6 +149,13 @@ container:
     size: c4a-highcpu-4
     desc: Google Axion (Arm Neoverse V2, the core in Graviton4), 4 vCPU, 8 GB
     speed: "Not measured on Google Cloud. For the larger models, pick a size from [Sizing and speed](#sizing)."
+structured:
+  status: next
+  answer_label: "Qwen3-0.6B's answer in exact mode, the same bytes on ARM and x86, trimmed:"
+  answer: |-
+    {"choices": [{"finish_reason": "stop", "index": 0, "message": {"role": "assistant",
+      "content": "{ \"invoice_number\": \"INV-20931\", \"date\": \"2026-03-14\", \"total\": 284.93, \"currency\": \"USD\", \"paid\": false }"}}],
+     "usage": {"completion_tokens": 51, "prompt_tokens": 102, "total_tokens": 153}, ...}
 endpoints:
   - path: POST /v1/chat/completions
     status: tested

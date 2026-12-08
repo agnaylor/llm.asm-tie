@@ -151,7 +151,7 @@
 
   <h2 id="call">Call it</h2>
   <p><%= md(f['call_intro'] || 'Set `HOST` to the address and `TOKEN` to the bearer token from above.') %></p>
-<% f['endpoints'].each do |e| -%>
+<% endpoints.each do |e| -%>
   <section class="endpoint">
     <h3 id="<%= slug(e['path']) %>"><code><%= h e['path'] %></code> <%= badge(e['status']) %></h3>
     <p><%= md e['text'] %></p>
