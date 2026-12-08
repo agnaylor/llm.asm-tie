@@ -80,7 +80,7 @@
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF">gemma-4-12B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-12b">how</a></td><td class="n" data-label="Weights">12.7 GB</td><td class="q">Apple M5 Max (ARM64): the answers to 8 prompts and after a 3,539-token prompt equal llama.cpp&#39;s on the same file; text split into tokens the same way. ARM64 and x86-64 the same bytes.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/unsloth/gemma-4-12b-it-GGUF">gemma-4-12b-it-GGUF</a>, Q4_K_M (4-bit)</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-gemma4-12b-q4">how</a></td><td class="n" data-label="Weights">7.12 GB</td><td class="q">Server image from release 0.6.2. Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (<code>--fast-native</code> writes from them as they are), so 6 of 8 answers equal llama.cpp&#39;s and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/unsloth/gemma-4-12b-it-GGUF">gemma-4-12b-it-GGUF</a>, Q4_K_M (4-bit)</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-gemma4-12b-q4">how</a></td><td class="n" data-label="Weights">7.12 GB</td><td class="q">Server image from release 0.6.2. Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (<code>--fast-native</code> writes from them as they are), so 6 of 8 answers equal llama.cpp&#39;s and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF">gemma-4-31B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-31b">how</a></td><td class="n" data-label="Weights">32.6 GB</td><td class="q">Graviton4 (ARM64): the answers to 7 of 8 prompts equal llama.cpp&#39;s on the same file, the eighth parts at a near-tie; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes.</td></tr>
       <tr><td class="k">Gemma 4 E2B, E4B and 26B-A4B</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused. E2B and E4B add per-layer embeddings, 26B-A4B is a mixture of experts.</td></tr>
     </tbody>
@@ -123,7 +123,7 @@ build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.
     </div>
     <div class="platform-panel" id="stand-docker" data-platform="docker">
   <section class="recipe">
-    <h3 id="docker" class="notoc">Docker <span class="badge warn">next release</span></h3>
+    <h3 id="docker" class="notoc">Docker <span class="badge ok">verified</span></h3>
     <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
     <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m
@@ -132,9 +132,9 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <li>The tag follows the latest release. To pin one, add its number: <code>server-gemma-4-12b-it-q4_k_m-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m</code> shows the digest.</li>
       <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
-      <li>From release 0.6.2: the tag does not exist before that release is out.</li>
       <li>Give it at least 10 GB of memory: the model takes about 7.6 GB once loaded (its 6-bit matrices become 8-bit), plus the context.</li>
       <li>The image is about 7.1 GB; the first pull takes a while.</li>
+      <li>Run from release 0.6.2 as linux/arm64 (Docker on an Apple Mac, 12 GB limit): ready in 25 s, answered the chat request below. The linux/amd64 image has not been run.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
