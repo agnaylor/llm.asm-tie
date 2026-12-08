@@ -318,8 +318,11 @@ def main():
         # a legacy-only one (the legacy transport), and the i440FX machine
         # (no MCFG table: configuration through ports 0xCF8 / 0xCFC) with
         # each transport. On a machine whose ACPI tables say "Google" the
-        # token is asked of Google's metadata service (none answers here).
-        for name, dev, mach, seen in (
+        # token is asked of Google's metadata service; metadata_addr= points
+        # that boot at an address on the user network where nothing answers,
+        # since a CI runner on a cloud VM has a service of its own at
+        # 169.254.169.254 that QEMU's user network reaches.
+        for name, dev, mach, seen, *extra in (
                 ("dhcp", "virtio-net-pci", "q35", "common configuration at"),
                 ("dhcp, modern-only card", "virtio-net-pci,disable-legacy=on", "q35", "common configuration at"),
                 ("dhcp, legacy-only card", "virtio-net-pci,disable-modern=on", "q35", "legacy transport at port"),
@@ -327,8 +330,9 @@ def main():
                 ("dhcp, i440FX machine, legacy-only card", "virtio-net-pci,disable-modern=on", "pc",
                  "legacy transport at port"),
                 ("dhcp, Google's ACPI OEM id", "virtio-net-pci,disable-modern=on", "pc,x-oem-id=Google",
-                 "metadata: nothing from the Google")):
-            b = Boot(args, "trace=1\n", smp=2, stdin=True, netdev="user,id=n0", nicdev=dev, machine=mach)
+                 "metadata: nothing from the Google Cloud metadata service (no ARP answer", "metadata_addr=10.0.2.9\n")):
+            b = Boot(args, "trace=1\n" + "".join(extra), smp=2, stdin=True, netdev="user,id=n0", nicdev=dev,
+                     machine=mach)
             try:
                 ok = b.wait_for("http: listening", args.timeout)
                 t = b.text()
