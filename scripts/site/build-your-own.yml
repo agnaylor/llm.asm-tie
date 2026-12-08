@@ -42,6 +42,10 @@ archs:
     status: untested
     models: Phi-4-mini ([page](/models/phi4/))
     notes: Phi-3 and Phi-3.5 files are refused (another kind of tokenizer).
+  - id: gemma4
+    status: untested
+    models: Gemma 4 12B and 31B, dense ([page](/models/gemma4/))
+    notes: The engine recognizes Gemma 4's chat format itself. E2B, E4B and 26B-A4B are refused. We built our 12B image this way (`--row`), not yet a fine-tune.
 
 options:
   - flag: --eval

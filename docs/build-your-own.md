@@ -86,7 +86,7 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Check | Refused when |
 |---|---|
 | Container | not GGUF version 3 |
-| Architecture | `general.architecture` is not one of `qwen3`, `qwen35`, `qwen35moe`, `llama`, `qwen2`, `granite`, `phi3` |
+| Architecture | `general.architecture` is not one of `qwen3`, `qwen35`, `qwen35moe`, `llama`, `qwen2`, `granite`, `phi3`, `gemma4` |
 | Shapes | dims not multiples of 32, head dim not a multiple of 32, query heads not a multiple of KV heads, more than 255 layers, a matrix row over 32,768 values |
 | Weight types | a type the engine has no conversion for (Q4_0, Q5_0, IQ formats, ...), or a K type on rows that are not multiples of 256 |
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
