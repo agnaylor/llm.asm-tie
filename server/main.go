@@ -1,6 +1,6 @@
 // Command server is the HTTP front end for the asm-llm engine: it runs
 // `asm-llm --worker` as a supervised child and serves an OpenAI-compatible
-// chat completions API. Standard library only.
+// chat completions API. Standard library only, except go-tpm for attestation (attest.go, off unless TIE_ATTEST=1).
 package main
 
 import (
@@ -21,6 +21,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"llm-asm/server/internal/attest"
 )
 
 // Config: every flag also reads an environment variable (flag wins).
@@ -63,6 +65,10 @@ type Config struct {
 	APIKeyFile         string
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
 	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
+	Attest             bool   // TIE_ATTEST: measure into the TPM, serve GET /v1/attestation (attest.go)
+	AttestTPM          string // TPM device
+	AttestPCR          int    // PCR the measurements are extended into (8..15)
+	Receipts           bool   // TIE_RECEIPTS: sign every chat answer with the TPM-held receipt key
 }
 
 func env(name, def string) string {
@@ -126,6 +132,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.APIKeyFile, "api-key-file", "API_KEY_FILE", "", "file with the bearer token (its first line); not together with -api-key")
 	str(&c.KevHead, "kev-head", "KEV_HEAD", "", "head file of a Kev decision model (written by export_weights.py --kev as MODEL.kev): enables POST /v1/systemone")
 	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by scripts/tie build, served at GET /v1/build; a missing file: 404")
+	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model into a TPM PCR at start and serve GET /v1/attestation (a confidential VM's vTPM; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
+	fs.BoolVar(&c.Receipts, "receipts", envTrue("TIE_RECEIPTS"), "with -attest: every chat answer carries tie_receipt, signed by a TPM key bound to the measured state (env TIE_RECEIPTS=1)")
+	str(&c.AttestTPM, "attest-tpm", "ATTEST_TPM", "/dev/tpmrm0", "TPM device for -attest")
 	// not through str: the usage text shows a default, and the token must not appear there
 	c.APIKey = os.Getenv("API_KEY")
 	fs.Func("api-key", "bearer token: require 'Authorization: Bearer <token>' except on /healthz and /readyz (env API_KEY)", func(v string) error {
@@ -137,6 +146,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
 	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
+	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
@@ -231,6 +241,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("tls-reload must be >= 1s")
 	case c.APIKey != "" && c.APIKeyFile != "":
 		return c, false, errors.New("api-key and api-key-file must not be given together")
+	case c.Receipts && !c.Attest:
+		return c, false, errors.New("receipts need attest (TIE_ATTEST=1)")
+	case c.AttestPCR < 8 || c.AttestPCR > 15:
+		return c, false, errors.New("attest-pcr must be 8..15")
 	}
 	if c.APIKeyFile != "" {
 		key, err := readAPIKey(c.APIKeyFile)
@@ -435,6 +449,16 @@ func main() {
 	cfg.EngineArgs, cfg.PromptMode, why = choosePromptMode(cfg, runtime.GOARCH, readCPUInfo())
 	log.Info("prompt mode", "mode", cfg.PromptMode, "why", why)
 
+	// measured before the engine reads the model
+	var att *attest.Device
+	if cfg.Attest {
+		if att, err = startAttestation(cfg, log); err != nil {
+			log.Error("attestation", "err", err)
+			os.Exit(1)
+		}
+		defer att.Close()
+	}
+
 	var specStats *SpecStats
 	if cfg.DraftModel != "" {
 		specStats = &SpecStats{}
@@ -508,6 +532,7 @@ func main() {
 	}
 
 	srv := NewServer(cfg, eng, log)
+	srv.att = att
 	srv.metrics.Spec = specStats
 	if cfg.DraftModel != "" {
 		log.Info("speculative decoding", "draft", cfg.DraftModel, "k", cfg.DraftK, "p_min", cfg.DraftPMin, "adapt", cfg.DraftAdapt)
