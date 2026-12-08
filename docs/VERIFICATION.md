@@ -262,6 +262,10 @@ Every file loaded on its instances and answered `-p "What is the capital of Fran
 | Invoice and claim extraction through the Go front end, Qwen3-0.6B Q8_0 (`test_structured.py`), 1, 2 and 4 threads | development host (x86, natively), Apple M (ARM64, Linux container) | every reply parses and passes the validator; the same bytes on both machines and at every thread count |
 | The same with Qwen3-8B Q8_0, 4 and 12 threads | Apple M (ARM64, Linux container) | pass; every extracted value right in the greedy replies |
 | CI `structured` jobs (runs 47972240269 and 47974941067): `test-jgram`, worker `grammar` group, Go tests, then extraction on Qwen3-0.6B and 1.7B Q8_0 at 1 and 4 threads | GitHub ubuntu-latest (x86-64) and ubuntu-24.04-arm | pass; `structured-compare`: the same reply hashes on x86-64 and arm64 for both models |
+| `fuzz-jgram` (`scripts/fuzz_jgram.py`): per seed about 550 to 1,650 schemas, every limit at, below and past its value, the costliest shapes, random and mutated schemas; engine against the reference under time and memory limits; seeds 1 to 5 on x86, 1 to 3 on ARM64 | development host (x86 natively, ARM64 in a Linux container) | the same answers throughout, no hang or crash, slowest compile 7 ms, peak memory under 1 MiB |
+| The same in CI on the Qwen3-0.6B vocabulary, then extraction and `structured-compare` (run 48129280408) | GitHub ubuntu-latest (x86-64) and ubuntu-24.04-arm | pass; costliest mask 6.0 ms (x86-64) and 7.5 ms (arm64), slowest compile 0.3 ms; the same reply hashes on both |
+| `fuzz-jgram` against the grammar code of 0.6.1 | development host, both engines | compiles that do not end and crashes, in the cases the limits now refuse |
+| `bm_test.py server` with two schemas past the limits, image against the Go front end | development host, ARM64 image under QEMU; CI run 48132450586, both images, before the two were added | pass; the same 400 `invalid_schema` and message from both |
 
 ## Kev decision models: POINT, `/v1/systemone`
 

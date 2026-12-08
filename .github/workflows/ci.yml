@@ -317,6 +317,10 @@ jobs:
       - name: Per-token cost
         run: make test-structured-perf REAL_MODEL="$MODEL"
 
+      - name: Schema compiler fuzzing (time and memory limits, masks on the Qwen3 vocabulary)
+        if: matrix.size == '0.6b'
+        run: make ${{ matrix.arch == 'arm64' && 'fuzz-jgram-a64' || 'fuzz-jgram-x86' }} FUZZ_VOCAB="$MODEL"
+
       - uses: actions/upload-artifact@v7
         with:
           name: structured-${{ matrix.arch }}-${{ matrix.size }}

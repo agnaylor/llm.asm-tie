@@ -28,6 +28,7 @@ Run as `make <target>`. On x86-64 they run the A64 binaries under `qemu-aarch64`
 | `test-slots-x86` | the same against the x86 engine (default build), with prompts and replies past 512 positions, 16 slots at once, joins while others read long prompts, SCORE and POINT on a slot other than 0, a fuzz pass of frames for random slots; `REAL_MODEL=` adds a real Qwen3 model |
 | `test-server` | the HTTP front end with the A64 engine |
 | `test-jgram-a64` | structured output: the ARM grammar code (`aarch64/jgram.s`) against the reference model, as `test-jgram-x86` |
+| `fuzz-jgram-a64` | the ARM grammar code fuzzed against the reference model, as `fuzz-jgram-x86` |
 | `check-a64-clang` | every A64 source assembles with clang |
 | `test-bigfile` | a model file larger than 4 GiB (sparse) on the x86 engine, exact mode and every fast kernel |
 | `test-export` | the exporter on fabricated single-file and sharded checkpoints, byte-identical to upstream's exporter (Qwen3 and Qwen3.5); a shallow clone fetches its history first |
@@ -158,6 +159,7 @@ These use `.asmbin` v3 synthetic models, two of them with Q4_0 slots (flags2 EXT
 | `make test-gguf-real-x86 GGUF=x.gguf [GGUF_ASMBIN=export.asmbin] [GGUF_IMAGE=1]` | the same on a real file, two prompts; with `GGUF_ASMBIN` the header and tokenizer section must equal the export's |
 | `make test-server-x86` | front end with the x86 engine |
 | `make test-jgram-x86`, `make test-jgram` | structured output: the grammar code (`shared/jgram.asm`; with `test-jgram` also `aarch64/jgram.s` under `A64_RUN`, byte for byte) against the reference model `scripts/jgram_ref.py`: refused schemas and their messages, every mask of random walks against the brute-force mask, finished texts against a validator; `scripts/test_jgram.py --vocab-from x.gguf` walks a real vocabulary, `--bench N` times the mask on it ([STRUCTURED.md](STRUCTURED.md#tests)) |
+| `make fuzz-jgram-x86 [FUZZ_VOCAB=model.asmbin]` | the grammar code fuzzed against the reference model (`scripts/fuzz_jgram.py`): adversarial schemas at every limit and random, mutated ones; the same answers, every compile under 50 ms, no hang or crash, walks against the brute-force mask, peak memory under 96 MiB; with `FUZZ_VOCAB` the costliest masks under 50 ms on that vocabulary ([STRUCTURED.md](STRUCTURED.md#tests)) |
 | `make test-structured REAL_MODEL=x` | structured output on a real Qwen3 model through the Go front end: invoice and claim extraction, greedy and sampled, plain and streamed, refused schemas, the same replies at 1 and 4 threads; `STRUCTURED_OUT=file` writes their hashes; `make test-structured-perf` times the engine with and without a schema |
 | `make test-q35-worker-x86` | worker protocol with the Qwen3.5 build and a v3 model |
 | `make test-q35-server-x86` | front end with the Qwen3.5 build and a v3 model |

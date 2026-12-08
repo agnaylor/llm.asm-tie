@@ -267,6 +267,15 @@ test-jgram-x86: $(TEST_JGRAM)
 test-jgram: $(TEST_JGRAM) $(A64_JGRAM_TEST)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 
+# The schema compiler fuzzed against the reference, with time and memory
+# limits (scripts/fuzz_jgram.py): adversarial and random schemas, walks of the
+# accepted ones; FUZZ_VOCAB (an .asmbin or .gguf) also times the costliest
+# masks on that vocabulary. fuzz-jgram-a64 is beside test-jgram-a64.
+FUZZ_ARGS ?=
+.PHONY: fuzz-jgram-x86
+fuzz-jgram-x86: $(TEST_JGRAM)
+	$(PYTHON) scripts/fuzz_jgram.py --bin $(TEST_JGRAM) $(if $(FUZZ_VOCAB),--vocab-from $(FUZZ_VOCAB)) $(FUZZ_ARGS)
+
 # Batched Q8_0 kernels byte for byte: AVX2, AVX-512 VNNI (where the CPU has
 # it) and the 1-token kernel (python3 + numpy). Q8B_FLAGS=--need-vnni fails
 # on a CPU without VNNI; make bench-q8b times the two batched kernels.
@@ -1513,6 +1522,11 @@ $(A64_JGRAM_TEST): $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram.o
 .PHONY: test-jgram-a64
 test-jgram-a64: $(A64_JGRAM_TEST)
 	$(PYTHON) scripts/test_jgram.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
+
+.PHONY: fuzz-jgram-a64
+fuzz-jgram-a64: $(A64_JGRAM_TEST)
+	$(PYTHON) scripts/fuzz_jgram.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)" \
+		$(if $(FUZZ_VOCAB),--vocab-from $(FUZZ_VOCAB)) $(FUZZ_ARGS)
 
 .PHONY: test-q4-a64 test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-plant-a64
 
