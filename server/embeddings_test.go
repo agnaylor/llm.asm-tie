@@ -129,7 +129,7 @@ func TestEmbeddings(t *testing.T) {
 func TestEmbeddingsValidation(t *testing.T) {
 	f := newFake()
 	f.dim = 8
-	_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 20 })
+	_, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 2 * maxRequestPayload })
 	cases := []struct {
 		body, code string
 		status     int

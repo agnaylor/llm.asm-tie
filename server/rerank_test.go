@@ -72,7 +72,7 @@ func TestRerank(t *testing.T) {
 }
 
 func TestRerankValidation(t *testing.T) {
-	_, ts := newTestServer(t, newFake(), func(c *Config) { c.MaxBodyBytes = 1 << 20 })
+	_, ts := newTestServer(t, newFake(), func(c *Config) { c.MaxBodyBytes = 2 * maxRequestPayload })
 	cases := []struct {
 		body, code string
 		status     int

@@ -298,7 +298,7 @@ func TestKevValidation(t *testing.T) {
 	_, h := loadKevTestData(t)
 	f := newFake()
 	f.dim = h.Dim
-	s, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 1 << 20 })
+	s, ts := newTestServer(t, f, func(c *Config) { c.MaxBodyBytes = 2 * maxRequestPayload })
 	q := `"questions":{"a":{"type":"noul"}}`
 	resp, raw := postSystemOne(t, ts, `{"state":"x",`+q+`}`, nil)
 	if resp.StatusCode != 404 || !strings.Contains(string(raw), "detail") {
@@ -345,9 +345,9 @@ func TestKevValidation(t *testing.T) {
 		{"too many markers", `{"state":"x","questions":{"a":{"type":"choice","criteria":{` + many(255) + `}},` +
 			`"b":{"type":"choice","criteria":{` + many(255) + `}},"c":{"type":"choice","criteria":{` + many(255) + `}},` +
 			`"d":{"type":"choice","criteria":{` + many(255) + `}}}}`, 422},
-		{"frame too large", `{"state":"` + strings.Repeat("a", 70000) + `",` + q + `}`, 422},
+		{"frame too large", `{"state":"` + strings.Repeat("a", maxRequestPayload) + `",` + q + `}`, 422},
 		{"deep nesting", `{"state":` + strings.Repeat("[", 70) + strings.Repeat("]", 70) + `,` + q + `}`, 422},
-		{"body too large", `{"state":"` + strings.Repeat("a", 1<<20) + `",` + q + `}`, 413},
+		{"body too large", `{"state":"` + strings.Repeat("a", 2*maxRequestPayload) + `",` + q + `}`, 413},
 	}
 	for _, c := range cases {
 		resp, raw := postSystemOne(t, ts, c.body, nil)

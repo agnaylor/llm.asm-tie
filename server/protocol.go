@@ -48,7 +48,7 @@ const (
 	maxMarks       = 1024 // groups + candidates of one SCORE; groups + marks of one POINT
 
 	// Engine limits for frames it accepts (DESIGN.md).
-	maxRequestPayload = 65536
+	maxRequestPayload = 1 << 20
 	maxSegments       = 4096
 	// Bound for frames the engine sends (a TOKEN carries one token's bytes).
 	maxResponsePayload = 1 << 20
