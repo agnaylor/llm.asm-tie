@@ -49,6 +49,11 @@
       <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>, and Qwen3-Reranker behind <code>/v1/rerank</code>. Covered on the Qwen3 page.</p>
       <p class="family-meta">Both ship as container images.</p>
     </a>
+    <a class="family" href="/models/build-your-own/">
+      <h2>Bring your own model</h2>
+      <p>A fine-tune of a supported model, turned into the same container, AMI and bare-metal images we ship, with <code>tie build</code>. Our own releases are built the same way.</p>
+      <p class="family-meta">Builds on your machine; your weights stay with you.</p>
+    </a>
   </div>
   <p class="note">Every container image: <code>curl -L trustedinference.ai/images</code>. Bare-metal images and checksums: <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>.</p>
 </main>

@@ -3,7 +3,8 @@
 #
 #   ruby scripts/site/models.rb OUTDIR      # OUTDIR: a checkout of the gh-pages branch
 #
-# Writes OUTDIR/models/index.html and OUTDIR/models/<slug>/index.html.
+# Writes OUTDIR/models/index.html, OUTDIR/models/<slug>/index.html and
+# OUTDIR/models/build-your-own/index.html (build-your-own.html.erb, .yml).
 # One YAML file per model family; release.yml holds the shared settings. No
 # page carries a release number, digest, checksum or AMI id, so a release
 # needs no edit here.
@@ -649,3 +650,44 @@ end
 FileUtils.mkdir_p(File.join(out, 'models'))
 File.write(File.join(out, 'models', 'index.html'), render('index.html.erb', Page.new({}, release, families)))
 puts 'models/index.html'
+
+# "Bring your own model" (models/build-your-own/): the steps of scripts/tie build.
+# The architectures it takes and the fidelity bounds are read from scripts/tie
+# and scripts/tie_fidelity.py, so the page cannot list others; the words and
+# what we ran are in build-your-own.yml.
+BYO_SLUG = 'build-your-own'
+BYO_LLAMA_CPP = 'b12855'
+
+class ByoPage < Page
+  TIE = File.expand_path('../tie', __dir__)
+  FIDELITY = File.expand_path('../tie_fidelity.py', __dir__)
+
+  def byo
+    @byo ||= YAML.load_file(File.join(__dir__, 'build-your-own.yml'))
+  end
+
+  def byo_archs
+    src = File.read(TIE)[/^ARCH_BUILD = \{(.*?)\}/m, 1] or abort "#{TIE}: no ARCH_BUILD"
+    ids = src.scan(/"([a-z0-9]+)":/).flatten.uniq
+    known = byo['archs'].map { |a| a['id'] }
+    abort "build-your-own.yml: archs #{(ids - known).join(', ')} missing, #{(known - ids).join(', ')} not in scripts/tie" unless ids.sort == known.sort
+    byo['archs']
+  end
+
+  # [types shown, key in THRESHOLDS]; the types of a row share one bound.
+  BOUND_ROWS = [[%w[Q8_0 F16 BF16], 'q8_0'], [%w[Q6_K], 'q6_k'], [%w[Q5_K_M], 'q5_k_m'], [%w[Q4_K_M], 'q4_k_m']].freeze
+  def byo_bounds
+    src = File.read(FIDELITY)[/^THRESHOLDS = \{(.*?)\}/m, 1] or abort "#{FIDELITY}: no THRESHOLDS"
+    t = src.scan(/"(\w+)": \(([\d.]+), ([\d.]+)\)/).map { |k, kl, top| [k, [kl, top]] }.to_h
+    BOUND_ROWS.map do |types, key|
+      types.each { |ty| abort "#{FIDELITY}: #{ty} has another bound than #{key}" unless t[ty.downcase] == t[key] }
+      kl, top = t.fetch(key)
+      { 'types' => types.join(', '), 'top1' => top, 'kl' => kl }
+    end
+  end
+end
+
+dir = File.join(out, 'models', BYO_SLUG)
+FileUtils.mkdir_p(dir)
+File.write(File.join(dir, 'index.html'), add_toc(render('build-your-own.html.erb', ByoPage.new({}, release, families)), BYO_SLUG))
+puts "models/#{BYO_SLUG}/index.html"

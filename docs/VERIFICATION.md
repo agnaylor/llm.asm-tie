@@ -413,6 +413,8 @@ A model of a user's own, on an Apple M-series Mac (Docker Desktop, arm64): a LoR
 - Served on arm64 with `TIE_EXACT=1`: `GET /v1/build` equals the manifest and the chat answer equals the reference; `scripts/tie verify --image --rerun` on arm64: model and engine hashes, label, and the reference re-run byte for byte.
 - `scripts/tie_fidelity.py` against the merged checkpoint in float32: top-1 0.828, mean KL 0.114 over 708 positions (bound for Q4_K_M: 0.80 and 0.30); the engine's tokenizer gives Hugging Face's ids on the three texts.
 
+The steps of the website's [Bring your own model](https://trustedinference.ai/models/build-your-own/) page as written, on the same Mac, from a clone of v0.6.1 and llama.cpp b12855: a 40-step LoRA of Qwen3-0.6B on eight examples (one added control token, the embedding grown to 152,000 rows, a comment prepended to the template), merged with the base grown to the adapter's vocabulary, converted to BF16 and quantized to Q4_K_M; `tie check` (template replaced as equivalent in all 78 cases); `tie build` (server images for amd64 and arm64); the arm64 image loaded with `docker load` and served with `API_KEY` and `TIE_EXACT=1`: `tie verify --url`, `--image --rerun` and `--model` all pass, `GET /v1/build` without the token answers 401; `tie_fidelity.py`: top-1 0.843, mean KL 0.204 over 708 positions.
+
 `make test-tie`: [TESTING.md](TESTING.md#gguf-targets).
 
 ## Not tested

@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bring your own model · TIE · Trusted Inference Engine</title>
+<meta name="description" content="<%= h byo['summary'] %>">
+<meta property="og:title" content="Bring your own model to TIE">
+<meta property="og:description" content="<%= h byo['summary'] %>">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="TIE">
+<meta property="og:url" content="https://trustedinference.ai/models/<%= BYO_SLUG %>/">
+<meta property="og:image" content="https://trustedinference.ai/brand/og-image.png?v=3">
+<meta name="theme-color" content="#13131c">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css?v=16">
+<link rel="stylesheet" href="/article.css?v=2">
+<link rel="stylesheet" href="/models.css?v=14">
+</head>
+<body class="model-page">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header wrap">
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b></span></a>
+  <nav aria-label="Main">
+    <a href="/models/">Models</a>
+    <a href="/how-llms-work/">How LLMs work</a>
+    <a href="#which">Which models</a>
+    <a href="#steps">Steps</a>
+    <a href="#verify">Verify</a>
+    <a class="nav-cta" href="https://github.com/jpr5/llm.asm">GitHub <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+  </nav>
+</header>
+<main id="main" class="wrap article v">
+  <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Bring your own model</p>
+  <h1>Bring your own model</h1>
+  <p class="lede">Take a model TIE supports, train it further on your own data, and turn it into the same container, AMI and bare-metal images we ship. One command does the build: <code>tie build</code>. Our own releases are built with it too.</p>
+  <p class="note new-here" style="margin-top:-12px">New to this? <a href="/how-llms-work/">How LLMs work</a>, in plain words.</p>
+
+  <dl class="spec glance">
+    <div><dt>What you bring</dt><dd>A fine-tune of a supported model, as a GGUF file (the single-file format llama.cpp writes)</dd></div>
+    <div><dt>What you get</dt><dd>A container image for arm64 and x86-64; on request an engine-only image, bare-metal images and a private AMI</dd></div>
+    <div><dt>Where it runs</dt><dd>Your machine, your CI or your AWS account. Your weights don't go anywhere</dd></div>
+    <div><dt>Inside every image</dt><dd>A build manifest: the model's hash, its licence and a reference answer that any deployment must reproduce</dd></div>
+    <div><dt>Needs</dt><dd>Docker with buildx, Python 3, git. Both architectures build on either kind of machine</dd></div>
+  </dl>
+
+  <h2 id="what">What it is</h2>
+  <p>A fine-tune is a model you have trained a little further, for your own task or your own voice. Most people do it with a LoRA adapter: a small set of extra weights trained on top of the base model, merged back in at the end. The result has the same shape as the base model, so TIE can run it the way it runs ours.</p>
+  <p><code>tie build</code> takes that file and does four things, in order:</p>
+  <dl class="spec how">
+    <div><dt>1. Checks it</dt><dd>Against the rules the engine applies when it loads a model. It stops with one plain line per problem.</dd></div>
+    <div><dt>2. Runs it once</dt><dd>In exact mode (the mode that gives the same bytes on every chip), with the engine that goes into the image, and records the answer.</dd></div>
+    <div><dt>3. Writes a manifest</dt><dd>The model file's hash, where it came from, its licence, how it was built and that reference answer.</dd></div>
+    <div><dt>4. Builds the images</dt><dd>With our release scripts, with the manifest inside every one.</dd></div>
+  </dl>
+  <p>Every image we publish goes through the same four steps.</p>
+
+  <h2 id="which">Which models work</h2>
+  <p>A fine-tune keeps its base model's architecture (the layout of its layers), and that is what decides whether TIE can run it. <code>tie build</code> takes these, read from the GGUF file's <code>general.architecture</code>:</p>
+  <div class="table-scroll wide"><table class="bench variants">
+    <thead><tr><th>Architecture</th><th>Status</th><th>Base models</th><th>Notes</th></tr></thead>
+    <tbody>
+<% byo_archs.each do |a| -%>
+      <tr><td class="k"><code><%= h a['id'] %></code></td><td class="st"><%= badge(a['status']) %></td><td class="n" data-label="Base models"><%= md a['models'] %></td><td class="q"><%= md a['notes'] %></td></tr>
+<% end -%>
+    </tbody>
+  </table></div>
+  <p class="note"><span class="badge ok">verified</span> we have taken a fine-tune of that architecture through every step below. <span class="badge warn">needs verification</span> the engine runs that architecture and the checks cover it, but we have not built a fine-tune of it yet.</p>
+
+  <h3 id="refused">What is refused, and why</h3>
+  <dl class="spec how">
+    <div><dt>Other architectures</dt><dd>Anything not in the table. That includes Gemma 4 files: TIE runs them, but <code>tie build</code> doesn't take them yet.</dd></div>
+    <div><dt>Shapes the engine can't lay out</dt><dd>The engine's matrix code works in blocks, so widths must be multiples of 32 (model width, feed-forward width, attention head width), the query heads a multiple of the key/value heads, at most 255 layers and no matrix row longer than 32,768 values. A fine-tune keeps its base model's shape, so this only bites on a model that was resized.</dd></div>
+    <div><dt>Q4_0 GGUF files</dt><dd>Quantize to <code>Q4_K_M</code> instead: about the same size and closer to the original. The engine's own 4-bit rows have a different block layout from GGUF's Q4_0, so reading those would mean a second loader for a type Q4_K_M does better.</dd></div>
+    <div><dt>Other weight types</dt><dd><code>Q8_0</code> and <code>Q4_K</code> run as they are. <code>Q6_K</code>, <code>Q5_K</code>, <code>Q3_K</code>, <code>Q2_K</code>, <code>F16</code>, <code>BF16</code> and <code>F32</code> load, but become Q8_0 when loaded, with Q8_0's memory and speed. The IQ formats, Q5_0 and the rest are refused.</dd></div>
+    <div><dt>Tokenizer changes</dt><dd>A Qwen file must keep its byte-level BPE tokenizer, and a Qwen3 file its nine chat tokens (<code>&lt;|im_start|&gt;</code>, <code>&lt;think&gt;</code> and the rest) at the ids the engine has built in. Adding tokens at the end is fine (<a href="#tokens">below</a>).</dd></div>
+    <div><dt>Chat formats it doesn't know</dt><dd>See <a href="#templates">Chat templates</a>.</dd></div>
+    <div><dt>Bare-metal images of 4 GiB or more</dt><dd>The bare-metal image keeps the model on a FAT32 boot partition, and FAT32 can't hold a file of 4 GiB or more. Build the container images only, or use a smaller quantization.</dd></div>
+  </dl>
+
+  <h2 id="steps">Steps</h2>
+  <p>Run these from one working folder. Each block can be copied as it is. They use Qwen3-0.6B as the base model, the name <code>my-model</code> and port 8080; put your own in their place.</p>
+  <p class="note">Steps marked <span class="badge warn">needs verification</span> follow the scripts and the tools' flags, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
+
+  <h3 id="setup">Get the tools <%= badge(byo['status']['setup']) %></h3>
+  <p>A Python environment for training and conversion, llama.cpp for its converter and quantizer, and TIE at its newest release (the release's version number goes into the images).</p>
+  <%= cmd(<<~SH)
+    python3 -m venv .venv && . .venv/bin/activate
+    pip install torch transformers peft safetensors sentencepiece jinja2 numpy
+    git clone --depth 1 --branch #{BYO_LLAMA_CPP} https://github.com/ggml-org/llama.cpp.git
+    cmake -S llama.cpp -B llama.cpp/build && cmake --build llama.cpp/build --target llama-quantize -j 8
+    V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)")   # newest release
+    git clone --depth 1 --branch $V https://github.com/jpr5/llm.asm.git
+  SH
+  %>
+  <ul class="gotchas">
+    <li>llama.cpp <code><%= BYO_LLAMA_CPP %></code> is the version our benchmarks pin. A newer one should work; record whichever you use with <code>--llama-cpp</code>.</li>
+    <li>Docker needs buildx (Docker Desktop has it). To load the images without a registry, Docker must use the containerd image store (the default in current Docker Desktop).</li>
+  </ul>
+
+  <h3 id="train">1. Train</h3>
+  <p>Fine-tune with the tool you already use: Hugging Face PEFT or TRL, Unsloth, Axolotl. Two rules: start from one of the base models above, and keep its tokenizer and chat format. Train with the chat template the base model ships, so the model learns the format the engine will give it.</p>
+
+  <h3 id="merge">2. Merge the adapter <%= badge(byo['status']['merge']) %></h3>
+  <p>If you trained a LoRA adapter, fold it into the base model and save a full checkpoint (<code>config.json</code>, the tokenizer files and <code>.safetensors</code>) in <code>merged/</code>. With PEFT, from the adapter in <code>adapter-dir/</code>:</p>
+  <%= cmd(<<~SH)
+    python3 - <<'EOF'
+    from peft import PeftConfig, PeftModel
+    from safetensors import safe_open
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    base = AutoModelForCausalLM.from_pretrained(PeftConfig.from_pretrained("adapter-dir").base_model_name_or_path)
+    with safe_open("adapter-dir/adapter_model.safetensors", "pt") as f:   # a grown vocabulary: grow the base to match
+        rows = [f.get_slice(k).get_shape()[0] for k in f.keys() if k.endswith("embed_tokens.weight")]
+    if rows:
+        base.resize_token_embeddings(rows[0])
+    PeftModel.from_pretrained(base, "adapter-dir").merge_and_unload().save_pretrained("merged")
+    AutoTokenizer.from_pretrained("adapter-dir").save_pretrained("merged")
+    EOF
+  SH
+  %>
+  <p>The middle lines matter only if you added tokens and grew the vocabulary: the adapter then carries the bigger embedding, and the base model has to grow to match before it loads.</p>
+  <p>Unsloth and Axolotl have merge commands of their own. A full fine-tune (no adapter) is already merged.</p>
+
+  <h3 id="convert">3. Convert to GGUF and quantize <%= badge(byo['status']['convert']) %></h3>
+  <p>The converter writes one GGUF file at 16-bit; the quantizer shrinks it to about 4.5 bits per weight. <code>Q4_K_M</code> and <code>Q8_0</code> are the types to pick: Q8_0 is closest to the original, Q4_K_M a little over half its size.</p>
+  <%= cmd(<<~SH)
+    python3 llama.cpp/convert_hf_to_gguf.py merged --outtype bf16 --outfile my-model-BF16.gguf
+    llama.cpp/build/bin/llama-quantize my-model-BF16.gguf my-model-Q4_K_M.gguf Q4_K_M
+  SH
+  %>
+
+  <h3 id="check">4. Check it <%= badge(byo['status']['check']) %></h3>
+  <p>The engine's load-time rules, written out in Python so a problem is named before anything is built. It lists any tokens you added and says what it will do with the chat template.</p>
+  <%= cmd('llm.asm/scripts/tie check my-model-Q4_K_M.gguf') %>
+<% if byo['check_output'] -%>
+  <p class="cmd-label">What our test fine-tune printed:</p>
+  <pre class="snippet out"><code><%= h byo['check_output'].chomp %></code></pre>
+<% end -%>
+
+  <h3 id="build">5. Build <%= badge(byo['status']['build']) %></h3>
+  <p>The container image for both architectures, written as files on disk (nothing is pushed). <code>--license</code> is required: it goes into every image, as the licence of the weights. Give the base model's licence, and your own terms if you add any.</p>
+  <%= cmd(<<~SH)
+    curl -L -o LICENSE-weights.txt https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/LICENSE
+    llm.asm/scripts/tie build my-model-Q4_K_M.gguf --name my-model --base Qwen/Qwen3-0.6B \\
+      --license LICENSE-weights.txt --llama-cpp #{BYO_LLAMA_CPP}
+  SH
+  %>
+<% if byo['build_output'] -%>
+  <p class="cmd-label">The end of what it printed (shortened):</p>
+  <pre class="snippet out"><code><%= h byo['build_output'].chomp %></code></pre>
+<% end -%>
+  <ul class="gotchas">
+    <li>The images land in <code>llm.asm/build/tie/my-model/</code> as OCI archives, with <code>BUILD-server.json</code>, the manifest that went into them.</li>
+    <li><code>--base</code> is recorded, not downloaded. Add the commit you trained from: <code>--base Qwen/Qwen3-0.6B@c1899de</code>.</li>
+  </ul>
+  <h4 id="build-options">More to build</h4>
+  <p>Add these to the same command:</p>
+  <div class="table-scroll wide"><table class="bench variants">
+    <thead><tr><th>Option</th><th>Status</th><th>What it adds</th><th>Notes</th></tr></thead>
+    <tbody>
+<% byo['options'].each do |o| -%>
+      <tr><td class="k"><code><%= h o['flag'] %></code></td><td class="st"><%= badge(o['status']) %></td><td class="n" data-label="What it adds"><%= md o['what'] %></td><td class="q"><%= md o['notes'] %></td></tr>
+<% end -%>
+    </tbody>
+  </table></div>
+
+  <h3 id="run">6. Run it <%= badge(byo['status']['run']) %></h3>
+  <p>Load the server image and start it with a bearer token. <code>TIE_EXACT=1</code> keeps it in exact mode, so its answers can be checked against the reference in the next step; without it the server picks faster modes on some CPUs, whose answers differ slightly.</p>
+  <%= cmd(<<~SH)
+    IMAGE=$(docker load -i llm.asm/build/tie/my-model/my-model-server.oci.tar | sed -n 's/^Loaded image: //p')
+    TOKEN=$(openssl rand -hex 24)
+    docker run -d --name my-model -p 8080:8080 -e API_KEY=$TOKEN -e TIE_EXACT=1 $IMAGE
+    until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first
+    curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \\
+      -H 'Content-Type: application/json' \\
+      -d '{"messages": [{"role": "user", "content": "Give me one tip for better sleep."}], "max_tokens": 64}'
+  SH
+  %>
+<% if byo['run_output'] -%>
+  <p class="cmd-label">Our test fine-tune's answer, the added token included:</p>
+  <pre class="snippet out"><code><%= h byo['run_output'].chomp %></code></pre>
+<% end -%>
+  <p>It serves the same API as our images: the model pages' <a href="/models/qwen3/#call">Call it</a> sections work as they are. The same image runs on any of the clouds' container services and VMs; see <a href="/models/qwen3/#run">Stand it up</a>.</p>
+  <%= cmd('docker rm -f my-model', 'Tear it down:') %>
+
+  <h3 id="verify">7. Verify <%= badge(byo['status']['verify']) %></h3>
+  <p>Three checks, each against the build manifest: the running server, the image itself, and a model file.</p>
+  <%= cmd(<<~SH)
+    # the running server: its manifest, and its answer against the reference, byte for byte
+    llm.asm/scripts/tie verify --url http://localhost:8080 --token $TOKEN
+    # the image: the model file and engine inside it, and the reference run again with its own engine
+    llm.asm/scripts/tie verify --image $IMAGE --platform linux/$(docker version -f '{{.Server.Arch}}') --rerun
+    # a model file: is this the one that went into the image?
+    llm.asm/scripts/tie verify --model llm.asm/build/tie/my-model/my-model.gguf \\
+      --manifest llm.asm/build/tie/my-model/BUILD-server.json
+  SH
+  %>
+<% if byo['verify_output'] -%>
+  <p class="cmd-label">What it printed for our test fine-tune (hashes shortened):</p>
+  <pre class="snippet out"><code><%= h byo['verify_output'].chomp %></code></pre>
+<% end -%>
+  <ul class="gotchas">
+    <li>Where the chat template was replaced (<a href="#templates">below</a>), the file in the image is <code>build/tie/my-model/my-model.gguf</code>, not the one you gave. The manifest records both hashes.</li>
+  </ul>
+
+  <h3 id="fidelity">8. Is it still your model? <%= badge(byo['status']['fidelity']) %></h3>
+  <p>The reference answer proves the image runs your file. Whether the file is still your model, after conversion and quantization, is a separate question. This feeds the same text to your merged checkpoint (in full 32-bit precision, with Hugging Face's own code) and to the engine, and compares what each predicts next at every position.</p>
+  <%= cmd('python3 llm.asm/scripts/tie_fidelity.py --hf merged --gguf llm.asm/build/tie/my-model/my-model.gguf --json fidelity.json') %>
+<% if byo['fidelity_output'] -%>
+  <p class="cmd-label">Our test fine-tune, Q4_K_M (shortened):</p>
+  <pre class="snippet out"><code><%= h byo['fidelity_output'].chomp %></code></pre>
+<% end -%>
+  <p>Two numbers decide it. <b>Top-1</b> is how often both pick the same most likely next token. <b>KL</b> (Kullback-Leibler divergence) measures how far apart the two predictions are overall, in nats: 0 means identical. It passes when both are inside the bound for the file's type:</p>
+  <div class="table-scroll"><table class="bench measure">
+    <thead><tr><th>Type</th><th>Top-1 at least</th><th>Mean KL at most</th></tr></thead>
+    <tbody>
+<% byo_bounds.each do |b| -%>
+      <tr><td class="k"><%= h b['types'] %></td><td class="n"><%= h b['top1'] %></td><td class="n"><%= h b['kl'] %></td></tr>
+<% end -%>
+    </tbody>
+  </table></div>
+  <p>The bounds start from what we measured on Qwen3-1.7B (Q8_0: 96.7% top-1, KL 0.0099; Q4_K: 85.8%, 0.233), with room for other models and texts. Bigger models lose less to quantization, so a result well inside the bound is normal. It also checks that the engine splits the text into the same tokens as Hugging Face. A failure usually means the wrong quantization, a converter that mishandled the model, or a merge that went wrong.</p>
+
+  <h2 id="templates">Chat templates</h2>
+  <p>A chat template is the small program, shipped inside the model file, that turns a conversation into the text the model reads. The engine never runs one. It has the Qwen formats built in and writes them itself, and it accepts a Qwen file only if the file's template is one it knows, by its hash. That keeps template code out of the engine and out of the image.</p>
+  <p>Fine-tuning tools often save a template of their own: reformatted, with a comment added, a branch rewritten. <code>tie build</code> handles it in three ways:</p>
+  <dl class="spec how">
+    <div><dt>Known</dt><dd>Kept as it is.</dd></div>
+    <div><dt>Not known, but the same</dt><dd>Your template and each known one are rendered on <%= h byo['renderings'] %> test conversations (system, user and assistant turns, with and without the reply prompt, thinking on, off and unset). If one known template gives exactly the same text in every case, your file gets that template's text. Only the header is rewritten; the weights are copied unchanged. The manifest records the original's hash and <code>replaced-equivalent</code>.</dd></div>
+    <div><dt>Different</dt><dd>Refused, with the first difference. If your model was trained on the engine's format anyway, <code>--template-as qwen3</code> (or <code>qwen35</code>) replaces it on your word and records <code>replaced-approved</code> with that difference. Otherwise the model needs a format the engine has.</dd></div>
+  </dl>
+  <p><b>Why this is safe.</b> Templates are only ever rendered at build time, once, on your machine, with your own file, inside jinja2's sandbox, where the template can read the test conversations and nothing else. Nothing in the image interprets a template, and the only templates an image can carry are ones whose hash the engine lists. An arbitrary template never runs where requests arrive. The cost: a model trained on a genuinely different format can't be served until the engine learns that format.</p>
+  <p>Llama, Qwen2.5, Granite and Phi files work the other way: the engine recognizes their format from the tokens the template writes, and refuses a file whose template is none it knows.</p>
+
+  <h3 id="tokens">Added tokens</h3>
+  <p>The vocabulary is read from the file, so tokens a fine-tune adds load like any other, and a vocabulary grown past the base model's is fine. The model can write an added token, and the server returns its text (our test fine-tune starts every answer with <code>&lt;|tie_ok|&gt;</code>); only the end-of-turn tokens stop an answer. In the other direction, the token's text typed into a message is read as ordinary text, not as the token.</p>
+
+  <h2 id="manifest">What's in the image</h2>
+  <p>Every image carries its build manifest, <code>BUILD.JSON</code>: in the container images at <code>/licenses/BUILD.JSON</code> and served at <code>GET /v1/build</code> (behind the token), and on the bare-metal image's boot partition.</p>
+  <%= cmd(%(curl -s localhost:8080/v1/build -H "Authorization: Bearer $TOKEN" | python3 -m json.tool | head -40)) %>
+  <dl class="spec how">
+    <div><dt><code>model</code></dt><dd>The file, its size and SHA-256 hash, its type and architecture, the base model and its revision.</dd></div>
+    <div><dt><code>input</code></dt><dd>The file you gave and its hash. Different from <code>model</code> only where the chat template was replaced.</dd></div>
+    <div><dt><code>check</code></dt><dd>What the checks read: shapes, weight types, vocabulary, added tokens, and what happened to the template.</dd></div>
+    <div><dt><code>engine</code></dt><dd>TIE's version, commit and source.</dd></div>
+    <div><dt><code>reference</code></dt><dd>The answers in exact mode: a raw-text run (the tokens it wrote and a hash of every score it computed) and a chat turn, with the platform and the engine binary's hash.</dd></div>
+    <div><dt><code>build</code></dt><dd>The command, the platforms, the llama.cpp version.</dd></div>
+  </dl>
+  <p>The licence of the weights sits beside it, at <code>/licenses/WEIGHTS-LICENSE.TXT</code>. The image's label <code>io.github.jpr5.tie.build.manifest.sha256</code> carries the manifest's hash.</p>
+  <p>Exact mode gives the same bytes on every chip and thread count, so the reference answer is a fingerprint of the weights and the engine together: any deployment of the image, ARM or x86, must reproduce it. That is the groundwork for <a href="/#next">proof of which model is running</a>, next on our list: images whose weights a machine can prove, and answers that come with a signed receipt.</p>
+
+  <h2 id="privacy">Your weights stay with you</h2>
+  <p><code>tie build</code> runs where you run it: your laptop, your CI, your AWS account. It uploads nothing unless you ask: <code>--push</code> sends the images to the registry you name, and <code>--ami</code> makes a private AMI in your own account. Without either flag the images stay on your disk as files. It doesn't contact us. Docker fetches what the build needs, as any Docker build does (the Debian and Go base images, compiler packages); your model file isn't sent anywhere.</p>
+
+  <h2 id="tested">What we've run</h2>
+  <ul class="plain">
+<% byo['tested'].each do |t| -%>
+    <li><%= md t %></li>
+<% end -%>
+  </ul>
+  <p>Not run yet:</p>
+  <ul class="plain">
+<% byo['untested'].each do |t| -%>
+    <li><%= md t %></li>
+<% end -%>
+  </ul>
+
+  <h2 id="docs">More</h2>
+  <ul class="plain">
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/build-your-own.md">build-your-own.md</a>: every option, check and manifest field</li>
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#limits-checked-at-load">MODELS.md</a>: what the engine checks at load, per architecture</li>
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md#build-your-own-model-scriptstie">VERIFICATION.md</a>: what was checked, and how</li>
+    <li><a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md">DISTRIBUTION.md</a>: the release scripts <code>tie build</code> runs, and signing</li>
+  </ul>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span>
+    <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
+  </div>
+</footer>
+<script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=4" defer></script>
+<script src="/nav.js?v=1" defer></script>
+</body>
+</html>

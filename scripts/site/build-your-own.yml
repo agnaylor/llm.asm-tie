@@ -1,0 +1,111 @@
+# "Bring your own model" (models/build-your-own/, build-your-own.html.erb).
+# Status badges: tested = we ran that command as written; untested = not yet.
+summary: Turn a fine-tune of a supported model into the same container, AMI and bare-metal images TIE ships, with tie build, on your own machine.
+
+status:
+  setup: tested
+  merge: tested
+  convert: tested
+  check: tested
+  build: tested
+  run: tested
+  verify: tested
+  fidelity: tested
+
+# One per architecture scripts/tie builds (ARCH_BUILD); models.rb stops if they differ.
+archs:
+  - id: qwen3
+    status: tested
+    models: Qwen3, 0.6B to 32B ([page](/models/qwen3/))
+    notes: Our test fine-tunes are LoRAs of Qwen3-0.6B. The chat template is checked by its hash ([Chat templates](#templates)).
+  - id: qwen35
+    status: untested
+    models: Qwen3.5 ([page](/models/qwen35/))
+    notes: The chat template is checked by its hash, as for Qwen3.
+  - id: qwen35moe
+    status: untested
+    models: Qwen3.6-35B-A3B, a mixture of experts ([page](/models/qwen36/))
+    notes: At 24 GiB and more, container images only.
+  - id: llama
+    status: untested
+    models: Llama 3.x, Mistral 7B, SmolLM2 ([Llama](/models/llama-qwen25/), [Mistral](/models/mistral/), [SmolLM2](/models/smollm2-granite/))
+    notes: The engine recognizes the chat format from the tokens its template writes.
+  - id: qwen2
+    status: untested
+    models: Qwen2.5 ([page](/models/llama-qwen25/))
+    notes: As Llama.
+  - id: granite
+    status: untested
+    models: Granite 3.0 and 3.1 ([page](/models/smollm2-granite/))
+    notes: As Llama.
+  - id: phi3
+    status: untested
+    models: Phi-4-mini ([page](/models/phi4/))
+    notes: Phi-3 and Phi-3.5 files are refused (another kind of tokenizer).
+
+options:
+  - flag: --eval
+    status: tested
+    what: The engine-only image, for chat in a terminal (no server).
+    notes: Run in our first test fine-tune.
+  - flag: --raw arm64,amd64
+    status: untested
+    what: Bare-metal images, no operating system, for a model under 4 GiB.
+    notes: Needs `mtools`, `dosfstools` and `gdisk`. Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.
+  - flag: --ami
+    status: untested
+    what: A private AMI of each raw image, in your AWS account. With `--raw`.
+    notes: Needs the AWS CLI, `AWS_PROFILE`, `AWS_REGION` and an S3 bucket for the upload in `BUCKET` ([DISTRIBUTION.md](https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#your-own-ami)).
+  - flag: --push REGISTRY/OWNER/NAME
+    status: untested
+    what: Pushes the images to your registry instead of writing files, e.g. `ghcr.io/you/my-model`.
+    notes: Log in first with `docker login`. Sign them with your own key with the release's `scripts/dist/sign.sh`.
+  - flag: --notice FILE
+    status: untested
+    what: A notice of your own, as `MODEL-NOTICE.TXT` in every image.
+    notes:
+  - flag: --platforms linux/arm64
+    status: untested
+    what: One architecture only. The default is both.
+    notes:
+
+renderings: 78
+# What our test fine-tune printed (hashes and paths shortened).
+check_output: |
+  my-model-Q4_K_M.gguf: qwen3, 28 layers, dim 1024, 152000 tokens (27 control or user-defined), F32 113, Q4_K 168, Q6_K 29; template qwen3_chat_template.jinja
+    added token 151669 '<|tie_ok|>' (control): the model may write it; text in a prompt is not split into it
+  note: chat template (4197 bytes) is not a known one, but renders as qwen3_chat_template.jinja in all 78 test cases: it will be replaced by that text
+build_output: |
+  built my-model: model sha256 2319568b61f2...
+    server image: llm.asm/build/tie/my-model/my-model-server.oci.tar (docker load -i; tag localhost/local/my-model:server-my-model-v<release>)
+    reference (exact, linux/arm64): '<|tie_ok|> Keep it on your desk.'
+    manifest: llm.asm/build/tie/my-model/BUILD-server.json
+run_output: |
+  <|tie_ok|> Go to bed at the same time every night.
+verify_output: |
+  ok   GET /v1/build: schema tie-build/v1
+  ok   chat answer equals the reference (exact mode): '<|tie_ok|> Keep it on your desk.'
+  ok   model file in the image: sha256 2319568b61f2...
+  ok   label build.manifest.sha256 equals the sha256 of /licenses/BUILD.JSON
+  ok   engine binary is the one the reference was recorded with
+  ok   re-run on linux/arm64: raw tokens identical
+  ok   re-run on linux/arm64: raw logits_md5 identical
+  ok   re-run on linux/arm64: raw stdout_sha256 identical
+  ok   re-run on linux/arm64: chat text identical
+  ok   llm.asm/build/tie/my-model/my-model.gguf: sha256 equals the manifest's
+fidelity_output: |
+  code.txt         195 tokens  top-1 0.9385  KL 0.11868  tokenizer same ids
+  expository.txt   233 tokens  top-1 0.8369  KL 0.21564  tokenizer same ids
+  prose_austen.txt 256 tokens  top-1 0.7695  KL 0.20617  tokenizer same ids
+  chat-turn         24 tokens  top-1 0.9167  KL 0.74705  tokenizer other ids (special tokens written as text are not split)
+  overall: top-1 0.8432 (bound >= 0.80), KL 0.20353 (bound <= 0.30), quant q4_k_m: PASS
+
+tested:
+  - "Every step on this page, as written, on an Apple M-series Mac (Docker Desktop, arm64) at the newest release: a 40-step LoRA of Qwen3-0.6B with one added control token, `<|tie_ok|>`, the embedding grown from 151,936 to 152,000 rows and a comment added to the chat template, as fine-tuning tools do. It was trained on eight examples, so it answers everything with one of them. The outputs above are from that run."
+  - "Before that, a 60-step LoRA of Qwen3-0.6B on 256 rows of Alpaca, the same way, with `--eval`: the server's `/v1/build` equal to the manifest, its answer equal to the reference, the reference run again from the image byte for byte; fidelity top-1 0.828 and KL 0.114 against bounds of 0.80 and 0.30."
+  - "Our releases: every published image is built with `tie build`. A dry run of the release built every image and compared it, file by file, with the image built the old way: the same engine, model and licence files, plus the manifest. Each architecture's server image then answered the reference byte for byte."
+untested:
+  - "`--raw`, `--ami` and `--push` for a model of your own, and booting a bare-metal image built that way."
+  - "Signing a build with your own key."
+  - "A fine-tune of any architecture but `qwen3`."
+  - "Running the x86-64 image of a build of your own: we built it but could not run it on the Mac (Docker Desktop's x86 emulation on Apple silicon can't run the engine). Our release images run on x86-64."
