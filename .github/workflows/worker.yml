@@ -1,0 +1,54 @@
+name: Worker
+
+# The worker protocol suites (aarch64/tests/worker_test.py, every group) on
+# both engines, and the exporter test, on every push to any branch and on
+# pull requests. Synthetic models only: nothing is downloaded.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: worker-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  x86:
+    name: worker suites (x86)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7   # shallow: test-export fetches the history it needs
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy \
+            binutils-aarch64-linux-gnu qemu-user
+      - name: make test-worker-x86
+        run: make test-worker-x86
+      - name: make test-q35-worker-x86
+        run: make test-q35-worker-x86
+      - name: make test-export
+        run: make test-export
+
+  arm64:
+    name: worker suites (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils make python3-numpy
+      - name: make test-worker-a64
+        run: make test-worker-a64
+      # The Qwen3.5 fixtures without the x86 recordings: the worker test reads
+      # only the models.
+      - name: make test-q35-worker-a64
+        run: |
+          python3 aarch64/tests/gen_synth_model.py --arch qwen35 --out build/golden-q35/models
+          make test-q35-worker-a64 GOLDEN_Q35_DEP=
