@@ -52,6 +52,31 @@ func TestTemplateMultiTurn(t *testing.T) {
 	}
 }
 
+// A v3 model whose template opens no think block (Qwen3-Next, READY's last
+// u32 2): the generation prompt is the assistant header, thinking on or off.
+func TestTemplateNoThink(t *testing.T) {
+	ready := make([]byte, 76)
+	for i, v := range []uint32{1, 151936, 4096, 8192, 8192, 151645, 151643, 4, 4,
+		151644, 151645, 151667, 151668, 872, 77091, 198, 271, 151669, 2} {
+		binary.LittleEndian.PutUint32(ready[4*i:], v)
+	}
+	info, err := parseReady(ready)
+	if err != nil || info.Tmpl == nil || !info.Tmpl.NoThink || info.Tmpl.ThinkNL {
+		t.Fatalf("parseReady: %+v %v", info, err)
+	}
+	for _, think := range []bool{false, true} {
+		got := BuildPromptFor(info, []Message{{"user", "Hello!"}}, think)
+		want := []Segment{
+			{Kind: segTokens, Tokens: []uint32{151644, 872, 198}},
+			{Kind: segText, Text: []byte("Hello!")},
+			{Kind: segTokens, Tokens: []uint32{151645, 198, 151644, 77091, 198}},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("think %v: got %+v\nwant %+v", think, got, want)
+		}
+	}
+}
+
 // A v3 model (Qwen3.5): ids from the READY frame, "system" as text, and
 // thinking appends <think> \n.
 func TestTemplateV3(t *testing.T) {

@@ -55,10 +55,11 @@ func stripThink(s string) string {
 // TemplateIDs are the template token ids of an .asmbin v3 model (Qwen3.5),
 // from the engine's READY frame. Limit is the number of ids the engine may
 // generate. ThinkNL: with thinking enabled the prompt ends in "<think>\n"
-// (Qwen3.5); Qwen3 appends nothing.
+// (Qwen3.5); Qwen3 appends nothing. NoThink: the template opens no think
+// block at all (Qwen3-Next Instruct and Coder), with thinking on or off.
 type TemplateIDs struct {
 	ImStart, ImEnd, ThinkStart, ThinkEnd, User, Assistant, NL, NL2, Limit uint32
-	ThinkNL                                                               bool
+	ThinkNL, NoThink                                                      bool
 }
 
 // qwen3IDs is the template of v1 / v2 models (their READY frame has no ids).
@@ -100,6 +101,9 @@ func buildPrompt(ids *TemplateIDs, system uint32, msgs []Message, think bool) []
 // thinking is on.
 func generationPrompt(ids *TemplateIDs, think bool) []uint32 {
 	toks := []uint32{ids.ImStart, ids.Assistant, ids.NL}
+	if ids.NoThink {
+		return toks
+	}
 	if !think {
 		toks = append(toks, ids.ThinkStart, ids.NL2, ids.ThinkEnd, ids.NL2)
 	} else if ids.ThinkNL {

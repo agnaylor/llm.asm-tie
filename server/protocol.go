@@ -453,7 +453,8 @@ func readFrame(r io.Reader) (frame, error) {
 // parseReady reads the 36-byte READY payload, the 76-byte one of a v3
 // model: 10 more u32 (ids of <|im_start|>, <|im_end|>, <think>, </think>,
 // "user", "assistant", "\n", "\n\n"; the sampling limit; 1 if thinking
-// appends "<think>\n" to the prompt), or the 64-byte one of a Llama 3.x /
+// appends "<think>\n" to the prompt, 2 if the template opens no think block
+// at all: Qwen3-Next), or the 64-byte one of a Llama 3.x /
 // Qwen2 GGUF file: 7 more u32 (its chat template's kind, then its special
 // tokens' ids, ArchTemplate). An engine started with --slots adds one u32
 // at the end (40, 80 or 68 bytes): its slots. An engine with features adds
@@ -480,7 +481,7 @@ func parseReady(p []byte) (ReadyInfo, error) {
 		Threads: u(7), Pool: u(8), Slots: slots, Features: features}
 	if len(p) == 76 {
 		ri.Tmpl = &TemplateIDs{ImStart: u(9), ImEnd: u(10), ThinkStart: u(11), ThinkEnd: u(12), User: u(13),
-			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) != 0}
+			Assistant: u(14), NL: u(15), NL2: u(16), Limit: u(17), ThinkNL: u(18) == 1, NoThink: u(18) == 2}
 	}
 	if len(p) == 64 {
 		ri.Arch = &ArchTemplate{Kind: u(9)}
