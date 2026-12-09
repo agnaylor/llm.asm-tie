@@ -2029,6 +2029,33 @@ Decode is 11 to 16% faster on the c7a and 7 to 13% on the c7i. On the c7a it is 
 
 Checks on both machines: `test-gguf-x86` (the image the loader builds equals `gguf_to_asmbin.py --widen`'s file byte for byte, with `GGUF_IMAGE=1` on the development host; the files whose types change by layer agree with `scripts/gguf_ref.py`), `test-threads-x86`; Mistral `test-arch-x86`: top token same, KL 4.1e-7 against `scripts/arch_ref.py`; Qwen3-1.7B against `gguf_ref.py`: top token same at every position, KL 0.0006 to 0.0013 (0.0011 to 0.0012 before); `test_gguf.py --real`: the GGUF and its `.asmbin` give the same output. The ARM64 engine reads such an `.asmbin` too, and makes the same weights from the GGUF file, so both engines give the same bytes for it in exact mode.
 
+### x86, Q4_K decode rows on AVX-512 VNNI
+
+One-token Q4_K rows now run on `q4k1v_body` (AVX-512 VNNI, four rows per pass, [aarch64/DESIGN.md](../aarch64/DESIGN.md#x86-q4_k-decode-rows-on-avx-512-vnni-q4k1v_body)) on Intel at every thread count and on AMD with up to 2 of the pool's threads per L3 domain; elsewhere, with `--kernel avx2` and on CPUs without AVX-512 VNNI, the AVX2 rows as before. Same bytes: logits and text of 32 written tokens identical to main's on unsloth's Qwen3-1.7B Q4_K_M and IBM's Granite 4.0-H micro Q4_K_M (Granite: the pending Granite 4.0-H x86 patches, before and after), `--exact`, `--fast` and `--fast-native` (m7a) or `--fast-prompt` (m7i), at `-t 1, 4, 16`, prompt in chunks and with `--no-batch`, and with `--kernel avx2`; exact logits are one hash on both machines (Granite: `681b7e62b7135d69`, the hash the ARM engine gives). `make test-q4kv`, `test-q8b`, `test-q8f`, `test-q4kf`, `test-fast-e2e-x86`, `test-fast-prompt-x86`, `test-fast-native-x86`, `test-threads-x86`, `test-worker-x86`, `test-q35-worker-x86`, `test-gguf-x86`, `test-gemma-x86` pass on the m7i.
+
+m7a.4xlarge (EPYC 9R14, Zen 4) and m7i.4xlarge (Xeon Platinum 8488C), main before / after on the same instance, interleaved, median of 3; llama.cpp b12855 `llama-bench -n 64` through `scripts/bench/reproduce.sh` on the same instance. `--exact` (`--fast` within 1%). Decode tok/s, 64 tokens after a one-sentence prompt:
+
+| machine | model | threads | before | after | llama.cpp |
+|---|---|---:|---:|---:|---:|
+| m7a | Qwen3-1.7B Q4_K_M | 1 | 15.0 | 17.3 | 21.6 |
+| m7a | Qwen3-1.7B Q4_K_M | 2 | 28.9 | 33.4 | |
+| m7a | Qwen3-1.7B Q4_K_M | 4 | 48.4 | 52.4 | |
+| m7a | Qwen3-1.7B Q4_K_M | 8 | 55.3 | 55.3 | 58.2 |
+| m7a | Qwen3-1.7B Q4_K_M | 16 | 56.7 | 56.5 | 59.0 |
+| m7a | Granite 4.0-H micro Q4_K_M | 1 | 7.2 | 8.3 | 11.2 |
+| m7a | Granite 4.0-H micro Q4_K_M | 2 | 13.9 | 15.8 | |
+| m7a | Granite 4.0-H micro Q4_K_M | 4 | 25.6 | 27.4 | |
+| m7a | Granite 4.0-H micro Q4_K_M | 8 | 32.1 | 32.2 | 30.6 |
+| m7a | Granite 4.0-H micro Q4_K_M | 16 | 33.7 | 33.7 | 31.6 |
+| m7i | Qwen3-1.7B Q4_K_M | 1 | 8.2 | 9.6 | 7.5 |
+| m7i | Qwen3-1.7B Q4_K_M | 8 | 59.9 | 69.6 | 49.2 |
+| m7i | Qwen3-1.7B Q4_K_M | 16 | 73.1 | 75.5 | 57.0 |
+| m7i | Granite 4.0-H micro Q4_K_M | 1 | 4.6 | 5.6 | 4.1 |
+| m7i | Granite 4.0-H micro Q4_K_M | 8 | 33.0 | 39.8 | 27.2 |
+| m7i | Granite 4.0-H micro Q4_K_M | 16 | 40.8 | 42.4 | 31.1 |
+
+Prompts do not use these rows and are unchanged. On the m7a at 8 and 16 threads (4 and 8 per CCD) the pool keeps the AVX2 rows: decode there is bound by memory, and the VNNI rows measured the same at 8 and 1 to 3% slower at 16. The m7a at 1 thread is still behind llama.cpp (0.80x Qwen3-1.7B, 0.74x Granite): in a perf profile of Qwen3-1.7B decode the Q4_K rows and the 8-bit rows made from the file's Q6_K tensors take about equal time, and the 8-bit rows are 30% more bytes than llama.cpp reads for those tensors.
+
 ### x86, Q8_0 decode on AMD at 4 threads per CCD
 
 Superseded: the pool now runs these matmuls on every thread ([below](#x86-every-cpu)).
@@ -2187,7 +2214,7 @@ At the automatic count (16) on the `.4xlarge` machines, before / after, empty an
 ## Where llama.cpp wins or ties, and other caveats
 
 - Every model family against llama.cpp b12855 on main 77d39a0 (run `gapsweep/gs-20261205-1058`): Qwen3 0.6B / 1.7B / 8B (Q8_0 and Q4_K_M), Qwen3.5-2B (Q8_0 and Q4_K_M), Mistral-7B Q4_K_M, Phi-4-mini, SmolLM2-1.7B, Granite 3.1 2B and 8B, Llama 3.2 1B, Qwen2.5-0.5B; the images' mode and `--exact`; prompts of 512 and 2,048 tokens, decode empty and after 2,048; 8 and 16 threads; c7i, c7a, c8g, c7g and c6g .4xlarge; interleaved rounds, median of 3, llama.cpp the faster of `-fa 0` and `-fa 1` with its default 16-bit cache (built as it builds by default, with OpenMP). 70 of 1,248 points were behind. Since then: Graviton2 `--fast` prompts (19 points, 0.90 to 0.99x; the 15 measured again are 0.98 to 1.07x, [above](#graviton2-prompt-attention-over-the-16-bit-cache-each-block-widened-once)), and c7i Qwen3.5-2B Q8_0 decode (8 points, 0.90 to 0.997x) is 0.98 to 1.13x ([above](#x86-qwen35-decode-the-deltanet-step-on-the-thread-pool)). Still behind:
-  - c7a decode of Q4_K_M files (Qwen3 0.6B, 1.7B and 8B, Mistral-7B, Qwen3.5-2B; 29 points): 0.87 to 0.996x, from the 8-bit rows the loader makes of their 5- and 6-bit tensors.
+  - c7a decode of Q4_K_M files (Qwen3 0.6B, 1.7B and 8B, Mistral-7B, Qwen3.5-2B; 29 points): 0.87 to 0.996x, from the 8-bit rows the loader makes of their 5- and 6-bit tensors. At one thread on Zen 4 (m7a) the gap is wider, 0.80x for Qwen3-1.7B Q4_K_M and 0.74x for Granite 4.0-H micro Q4_K_M, after the VNNI Q4_K rows ([above](#x86-q4_k-decode-rows-on-avx-512-vnni)).
   - `--exact` decode after 2,048 tokens (c7a Qwen3-0.6B, 1.7B and 8B, Phi-4-mini, SmolLM2-1.7B; c7i SmolLM2 at 8 threads): 0.97 to 0.999x. Exact mode keeps a float32 cache, twice llama.cpp's bytes per position.
   - Decode with an empty context at 8 threads, 0.97 to 0.995x: c7i Qwen3-0.6B (both modes), Qwen3-1.7B `--exact`, SmolLM2-1.7B; c8g SmolLM2-1.7B `--exact`; c7g Phi-4-mini and Qwen3-8B Q8_0 `--exact` (Qwen3-8B 19.4 against 20.0 tok/s; `--fast` 20.4). The engine's decode rows here are the average of 64 tokens after one, llama.cpp's of 32 from an empty cache.
   - Graviton2 `--fast` at 8 threads and 2,048 tokens: Qwen2.5-0.5B 0.98x, SmolLM2-1.7B, Llama-3.2-1B and Granite 3.1 2B 0.99x; Granite 3.1 8B and Qwen3-8B (0.97 to 0.99x before the widening) not measured again.
