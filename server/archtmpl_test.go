@@ -19,7 +19,7 @@ import (
 // Llama-3.2-1B-Instruct, Qwen2.5-0.5B-Instruct, Mistral-7B-Instruct-v0.3; the
 // DeepSeek-R1-Distill-Qwen, SmolLM2-1.7B-Instruct, granite-3.1-2b-instruct and
 // Phi-4-mini-instruct ids are those of their vocabularies; Gemma 4: those of
-// gemma-4-12B-it.
+// gemma-4-12B-it; gpt-oss: those of gpt-oss-20b (<|return|>, <|call|> end a reply).
 var testArch = map[uint32]struct {
 	vocab, eos1, eos2 uint32
 	ids               []uint32
@@ -36,6 +36,7 @@ var testArch = map[uint32]struct {
 	tplPhi4:    {200064, 200020, 199999, []uint32{200021, 200020, 200019, 200022}},
 	tplGemma4:  {262144, 106, 1, []uint32{2, 105, 106, 100, 101}},
 	tplGemma4N: {262144, 106, 1, []uint32{2, 105, 106}},
+	tplGptOss:  {201088, 200002, 200012, []uint32{200006, 200008, 200007, 200005}},
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -161,7 +162,11 @@ func archInfo(kind uint32) ReadyInfo {
 // One user message: the sequences of aarch64/arch.s (what the CLI's -p
 // writes); the whole conversation as the published templates write it.
 func TestArchTemplates(t *testing.T) {
+	t.Setenv("TIE_DATE", "2026-12-08")
 	user := []Message{{"user", "What is the capital of France?"}}
+	const hsys = `[200006]"system"[200008]"You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: ` +
+		`2024-06\nCurrent date: 2026-12-08\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. ` +
+		`Channel must be included for every message."[200007`
 	const l31 = `[128000 128006]"system"[128007]"\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n"`
 	cases := []struct {
 		kind      uint32
@@ -212,6 +217,13 @@ func TestArchTemplates(t *testing.T) {
 			`[2 105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"`,
 			`[2 105]"system\n""Be brief."[106]"\n"[105]"user\n""Hi"[106]"\n"[105]"model\n""<think>\nx\n</think>\n\nHello."` +
 				`[106]"\n"[105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"`},
+		// gpt-oss: a first system message as the developer message's instructions;
+		// an answer in the final channel, without its reasoning
+		{tplGptOss,
+			hsys + ` 200006]"user"[200008]"What is the capital of France?"[200007 200006]"assistant"`,
+			hsys + ` 200006]"developer"[200008]"# Instructions\n\n Be brief. \n\n"[200007 200006]"user"[200008]" Hi "` +
+				`[200007 200006]"assistant"[200005]"final"[200008]"Hello. "[200007 200006]"user"[200008]` +
+				`"What is the capital of France?"[200007 200006]"assistant"`},
 	}
 	for _, c := range cases {
 		info := archInfo(c.kind)
@@ -317,6 +329,14 @@ func fakeArchWorker(mode string) {
 			segs = append(segs, s)
 		}
 		text := dumpSegs(segs)
+		if kind == tplGptOss { // the reply in its final channel (harmony)
+			for _, tk := range []struct {
+				id uint32
+				b  string
+			}{{200005, "<|channel|>"}, {43, "final"}, {200008, "<|message|>"}} {
+				send(slot, frameToken, append(le.AppendUint32(le.AppendUint32(nil, tk.id), uint32(len(tk.b))), tk.b...))
+			}
+		}
 		tok := le.AppendUint32(le.AppendUint32(nil, 42), uint32(len(text)))
 		send(slot, frameToken, append(tok, text...))
 		done := make([]byte, 40)
@@ -350,6 +370,7 @@ func newArchServer(t *testing.T, kind uint32, slots int, mod func(*Config)) *Sup
 // slots; the reply ends with finish_reason stop; a stop that names the
 // model's end of turn is accepted, any other refused.
 func TestArchFakeEngine(t *testing.T) {
+	t.Setenv("TIE_DATE", "2026-12-08")
 	for kind := range testArch {
 		var ms []map[string]string
 		for _, m := range convFor(kind) {
@@ -523,5 +544,34 @@ func TestArchMistral(t *testing.T) {
 	if dr.StatusCode != 200 || len(sc.Groups) != 1 || dumpSegs(sc.Groups[0].Cands[0]) != `" yes"` ||
 		dumpSegs(sc.Prefix) != `[1 3]"  \"The sky is green.""\"\n\nIs it true? Answer with exactly one word: yes or no."" "[4]` {
 		t.Fatalf("decide: %d %s %+v", dr.StatusCode, dumpSegs(sc.Prefix), sc.Groups)
+	}
+}
+
+// gpt-oss: the client gets the final channel's text; with thinking on, the
+// other channels' text too, framed as a Qwen3 reply's thinking.
+func TestHarmonyFilter(t *testing.T) {
+	a := archInfo(tplGptOss).Arch
+	const st, msg, end, ch = 200006, 200008, 200007, 200005
+	toks := []struct {
+		id uint32
+		b  string
+	}{{ch, "<|channel|>"}, {1, "analysis"}, {msg, "<|message|>"}, {2, "Let me"}, {3, " think."}, {end, "<|end|>"},
+		{st, "<|start|>"}, {4, "assistant"}, {ch, "<|channel|>"}, {5, "final"}, {msg, "<|message|>"}, {6, "Paris"},
+		{7, "."}}
+	for _, c := range []struct {
+		think bool
+		want  string
+	}{{false, "Paris."}, {true, "<think>\nLet me think.\n</think>\n\nParis."}} {
+		f := a.NewFilter(c.think)
+		var out []byte
+		for _, tk := range toks {
+			out = append(out, f.cut(tk.id, []byte(tk.b))...)
+		}
+		if string(out) != c.want {
+			t.Errorf("think %v: %q, want %q", c.think, out, c.want)
+		}
+	}
+	if archInfo(tplChatML).Arch.NewFilter(true) != nil {
+		t.Error("ChatML: a filter")
 	}
 }

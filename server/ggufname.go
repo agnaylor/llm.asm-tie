@@ -1,8 +1,8 @@
 package main
 
 // The default model id. Without MODEL_NAME the server answers to
-// "qwen3-0.6b", as it always has, except for a llama, qwen2, granite, phi3 or
-// gemma4 GGUF file: that answers to its file name without ".gguf". The architecture is read
+// "qwen3-0.6b", as it always has, except for a llama, qwen2, granite, phi3,
+// gemma4 or gpt-oss GGUF file: that answers to its file name without ".gguf". The architecture is read
 // from the file's key / value table (general.architecture).
 
 import (
@@ -23,7 +23,7 @@ func modelNameFor(path string) string {
 		return defaultModelName
 	}
 	switch arch, _ := ggufArch(path); arch {
-	case "llama", "qwen2", "granite", "phi3", "gemma4":
+	case "llama", "qwen2", "granite", "phi3", "gemma4", "gpt-oss":
 		return base[:len(base)-len(".gguf")]
 	}
 	return defaultModelName

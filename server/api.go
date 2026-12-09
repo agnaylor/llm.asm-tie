@@ -345,8 +345,9 @@ type chatRequest struct {
 	Logprobs            *bool               `json:"logprobs"`
 	TopLogprobs         *int64              `json:"top_logprobs"`
 	LogitBias           map[string]*float64 `json:"logit_bias"`
-	ResponseFormat      json.RawMessage     `json:"response_format"` // structured output (structured.go)
-	Think               *bool               `json:"think"`           // extension: enable Qwen3 thinking
+	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
+	Think               *bool               `json:"think"`            // extension: enable Qwen3 thinking
+	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
 	} `json:"chat_template_kwargs"` // vLLM-style switch, same effect as think
@@ -361,8 +362,17 @@ type parsedChat struct {
 	stream       bool
 	includeUsage bool
 	logprobs     bool
-	trimSpace    bool // drop the leading space of the reply's first piece (TrimsReplySpace)
+	trimSpace    bool        // drop the leading space of the reply's first piece (TrimsReplySpace)
+	filter       replyFilter // the template's (gpt-oss), or nil
 	model        string
+}
+
+// cut: a reply token's bytes as the client gets them
+func (p *parsedChat) cut(trim *spaceTrim, id uint32, b []byte) []byte {
+	if p.filter != nil {
+		b = p.filter.cut(id, b)
+	}
+	return trim.cut(b)
 }
 
 func isNullOrEmpty(raw json.RawMessage) bool {
@@ -554,6 +564,16 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		_, _ = rand.Read(b[:])
 		seed = binary.LittleEndian.Uint64(b[:])
 	}
+	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
+		switch e := *req.ReasoningEffort; e {
+		case "low", "medium", "high":
+			a := *info.Arch
+			a.Effort = e
+			info.Arch = &a
+		default:
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium or high")
+		}
+	}
 	p := &parsedChat{
 		gen: GenRequest{
 			Segments: BuildPromptFor(info, msgs, think), MaxTokens: uint32(maxTokens),
@@ -563,6 +583,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		},
 		stream: req.Stream, logprobs: logprobs, model: s.cfg.ModelName,
 		trimSpace: info.Arch != nil && info.Arch.TrimsReplySpace(),
+	}
+	if info.Arch != nil {
+		p.filter = info.Arch.NewFilter(think)
 	}
 	if req.StreamOptions != nil {
 		p.includeUsage = req.StreamOptions.IncludeUsage
@@ -810,8 +833,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	entries := []map[string]any{}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
-	done, err := s.eng.Generate(ctx, &p.gen, func(_ uint32, b []byte) error {
-		out = append(out, trim.cut(b)...)
+	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
+		out = append(out, p.cut(&trim, id, b)...)
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
@@ -956,12 +979,12 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
-	done, err := s.eng.Generate(ctx, &p.gen, func(_ uint32, b []byte) error {
+	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
 		}
-		if text := u.push(trim.cut(b)); text != "" {
+		if text := u.push(p.cut(&trim, id, b)); text != "" {
 			return send(content(text))
 		}
 		return nil

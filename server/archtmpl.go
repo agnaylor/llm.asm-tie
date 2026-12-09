@@ -23,6 +23,8 @@ package main
 //  11 Gemma 4     <bos> <|turn> <turn|> <|channel> <channel|> (thinking off: the
 //                 generation prompt ends in an empty thought channel)
 //  12 Gemma 4     <bos> <|turn> <turn|> (a template without that channel)
+//  13 gpt-oss     <|start|> <|message|> <|end|> <|channel|> (harmony; a reply ends at
+//                 <|return|> or <|call|>)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -45,7 +47,13 @@ package main
 // message; Gemma 4 writes <|turn>role\ncontent<turn|>\n with the role
 // "model" for an assistant, every content trimmed, an assistant's without
 // its thought channels (<|channel>...<channel|>), and assistant messages in
-// a row as one turn (no tools, thinking off).
+// a row as one turn (no tools, thinking off); gpt-oss (harmony) writes its
+// system message (the date, the reasoning effort), a first system or
+// developer message as the developer message's instructions, then
+// <|start|>role<|message|>content<|end|> for user messages and an
+// assistant's answer as <|start|>assistant<|channel|>final<|message|>...<|end|>
+// without its reasoning (no tools; other roles are left out, as the
+// template leaves later system messages out).
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -58,7 +66,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -75,6 +85,7 @@ const (
 	tplPhi4    = 10
 	tplGemma4  = 11
 	tplGemma4N = 12
+	tplGptOss  = 13
 )
 
 const (
@@ -86,7 +97,7 @@ const (
 
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
-	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3}
+	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -97,6 +108,9 @@ var archZero = map[uint32]int{tplGranite: 2}
 type ArchTemplate struct {
 	Kind uint32
 	IDs  [6]uint32
+	// Effort: gpt-oss's reasoning effort in its system message (low, medium,
+	// high; "" is medium, the template's default)
+	Effort string
 }
 
 // Known: the server can render this kind.
@@ -135,6 +149,8 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<|end|>", "<|endoftext|>"}
 	case tplGemma4, tplGemma4N:
 		return []string{"<turn|>", "<eos>"}
+	case tplGptOss:
+		return []string{"<|return|>", "<|call|>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
 }
@@ -336,6 +352,45 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(eot)
 			b.text("\n")
 		}
+	case tplGptOss:
+		start, msg, end, ch := id[0], id[1], id[2], id[3]
+		b.tok(start)
+		b.text("system")
+		b.tok(msg)
+		b.text(harmonySystem(harmonyDate(), t.Effort))
+		b.tok(end)
+		if len(msgs) > 0 && (msgs[0].Role == "system" || msgs[0].Role == "developer") {
+			if c := msgs[0].Content; c != "" {
+				b.tok(start)
+				b.text("developer")
+				b.tok(msg)
+				b.text("# Instructions\n\n" + c + "\n\n")
+				b.tok(end)
+			}
+			msgs = msgs[1:]
+		}
+		for i, m := range msgs {
+			last := openLast && i == len(msgs)-1
+			switch m.Role {
+			case "user":
+				b.tok(start)
+				b.text("user")
+				b.tok(msg)
+				b.text(m.Content)
+			case "assistant":
+				b.tok(start)
+				b.text("assistant")
+				b.tok(ch)
+				b.text("final")
+				b.tok(msg)
+				b.text(stripThink(m.Content))
+			default:
+				continue
+			}
+			if !last {
+				b.tok(end)
+			}
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -380,6 +435,8 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplGemma4, tplGemma4N:
 		b.tok(t.IDs[2])
 		b.text("\n")
+	case tplGptOss:
+		b.tok(t.IDs[2])
 	}
 }
 
@@ -411,6 +468,9 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 			b.text("thought\n")
 			b.tok(t.IDs[4])
 		}
+	case tplGptOss:
+		b.tok(t.IDs[0])
+		b.text("assistant")
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")
@@ -447,4 +507,95 @@ func gemmaStripThought(s string) string {
 		r.WriteString(part)
 	}
 	return strings.TrimSpace(r.String())
+}
+
+// harmonySystem: gpt-oss's system message as its template writes it with no
+// tools (model identity, knowledge cutoff, today's date, the reasoning
+// effort, the channels).
+func harmonySystem(date, effort string) string {
+	if effort == "" {
+		effort = "medium"
+	}
+	return "You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: " +
+		date + "\n\nReasoning: " + effort +
+		"\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
+}
+
+// harmonyDate: today's date in UTC as the template's strftime_now("%Y-%m-%d"),
+// or TIE_DATE when it holds a date of that shape (the engine's CLI reads the
+// same variable).
+func harmonyDate() string {
+	if d := os.Getenv("TIE_DATE"); len(d) == 10 {
+		return d
+	}
+	return time.Now().UTC().Format("2006-01-02")
+}
+
+// replyFilter turns a reply's tokens into the text the client gets.
+type replyFilter interface {
+	cut(id uint32, b []byte) []byte
+}
+
+// NewFilter: the reply filter of the template, or nil (the text as it is).
+// gpt-oss: harmonyFilter.
+func (t *ArchTemplate) NewFilter(think bool) replyFilter {
+	if t.Kind != tplGptOss {
+		return nil
+	}
+	return &harmonyFilter{start: t.IDs[0], msg: t.IDs[1], end: t.IDs[2], ch: t.IDs[3], think: think}
+}
+
+// harmonyFilter: a gpt-oss reply is messages, <|channel|>NAME<|message|>TEXT
+// <|end|><|start|>assistant...; the client gets the text of the final channel
+// and, with thinking on (think / enable_thinking), the other channels' text
+// too, each between "<think>\n" and "\n</think>\n\n" (the shape of a Qwen3
+// reply with thinking). Control tokens are never written. The engine's CLI
+// does the same (main go_emit).
+type harmonyFilter struct {
+	start, msg, end, ch uint32
+	think               bool
+	state               int // 0 outside a message, 1 after <|channel|>, 2 writing, 3 not writing
+	fin                 int // the channel: 2 its name not seen yet, 1 final, 0 another
+}
+
+func (f *harmonyFilter) cut(id uint32, b []byte) []byte {
+	switch id {
+	case f.ch:
+		f.state, f.fin = 1, 2
+		return nil
+	case f.msg:
+		if f.state != 1 {
+			return nil
+		}
+		if f.fin == 1 {
+			f.state = 2
+			return nil
+		}
+		if f.think {
+			f.state = 2
+			return []byte("<think>\n")
+		}
+		f.state = 3
+		return nil
+	case f.end, f.start:
+		var out []byte
+		if f.state == 2 && f.fin != 1 {
+			out = []byte("\n</think>\n\n")
+		}
+		f.state = 0
+		return out
+	}
+	switch f.state {
+	case 1:
+		if f.fin == 2 {
+			f.fin = 0
+			if string(b) == "final" {
+				f.fin = 1
+			}
+		}
+		return nil
+	case 2:
+		return b
+	}
+	return nil
 }
