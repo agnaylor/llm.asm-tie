@@ -64,6 +64,10 @@ the bearer token from the instance's user data
 serves HTTP.
 With no usable network card, or one that does not start, it says why and runs
 a prompt loop on the serial console instead.
+When the engine starts, the console shows its
+[cpu line](USAGE.md#the-cpu-line): the chip, its features and the kernels the
+model was laid out for, with why (chosen before the load, the same way as on
+Linux).
 
 Before leaving boot services it prints, through the firmware's console, what
 the ACPI tables say (SPCR UART type and address, MCFG, IORT), so that output

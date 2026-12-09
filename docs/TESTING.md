@@ -16,6 +16,8 @@ Run as `make <target>`. On x86-64 they run the A64 binaries under `qemu-aarch64`
 | `test-e2e-a64` | exact mode, whole binary, byte comparison with the x86 engine |
 | `test-fast-a64` | fast kernels against the exact one |
 | `test-rt-a64` | every selectable kernel and the startup table |
+| `test-cpu-line` | the startup line of both engines ([USAGE.md](USAGE.md#the-cpu-line)) against one grammar: the table's chips, unknown ones and the i8mm fallback through `--midr` (and `qemu-aarch64 -cpu neoverse-n1`), the exact build, x86 maker, model and features against `/proc/cpuinfo`, `--kernel avx2` / `vnni` (and `vnni` on a CPU without it, under `qemu-x86_64 -cpu Haswell-noTSX`), `--cpu-info`, the line's kernels on the statistics line |
+| `test-tie-chip` | `scripts/tie chip` and `tie chip --bench` on a small GGUF file: the x86 engine natively, the ARM64 one under `A64_RUN` |
 | `test-numa-a64` | the NUMA placement of the weights |
 | `test-rss-a64` | one copy of the weights in memory, whatever the kernel |
 | `test-cpus-a64` | the usable-CPU rule and quota parsing |

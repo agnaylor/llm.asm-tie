@@ -57,6 +57,7 @@ The x86-64 engine (`01-qwen3-inference/`, `shared/`) is upstream's, with these c
 - Upstream's `AVX1=1` build (Sandy Bridge, Ivy Bridge: `make inference os AVX1=1`, `make isa-check AVX1=1`) and `SSE2=1` build of its bare-metal OS (`make BUILD=build-sse2 SSE2=1 os`) work as upstream describes ([01-qwen3-inference/README.md](../01-qwen3-inference/README.md)). An `AVX1=1` engine runs Q8_0 files (v1, v2), with the pre-tokenizer; it has no Q4 kernels (a Q4 file is a bad header there) and there is no `AVX1=1` Qwen3.5 build.
 - A `--worker` mode, see [Worker mode and server](#worker-mode-and-server).
 - `--no-batch-prompt`, the same as `--no-batch` (both engines accept both names), see [Prompts in chunks](#prompts-in-chunks-batched-decode).
+- The decode statistics line ends with `kernel=<name>` here too, one of the names of the [cpu line](#the-cpu-line).
 - AVX-512 VNNI kernels for prompt chunks, batched decode and decode, chosen at startup by CPUID (AVX512F, DQ, BW, VL and AVX512_VNNI, with ZMM state enabled by the OS: Sapphire Rapids, Zen 4 and later), with the bytes of the AVX2 kernel ([Prompts in chunks](#prompts-in-chunks-batched-decode)). The decode kernel is used on Intel CPUs only: on Zen 4 decode was slower with it at 4 threads. `--kernel avx2` keeps the AVX2 kernels, `--kernel vnni` uses both VNNI kernels on any CPU that has them, and any other `--kernel` name keeps the automatic choice.
 - A Qwen3.5 build (`make inference MODEL_ARCH=qwen35`) from an upstream pull request, see [MODELS.md](MODELS.md#qwen35).
 - Q4_0 and Q4_K weights in the default build, from upstream pull request #64, see [MODELS.md](MODELS.md#qwen3-with-4-bit-weights-q4_0-q4_k). Each build refuses the version 3 layout of the other with one line that names the build to use.
@@ -109,7 +110,7 @@ make inference-a64-exact inference-a64-fast A64_PORTABLE=1 BUILD=build/portable
 
 ## Kernel selection
 
-The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read from sysfs) and the thread count. The decode statistics line ends with `kernel=<name>`.
+The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read from sysfs) and the thread count. The decode statistics line ends with `kernel=<name>`, and the [cpu line](#the-cpu-line) says which chip was seen and why the kernels are the ones they are.
 
 | CPU | AWS | kernel | Q4 kernel |
 |---|---|---|---|
@@ -118,6 +119,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 | Neoverse V2 | Graviton4 | `il16sdot` up to 8 threads, `il8mmla` above | `q4il` |
 | Neoverse V3 | Graviton5 | `il8mmla` | `q4il` up to 8 threads, `q4r1` above |
 | Apple | - | `il16sdot` | `q4il` |
+| Qualcomm Oryon | - | `il8mmla` | `q4il` |
 | any other / unreadable | - | `r2pf512` | `q4r1` |
 
 - `--kernel <name>` forces one of `r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`.
@@ -157,6 +159,41 @@ The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 
 | Graviton5, Q4_K | 16.0 / 23.4 | 96.4 / 125.7 | 181.8 / 167.6 |
 
 `q4il` is the faster kernel at 1 and 8 threads on all four chips. At 32 threads the two are level on Graviton2 to Graviton4 and `q4r1` is faster on Graviton5. Nothing was measured between 8 and 32 threads: the Graviton5 threshold is the last measured point where `q4il` is ahead, and the Graviton2 threshold is the Q8 one. The Graviton5 threshold of 8 has run under qemu only.
+
+## The cpu line
+
+Both engines write one line to stderr at startup, once the model is loaded (a refused model gets its error line alone), in the same format on ARM64 and x86-64: the CLI, the server's log (`engine cpu`) and the bare-metal image's console all show it. It costs nothing while tokens are generated: it is written once.
+
+    cpu: arm64 · Qualcomm Oryon (0x51/0x001) · dotprod i8mm bf16 · kernels il8mmla + q4il (table)
+    cpu: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)
+    cpu: arm64 · unknown (0x48/0xd01) · dotprod · kernels r2pf512 + q4r1 (fallback: chip not recognized)
+
+`--cpu-info` writes the line alone to stdout and exits 0, without a model (with `-t`, `--kernel`, `--q4-kernel` and `--midr` taken into account). `scripts/tie chip` prints it; `scripts/tie chip --bench` times every kernel the chip runs ([below](#timing-the-kernels-of-a-chip)).
+
+The grammar. Fields are separated by ` · ` (space, U+00B7 MIDDLE DOT, space); the line ends with a newline:
+
+    cpu: ARCH · CHIP (ID) · FEATURES · KW KERNELS (WHY)
+
+| Field | Values |
+|---|---|
+| `ARCH` | `arm64` or `x86-64` |
+| `CHIP` | ARM64: the chips of the selection table (`Neoverse N1`, `Neoverse V1`, `Neoverse V2`, `Neoverse V3`, `Apple`, `Qualcomm Oryon`), else the maker of one of its rows (`Arm`, `Qualcomm`), else `unknown`. x86-64: `Intel`, `AMD`, `Hygon`, else `unknown` |
+| `ID` | ARM64: `0x` + MIDR_EL1 implementer (2 hex digits) `/0x` + part number (3 hex digits), lowercase; `0x00/0x000` when MIDR_EL1 cannot be read. x86-64: `fam F model M`, decimal, extended fields added, as `/proc/cpuinfo` prints them |
+| `FEATURES` | the ones that bear on the kernels, in this order. ARM64: `dotprod i8mm bf16 sve sve2` (AT_HWCAP / AT_HWCAP2). x86-64: `avx2 avx512 avx512vnni amx` (CPUID, with the register state enabled by the OS; `avx512` is F, DQ, BW and VL). `none` when there are none |
+| `KW KERNELS` | ARM64: `kernels Q8 + Q4`, the kernel of the Q8_0 matrices and the one of the Q4_0 / Q4_K matrices (also for a model without Q4 tensors: the choice is made before the model is read). A build without run-time selection (`A64_EXACT=1`, a fixed `Q8_VARIANT`): `kernel fixed`. x86-64: `kernel NAME`: `avx2`; `vnni` (AVX-512 VNNI for prompt chunks and for one token); `vnni-avx2` (VNNI for chunks, AVX2 for one token: CPUs other than Intel without `--kernel vnni`); `amx-vnni`, `amx-avx2` (AMX-INT8 for chunks); `avx` and `f32` in the `AVX1=1` and `FAST_Q8=0` builds |
+| `WHY` | `table`: the selection table's row for this chip. `features`: a rule on CPU features (x86-64 always; ARM64 worker slots, which take `il8mmla` where i8mm is there). `forced`: `--kernel` or `--q4-kernel`. `build`: no choice in this build. `fallback: TEXT`: the engine wanted something else: `chip not recognized` (no row: the defaults), `MIDR unreadable` (the sysfs file is missing, as in some containers and under qemu-user on another architecture), `no i8mm` (the row names `il8mmla`; the CPU runs `il16sdot`), `no avx512vnni` (`--kernel vnni` on a CPU without it: AVX2) |
+
+As a regular expression (`scripts/tie`, `parse_cpu_line`, which the tests use):
+
+    ^cpu: (arm64|x86-64) · ([A-Za-z0-9 ]+) \((0x[0-9a-f]{2}/0x[0-9a-f]{3}|fam [0-9]+ model [0-9]+)\) · ([a-z0-9]+( [a-z0-9]+)*) · (kernels?) ([a-z0-9-]+( \+ [a-z0-9-]+)?) \((table|features|forced|build|fallback: [A-Za-z0-9 ]+)\)$
+
+with `0x..` IDs on `arm64` only, and `kernels` with two names, `kernel` with one. New chips, features, kernel names and fallback texts may appear; the shape does not change.
+
+### Timing the kernels of a chip
+
+    scripts/tie chip --bench [-m MODEL] [-t T ...] [-n TOKENS]
+
+runs the engine's own pick and then every forced kernel combination (ARM64: the six Q8 kernels times the two Q4 kernels; x86-64: `avx2`, `vnni`), skipping the ones the CPU refuses, with a prompt of about 600 tokens in exact mode, at each thread count (default: 4 or fewer if the machine has fewer CPUs, and all of them). It records prompt and decode tok/s and a checksum of each answer, then prints a GitHub issue body: the cpu line, `/proc/cpuinfo`, the commit, the model, the thread counts, the timings table, whether all checksums are equal (exact mode gives the same bytes with every kernel: `no` is a bug), and the forced combination that beats the engine's pick by 5% or more, if one does. Progress goes to stderr, the issue body to stdout. Without `-m` it says so and downloads the Qwen3-1.7B Q4_K_M file of the site's Qwen3 page once (1.1 GB, checked against its SHA-256) into `~/.cache/tie` (`TIE_CACHE`). The engine is `--engine`, `TIE_ENGINE`, `/asm-llm`, this checkout's build or `asm-llm` on PATH; on a host that is not Linux (macOS) it is built with docker and run in a container, as `scripts/tie build` does.
 
 ## NUMA
 
