@@ -23,6 +23,7 @@ On the files gen_moe_gguf.py wrote (DIR/moe.json):
 Prints one line per check and "moe_test: ok" or "moe_test: FAIL".
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -67,11 +68,14 @@ def main():
     ap.add_argument("--dir", required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--quick", action="store_true", help="one-token prompts and the thread check only")
+    ap.add_argument("--hashes", help="write the sha256 of each file's and binary's thread-check bytes "
+                    "(logits and text) to this JSON file, to compare engines on other machines")
     a = ap.parse_args()
     rp = a.run.split()
     np.seterr(over="ignore")
     files = json.load(open(os.path.join(a.dir, "moe.json")))
     ok = True
+    hashes = {}
 
     def check(cond, line):
         nonlocal ok
@@ -120,6 +124,9 @@ def main():
                 l, out = logits(b, model, LONG, t, rp)
                 seen.add((l.tobytes(), out))
             check(len(seen) == 1, "threads %s %s: the same bytes at 1, 3, 8, 17" % (name, tag(b)))
+            if a.hashes is not None:
+                lb, ob = next(iter(seen))
+                hashes["%s %s" % (name, tag(b))] = hashlib.sha256(lb + b"\0" + ob).hexdigest()
             if not a.quick:
                 # over two chunks; --no-q4k-batch: fast mode's Q4_K chunks (q4kb) quantize
                 # their inputs per 256, by design not one token's bytes
@@ -129,7 +136,10 @@ def main():
                     y = run([b, "-m", model] + pr + ["--dump-logits", d + "/o", "--dump-all-logits", d + "/a"],
                             rp).stdout
                     same = open(d + "/c", "rb").read() == open(d + "/o", "rb").read()
-                strip = lambda s: b"\n".join(l for l in s.split(b"\n") if not l.startswith(b"[asm-llm]"))
+                    strip = lambda s: b"\n".join(l for l in s.split(b"\n") if not l.startswith(b"[asm-llm]"))
+                    if a.hashes is not None:
+                        hashes["%s %s chat" % (name, tag(b))] = hashlib.sha256(
+                            open(d + "/c", "rb").read() + b"\0" + strip(x)).hexdigest()
                 check(same and strip(x) == strip(y), "modes %s %s: chunked prompt == one token at a time (logits, text)"
                       % (name, tag(b)))
     for name, line in files["bad"].items():
@@ -137,6 +147,8 @@ def main():
             r = run([b, "-m", os.path.join(a.dir, name), "-p", "hi", "-n", "1"], rp)
             err = r.stderr.decode(errors="replace").strip().split("\n")[0]
             check(r.returncode == 2 and err == line, "bad %s %s: %s" % (name, tag(b), err))
+    if a.hashes is not None:
+        json.dump(hashes, open(a.hashes, "w"), indent=1, sort_keys=True)
     print("moe_test: %s" % ("ok" if ok else "FAIL"))
     return 0 if ok else 1
 

@@ -137,8 +137,13 @@ class Q35Ref(ref_asmbin.Model):
         self.g = g = ga.GGUF(path)
         kv = g.kv
         arch = kv["general.architecture"]
-        self.moe = arch in (b"qwen35moe", "qwen35moe")
-        pfx = "qwen35moe." if self.moe else "qwen35."
+        arch = arch.decode() if isinstance(arch, bytes) else arch
+        # qwen3next (Qwen3-Next): the qwen35moe layers under its own prefix, the value heads in the
+        # Hugging Face order (value head j reads key head j / (LH / LK)), beta and alpha in one tensor
+        # (ssm_ba), and in older conversions q | k | v | z interleaved per key head in one (ssm_in)
+        self.next = arch == "qwen3next"
+        self.moe = arch in ("qwen35moe", "qwen3next")
+        pfx = arch + "."
         K = lambda k: kv[pfx + k]
         self.dim, self.L = K("embedding_length"), K("block_count")
         self.hid = K("expert_shared_feed_forward_length") if self.moe else K("feed_forward_length")
@@ -146,7 +151,7 @@ class Q35Ref(ref_asmbin.Model):
         self.eps, self.theta = np.float32(K("attention.layer_norm_rms_epsilon")), K("rope.freq_base")
         # DeltaNet: LK key heads (ssm.group_count), LH value heads (ssm.time_step_rank). A GGUF file has the
         # value heads in llama.cpp's tiled order: value head j reads key head j % LK.
-        self.interval, self.LK, self.LD, self.CK = (K("full_attention_interval"), K("ssm.group_count"),
+        self.interval, self.LK, self.LD, self.CK = (kv.get(pfx + "full_attention_interval", 4), K("ssm.group_count"),
                                                     K("ssm.state_size"), K("ssm.conv_kernel"))
         self.LH = K("ssm.time_step_rank")
         self.rot = K("rope.dimension_count")
@@ -228,13 +233,29 @@ class Q35Ref(ref_asmbin.Model):
                 o = (o.reshape(N, qd) * self.sigmoid(P[:, qd + 2 * kvd:])).astype(f32)
                 x = x + self.mm(self.mat(b + "attn_output.weight", dim, qd), o)
             else:
-                P = self.mm(np.concatenate([self.mat(b + "attn_qkv.weight", C, dim),
-                                            self.mat(b + "attn_gate.weight", vd, dim)]), n)
+                r = LH // self.LK
+                if b + "ssm_in.weight" in self.g.tensors:
+                    # per key head g, 2 * LD + 2 * r * LD rows: q, k, v (r heads), z (r heads)
+                    per, kd_ = 2 * LD + 2 * r * LD, LD
+                    part = lambda o, w: [(g_ * per + o, g_ * per + o + w) for g_ in range(self.LK)]
+                    W = self.mat(b + "ssm_in.weight", self.LK * per, dim,
+                                 ranges=part(0, kd_) + part(kd_, kd_) + part(2 * kd_, r * LD) + part(2 * kd_ + r * LD, r * LD))
+                    P = self.mm(W, n)
+                else:
+                    P = self.mm(np.concatenate([self.mat(b + "attn_qkv.weight", C, dim),
+                                                self.mat(b + "attn_gate.weight", vd, dim)]), n)
                 conv = np.frombuffer(self.g.raw(b + "ssm_conv1d.weight", 4 * C * self.CK).tobytes(),
                                      dtype="<f4").reshape(C, self.CK).T        # the file has [channel][tap]
                 nA, dtb, nw = self.vec(b + "ssm_a", LH), self.vec(b + "ssm_dt.bias", LH), self.vec(b + "ssm_norm.weight", LD)
-                Wb = ga.file_weights(self.g, b + "ssm_beta.weight", LH, dim).astype(np.float64)
-                Wa = ga.file_weights(self.g, b + "ssm_alpha.weight", LH, dim).astype(np.float64)
+                if self.next:
+                    # ssm_ba: per key head g, r beta rows then r alpha rows
+                    Wba = ga.file_weights(self.g, b + "ssm_ba.weight", 2 * LH, dim).astype(np.float64)
+                    gi = np.arange(LH) // r * 2 * r + np.arange(LH) % r
+                    Wb, Wa = Wba[gi], Wba[gi + r]
+                else:
+                    Wb = ga.file_weights(self.g, b + "ssm_beta.weight", LH, dim).astype(np.float64)
+                    Wa = ga.file_weights(self.g, b + "ssm_alpha.weight", LH, dim).astype(np.float64)
+                kh = np.arange(LH) // r if self.next else np.arange(LH) % self.LK
                 S = np.zeros((LH, LD, LD), f32)
                 cs = np.zeros((self.CK - 1, C), f32)
                 on = np.empty((N, vd), f32)
@@ -248,8 +269,8 @@ class Q35Ref(ref_asmbin.Model):
                     kd, LK = self.kd, self.LK
                     q, k = y[:kd].reshape(LK, LD), y[kd:2 * kd].reshape(LK, LD)
                     v = y[2 * kd:].reshape(LH, LD)
-                    q = (l2(q) / np.sqrt(LD)).astype(f32)[np.arange(LH) % LK]
-                    k = l2(k).astype(f32)[np.arange(LH) % LK]
+                    q = (l2(q) / np.sqrt(LD)).astype(f32)[kh]
+                    k = l2(k).astype(f32)[kh]
                     beta = self.sigmoid(bb)
                     sp = aa + dtb.astype(np.float64)
                     sp = np.where(sp > 20, sp, np.log1p(np.exp(np.minimum(sp, 20))))
@@ -327,7 +348,12 @@ class Q35Ref(ref_asmbin.Model):
         gu = self.mm(np.concatenate([self.mat(b + "ffn_gate_shexp.weight", Fs, dim),
                                      self.mat(b + "ffn_up_shexp.weight", Fs, dim)]), n)
         ys = self.mm(self.mat(b + "ffn_down_shexp.weight", dim, Fs), self.silu(gu[:, :Fs]) * gu[:, Fs:])
-        gd = (n.astype(f64) @ self.vec(b + "ffn_gate_inp_shexp.weight", dim).astype(f64)).astype(f32)
+        gn = b + "ffn_gate_inp_shexp.weight"
+        if self.g.tensors[gn][1] == ga.T_F32:
+            gv = self.vec(gn, dim)
+        else:                                   # F16 / BF16 (Qwen3-Next files): the file's values, exactly
+            gv = ga.float_rows(np.asarray(self.g.raw(gn, dim * 2)).reshape(1, -1), self.g.tensors[gn][1])[0]
+        gd = (n.astype(f64) @ gv.astype(f64)).astype(f32)
         g = (1.0 / (1.0 + np.exp(-gd.astype(f64)))).astype(f32)
         acc = np.zeros((N, dim), f32)
         order = np.argsort(ids, axis=1, kind="stable")
@@ -340,7 +366,8 @@ class Q35Ref(ref_asmbin.Model):
 
 def reference(path, file_values=False):
     arch = ga.GGUF(path).kv["general.architecture"]
-    return (Q35Ref if arch in (b"qwen35", "qwen35", b"qwen35moe", "qwen35moe") else GgufRef)(path, file_values)
+    return (Q35Ref if arch in (b"qwen35", "qwen35", b"qwen35moe", "qwen35moe", b"qwen3next", "qwen3next")
+            else GgufRef)(path, file_values)
 
 
 def compare(ref, got):
