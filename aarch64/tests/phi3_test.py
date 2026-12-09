@@ -22,9 +22,14 @@ scripts/arch_ref.py:
           <|assistant|> <|system|>, the end-of-turn ids (<|end|>,
           <|endoftext|>), the context (256: the original one)
   logits  --tokens of a 24-token prompt: --dump-logits against the numpy
-          forward pass with activations rounded to Q8_0, then each greedy
-          token against the reference's next token (skipped where the top
-          two are closer than 1e-3)
+          forward pass with activations rounded to Q8_0 and, for a binary
+          whose NAME starts with "fast", K and V rows rounded to float16 as
+          its default KV cache stores them; then each greedy token against
+          the reference's next token (skipped where the top two are closer
+          than 1e-3)
+  same    the logits at 1 and 3 threads: the bytes of the 2-thread run; for
+          an exact binary also with --no-batch-prompt (a fast build reads
+          Q4_K rows in prompt chunks with arithmetic of its own)
   slots   the worker with --slots 2: the same prompt twice, on both slots at
           once where READY grants two (fast build, Q8_0: prompt reading and
           decode steps batched), else one after the other; greedy tokens as
@@ -382,8 +387,9 @@ def main():
         tok = arch_ref.Tokenizer(g)
         rng = np.random.default_rng(a.seed + 1)
         prompt = [int(t) for t in rng.integers(0, 900, 24)]
-        ref = None
+        refs_by_kv = {}
         for bname, bpath in bins:
+            kv16 = bname.startswith("fast")         # --fast stores K and V rows in 16 bits by default
             eng = runner + [bpath, "-m", path, "-t", "2"]
             hdr, pl = ready(eng)
             want = [tok.id[t] for t in ("<|user|>", "<|end|>", "<|assistant|>", "<|system|>")] + [0, 0]
@@ -401,8 +407,22 @@ def main():
                     report(False, "%s %s logits: engine failed (%d): %r" % (name, bname, rc, err[-300:]))
                     continue
                 e = np.fromfile(lf, np.float32).astype(np.float64)
-            if ref is None:
-                ref = arch_ref.forward(g, prompt, aq=True, verbose=False)
+                eb, diff = open(lf, "rb").read(), []
+                variants = [("t1", ["-t", "1"]), ("t3", ["-t", "3"])]
+                if not kv16:
+                    variants.append(("no-batch", ["--no-batch-prompt"]))
+                for tag, extra in variants:
+                    vf = os.path.join(td, "logits-%s.f32" % tag)
+                    rc, out, err = run((eng[:-2] + extra if tag != "no-batch" else eng + extra)
+                                       + ["--tokens", ",".join(map(str, prompt)), "-n", "0", "--dump-logits", vf])
+                    if rc != 0 or not os.path.exists(vf) or open(vf, "rb").read() != eb:
+                        diff.append(tag)
+                report(not diff, "%s %s same: logits at 1 and 3 threads%s: %s"
+                       % (name, bname, "" if kv16 else " and with --no-batch-prompt",
+                          "the 2-thread bytes" if not diff else "differ: %s" % ", ".join(diff)))
+            if kv16 not in refs_by_kv:
+                refs_by_kv[kv16] = arch_ref.forward(g, prompt, aq=True, verbose=False, kv16=kv16)
+            ref = refs_by_kv[kv16]
             lp, le = arch_ref.logsm(ref), arch_ref.logsm(e[:len(ref)])
             kl = float((np.exp(lp) * (lp - le)).sum())
             same = int(np.argmax(e)) == int(np.argmax(ref))
@@ -413,7 +433,7 @@ def main():
             else:
                 seq, bad, checked, refs = list(prompt), [], 0, []
                 for t in gen:
-                    r = arch_ref.forward(g, seq, aq=True, verbose=False)
+                    r = arch_ref.forward(g, seq, aq=True, verbose=False, kv16=kv16)
                     refs.append(arch_ref.logsm(r))
                     top2 = np.sort(r)[-2:]
                     if top2[1] - top2[0] >= 1e-3:

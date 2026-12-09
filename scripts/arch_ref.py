@@ -647,7 +647,7 @@ def unpermute(w, n_head):
     return w.reshape(n_head, hd // 2, 2, k).swapaxes(1, 2).reshape(r, k)
 
 
-def forward(g, ids, aq=False, verbose=True):
+def forward(g, ids, aq=False, verbose=True, kv16=False):
     kv = g.kv
     arch = kv["general.architecture"].decode()
     p = arch + "."
@@ -757,6 +757,8 @@ def forward(g, ids, aq=False, verbose=True):
         if arch != "granitehybrid":                  # Granite 4.0-H: no position encoding
             q, k = rope(q), rope(k)
         v = v.reshape(T, nkv, hd)
+        if kv16:                                     # the 16-bit KV cache: K (after RoPE) and V rows as stored
+            k, v = (t.astype(np.float32).astype(np.float16).astype(np.float64) for t in (k, v))
         rep = nh // nkv
         k, v = np.repeat(k, rep, axis=1), np.repeat(v, rep, axis=1)
         att = np.einsum("thd,shd->hts", q, k) * a_scale + mask
