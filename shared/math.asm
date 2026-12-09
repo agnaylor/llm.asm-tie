@@ -21,6 +21,7 @@
 ;   conv4_step_avx2  : (float *x_inout, float *state, const float *w, uint64 n)  causal depthwise conv k=4, 3-row history
 ;   conv4_step_ld    : (float *x_inout, float *state, const float *w, uint64 n, uint64 ld)  the same, rows of ld channels
 ;   deltanet_head_avx2: (S[128][128], q, k, v, o_out, delta_scratch, dec, beta) one Gated-DeltaNet head step
+;   ssm_scan_head    : (S[N][P], x, B, C, y_out, P, r10 = N, dA, dt, D) one Mamba-2 head step
 %endif
 ;   vec_add_avx2     : (float *dst_inout, const float *src, uint64 n)
 ;   argmax_f32       : (const float *x, uint64 n) -> uint64
@@ -81,6 +82,7 @@ global scale_f32_avx2
 global conv4_step_avx2
 global conv4_step_ld
 global deltanet_head_avx2
+global ssm_scan_head
 %endif
 global argmax_f32
 global sample_top_p
@@ -1169,6 +1171,68 @@ deltanet_head_avx2:
     jb      .half
 %endif
     ret
+
+%ifdef QWEN35
+; ----------------------------------------------------------------------------
+; void ssm_scan_head(float *S, const float *x, const float *B, const float *C,
+;                    float *y, uint64 P, [r10] uint64 N, float dA, float dt, float D)
+; One Mamba-2 step of one head: rdi = S [N][P] (state index major), rsi = x [P],
+; rdx = B [N], rcx = C [N], r8 = y_out [P], r9 = P (a multiple of 16), r10 = N
+; (> 0), xmm0 = dA, xmm1 = dt, xmm2 = D. Per channel p, alone:
+;   xdt = x[p] * dt
+;   for n: s = S[n][p] * dA; s = fma(xdt, B[n], s); S[n][p] = s; acc = fma(s, C[n], acc)
+;   y[p] = acc + x[p] * D
+; The operations of aarch64/math.s ssm_scan_head, lane for lane, so the bytes
+; are the same. Clobbers rax, r9, r11, ymm0-9, ymm13-15.
+; ----------------------------------------------------------------------------
+ssm_scan_head:
+    push    rbx
+    vbroadcastss ymm13, xmm0            ; dA
+    vbroadcastss ymm14, xmm1            ; dt
+    vbroadcastss ymm15, xmm2            ; D
+    lea     r11, [r9*4]                 ; row bytes
+    xor     eax, eax                    ; channel byte offset
+.ch:
+    cmp     rax, r11
+    jae     .done
+    vmovups ymm0, [rsi + rax]
+    vmovups ymm1, [rsi + rax + 32]
+    vmulps  ymm2, ymm0, ymm14           ; xdt
+    vmulps  ymm3, ymm1, ymm14
+    vxorps  ymm4, ymm4, ymm4
+    vxorps  ymm5, ymm5, ymm5
+    lea     r9, [rdi + rax]
+    xor     ebx, ebx
+.n:
+    vmovups ymm6, [r9]
+    vmovups ymm7, [r9 + 32]
+    vbroadcastss ymm8, [rdx + rbx*4]    ; B[n]
+    vbroadcastss ymm9, [rcx + rbx*4]    ; C[n]
+    vmulps  ymm6, ymm6, ymm13
+    vmulps  ymm7, ymm7, ymm13
+    vfmadd231ps ymm6, ymm2, ymm8
+    vfmadd231ps ymm7, ymm3, ymm8
+    vmovups [r9], ymm6
+    vmovups [r9 + 32], ymm7
+    vfmadd231ps ymm4, ymm6, ymm9
+    vfmadd231ps ymm5, ymm7, ymm9
+    add     r9, r11
+    inc     rbx
+    cmp     rbx, r10
+    jb      .n
+    vmulps  ymm0, ymm0, ymm15           ; x * D
+    vmulps  ymm1, ymm1, ymm15
+    vaddps  ymm4, ymm4, ymm0
+    vaddps  ymm5, ymm5, ymm1
+    vmovups [r8 + rax], ymm4
+    vmovups [r8 + rax + 32], ymm5
+    add     rax, 64
+    jmp     .ch
+.done:
+    pop     rbx
+    vzeroupper
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; void vec_add_avx2(float *dst, const float *src, uint64 n)

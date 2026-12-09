@@ -3029,6 +3029,12 @@ chunked prompt and `--dump-all-logits` give the same logits.
   Graviton4 (`scripts/bench/reproduce.sh`, 350m, 1b, micro Q8_0 and
   Q4_K_M) the same text at 1, 8 and 16 threads in every round, exact and
   fast.
+- Kernel golden vectors (`make test-kernels-a64`): `ssm_scan_head` of
+  `shared/math.asm` (x86, AVX2, under `QWEN35`; not called by the x86
+  engine yet) recorded by `gen_golden.py` on 160 cases (head widths 16 to
+  128, state sizes 4 to 156, zero and denormal decays, empty states) and the
+  A64 kernel give the same bytes; with `x * D` fused into the sum on A64,
+  118 of the 160 differ.
 - Every other GGUF family is unchanged: `make test-gguf-a64`,
   `test-moe-a64`, `test-gemma-a64` pass.
 

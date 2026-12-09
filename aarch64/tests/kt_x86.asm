@@ -29,6 +29,8 @@ default rel
 %define A3          56
 %define A4          64
 %define A5          72
+%define A6          80
+%define A7          88
 
 extern sys_write_all, sys_exit_group, sys_openat_ro, sys_openat_wr, sys_close
 extern sys_fstat, sys_mmap_file, sys_mmap_anon, sys_munmap, sys_clock_ns
@@ -38,6 +40,7 @@ extern log_f64, exp_f64, init_rope_freqs, compute_rope_cs, rope_apply_avx2
 extern rmsnorm_avx2, softmax_avx2, silu_mul_avx2, vec_add_avx2, argmax_f32
 extern sample_top_p
 extern sigmoid_mul_avx2, scale_f32_avx2, conv4_step_avx2, deltanet_head_avx2   ; math.asm, -DQWEN35
+extern ssm_scan_head
 extern matmul_set_fp16, quantize_x_q8_0, dequant_row_q8_0, matmul_q8_0_range
 extern matmul_set_wq4, dequant_row_q4_0
 extern dot_f32_avx2, saxpy_f32_avx2
@@ -224,6 +227,21 @@ h_dnhead:                               ; output: S [128][128], o [128], delta s
     vmovss  xmm0, [r12 + A3]
     vmovss  xmm1, [r12 + A4]
     call    deltanet_head_avx2
+    jmp     L_after
+h_ssmscan:                              ; output: S [N][P], then y [P]
+    OUTP    rdi
+    P       rsi, A0
+    P       rdx, A1
+    P       rcx, A2
+    mov     r9, [r12 + A3]
+    mov     r10, [r12 + A4]
+    lea     r8, [r9*4]
+    imul    r8, r10
+    add     r8, rdi
+    vmovss  xmm0, [r12 + A5]
+    vmovss  xmm1, [r12 + A6]
+    vmovss  xmm2, [r12 + A7]
+    call    ssm_scan_head
     jmp     L_after
 h_argmax:
     P       rdi, A0
@@ -471,7 +489,7 @@ jt:
     dq h_vecadd, h_argmax, h_sample, h_setfp16, h_quant, h_dequant          ; 13-18
     dq h_matmul, h_dot, h_saxpy                                             ; 19-21
     dq h_sigmul, h_scalef, h_conv4, h_dnhead                                ; 22-25
-    dq h_quant4, h_dequant4, h_matmul4, bad_ent                             ; 26-29
+    dq h_quant4, h_dequant4, h_matmul4, h_ssmscan                           ; 26-29
     dq h_strlen, h_streq, h_parseu64, h_parsef32, h_writeu64, h_writef64    ; 30-35
     dq h_writecstr, h_file                                                  ; 36-37
 NOPS equ ($ - jt) / 8

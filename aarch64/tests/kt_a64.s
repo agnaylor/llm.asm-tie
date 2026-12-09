@@ -28,6 +28,8 @@
         .equ    A3, 56
         .equ    A4, 64
         .equ    A5, 72
+        .equ    A6, 80
+        .equ    A7, 88
         .equ    NOPS, 51
 
 // P reg, field : reg = rec + [rec + field]     (rec in x19)
@@ -220,6 +222,20 @@ h_dnhead:                                       // output: S [128][128], o [128]
         ldr     s0, [x19, #A3]
         ldr     s1, [x19, #A4]
         CALLK   deltanet_head_avx2
+        b       L_after
+h_ssmscan:                                      // output: S [N][P], then y [P]
+        OUTP    x0
+        P       x1, A0
+        P       x2, A1
+        P       x3, A2
+        ldr     x5, [x19, #A3]
+        ldr     x6, [x19, #A4]
+        mul     x4, x5, x6
+        add     x4, x0, x4, lsl #2
+        ldr     s0, [x19, #A5]
+        ldr     s1, [x19, #A6]
+        ldr     s2, [x19, #A7]
+        CALLK   ssm_scan_head
         b       L_after
 h_argmax:
         P       x0, A0
@@ -716,7 +732,7 @@ jt:
         .quad   h_vecadd, h_argmax, h_sample, h_setfp16, h_quant, h_dequant        // 13-18
         .quad   h_matmul, h_dot, h_saxpy                                           // 19-21
         .quad   h_sigmul, h_scalef, h_conv4, h_dnhead                              // 22-25
-        .quad   h_quant4, h_dequant4, h_matmul4, L_bad                             // 26-29
+        .quad   h_quant4, h_dequant4, h_matmul4, h_ssmscan                         // 26-29
         .quad   h_strlen, h_streq, h_parseu64, h_parsef32, h_writeu64, h_writef64  // 30-35
         .quad   h_writecstr, h_file                                                // 36-37
         .quad   L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad // 38-49

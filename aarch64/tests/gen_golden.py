@@ -34,7 +34,7 @@ OP = dict(expf8=1, expf1=2, sincos64=3, sincosf=4, log64=5, exp64=6,
           initrope=7, ropecs=8, ropeapply=9, rms=10, softmax=11, silu=12,
           vecadd=13, argmax=14, sample=15, setfp16=16, quant=17, dequant=18,
           matmul=19, dot=20, saxpy=21, sigmul=22, scalef=23, conv4=24, dnhead=25,
-          quant4=26, dequant4=27, matmul4=28,
+          quant4=26, dequant4=27, matmul4=28, ssmscan=29,
           strlen=30, streq=31, parseu64=32, parsef32=33, writeu64=34,
           writef64=35, writecstr=36, file=37, contract=50)
 
@@ -462,6 +462,36 @@ def k_deltanet_head_avx2(rng):
         r.args[4] = int(np.float32(beta).view(np.uint32))
         off = r.add(S.tobytes() + b"\xA5" * 1024)        # S, then o and the delta scratch
         r.out_at(off, 65536 + 1024)
+        recs.append(r)
+    return recs
+
+
+def k_ssm_scan_head(rng):
+    recs = []
+    dAs = [1.0, 0.0, 0.5, 0.999, 1e-30, 1.401298464324817e-45]
+    for i in range(160):
+        P = int(rng.choice([16, 32, 64, 80, 16 * int(rng.integers(1, 9))]))
+        N = int(rng.choice([4, 8, 128, 4 * int(rng.integers(1, 40))]))
+        S = vec32(rng, N * P, i % 3, (1e-3, 0.1, 1.0, 30.0))
+        if i % 7 == 0:
+            S[:] = 0.0                                   # first token: empty state
+        x = vec32(rng, P, (i // 3) % 3, (0.01, 0.1, 1.0, 10.0))
+        B = vec32(rng, N, (i // 2) % 3, (0.05, 0.1, 1.0))
+        C = vec32(rng, N, i % 3, (0.05, 0.1, 1.0))
+        dA = dAs[i % len(dAs)] if i % 2 else float(rng.uniform(0, 1))
+        dt = float(rng.choice([0.0, 1e-4, 0.01, 0.5, 3.0, 20.0])) if i % 3 else float(rng.uniform(0, 2))
+        D = float(rng.uniform(-2, 2))
+        r = Rec(OP["ssmscan"], f"ssm_scan_head P={P} N={N} dA={dA!r} dt={dt!r} case={i}")
+        r.args[0] = r.add(x.tobytes())
+        r.args[1] = r.add(B.tobytes())
+        r.args[2] = r.add(C.tobytes())
+        r.args[3] = P
+        r.args[4] = N
+        r.args[5] = int(np.float32(dA).view(np.uint32))
+        r.args[6] = int(np.float32(dt).view(np.uint32))
+        r.args[7] = int(np.float32(D).view(np.uint32))
+        off = r.add(S.tobytes() + b"\xA5" * (4 * P))     # S, then y
+        r.out_at(off, 4 * (N * P + P))
         recs.append(r)
     return recs
 
@@ -1005,6 +1035,7 @@ KERNELS = [
     ("dequant_row_q4_0", k_dequant_row_q4_0, "records"),
     ("matmul_q4_0_range", k_matmul_q4_0_range, "records"),
     ("matmul_q4k_range", k_matmul_q4k_range, "records"),
+    ("ssm_scan_head", k_ssm_scan_head, "records"),
 ]
 
 
