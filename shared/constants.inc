@@ -505,7 +505,7 @@
 ; VNNI): up to MOE_PMAX (token, expert) pairs; each pair's x in batch slot
 ; MOE_SX + pair, its h in MOE_SH + pair (matmul.asm holds Q8B_SLOTS slots;
 ; a pass may read 16 slots past the last)
-%define MOE_PMAX            1024
+%define MOE_PMAX            2048            ; a whole chunk at 16 experts a token (Qwen3-Next: 10)
 %define MOE_SX              PREFILL_BATCH_MAX
 %define MOE_SH              (PREFILL_BATCH_MAX + MOE_PMAX + 16)
 
