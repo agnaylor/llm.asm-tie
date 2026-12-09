@@ -1,0 +1,88 @@
+name: Models
+
+# The model-family suites on small generated files (Phi-4-mini, Granite 4,
+# Gemma 4, gpt-oss, the MoE files, SentencePiece, the pre-tokenizers) and the
+# cpu line: the x86 engine natively and the ARM64 builds natively on an arm64
+# runner, plus the x86-host cross checks (x86 and ARM exact builds byte for
+# byte). Nothing is downloaded. test-gemma-cross (about 9 minutes under qemu)
+# runs nightly and by hand only.
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "41 11 * * *"   # 03:41 Pacific standard time
+  workflow_dispatch:
+
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  x86:
+    name: model suites (x86)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2 \
+            python3-pip binutils-aarch64-linux-gnu qemu-user
+          pip3 install --user --break-system-packages tokenizers==0.23.3
+      - name: make test-phi3-x86
+        run: make test-phi3-x86
+      - name: make test-granite-x86
+        run: make test-granite-x86
+      - name: make test-gemma-x86
+        run: make test-gemma-x86
+      - name: make test-gptoss-x86
+        run: make test-gptoss-x86
+      - name: make test-spm-x86
+        run: make test-spm-x86
+      - name: make test-pretok-x86
+        run: make test-pretok-x86
+      - name: make test-cpu-line
+        run: make test-cpu-line
+      - name: make test-granite-cross
+        run: make test-granite-cross
+      - name: make test-gptoss-cross
+        run: make test-gptoss-cross
+      - name: make test-gemma-cross
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: make test-gemma-cross
+
+  arm64:
+    name: model suites (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2 python3-pip
+          pip3 install --user --break-system-packages tokenizers==0.23.3
+      - name: make test-phi3-a64
+        run: make test-phi3-a64
+      - name: make test-granite-a64
+        run: make test-granite-a64
+      - name: make test-gemma-a64
+        run: make test-gemma-a64
+      - name: make test-gptoss-a64
+        run: make test-gptoss-a64
+      - name: make test-moe-a64
+        run: make test-moe-a64
+      - name: make test-spm-a64
+        run: make test-spm-a64
+      - name: make test-pretok-a64
+        run: make test-pretok-a64
+      # The cpu line reads two synthetic models; the x86 recordings are not needed.
+      - name: make test-cpu-line
+        run: |
+          python3 aarch64/tests/gen_synth_model.py --out build/golden-e2e/models
+          make test-cpu-line GOLDEN_E2E_DEP=

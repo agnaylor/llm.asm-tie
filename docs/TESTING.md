@@ -173,7 +173,7 @@ These use `.asmbin` v3 synthetic models, two of them with Q4_0 slots (flags2 EXT
 | `python3 scripts/test_cpu_check.py [binary]` | upstream's CPU feature check under `qemu-x86_64` CPU models, default and `AVX1=1` build |
 | `make isa-check AVX1=1`, `make BUILD=build-sse2 SSE2=1 isa-check` | upstream's scan of the `AVX1=1` binaries and the `SSE2=1` kernel for instructions outside the baseline |
 
-On every push and pull request, `.github/workflows/worker.yml` runs `test-worker-x86`, `test-q35-worker-x86` and `test-export` on an x86-64 runner and `test-worker-a64` and `test-q35-worker-a64` on an arm64 runner.
+On every push and pull request, `.github/workflows/worker.yml` runs `test-worker-x86`, `test-q35-worker-x86` and `test-export` on an x86-64 runner and `test-worker-a64` and `test-q35-worker-a64` on an arm64 runner. `.github/workflows/models.yml` runs the model-family suites on generated files: `test-phi3`, `test-granite`, `test-gemma`, `test-gptoss`, `test-spm`, `test-pretok` and `test-cpu-line` on both runners (the ARM64 builds natively on arm64), `test-moe-a64` on arm64, `test-granite-cross` and `test-gptoss-cross` on x86-64, and `test-gemma-cross` nightly and by hand.
 
 ## Under emulation on x86-64
 
