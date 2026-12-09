@@ -3149,12 +3149,87 @@ the M5's 350m / micro hashes) at 1, 4, 8 and 16 threads
 ### Not done
 
 Granite 4.0-H tiny and small
-(Mamba-2 with a mixture of experts), NVIDIA Nemotron-H (`nemotron_h`,
-`nemotron_h_moe`: Mamba-2 with separate attention, ReLU² FFN and MoE
-blocks, the `pixtral` pre-tokenizer), batched decode and slots with a
+(Mamba-2 with a mixture of experts), Nemotron-H with experts
+(`nemotron_h_moe`, "Nemotron-H layers" below), batched decode and slots with a
 Mamba-2 model (refused by `tfb_setup` as for Qwen3.5), speculative decoding
 and the worker's SCORE on a Mamba-2 model (the state copies are in place,
 not run).
+
+## Nemotron-H layers (GGUF `nemotron_h`: Nemotron 3 Nano 4B)
+
+Nemotron-H builds on the Mamba-2 layers above, but each of its layers is one
+block: Mamba-2, attention, or an FFN, with an RMSNorm in front and the
+residual add after (llama.cpp's `nemotron_h` graph). The 4B has 42 layers,
+dim 3136: 21 Mamba-2 (96 heads of 80, state 128, 8 groups), 4 attention (40
+heads / 8 KV heads of 128, no position encoding, scale 1 / sqrt(128)) and 17
+FFN blocks of 12544 (`up`, relu(x)², `down`; no gate). No Granite scales;
+untied LM head; vocabulary 131,072. Both engines read it.
+
+Files: `aarch64/gguf.s` (`gg_alias_nm`, the layer map `gg_nm_map`,
+`.Lgp_nm_ffn`, `gg_q5_rows`), `aarch64/transformer.s` (`LT_NOFFN`,
+`AF_RELU2`, `PH_RELU2`), `aarch64/math.s` (`relu2_f32`), `aarch64/pretok.s`
+and `aarch64/tokenizer.s` (tekken, the BOS), `aarch64/arch.s` (template 17);
+x86: `shared/gguf.asm` (`gg_alias_nm`, `gg_nm_remap`, `NM_DRY`,
+`gg_q5_row`), `shared/transformer.asm` (`GHL_NOFFN`, `bb_j_relu2`),
+`shared/math.asm` (`relu2_f32`), `shared/pretok.asm`,
+`shared/tokenizer.asm`, `shared/arch.asm`.
+
+### One engine layer: a mixer and the FFN block after it
+
+`x += mixer(norm1(x)); x += ffn(norm2(x))` is two Nemotron-H layers in a row
+and also one layer of the engine, so an FFN block joins the Mamba-2 or
+attention block before it: the mixer's `attn_norm` is the layer's input
+norm, the FFN block's `attn_norm` its post norm. A mixer followed by another
+mixer gets `LT_NOFFN` (x86: `GHL_NOFFN`): the single-token pass adds the
+mixer's output and goes on to the next layer, a prompt chunk skips
+`PH_POST` and the FFN, and `PH_RES_IN` / `PH_RES_FIN` (x86: the next
+layer's 2a) add it. The 4B becomes 25 engine layers. Which file layers go
+together comes from the per-layer arrays: `head_count_kv` > 0 is attention,
+`feed_forward_length` > 0 an FFN block, neither Mamba-2. Refused (one line):
+an FFN block with no mixer before it, FFN widths that differ, a width not a
+multiple of 32, a gate tensor, a layer with both KV heads and a width.
+
+Keys under `nemotron_h.` are read as the same keys under `granitehybrid.`
+(`gg_alias_nm` rewrites the name), so the Mamba-2 shape checks and layout
+are Granite 4.0-H's; `rope.freq_base` may be absent and the Granite scales
+are not wanted. The x86 loader rewrites its tensor records into engine-layer
+order once (`gg_nm_remap`); a layer without an FFN block gets the first
+FFN block's records as stand-ins, and `gg_walk` lays out their places with
+`gg_dry` set (`NM_DRY`: the layout, no bytes written, never resident).
+`ffn_up` sits in gate's place, with gate | up's per-layer Q4_K rule; up's own
+place is laid out the same way and never written.
+
+### FFN, weights, tokenizer
+
+`AF_RELU2`: the gate | up matmul runs with M = hidden (up's rows only),
+then `relu2_f32` (`max(x, 0)`, then one multiply; any vector width gives the
+same bytes), then `down`. llama.cpp's Q4_K_M file has `Q5_0` matrices
+wherever the row length is dim (3136 is no multiple of 256): `Q5_0` becomes
+the engine's Q8_0 rows with no arithmetic (`q - 16` fits in 8 bits; the
+block's own fp16 scale), so the engine computes with the file's weights.
+`tokenizer.ggml.pre` `pixtral` (or `tekken`) is llama.cpp's TEKKEN: o200k's
+expression without the contractions, `\p{N}` one digit at a time, and the
+whole-token rule (`GG_PRE` 8, `g_tok_gpt4o` 2). The file asks for a BOS:
+template 17 is template 16 after `<s>`, and a `--raw` prompt starts with it
+(`g_bpe_bos`). The template's thinking default is on; as for Granite 4.2 the
+engine opens the reply with `<think></think>` (thinking off).
+
+### exp at large negative arguments
+
+`exp_f64` has no range reduction below about -708 (2^k is built from the
+exponent bits). Granite's files never get there; Nemotron's do (dt * A on
+some heads). `mamba_heads_range` (x86: `gh_heads_range`) now gives 0 for
+softplus below -110 (log(1 + exp(v)) is 0 in f64 there) and for dA below
+-110 (exp is 0 in f32 there), the values llama.cpp's `expf` gives; Granite's
+bytes are unchanged.
+
+Not done: `nemotron_h_moe` (Nemotron 3 Nano 30B-A3B): 128 experts of 1856,
+6 per token, a sigmoid router whose choice adds `exp_probs_b`, the chosen
+weights normalized and times 2.5, ReLU² experts without a gate beside a
+ReLU² shared expert of 3712, dim 2688. The engine refuses it (`moe.inc`
+takes softmax routing, SwiGLU experts, widths a multiple of 256). Its
+Q4_K_M files keep the experts as Q5_0 / Q8_0 (2688 and 1856 are no
+multiples of 256): about 31 GB as the engine's Q8_0 rows.
 
 ## Not tested, or open
 

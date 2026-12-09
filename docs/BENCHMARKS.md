@@ -771,6 +771,30 @@ m7a.4xlarge (EPYC 9R14, Zen 4, 16 vCPU):
 
 TIE wrote the same text at every thread count and round in both modes on both machines; the A/A spread was 1.5% or less on every row but micro Q8_0 at 1 thread (3.3% m7i exact, 8.9% / 3.8% m7a exact / fast), where every ratio is larger. TIE is faster on every row but one: micro Q4_K_M at 1 thread on the EPYC wrote 7.8 (exact) / 7.5 (fast) tokens per second against llama.cpp's 11.3, the one-token Q4_K rows then being AVX2 only. Main has since moved those rows to AVX-512 VNNI with the same bytes (`q4k1v_body`, [x86, Q4_K decode rows on AVX-512 VNNI](#x86-q4_k-decode-rows-on-avx-512-vnni)): 8.3 there on m7a at one thread, still behind llama.cpp's 11.2; from 2 threads on, and on the Xeon, TIE leads.
 
+## Nemotron 3 Nano 4B (Mamba-2 hybrid)
+
+NVIDIA's `NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf`, `scripts/bench/reproduce.sh` with the file pinned in `pins.tsv` (`MODELS=nemotron-3-nano-4b-q4_k_m THREADS="1 8 16"`): prompt = reading `prompt.txt` (505 tokens with this tokenizer) against `llama-bench -p 505`, decode = writing 64 tokens against `llama-bench -n 64`; llama.cpp b12855 (`GGML_NATIVE=ON`); median of 3 interleaved rounds, Spot instances, us-west-2. tok/s, TIE / llama.cpp.
+
+m8g.4xlarge (Graviton4, 16 vCPU):
+
+| threads | prompt exact | decode exact | prompt fast | decode fast |
+|---:|---:|---:|---:|---:|
+| 1 | 25.4 / 6.6 | 7.8 / 4.9 | 26.5 / 6.6 | 7.8 / 4.9 |
+| 8 | 161 / 48.2 | 40.2 / 31.1 | 164 / 48.2 | 42.5 / 31.1 |
+| 16 | 265 / 83.8 | 66.5 / 51.0 | 270 / 83.9 | 66.7 / 51.0 |
+
+m7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 16 vCPU):
+
+| threads | prompt exact | decode exact | prompt `--fast-prompt` | decode `--fast-prompt` |
+|---:|---:|---:|---:|---:|
+| 1 | 61.5 / 15.9 | 3.6 / 3.1 | 60.8 / 15.8 | 3.6 / 3.2 |
+| 8 | 376 / 110 | 26.0 / 20.7 | 386 / 108 | 25.8 / 21.1 |
+| 16 | 387 / 128 | 28.6 / 25.9 | 388 / 130 | 28.6 / 26.8 |
+
+The `--fast-prompt` columns (the server's mode on this CPU) ran on a second m7i.4xlarge after the first was taken back by a Spot interruption. The A/A spread was 0.7% or less on every row but the m7i's `--fast-prompt` row at 1 thread (2.9%). TIE wrote the same text at every thread count and round, and llama.cpp did too. The file's Q4_K_M has `Q5_0` matrices wherever a row is dim = 3136 long (3136 is no multiple of 256); TIE reads them as its 8-bit rows (no arithmetic: `q - 16`) and runs them on its Q8_0 kernels. Where llama.cpp's time goes on this file was not profiled.
+
+An Apple M5 Max (Linux arm64 container, 18 CPUs, `--fast`), the same script, while other containers ran on the machine (llama.cpp's 16-thread decode, 1.2 tok/s, and the 18% A/A spread there say how much): 1 thread 35.5 / 11.5 prompt, 13.7 / 9.1 decode; 8 threads 194 / 66.4 and 57.7 / 34.6.
+
 ## x86, SmolLM2 and Granite 3.x
 
 The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, mean of 2 runs; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on. tok/s, TIE / llama.cpp:

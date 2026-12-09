@@ -54,6 +54,24 @@ What the fragments state, and where it was read:
   files; no `LICENSE` or `NOTICE` file was read here.
   `notices/model-granite-4.0-h-micro.txt` is the fragment for an image of
   it (no image row yet).
+- Nemotron 3 Nano (`nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF`,
+  `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16`): the cards say `license:
+  other`, `license_name: nvidia-nemotron-open-model-license`, linking the
+  NVIDIA Nemotron Open Model License (last modified December 15, 2025; read
+  through a summarising fetch). It is permissive: perpetual, worldwide,
+  royalty-free, irrevocable, commercial use and derivatives allowed, NVIDIA
+  claims no outputs. Redistribution must give recipients a copy of the
+  licence, keep existing notices, and, where the work has a NOTICE file,
+  carry the line "Licensed by NVIDIA Corporation under the NVIDIA Nemotron
+  Model License." The grant ends for anyone who sues claiming the model or
+  its output infringes; NVIDIA's names and marks only to describe the
+  origin; export and sanctions law applies. The 4B GGUF repository's
+  `LICENSE` file is empty (0 bytes) and has no `NOTICE` file; some
+  third-party 30B-A3B GGUF files carry the older `nvidia-open-model-license`
+  in `general.license` (the NVIDIA Open Model License, which adds a
+  guardrail clause and NVIDIA's Trustworthy AI terms). The licence text is
+  not in this directory: no image of these models is built or shipped.
+  `notices/model-nemotron-3-nano-4b.txt` is the fragment for one.
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte
