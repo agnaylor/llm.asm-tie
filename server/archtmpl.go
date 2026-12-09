@@ -25,6 +25,11 @@ package main
 //  12 Gemma 4     <bos> <|turn> <turn|> (a template without that channel)
 //  13 gpt-oss     <|start|> <|message|> <|end|> <|channel|> (harmony; a reply ends at
 //                 <|return|> or <|call|>)
+//  14 Granite 4.0 <|start_of_role|> <|end_of_role|> <|end_of_text|> (its default system
+//                 message; a newline after each <|end_of_text|>)
+//  15 Granite 4.1 the same, no default system message
+//  16 ChatML      <|im_start|> <|im_end|> <think> </think> (an empty system turn, a
+//                 reply opened by <think></think>: Granite 4.2, thinking off)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -73,31 +78,36 @@ import (
 )
 
 const (
-	tplLlama31 = 1
-	tplLlama30 = 2
-	tplR1      = 3
-	tplR1Think = 4
-	tplQwen25  = 5
-	tplChatML  = 6
-	tplMistral = 7
-	tplSmolLM  = 8
-	tplGranite = 9
-	tplPhi4    = 10
-	tplGemma4  = 11
-	tplGemma4N = 12
-	tplGptOss  = 13
+	tplLlama31   = 1
+	tplLlama30   = 2
+	tplR1        = 3
+	tplR1Think   = 4
+	tplQwen25    = 5
+	tplChatML    = 6
+	tplMistral   = 7
+	tplSmolLM    = 8
+	tplGranite   = 9
+	tplPhi4      = 10
+	tplGemma4    = 11
+	tplGemma4N   = 12
+	tplGptOss    = 13
+	tplGranite4  = 14 // Granite 4.0: its default system message, a newline after <|end_of_text|>
+	tplGranite41 = 15 // Granite 4.1: the same turns, no default system message
+	tplChatMLTh  = 16 // ChatML, an empty system turn, <think></think> opening a reply (Granite 4.2)
 )
 
 const (
-	llama31SystemText = "\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n"
-	qwen25SystemText  = "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant."
-	smolSystemText    = "system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"
-	graniteSystemText = "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
+	llama31SystemText  = "\n\nCutting Knowledge Date: December 2023\nToday Date: 26 Jul 2024\n\n"
+	qwen25SystemText   = "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+	smolSystemText     = "system\nYou are a helpful AI assistant named SmolLM, trained by Hugging Face"
+	graniteSystemText  = "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
+	granite4SystemText = "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
 )
 
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
-	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4}
+	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4,
+	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -143,8 +153,10 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<｜end▁of▁sentence｜>"}
 	case tplMistral:
 		return []string{"</s>"}
-	case tplGranite:
+	case tplGranite, tplGranite4, tplGranite41:
 		return []string{"<|end_of_text|>"}
+	case tplChatMLTh:
+		return []string{"<|im_end|>"}
 	case tplPhi4:
 		return []string{"<|end|>", "<|endoftext|>"}
 	case tplGemma4, tplGemma4N:
@@ -319,6 +331,59 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(eot)
 			b.text(" ")
 		}
+	case tplGranite4, tplGranite41:
+		sor, eor, eot := id[0], id[1], id[2]
+		sys, have := granite4SystemText, t.Kind == tplGranite4
+		if len(msgs) > 0 && msgs[0].Role == "system" {
+			sys, have, msgs = msgs[0].Content, true, msgs[1:]
+		}
+		if have {
+			b.tok(sor)
+			b.text("system")
+			b.tok(eor)
+			b.text(sys)
+			b.tok(eot)
+			b.text("\n")
+		}
+		for i, m := range msgs {
+			b.tok(sor)
+			b.text(m.Role)
+			b.tok(eor)
+			b.text(m.Content)
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(eot)
+			b.text("\n")
+		}
+	case tplChatMLTh:
+		ims, ime, th, eth := id[0], id[1], id[2], id[3]
+		sys := ""
+		if len(msgs) > 0 && msgs[0].Role == "system" {
+			sys, msgs = msgs[0].Content, msgs[1:]
+		}
+		b.tok(ims)
+		b.text("system\n" + sys)
+		b.tok(ime)
+		b.text("\n")
+		for i, m := range msgs {
+			b.tok(ims)
+			b.text(m.Role + "\n")
+			c := m.Content
+			if m.Role == "assistant" {
+				if j := strings.LastIndex(c, "</think>"); j >= 0 {
+					c = c[j+len("</think>"):]
+				}
+				b.tok(th, eth)
+				c = strings.TrimSpace(c)
+			}
+			b.text(c)
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(ime)
+			b.text("\n")
+		}
 	case tplPhi4:
 		role := map[string]uint32{"user": id[0], "assistant": id[2], "system": id[3]}
 		for i, m := range msgs {
@@ -430,6 +495,12 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplGranite:
 		b.tok(t.IDs[2])
 		b.text(" ")
+	case tplGranite4, tplGranite41:
+		b.tok(t.IDs[2])
+		b.text("\n")
+	case tplChatMLTh:
+		b.tok(t.IDs[1])
+		b.text("\n")
 	case tplPhi4:
 		b.tok(t.IDs[1])
 	case tplGemma4, tplGemma4N:
@@ -454,10 +525,14 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[2], t.IDs[3])
 		b.text("\n")
 	case tplMistral: // the user turn's [/INST] starts the reply
-	case tplGranite:
+	case tplGranite, tplGranite4, tplGranite41:
 		b.tok(t.IDs[0])
 		b.text("assistant")
 		b.tok(t.IDs[1])
+	case tplChatMLTh:
+		b.tok(t.IDs[0])
+		b.text("assistant\n")
+		b.tok(t.IDs[2], t.IDs[3])
 	case tplPhi4:
 		b.tok(t.IDs[2])
 	case tplGemma4, tplGemma4N:
