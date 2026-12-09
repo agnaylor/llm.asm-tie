@@ -93,6 +93,7 @@ arch_qk:
         ldr     x2, [x19, #CTX_KV_DIM]
         bl      vec_add_avx2
 1:
+        tbnz    w26, #3, 2f                     // AF_NO_ROPE (Granite 4.0-H)
         ldr     x27, [x19, #CTX_HEAD_DIM]
         lsl     x27, x27, #2
         ldr     x28, [x19, #CTX_N_HEADS]        // q heads, then the k heads
@@ -100,6 +101,7 @@ arch_qk:
         mov     x20, x21
         ldr     x28, [x19, #CTX_N_KV_HEADS]
         bl      aq_rope_heads
+2:
         ldp     x27, x28, [sp, #80]
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
@@ -326,6 +328,14 @@ arch_tpls:
         // it with no tools and no developer message, today's date ('D'); the reply
         // ends at <|return|> or <|call|> (<|end|> ends a message, not the turn)
         .quad   tho_start, tho_pre, tho_suf, tho_close, tho_more, tho_ret, tho_call
+        // 14 Granite 4.0: its default system message, a newline after every
+        // <|end_of_text|> (no tools, no documents)
+        .quad   tg4_start, tg_pre, tg4_suf, tg4_close, tq_none, tg_eot, tg_eot
+        // 15 Granite 4.1: Granite 4.0's turns without a default system message
+        .quad   tq_none, tg_pre, tg4_suf, tg4_close, tq_none, tg_eot, tg_eot
+        // 16 ChatML with an empty system turn, the reply opened by an empty
+        // <think></think> (thinking off): Granite 4.2, Nemotron 3
+        .quad   tc_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -448,6 +458,41 @@ tg_close:
         TT      " "
         .byte   0
 tg_eot: TX      "<|end_of_text|>"
+
+tg4_start:
+        TS      "<|start_of_role|>"
+        TT      "system"
+        TS      "<|end_of_role|>"
+        TT      "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
+        TS      "<|end_of_text|>"
+        TT      "\n"
+        .byte   0
+tg4_suf:
+        TS      "<|end_of_text|>"
+        TT      "\n"
+        TS      "<|start_of_role|>"
+        TT      "assistant"
+        TS      "<|end_of_role|>"
+        .byte   0
+tg4_close:
+        TS      "<|end_of_text|>"
+        TT      "\n"
+        .byte   0
+
+tc_start:
+        TS      "<|im_start|>"
+        TT      "system\n"
+        TS      "<|im_end|>"
+        TT      "\n"
+        .byte   0
+tc_suf:
+        TS      "<|im_end|>"
+        TT      "\n"
+        TS      "<|im_start|>"
+        TT      "assistant\n"
+        TS      "<think>"
+        TS      "</think>"
+        .byte   0
 
 tp_pre:
         TS      "<|user|>"

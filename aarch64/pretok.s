@@ -32,7 +32,9 @@
 //   's|'t|'re|'ve|'m|'ll|'d | ?\p{L}+ | ?\p{N}+ | ?[^\s\p{L}\p{N}]+ | \s+(?!\S) | \s+
 //
 // so a number ends the text that expression sees: a space before a digit is
-// no prefix of it, and a run of spaces before a digit stays whole. Character classes are the tables of unicode.inc
+// no prefix of it, and a run of spaces before a digit stays whole. With
+// g_tok_gpt2 = 2 (tokenizer.ggml.pre granite-docling: Granite 4.2) GPT-2's
+// expression alone, numbers as runs ( ?\p{N}+) like the letters. Character classes are the tables of unicode.inc
 // (the reference's own). Text is UTF-8; a byte that starts no valid sequence
 // is a character of its own, in no class. The reference also normalizes to
 // NFC and takes special tokens out of the text first; this does neither.
@@ -442,8 +444,13 @@ pretok_next:
         mov     x21, x0
         mov     x22, x1
         mov     x0, x22                         // \p{N}: one character
+        ADDR    x9, g_tok_gpt2                  // (2: granite-docling, numbers are runs)
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    1f
         cmp     x21, #C_NUMBER
         b.eq    .Lpt_ret
+1:
         //  's|'t|'re|'ve|'m|'ll|'d (lower case only)
         ldrb    w9, [x19]
         cmp     w9, #'\''
@@ -494,6 +501,12 @@ pretok_next:
         cmp     x24, #C_LETTER
         b.eq    4f
         cmp     x24, #C_OTHER
+        b.eq    4f
+        cmp     x24, #C_NUMBER                  //  ?\p{N}+ (granite-docling)
+        b.ne    .Lpg_space
+        ADDR    x9, g_tok_gpt2
+        ldr     x9, [x9]
+        cmp     x9, #2
         b.ne    .Lpg_space
 4:
         cmp     x23, x20                        // the run of x24's class
@@ -529,8 +542,13 @@ pretok_next:
         add     x22, x22, #1
         b       6b
 7:
-        cmp     x0, #C_NUMBER
-        b.eq    8f
+        cmp     x0, #C_NUMBER                   // (a number ends the text: smollm, refact)
+        b.ne    71f
+        ADDR    x9, g_tok_gpt2
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.ne    8f
+71:
         cmp     x22, #2
         b.lo    8f
         sub     x0, x24, x19
@@ -781,7 +799,8 @@ g_tok_marks:                                    // 1 = combining marks are lette
 g_tok_num3:                                     // 1 = numbers in runs of up to three (Llama 3); set at load
         .quad   0
 g_tok_gpt2:                                     // 1 = digits alone, then GPT-2's expression (smollm,
-        .quad   0                               // refact); set at load
+                                                // refact); 2 = GPT-2's expression (granite-docling);
+        .quad   0                               // set at load
 g_tok_gpt4o:                                    // 1 = the gpt-4o expression (Phi-4-mini); set at load
         .quad   0
 

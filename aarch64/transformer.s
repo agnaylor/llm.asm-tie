@@ -490,9 +490,12 @@ ctx_alloc_arena:
         ALLOC_BUF CTX_BUF_LOGITS, x9
         ALLOC_BUF CTX_BUF_PROBS, x9
 
-        // Activation Q8_0 buffers (max K = max(hidden_dim, q_dim))
+        // Activation Q8_0 buffers (max K = max(hidden_dim, q_dim, Mamba-2 inner))
         ldr     x9, [x19, #CTX_HIDDEN_DIM]
         ldr     x10, [x19, #CTX_Q_DIM]
+        cmp     x9, x10
+        csel    x9, x9, x10, hs
+        ldr     x10, [x19, #CTX_SSM_INNER]
         cmp     x9, x10
         csel    x9, x9, x10, hs
         ALLOC_BUF CTX_BUF_XQ, x9
@@ -556,7 +559,23 @@ ctx_alloc_arena:
         lsl     x9, x9, #16                     // H * 128 * 128 * 4
         ldr     x10, [x19, #CTX_N_LIN]
         mul     x9, x9, x10
+        // Mamba-2 state [n_ssm][H][N][P] f32 (none: 0 layers, or a prompt-chunk
+        // slot without a KV cache: chunks run on the sequence's state)
+        ldr     x11, [x19, #CTX_N_SSM]
+        ldr     x12, [x19, #CTX_SSM_HEADS]
+        mul     x11, x11, x12
+        ldr     x12, [x19, #CTX_SSM_HDIM]
+        mul     x11, x11, x12
+        ldr     x12, [x19, #CTX_SSM_STATE]
+        mul     x11, x11, x12
+        ADDR    x12, ca_nokv
+        ldr     x12, [x12]
+        cmp     x12, #0
+        csel    x11, x11, xzr, eq
+        add     x9, x9, x11, lsl #2
         ALLOC_BUF CTX_BUF_DN_STATE, x9
+        ldr     x11, [x19, #CTX_N_SSM]
+        add     x10, x10, x11                   // conv history of either kind
         ldr     x9, [x19, #CTX_CONV_DIM]
         mul     x9, x9, x10
         mov     x11, #12                        // 3 rows * 4 bytes
@@ -565,7 +584,14 @@ ctx_alloc_arena:
         ALIGN64 x24
         ldr     x9, [x19, #CTX_BUF_DN_STATE]
         sub     x9, x24, x9
+        ldr     x10, [x19, #CTX_N_SSM]          // (a Mamba-2 model's chunk slot without
+        ADDR    x11, ca_nokv                    // a KV cache has none of the state: the
+        ldr     x11, [x11]                      // sequence's size stays)
+        cmp     x10, #0
+        ccmp    x11, #0, #4, ne
+        b.ne    1f
         str     x9, [x19, #CTX_DN_ZERO_BYTES]
+1:
         mov     x9, #1024
         ALLOC_BUF CTX_BUF_MISC, x9
         ldr     x9, [x19, #CTX_CONV_DIM]
@@ -1564,14 +1590,19 @@ transformer_forward:
         bl      rmsnorm_avx2
 
         ldr     x9, [x27, #LT_TYPE]
-        cmp     x9, #LAYER_TYPE_LINEAR_ATTN
-        b.ne    .Ltf_full_attn
-        // Gated DeltaNet mixer: buf_xb (normed) -> buf_xb (out_proj result)
+        cbz     x9, .Ltf_full_attn
+        // Gated DeltaNet or Mamba-2 mixer: buf_xb (normed) -> buf_xb (out_proj
+        // result); TF_LIN is the layer's state index (a model has one kind)
         mov     x0, x27
         ldr     x1, [sp, #TF_LIN]
-        add     x9, x1, #1
-        str     x9, [sp, #TF_LIN]
+        add     x10, x1, #1
+        str     x10, [sp, #TF_LIN]
+        cmp     x9, #LAYER_TYPE_MAMBA2
+        b.eq    1f
         bl      deltanet_layer
+        b       .Ltf_attn_residual
+1:
+        bl      mamba2_layer
         b       .Ltf_attn_residual
 
 .Ltf_full_attn:
@@ -1997,7 +2028,9 @@ tfb_setup:
         cbnz    x21, 8f                         // batched decode: Q8_0 only
 13:
         ldr     x9, [x19, #CTX_GATE_DIM]        // Qwen3.5 (output gate, DeltaNet
-        ldr     x10, [x19, #CTX_N_LIN]          // layers): prompt chunks only
+        ldr     x10, [x19, #CTX_N_LIN]          // layers), Mamba-2 layers: prompt chunks only
+        orr     x9, x9, x10
+        ldr     x10, [x19, #CTX_N_SSM]
         orr     x9, x9, x10
         cbz     x9, 15f
         cbnz    x21, 8f
@@ -2012,8 +2045,8 @@ tfb_setup:
 18:
         ldr     x9, [x21, #LT_TYPE]
         cbz     x9, 16f
-        cmp     x9, #LAYER_TYPE_LINEAR_ATTN
-        b.ne    8f
+        cmp     x9, #LAYER_TYPE_MAMBA2
+        b.hi    8f
         cbnz    x24, 8f
         b       17f
 16:
@@ -2123,6 +2156,7 @@ tfb_setup:
         .equ    PH_DN_PRE, 7                    // DeltaNet: a, b; silu(conv out); l2norm q, k
         .equ    PH_DN_POST, 8                   // DeltaNet: z = silu(z) * o; quantize z
         .equ    PH_GM, 9                        // Gemma 4: gm_phase (gemma.inc)
+        .equ    PH_SSM_POST, 10                 // Mamba-2: ssm_post_one; quantize z
 
 .macro  SLOTP reg, field
         ldr     \reg, [x19, #(\field - TFB_LO)]
@@ -2197,6 +2231,8 @@ tfb_phase_one:
         b.eq    .Lph_dn_post
         cmp     x23, #PH_GM
         b.eq    .Lph_gm
+        cmp     x23, #PH_SSM_POST
+        b.eq    .Lph_ssm_post
 .Lph_in:
         SLOTP   x0, CTX_BUF_XB
         SLOTP   x1, CTX_BUF_X
@@ -2282,6 +2318,14 @@ tfb_phase_one:
         mov     x0, x22
         bl      gm_phase
         b       .Lph_done
+.Lph_ssm_post:
+        SLOTP   x0, CTX_BUF_Q                   // z = gated norm of silu(z) * y
+        SLOTP   x1, CTX_BUF_ATT_OUT
+        mov     x2, x21
+        bl      ssm_post_one
+        SLOTP   x0, CTX_BUF_Q
+        ldr     x1, [x20, #CTX_SSM_INNER]
+        b       .Lph_quant
 .Lph_dn_pre:
         // as deltanet_layer, for this token: a[h] = W_a[h] . xb, b[h] =
         // W_b[h] . xb; y = silu(y) over the conv output (the conv ran over the
@@ -3070,6 +3114,8 @@ transformer_forward_batch:
         ldr     x9, [x27, #LT_TYPE]
         cmp     x9, #LAYER_TYPE_LINEAR_ATTN
         b.eq    .Ltb_dn
+        cmp     x9, #LAYER_TYPE_MAMBA2
+        b.eq    .Ltb_ssm
         SET_WT  LT_WT_PROJ
         ldr     x0, [x27, #LT_SLOT + 2*8]       // Q | K | V
         ldr     x1, [x27, #LT_PROJ_M]
@@ -3245,6 +3291,91 @@ transformer_forward_batch:
         ldr     x0, [x27, #LT_SLOT + 3*8]       // out_proj
         ldr     x1, [x19, #CTX_DIM]
         ldr     x2, [x19, #CTX_VAL_DIM]
+        mov     x3, #CTX_BUF_XB
+        PROF_B
+        TRC_B   TRC_K_O
+        bl      tfb_mm
+        PROF_E 0
+        TRC_E   TRC_K_O
+        b       .Ltb_post
+
+        // ---- Mamba-2: the projection and out_proj batched; conv, heads and the
+        // gated norm per token in order, with the helpers of mamba2_layer ----
+.Ltb_ssm:
+        SET_WT  LT_WT_PROJ
+        ldr     x0, [x27, #LT_SLOT + 2*8]       // [z | xBC | dt]
+        ldr     x1, [x27, #LT_PROJ_M]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_Q
+        PROF_B
+        TRC_B   TRC_K_QKV
+        bl      tfb_mm
+        PROF_E 0
+        TRC_E   TRC_K_QKV
+        PROF_B
+        TRC_B   TRC_K_SERIAL
+        mov     x21, #0
+5:
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x21, x10, x9
+        ldr     x0, [x9, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x1, [sp, #TB_LIN]
+        mov     x2, x27
+        bl      ssm_conv_one
+        ADDR    x9, g_dn_snapv                  // a SPEC step: the history after
+        ldr     x9, [x9]                        // this token too (g_dn_snapv)
+        cbz     x9, 51f
+        ldr     x0, [x9, x21, lsl #3]
+        cbz     x0, 51f
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        ldr     x10, [sp, #TB_LIN]
+        mul     x10, x10, x9
+        mov     x11, #12
+        mul     x10, x10, x11
+        ldr     x11, [x19, #CTX_BUF_DN_CONV]
+        add     x1, x10, x11
+        ldr     x10, [x19, #CTX_BUF_DN_STATE]
+        sub     x10, x1, x10
+        add     x0, x0, x10
+        ldr     x2, [x19, #CTX_CONV_DIM]
+        mov     x10, #12
+        mul     x2, x2, x10
+        bl      tfb_copy
+51:
+        add     x21, x21, #1
+        cmp     x21, x20
+        b.lo    5b
+        PROF_E 3
+        TRC_E   TRC_K_SERIAL
+        ADDR    x9, g_ssm_job                   // heads on the pool, each over the
+        ldr     x10, [sp, #TB_LIN]              // chunk's tokens in order
+        stp     x27, x10, [x9]
+        str     x20, [x9, #16]
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #5
+        ldr     x3, [x19, #CTX_SSM_HEADS]
+        PROF_B
+        TRC_B   TRC_K_DN
+        bl      tp_gqa_attn
+        PROF_E 2
+        TRC_E   TRC_K_DN
+        ADDR    x9, g_ssm_job
+        str     xzr, [x9, #16]
+        ldr     x9, [sp, #TB_LIN]
+        add     x9, x9, #1
+        str     x9, [sp, #TB_LIN]
+        mov     x0, #PH_SSM_POST
+        PROF_B
+        TRC_B   TRC_K_DN
+        bl      tfb_run
+        PROF_E 1
+        TRC_E   TRC_K_DN
+        SET_WT  LT_WT_OUT
+        ldr     x0, [x27, #LT_SLOT + 3*8]       // out_proj: z of each token
+        ldr     x1, [x19, #CTX_DIM]
+        ldr     x2, [x19, #CTX_SSM_INNER]
         mov     x3, #CTX_BUF_XB
         PROF_B
         TRC_B   TRC_K_O
@@ -3832,6 +3963,296 @@ deltanet_heads_range:
         .size deltanet_heads_range, . - deltanet_heads_range
 
 // ----------------------------------------------------------------------------
+// void mamba2_layer(x0 layer-table entry, x1 ssm_ord)
+// Mamba-2 mixer (llama.cpp's build_mamba2_layer, one token). In: buf_xb =
+// normed input. Out: buf_xb = out_proj result (the caller adds the residual).
+// Slots: 2 W_in [z | x B C | dt], 3 W_out, 6 conv_w [4][C] tap-major, 7 A
+// f32[H] (the file's ssm_a: -exp(A_log)), 8 dt_bias f32[H], 9 norm_w
+// f32[inner], 10 conv bias f32[C], 11 D f32[H].
+//   [z | xBC | dt] = W_in xb
+//   xBC = silu(conv4(xBC) + conv_b)          (ssm_conv_one)
+//   per head (pool job, mamba_heads_range): y_h = scan
+//   z = rmsnorm per group of inner / G (silu(z) * y) * w  (ssm_post_one)
+//   xb = W_out z
+// A prompt chunk (tfb_prefill, .Ltb_ssm) runs the same helpers per token.
+// x19 = g_ctx, x20 = entry, x21 = ssm_ord
+// ----------------------------------------------------------------------------
+        .type mamba2_layer, %function
+mamba2_layer:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        ADDR    x19, g_ctx
+        mov     x20, x0
+        mov     x21, x1
+
+        ldrb    w0, [x20, #LT_WT_PROJ]
+        bl      matmul_set_wq4
+        ldr     x0, [x20, #LT_SLOT + 2*8]
+        ldr     x1, [x19, #CTX_BUF_XB]
+        ldr     x2, [x19, #CTX_BUF_Q]
+        ldr     x3, [x20, #LT_PROJ_M]           // inner + C + H
+        ldr     x4, [x19, #CTX_DIM]
+        bl      tp_matmul_q8_0
+
+        ldr     x0, [x19, #CTX_BUF_Q]
+        mov     x1, x21
+        mov     x2, x20
+        bl      ssm_conv_one
+
+        // heads are independent: a pool job whose packed argument is 5
+        ADDR    x9, g_ssm_job
+        stp     x20, x21, [x9]
+        str     xzr, [x9, #16]
+        mov     x0, #0
+        mov     x1, #0
+        mov     x2, #5
+        ldr     x3, [x19, #CTX_SSM_HEADS]
+        bl      tp_gqa_attn
+
+        ldr     x0, [x19, #CTX_BUF_Q]
+        ldr     x1, [x19, #CTX_BUF_ATT_OUT]
+        mov     x2, x20
+        bl      ssm_post_one
+
+        ldrb    w0, [x20, #LT_WT_OUT]
+        bl      matmul_set_wq4
+        ldr     x0, [x20, #LT_SLOT + 3*8]
+        ldr     x1, [x19, #CTX_BUF_Q]
+        ldr     x2, [x19, #CTX_BUF_XB]
+        ldr     x3, [x19, #CTX_DIM]
+        ldr     x4, [x19, #CTX_SSM_INNER]
+        bl      tp_matmul_q8_0
+
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size mamba2_layer, . - mamba2_layer
+
+// ----------------------------------------------------------------------------
+// void ssm_conv_one(x0 projection [z | xBC | dt], x1 ssm_ord, x2 entry): one
+// token's causal depthwise conv (kernel 4) over x | B | C with that layer's
+// history, then the bias, then SiLU; in place. A SPEC chunk token's history
+// is copied by the caller.
+// ----------------------------------------------------------------------------
+        .type ssm_conv_one, %function
+ssm_conv_one:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        ADDR    x19, g_ctx
+        mov     x21, x2
+        ldr     x9, [x19, #CTX_SSM_INNER]
+        add     x20, x0, x9, lsl #2             // xBC
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        mul     x1, x9, x1
+        mov     x10, #12                        // 3 history rows * 4 bytes
+        mul     x1, x1, x10
+        ldr     x10, [x19, #CTX_BUF_DN_CONV]
+        add     x1, x1, x10
+        mov     x0, x20
+        ldr     x2, [x21, #LT_SLOT + 6*8]
+        mov     x3, x9
+        bl      conv4_step_avx2
+        mov     x0, x20
+        ldr     x1, [x21, #LT_SLOT + 10*8]
+        ldr     x2, [x19, #CTX_CONV_DIM]
+        bl      vec_add_avx2
+        mov     x0, x20
+        ldr     x1, [x19, #CTX_BUF_ONES]
+        ldr     x2, [x19, #CTX_CONV_DIM]
+        bl      silu_mul_avx2
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ssm_conv_one, . - ssm_conv_one
+
+// ----------------------------------------------------------------------------
+// void ssm_post_one(x0 projection (z at +0), x1 y [inner], x2 entry): z =
+// silu(z) * y, then RMSNorm of each group of inner / G channels (the file's
+// epsilon, CTX_SSM_EPS) times norm_w; in place in z.
+// ----------------------------------------------------------------------------
+        .type ssm_post_one, %function
+ssm_post_one:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        ADDR    x19, g_ctx
+        mov     x20, x0
+        ldr     x21, [x2, #LT_SLOT + 9*8]
+        ldr     x2, [x19, #CTX_SSM_INNER]
+        bl      silu_mul_avx2
+        ldr     x22, [x19, #CTX_SSM_GROUPS]
+1:
+        mov     x0, x20
+        mov     x1, x20
+        mov     x2, x21
+        ldr     x3, [x19, #CTX_SSM_GSIZE]
+        ldr     s0, [x19, #CTX_SSM_EPS]
+        bl      rmsnorm_avx2
+        ldr     x9, [x19, #CTX_SSM_GSIZE]
+        add     x20, x20, x9, lsl #2
+        add     x21, x21, x9, lsl #2
+        subs    x22, x22, #1
+        b.ne    1b
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size ssm_post_one, . - ssm_post_one
+
+// ----------------------------------------------------------------------------
+// void mamba_heads_range(x0 h0, x1 h1)        (thread-safe: heads are independent)
+// Per head h: g = h / (H / G);
+//   in f64: v = (double)dt_raw[h] + (double)dt_bias[h];
+//           sp = v > 20 ? v : log(1 + exp(v));   dt = (float)sp
+//           dA = (float)exp((double)dt * (double)A[h])
+//   ssm_scan_head(S[ord][h], x_h, B_g, C_g, att_out + h * P, P, N, dA, dt, D[h])
+// Job parameters in g_ssm_job (entry, ssm_ord, ntok). With ntok = B (a prompt
+// chunk) each head runs tokens 0..B-1 in order, token t on the buffers of
+// slot t (buf_q, buf_att_out) and the sequence's state in g_ctx; a SPEC
+// step's state after token t is copied where g_dn_snapv[t] says.
+// x19 = g_ctx, x20 = entry, x21 = h, x22 = h1, x23 = xBC, x24 = ssm_ord,
+// x25 = P, x26 = N, x27 = token, x28 = y of the token.
+// ----------------------------------------------------------------------------
+        .equ    MH_DT,     96
+        .equ    MH_DA,     100
+        .equ    MH_FRAME,  112
+
+        .type mamba_heads_range, %function
+mamba_heads_range:
+        sub     sp, sp, #MH_FRAME
+        stp     x29, x30, [sp]
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        ADDR    x19, g_ctx
+        ADDR    x9, g_ssm_job
+        ldp     x20, x24, [x9]
+        mov     x21, x0
+        mov     x22, x1
+.Lmh_head:
+        cmp     x21, x22
+        b.hs    .Lmh_done
+        mov     x27, #0
+.Lmh_tok:
+        ADDR    x9, g_ssm_job
+        ldr     x9, [x9, #16]
+        cbnz    x9, 2f
+        ldr     x23, [x19, #CTX_BUF_Q]          // one token: g_ctx's buffers
+        ldr     x28, [x19, #CTX_BUF_ATT_OUT]
+        b       3f
+2:
+        ADDR    x9, tfb_slots                   // token x27 of a chunk: slot x27
+        mov     x10, #TFB_SZ
+        madd    x9, x27, x10, x9
+        ldr     x23, [x9, #(CTX_BUF_Q - TFB_LO)]
+        ldr     x28, [x9, #(CTX_BUF_ATT_OUT - TFB_LO)]
+3:
+        ldr     x9, [x19, #CTX_SSM_INNER]
+        add     x23, x23, x9, lsl #2            // xBC
+        // dt: the projection's row inner + C + h
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        add     x10, x23, x9, lsl #2            // xBC + C = dt[0]
+        ldr     s0, [x10, x21, lsl #2]
+        fcvt    d0, s0
+        ldr     x9, [x20, #LT_SLOT + 8*8]
+        ldr     s1, [x9, x21, lsl #2]
+        fcvt    d1, s1
+        fadd    d0, d0, d1
+        ldr     d1, d_twenty
+        fcmp    d0, d1
+        b.gt    1f                              // softplus(v) = v (false on NaN)
+        bl      exp_f64
+        fmov    d1, #1.0
+        fadd    d0, d0, d1
+        bl      log_f64
+1:
+        fcvt    s0, d0
+        str     s0, [sp, #MH_DT]
+        fcvt    d0, s0
+        ldr     x9, [x20, #LT_SLOT + 7*8]
+        ldr     s1, [x9, x21, lsl #2]
+        fcvt    d1, s1
+        fmul    d0, d0, d1
+        bl      exp_f64
+        fcvt    s0, d0
+        str     s0, [sp, #MH_DA]
+
+        ldr     x25, [x19, #CTX_SSM_HDIM]       // P
+        ldr     x26, [x19, #CTX_SSM_STATE]      // N
+        ldr     x9, [x19, #CTX_SSM_HEADS]
+        madd    x10, x24, x9, x21               // ord * H + h
+        mul     x10, x10, x25
+        mul     x10, x10, x26
+        ldr     x0, [x19, #CTX_BUF_DN_STATE]
+        add     x0, x0, x10, lsl #2             // S
+        mul     x10, x21, x25
+        add     x1, x23, x10, lsl #2            // x_h
+        add     x4, x28, x10, lsl #2            // y_h
+        ldr     x11, [x19, #CTX_SSM_GROUPS]
+        udiv    x12, x9, x11                    // heads per group
+        udiv    x12, x21, x12                   // g
+        ldr     x13, [x19, #CTX_SSM_INNER]
+        add     x2, x23, x13, lsl #2            // B_0
+        mul     x14, x12, x26
+        add     x2, x2, x14, lsl #2             // B_g
+        mul     x14, x11, x26
+        add     x3, x2, x14, lsl #2             // C_g = B_g + G * N
+        mov     x5, x25
+        mov     x6, x26
+        ldr     s0, [sp, #MH_DA]
+        ldr     s1, [sp, #MH_DT]
+        ldr     x9, [x20, #LT_SLOT + 11*8]
+        ldr     s2, [x9, x21, lsl #2]
+        bl      ssm_scan_head
+        // tfb_verify of a SPEC step: the state after this token, for going
+        // back to it (g_dn_snapv[token]: where its copy goes, 0: none)
+        ADDR    x9, g_dn_snapv
+        ldr     x9, [x9]
+        cbz     x9, 5f
+        ADDR    x10, g_ssm_job
+        ldr     x10, [x10, #16]
+        cbz     x10, 5f
+        ldr     x0, [x9, x27, lsl #3]
+        cbz     x0, 5f
+        ldr     x9, [x19, #CTX_SSM_HEADS]
+        madd    x10, x24, x9, x21
+        mul     x2, x25, x26
+        lsl     x2, x2, #2                      // bytes of a head's state
+        mul     x10, x10, x2
+        add     x0, x0, x10
+        ldr     x1, [x19, #CTX_BUF_DN_STATE]
+        add     x1, x1, x10
+        bl      tfb_copy
+5:
+        add     x27, x27, #1
+        ADDR    x9, g_ssm_job
+        ldr     x9, [x9, #16]
+        cmp     x27, x9
+        b.lo    .Lmh_tok
+        add     x21, x21, #1
+        b       .Lmh_head
+.Lmh_done:
+        ldp     x27, x28, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp]
+        add     sp, sp, #MH_FRAME
+        ret
+        .size mamba_heads_range, . - mamba_heads_range
+
+// ----------------------------------------------------------------------------
 // void gqa_attn_range(uint64 layer_kv_base, uint64 pos, uint64 scale_gqa_packed,
 //                     uint64 h0, uint64 h1)
 // x0 = layer_kv_base, x1 = pos, x2 = (gqa_ratio << 32) | att_scale_bits,
@@ -3913,6 +4334,12 @@ gqa_attn_range:
         mov     x1, x4
         b       deltanet_heads_range
 1:
+        cmp     x2, #5                          // packed 5: the Mamba-2 head job (mamba2_layer)
+        b.ne    2f
+        mov     x0, x3
+        mov     x1, x4
+        b       mamba_heads_range
+2:
         adrp    x9, ga_blk
         ldr     x9, [x9, :lo12:ga_blk]
         cbnz    x9, ga_block_range              // a prompt chunk, blocked over its tokens
@@ -6457,6 +6884,8 @@ g_model_err:                                    // message of the last model_ini
         .balign 64
 g_dn_job:                                       // deltanet_layer -> deltanet_heads_range
         .skip   64
+g_ssm_job:                                      // mamba2_layer -> mamba_heads_range:
+        .skip   24                              // layer-table entry, ssm_ord, tokens (0: one)
         .balign 64
 emb_q6:                                         // emb_row: a Q6_K row widened to Q8_0
         .skip   8192 + 512

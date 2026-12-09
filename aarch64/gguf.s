@@ -123,7 +123,7 @@
         .equ    GG_TPLH,        408             // FNV-1a of the chat template
         .equ    GG_KIDX,        416             // index in gg_keys of the key being read
         .equ    GG_PRE,         424             // tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
-                                                // 4 smollm / refact, 5 gpt-4o
+                                                // 4 smollm / refact, 5 gpt-4o, 6 dbrx, 7 granite-docling
         .equ    GG_TPLK,        432             // the chat template's kind (gg_tpl_sniff, ARCH_TPL_*), 0: none known
         .equ    GG_SPM,         440             // 1: tokenizer.ggml.model llama (SentencePiece), 0: gpt2
         .equ    GG_SC_OFF,      448             // SentencePiece scores: file offset of the first, count
@@ -151,7 +151,9 @@
         .equ    GG_NEXT,        776             // 1: general.architecture qwen3next (GG_MOE 1, GG_ARCH 2)
         .equ    GG_GO,          784             // gpt-oss: values of keys 136..145 (u32, or float bits)
         .equ    GG_GOHAVE,      864             // bit i: value i of GG_GO was read
-        .equ    GG_SIZE,        872
+        .equ    GG_GHEXP,       872             // granitehybrid: expert_count (0: a dense FFN)
+        .equ    GG_GHROPE,      880             // granitehybrid: rope.scaling.finetuned (1: RoPE)
+        .equ    GG_SIZE,        888
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -160,7 +162,7 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   51
+        .equ    TN_PER_LAYER,   53
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -197,6 +199,11 @@
         .equ    GA_GEMMA4,      7               // gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
         .equ    GM_MAX_E,       256             // gemma4 experts: at most, and per token (gemma.inc)
         .equ    GM_MAX_K,       16
+        .equ    GA_GRANITEH,    9               // granitehybrid (Granite 4.0-H: Mamba-2 and attention)
+        .equ    KEY_GH,         146             // 146..154: keys 1..9 under the granitehybrid prefix,
+                                                // 155..158 its scales (58..61), 159..163 its ssm keys
+                                                // (16..20), 164 expert_count, 165 rope.scaling.finetuned
+        .equ    PFX_GH,         512             // GG_PFX bit of a granitehybrid.* key
         .equ    K_POST_NORM,    11              // gemma4's tensor kinds (gg_suffixes)
         .equ    K_GROUTER,      24              // 26B-A4B: ffn_gate_inp (F32 [dim, E]), the experts' down
         .equ    K_DN_EXPS,      27              // rows (as qwen35moe's)
@@ -712,6 +719,8 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_GH                    // granitehybrid.*: .Lkv_gh
+        b.hs    .Lkv_gh
         cmp     x27, #KEY_GO                    // gpt-oss.*: keys 1..9 under its prefix (bit 8),
         b.ls    69f                             // then its own (GG_GO)
         mov     x9, #256
@@ -808,6 +817,7 @@ gg_parse:
 76:
         sub     x27, x27, #KEY_PHI3
 72:
+.Lkv_std:
         ldr     x10, [x20, #GG_PFX]
         orr     x10, x10, x9
         str     x10, [x20, #GG_PFX]
@@ -991,6 +1001,13 @@ gg_parse:
         bl      gg_eq
         mov     x9, #GA_GPTOSS
         cbnz    x0, 92f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_graniteh
+        mov     x3, #13
+        bl      gg_eq
+        mov     x9, #GA_GRANITEH
+        cbnz    x0, 92f
         FAIL    gg_e_arch
 92:
         str     x9, [x20, #GG_ARCH]
@@ -1095,6 +1112,20 @@ gg_parse:
         mov     x3, #9
         bl      gg_eq
         mov     x9, #1
+        cbnz    x0, 1f
+        mov     x0, x24                         // granite-docling (Granite 4.2): GPT-2's
+        mov     x1, x25                         // expression
+        ADDR    x2, gg_s_gdocl
+        mov     x3, #15
+        bl      gg_eq
+        mov     x9, #7
+        cbnz    x0, 1f
+        mov     x0, x24                         // dbrx (Granite 4): llama-bpe's expression
+        mov     x1, x25                         // without its whole-token rule (llama.cpp)
+        ADDR    x2, gg_s_dbrx
+        mov     x3, #4
+        bl      gg_eq
+        mov     x9, #6
         cbnz    x0, 1f
         mov     x0, x24
         mov     x1, x25
@@ -1370,6 +1401,58 @@ gg_parse:
 2:
         str     xzr, [x20, #GG_GO + 4*8]
         b       .Lkv
+.Lkv_gh:                                        // granitehybrid.*: keys 1..9, its scales and
+        ldr     x10, [x20, #GG_PFX]             // ssm keys as those of granite / qwen35, then
+        orr     x10, x10, #PFX_GH               // expert_count and rope.scaling.finetuned
+        str     x10, [x20, #GG_PFX]
+        sub     x27, x27, #KEY_GH
+        cmp     x27, #18
+        b.hs    3f
+        cmp     x27, #9
+        b.hs    1f
+        add     x27, x27, #1
+        cmp     x27, #6                         // head_count_kv: KV heads per layer (an array),
+        b.ne    2f                              // or one number for every layer
+        ldr     x9, [x20, #GG_HAVE]
+        orr     x9, x9, #(1 << 6)
+        str     x9, [x20, #GG_HAVE]
+        bl      gg_u32                          // value type
+        mov     x28, x0
+        cmp     x28, #4
+        b.eq    .Lkv_u32
+        b       .Lkv_gm_arr
+1:
+        cmp     x27, #13
+        b.hs    11f
+        add     x27, x27, #(KEY_GSCALE - 9)
+        b       2f
+11:
+        add     x27, x27, #(KEY_Q35_FIRST - 13)
+2:
+        mov     x9, #0
+        b       .Lkv_std
+3:
+        bl      gg_u32                          // value type
+        mov     x28, x0
+        cmp     x27, #18
+        b.ne    4f
+        cmp     x28, #4                         // expert_count: UINT32
+        b.ne    .Lkv_type
+        bl      gg_u32
+        str     x0, [x20, #GG_GHEXP]
+        b       .Lkv
+4:
+        cmp     x28, #7                         // rope.scaling.finetuned: BOOL
+        b.ne    .Lkv_type
+        mov     x0, #1
+        bl      gg_need
+        ldrb    w9, [x0]
+        cmp     w9, #0
+        cset    x9, ne
+        str     x9, [x20, #GG_GHROPE]
+        mov     x0, #1
+        bl      gg_adv
+        b       .Lkv
 .Lkv_type:
         ldr     x0, [x20, #GG_KIDX]
         b       gg_fail_key
@@ -1406,8 +1489,13 @@ gg_parse:
         bic     x12, x12, #(1 << 7)             // pre-tokenizer must be named
         orr     x12, x12, #(1 << KEY_PRE)
         cmp     x11, #GA_GRANITE                // granite: and its four scales
-        b.ne    141f
+        b.ne    140f
         orr     x12, x12, #(0xF << KEY_GSCALE)
+140:
+        cmp     x11, #GA_GRANITEH               // granitehybrid: and its scales and the five
+        b.ne    141f                            // ssm keys (16..20)
+        orr     x12, x12, #(0xF << KEY_GSCALE)
+        orr     x12, x12, #(0x1F << KEY_Q35_FIRST)
 141:
         ldr     x10, [x20, #GG_SPM]             // SentencePiece: scores, no merges, any
         cbz     x10, 14f                        // pre-tokenizer (llama.cpp reads none)
@@ -1457,6 +1545,9 @@ gg_parse:
         b.eq    151f
         mov     x9, #KEY_GEMMA
         cmp     x11, #GA_GEMMA4
+        b.eq    151f
+        mov     x9, #(KEY_GH - 1)
+        cmp     x11, #GA_GRANITEH
         b.ne    15f
 151:
         add     x0, x0, x9
@@ -1476,6 +1567,9 @@ gg_parse:
         csel    x12, x13, x12, eq
         cmp     x11, #GA_GPTOSS                 // gpt-oss: bit 8
         mov     x13, #256
+        csel    x12, x13, x12, eq
+        cmp     x11, #GA_GRANITEH               // granitehybrid: bit 9
+        mov     x13, #PFX_GH
         csel    x12, x13, x12, eq
         bic     x10, x10, x12
         cbnz    x10, .Ltn_bad
@@ -1642,6 +1736,36 @@ gg_parse:
         b       1f
 2:
         FAIL    gg_e_gomoe
+1:
+        ldr     x9, [x20, #GG_ARCH]             // granitehybrid: KV heads per layer, 0 for a
+        cmp     x9, #GA_GRANITEH                // Mamba-2 layer and one number for the others;
+        b.ne    1f                              // no experts, no RoPE (Granite 4.0-H dense)
+        ldr     x9, [x20, #GG_GHEXP]
+        ldr     x10, [x20, #GG_GHROPE]
+        orr     x9, x9, x10
+        cbnz    x9, 3f
+        ldr     x10, [x20, #GG_GM_NKVH]
+        ldr     x11, [x20, #GG_BLOCKS]
+        cmp     x10, x11
+        b.ne    3f
+        ADDR    x12, gg_gm_kvh
+        mov     x13, #0                         // the attention layers' KV heads
+4:
+        cbz     x10, 5f
+        sub     x10, x10, #1
+        ldrb    w14, [x12, x10]
+        cbz     w14, 4b
+        cmp     x13, #0
+        ccmp    x13, x14, #4, ne
+        b.ne    3f
+        mov     x13, x14
+        b       4b
+5:
+        cbz     x13, 3f
+        str     x13, [x20, #GG_HEADS_KV]
+        b       1f
+3:
+        FAIL    gg_e_gh
 1:
         ldr     x9, [x20, #GG_POS]              // tensor data: the next multiple of the alignment
         ldr     x10, [x20, #GG_ALIGN]
@@ -2523,6 +2647,19 @@ gg_tname:
         bl      ld_add_item
         cbnz    x0, .Lgp_range
 .endm
+// an F32 vector of \nreg floats stored as [1, \nreg] (ssm_a, ssm_d) for layer slot \slot
+.macro  PLAN_V1N kind, nreg, slot
+        add     x0, x23, #\kind
+        mov     x1, #GG_TYPE_F32
+        mov     x2, #1
+        mov     x3, \nreg
+        lsl     x4, \nreg, #2
+        bl      gg_tensor
+        lsl     x1, \nreg, #2
+        add     x2, x24, #LT_SLOT + \slot * 8
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+.endm
 // run \seg of the matrix being put together at sp: tensor kind \kind, \mreg
 // rows of \kreg. The runs of one matrix have one weight type in the engine
 // (their types in the file may differ: all but Q4_K become Q8_0).
@@ -2810,6 +2947,8 @@ gg_plan:
         b.eq    .Lgp_gm
         cmp     x9, #GA_GPTOSS
         b.eq    .Lgp_go_start
+        cmp     x9, #GA_GRANITEH
+        b.eq    .Lgp_gh
 1:
         str     xzr, [x24, #LT_TYPE]
         str     xzr, [x24, #LT_NPC]
@@ -3018,6 +3157,9 @@ gg_plan:
         mov     w10, #ARCH_GRANITE              // granite: llama's rows too
         cmp     x9, #GA_GRANITE
         b.eq    1f
+        mov     w11, #(AF_NO_QKNORM | AF_NO_ROPE) // granitehybrid: granite's scales, no RoPE
+        cmp     x9, #GA_GRANITEH
+        b.eq    1f
         mov     w10, #ARCH_QWEN2                // qwen2: NeoX RoPE as Qwen3
         mov     w11, #AF_NO_QKNORM
         cmp     x9, #GA_PHI3
@@ -3075,14 +3217,19 @@ gg_plan:
         FAIL    gg_e_gscale
 25:
 .Lgp_tokflags:
-        ldr     x9, [x20, #GG_PRE]              // llama-bpe, gpt-4o: \p{N}{1,3}
+        ldr     x9, [x20, #GG_PRE]              // llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
         cmp     x9, #1
         ccmp    x9, #5, #4, ne
         cset    x10, eq
+        cmp     x9, #6
+        csinc   x10, x10, xzr, ne
         ADDR    x11, g_tok_num3
         str     x10, [x11]
         cmp     x9, #4                          // smollm, refact: digits alone, GPT-2's expression
         cset    x10, eq
+        cmp     x9, #7                          // granite-docling: GPT-2's expression (2)
+        mov     x11, #2
+        csel    x10, x11, x10, eq
         ADDR    x11, g_tok_gpt2
         str     x10, [x11]
         cmp     x9, #5                          // gpt-4o: its own expression (pretok.s)
@@ -3404,6 +3551,176 @@ gg_plan:
         cmp     x22, x9
         b.lo    .Lgp_gm
         b       .Lgp_emb
+
+        // ---- granitehybrid (Granite 4.0-H): a layer is Mamba-2 (head_count_kv 0)
+        // or attention without position encoding (q | k | v one matrix: all Q4_K
+        // stays Q4_K, else all Q8_0); every layer then has the dense SwiGLU FFN.
+        // The Mamba-2 shape goes to g_ctx (CTX_SSM_*; the conv channels in
+        // CTX_CONV_DIM, z and dt in CTX_VAL_DIM: one projection region) ----
+.Lgp_gh:
+        ldr     x9, [x20, #GG_CONV_K]
+        cmp     x9, #LIN_CONV_K
+        b.ne    .Lgp_ssm
+        ldr     x10, [x20, #GG_RANK]            // H
+        ldr     x11, [x20, #GG_INNER]           // H * P
+        ldr     x12, [x20, #GG_STATE]           // N
+        ldr     x13, [x20, #GG_GROUPS]          // G
+        cbz     x10, .Lgp_ssm
+        cbz     x12, .Lgp_ssm
+        cbz     x13, .Lgp_ssm
+        udiv    x14, x11, x10                   // P
+        msub    x15, x14, x10, x11
+        cbnz    x15, .Lgp_ssm
+        cbz     x14, .Lgp_ssm
+        tst     x14, #15
+        b.ne    .Lgp_ssm
+        tst     x12, #3
+        b.ne    .Lgp_ssm
+        udiv    x15, x10, x13                   // heads per group
+        msub    x16, x15, x13, x10
+        cbnz    x16, .Lgp_ssm
+        udiv    x15, x11, x13                   // norm group: inner / G, a multiple of 32
+        tst     x15, #31
+        b.ne    .Lgp_ssm
+        mov     x16, #4096                      // (sizes the engine's buffers take)
+        cmp     x12, x16
+        b.hi    .Lgp_ssm
+        lsr     x16, x11, #15
+        cbnz    x16, .Lgp_ssm
+        str     x10, [x19, #CTX_SSM_HEADS]
+        str     x14, [x19, #CTX_SSM_HDIM]
+        str     x12, [x19, #CTX_SSM_STATE]
+        str     x13, [x19, #CTX_SSM_GROUPS]
+        str     x11, [x19, #CTX_SSM_INNER]
+        str     x15, [x19, #CTX_SSM_GSIZE]
+        ldr     w9, [x19, #CTX_RMS_EPS]         // (the file's: .Lgp_family scales the others)
+        str     w9, [x19, #CTX_SSM_EPS]
+        mul     x9, x13, x12
+        add     x9, x11, x9, lsl #1
+        str     x9, [x19, #CTX_CONV_DIM]        // x | B | C
+        add     x9, x11, x10
+        str     x9, [x19, #CTX_VAL_DIM]         // z and dt
+        ADDR    x9, gg_gm_kvh                   // layers of each kind
+        mov     x10, #0
+        mov     x11, #0
+        ldr     x12, [x19, #CTX_N_LAYERS]
+1:
+        cmp     x10, x12
+        b.hs    2f
+        ldrb    w13, [x9, x10]
+        cmp     w13, #0
+        cinc    x11, x11, eq
+        add     x10, x10, #1
+        b       1b
+2:
+        str     x11, [x19, #CTX_N_SSM]
+        sub     x11, x12, x11
+        str     x11, [x19, #CTX_N_FULL]
+.Lgp_gh_layer:
+        str     xzr, [x24, #LT_NPC]
+        mov     w9, #LT_WT_FUSED
+        strb    w9, [x24, #LT_WT_V]
+        PLAN_VEC 0, x25, 0                      // attn_norm
+        PLAN_VEC 3, x25, 1                      // ffn_norm
+        ADDR    x9, gg_gm_kvh
+        ldrb    w9, [x9, x22]
+        cbz     w9, .Lgp_gh_ssm
+        str     xzr, [x24, #LT_TYPE]
+        add     x9, x27, x28, lsl #1
+        str     x9, [x24, #LT_PROJ_M]
+        str     x27, [x24, #LT_OUT_K]
+        PLAN_RUN 0, 4, x27, x25                 // q | k | v: one matrix
+        PLAN_RUN 1, 5, x28, x25
+        PLAN_RUN 2, 6, x28, x25
+        GM_QT   3
+        add     x0, x27, x28, lsl #1
+        mov     x1, x25
+        add     x2, x24, #LT_SLOT + 2 * 8
+        mov     x3, #3
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_PROJ]
+        PLAN_RUN 0, 7, x25, x27                 // attn_output [dim, q rows]
+        GM_QT   1
+        mov     x0, x25
+        mov     x1, x27
+        add     x2, x24, #LT_SLOT + 3 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_OUT]
+        b       .Lgp_gh_ffn
+.Lgp_gh_ssm:
+        mov     x9, #LAYER_TYPE_MAMBA2
+        str     x9, [x24, #LT_TYPE]
+        ldr     x21, [x19, #CTX_CONV_DIM]       // ssm_conv1d: F32 [channel][tap] in the file
+        add     x0, x23, #15
+        mov     x1, #GG_TYPE_F32
+        mov     x2, #LIN_CONV_K
+        mov     x3, x21
+        lsl     x4, x21, #4
+        bl      gg_tensor
+        lsl     x1, x21, #4
+        add     x2, x24, #LT_SLOT + 6 * 8
+        mov     x3, #GI_CONV
+        mov     x4, x1
+        mov     x5, #LIN_CONV_K
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        PLAN_VEC 51, x21, 10                    // ssm_conv1d.bias
+        ldr     x21, [x19, #CTX_SSM_HEADS]
+        PLAN_V1N 16, x21, 7                     // ssm_a [1, H]: -exp(A_log)
+        PLAN_VEC 17, x21, 8                     // ssm_dt.bias
+        PLAN_V1N 52, x21, 11                    // ssm_d [1, H]
+        ldr     x21, [x19, #CTX_SSM_INNER]
+        ldr     x9, [x19, #CTX_SSM_GROUPS]
+        cmp     x9, #1
+        b.ne    1f
+        PLAN_VEC 18, x21, 9                     // ssm_norm [inner]
+        b       2f
+1:
+        add     x0, x23, #18                    // ssm_norm [inner / G, G]
+        mov     x1, #GG_TYPE_F32
+        ldr     x2, [x19, #CTX_SSM_GSIZE]
+        mov     x3, x9
+        lsl     x4, x21, #2
+        bl      gg_tensor
+        lsl     x1, x21, #2
+        add     x2, x24, #LT_SLOT + 9 * 8
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+2:
+        ldr     x21, [x19, #CTX_CONV_DIM]       // ssm_in rows: z | x B C | dt
+        ldr     x9, [x19, #CTX_VAL_DIM]
+        add     x21, x21, x9
+        str     x21, [x24, #LT_PROJ_M]
+        PLAN_RUN 0, 44, x21, x25
+        GM_QT   1
+        mov     x0, x21
+        mov     x1, x25
+        add     x2, x24, #LT_SLOT + 2 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_PROJ]
+        ldr     x21, [x19, #CTX_SSM_INNER]
+        str     x21, [x24, #LT_OUT_K]
+        PLAN_RUN 0, 14, x25, x21                // ssm_out [dim, inner]
+        GM_QT   1
+        mov     x0, x25
+        mov     x1, x21
+        add     x2, x24, #LT_SLOT + 3 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_OUT]
+.Lgp_gh_ffn:
+        PLAN_FFN
+        add     x24, x24, #LT_STRIDE
+        add     x23, x23, #TN_PER_LAYER
+        add     x22, x22, #1
+        ldr     x9, [x19, #CTX_N_LAYERS]
+        cmp     x22, x9
+        b.lo    .Lgp_gh_layer
+        b       .Lgp_emb
+.Lgp_ssm:
+        FAIL    gg_e_ssm
 
         // gemma4: no arch_qk; the global layers' shape and RoPE (rope_freqs.weight:
         // their key_length / 2 divisors, g_gm_ropeff), the window, the scales
@@ -6216,6 +6533,9 @@ gg_tpl_rules:
         .byte   3
         NEEDLE  "<｜Assistant｜>"
         NEEDLE  ""
+        .byte   16                              // ChatML, empty system turn, <think></think> when
+        NEEDLE  "<|im_start|>"                  // thinking is off (Granite 4.2, Nemotron 3)
+        NEEDLE  "<|im_start|>assistant\\n<think></think>"
         .byte   5
         NEEDLE  "<|im_start|>"
         NEEDLE  "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
@@ -6231,6 +6551,12 @@ gg_tpl_rules:
         .byte   9                               // Granite 3.0 / 3.1: the default system message
         NEEDLE  "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM."
         NEEDLE  "<|end_of_text|> '"             // and a space after <|end_of_text|>
+        .byte   14                              // Granite 4.0: its default system message
+        NEEDLE  "<|start_of_role|>"
+        NEEDLE  "Please ensure responses are professional, accurate, and safe."
+        .byte   15                              // Granite 4.1: the 4.0 template's tool text, no
+        NEEDLE  "<|start_of_role|>"             // default system message
+        NEEDLE  "tools_system_message_prefix"
         .byte   10
         NEEDLE  "<|assistant|>"
         NEEDLE  "|>' + message['content'] + '<|end|>'"
@@ -6503,6 +6829,29 @@ gg_k144:        .asciz  "gpt-oss.rope.scaling.yarn_beta_slow"
 gg_k145:        .asciz  "gpt-oss.attention.value_length"
 gg_s_gptoss:    .ascii  "gpt-oss"
 gg_s_yarn:      .ascii  "yarn"
+gg_k146:        .asciz  "granitehybrid.block_count"     // keys 1..9 of a granitehybrid file
+gg_k147:        .asciz  "granitehybrid.context_length"
+gg_k148:        .asciz  "granitehybrid.embedding_length"
+gg_k149:        .asciz  "granitehybrid.feed_forward_length"
+gg_k150:        .asciz  "granitehybrid.attention.head_count"
+gg_k151:        .asciz  "granitehybrid.attention.head_count_kv" // (an array: 0 for a Mamba-2 layer)
+gg_k152:        .asciz  "granitehybrid.attention.key_length"
+gg_k153:        .asciz  "granitehybrid.attention.layer_norm_rms_epsilon"
+gg_k154:        .asciz  "granitehybrid.rope.freq_base"
+gg_k155:        .asciz  "granitehybrid.embedding_scale" // its four scales (keys 58..61)
+gg_k156:        .asciz  "granitehybrid.residual_scale"
+gg_k157:        .asciz  "granitehybrid.attention.scale"
+gg_k158:        .asciz  "granitehybrid.logit_scale"
+gg_k159:        .asciz  "granitehybrid.ssm.conv_kernel" // its ssm keys (16..20)
+gg_k160:        .asciz  "granitehybrid.ssm.state_size"
+gg_k161:        .asciz  "granitehybrid.ssm.group_count"
+gg_k162:        .asciz  "granitehybrid.ssm.time_step_rank"
+gg_k163:        .asciz  "granitehybrid.ssm.inner_size"
+gg_k164:        .asciz  "granitehybrid.expert_count"
+gg_k165:        .asciz  "granitehybrid.rope.scaling.finetuned"
+gg_s_graniteh:  .ascii  "granitehybrid"
+gg_s_dbrx:      .ascii  "dbrx"
+gg_s_gdocl:     .ascii  "granite-docling"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
 // header fields: 16 bytes each, the length first
         .balign 16
@@ -6586,6 +6935,8 @@ gg_x47:         .asciz  "ffn_gate_inp.bias"
 gg_x48:         .asciz  "ffn_gate_exps.bias"
 gg_x49:         .asciz  "ffn_up_exps.bias"
 gg_x50:         .asciz  "ffn_down_exps.bias"
+gg_x51:         .asciz  "ssm_conv1d.bias"               // granitehybrid: Mamba-2 (ssm_in: kind 44)
+gg_x52:         .asciz  "ssm_d"
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
@@ -6653,6 +7004,8 @@ gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
 gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
+gg_e_gh:        .asciz  "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)\n"
+gg_e_ssm:       .asciz  "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads)\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
 gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)\n"
@@ -6702,12 +7055,15 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k110, gg_k111, gg_k112, gg_k113, gg_k114, gg_k115, gg_k116, gg_k117, gg_k118, gg_k119
                 .quad   gg_k120, gg_k121, gg_k122, gg_k123, gg_k124, gg_k125, gg_k126, gg_k127, gg_k128, gg_k129
                 .quad   gg_k130, gg_k131, gg_k132, gg_k133, gg_k134, gg_k135, gg_k136, gg_k137, gg_k138, gg_k139
-                .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, 0
+                .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, gg_k146, gg_k147, gg_k148, gg_k149
+                .quad   gg_k150, gg_k151, gg_k152, gg_k153, gg_k154, gg_k155, gg_k156, gg_k157, gg_k158, gg_k159
+                .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
                 .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
-                .quad   gg_x41, gg_x42, gg_x43, gg_x44, gg_x45, gg_x46, gg_x47, gg_x48, gg_x49, gg_x50, 0
+                .quad   gg_x41, gg_x42, gg_x43, gg_x44, gg_x45, gg_x46, gg_x47, gg_x48, gg_x49, gg_x50
+                .quad   gg_x51, gg_x52, 0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)

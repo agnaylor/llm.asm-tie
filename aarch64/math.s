@@ -68,6 +68,7 @@
         .global scale_f32_avx2
         .global conv4_step_avx2
         .global deltanet_head_avx2
+        .global ssm_scan_head
         .global vec_add_avx2
         .global argmax_f32
         .global sample_top_p
@@ -993,6 +994,80 @@ deltanet_head_avx2:
         b.lo    1b
         ret
         .size deltanet_head_avx2, . - deltanet_head_avx2
+
+// ----------------------------------------------------------------------------
+// void ssm_scan_head(float *S, const float *x, const float *B, const float *C,
+//                    float *y, uint64 P, uint64 N, float dA, float dt, float D)
+// One Mamba-2 step of one head. x0 = S [N][P] f32 (state index major), x1 = x
+// [P], x2 = B [N], x3 = C [N], x4 = y_out [P], x5 = P (a multiple of 16),
+// x6 = N, s0 = dA, s1 = dt (softplus), s2 = D. Per channel p, alone:
+//   xdt = x[p] * dt
+//   for n in 0..N-1: s = S[n][p] * dA; s = fma(xdt, B[n], s); S[n][p] = s;
+//                    acc = fma(s, C[n], acc)            (acc from +0)
+//   y[p] = acc + x[p] * D
+// A channel never mixes with another, so the bytes do not depend on the
+// vector width (x86: the same operations, 8 lanes). Leaf; clobbers x9-x15,
+// v0-v7, v16-v31.
+// ----------------------------------------------------------------------------
+        .type ssm_scan_head, %function
+ssm_scan_head:
+        dup     v28.4s, v0.s[0]                 // dA
+        dup     v29.4s, v1.s[0]                 // dt
+        dup     v30.4s, v2.s[0]                 // D
+        lsl     x9, x5, #2                      // row bytes
+        mov     x10, #0                         // channel byte offset
+1:
+        cmp     x10, x9
+        b.hs    4f
+        add     x11, x1, x10
+        ld1     {v16.4s, v17.4s, v18.4s, v19.4s}, [x11]
+        fmul    v20.4s, v16.4s, v29.4s          // xdt
+        fmul    v21.4s, v17.4s, v29.4s
+        fmul    v22.4s, v18.4s, v29.4s
+        fmul    v23.4s, v19.4s, v29.4s
+        movi    v24.2d, #0
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        add     x12, x0, x10
+        mov     x13, x2
+        mov     x14, x3
+        mov     x15, x6
+2:
+        ld1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x12]
+        ld1r    {v1.4s}, [x13], #4              // B[n]
+        ld1r    {v2.4s}, [x14], #4              // C[n]
+        fmul    v4.4s, v4.4s, v28.4s
+        fmul    v5.4s, v5.4s, v28.4s
+        fmul    v6.4s, v6.4s, v28.4s
+        fmul    v7.4s, v7.4s, v28.4s
+        fmla    v4.4s, v20.4s, v1.4s
+        fmla    v5.4s, v21.4s, v1.4s
+        fmla    v6.4s, v22.4s, v1.4s
+        fmla    v7.4s, v23.4s, v1.4s
+        st1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x12]
+        fmla    v24.4s, v4.4s, v2.4s
+        fmla    v25.4s, v5.4s, v2.4s
+        fmla    v26.4s, v6.4s, v2.4s
+        fmla    v27.4s, v7.4s, v2.4s
+        add     x12, x12, x9
+        subs    x15, x15, #1
+        b.ne    2b
+        fmul    v16.4s, v16.4s, v30.4s          // x * D
+        fmul    v17.4s, v17.4s, v30.4s
+        fmul    v18.4s, v18.4s, v30.4s
+        fmul    v19.4s, v19.4s, v30.4s
+        fadd    v24.4s, v24.4s, v16.4s
+        fadd    v25.4s, v25.4s, v17.4s
+        fadd    v26.4s, v26.4s, v18.4s
+        fadd    v27.4s, v27.4s, v19.4s
+        add     x11, x4, x10
+        st1     {v24.4s, v25.4s, v26.4s, v27.4s}, [x11]
+        add     x10, x10, #64
+        b       1b
+4:
+        ret
+        .size ssm_scan_head, . - ssm_scan_head
 
 // ----------------------------------------------------------------------------
         .type vec_add_avx2, %function

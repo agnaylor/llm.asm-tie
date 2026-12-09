@@ -340,6 +340,8 @@ model_load:
         str     xzr, [x19, #CTX_KEY_DIM]
         str     xzr, [x19, #CTX_LIN_GROUP]
         str     xzr, [x19, #CTX_N_LIN]
+        str     xzr, [x19, #CTX_N_SSM]          // no Mamba-2 layers (gg_plan says otherwise)
+        str     xzr, [x19, #CTX_SSM_INNER]
         str     xzr, [x19, #CTX_TPL_THINK_NL]
         str     xzr, [x19, #CTX_ARCH]           // (CTX_AFLAGS too) Qwen3 / Qwen3.5; gg_plan says otherwise
         str     xzr, [x19, #CTX_ROPE_FF]

@@ -127,6 +127,7 @@
 .equ DESC_OFFS,             8
 .equ LAYER_TYPE_FULL_ATTN,  0           // full attention (Qwen3; Qwen3.5 with gate / partial RoPE)
 .equ LAYER_TYPE_LINEAR_ATTN, 1          // Gated DeltaNet
+.equ LAYER_TYPE_MAMBA2,     2           // Mamba-2 (GGUF granitehybrid; prompt chunks off)
 .equ N_DESC_SLOTS,          12          // slots in use
 // slot: 0 in_norm, 1 post_norm, 2 W_proj, 3 W_out, 4 W_gateup, 5 W_down;
 // type 0: 6 q_norm, 7 k_norm; type 1: 6 conv_w, 7 negExpA, 8 dt_bias,
@@ -390,7 +391,18 @@
 .equ CTX_MOE_F,             696         // u32 width of an expert
 .equ CTX_LIN_TILED,         700         // u32 1: DeltaNet value head h reads key head h % Hk (llama.cpp's
                                         // GGUF order), 0: h / (Hv / Hk) (Hugging Face, .asmbin)
-.equ CTX_SIZE,              704
+// Mamba-2 layers (GGUF granitehybrid: Granite 4.0-H; LAYER_TYPE_MAMBA2). The state and the
+// conv history use CTX_BUF_DN_STATE / CTX_BUF_DN_CONV; CTX_CONV_DIM is the conv channels
+// (x | B | C) and CTX_VAL_DIM = inner + heads (z and dt around them in the projection).
+.equ CTX_N_SSM,             704         // Mamba-2 layers
+.equ CTX_SSM_HEADS,         712         // H
+.equ CTX_SSM_HDIM,          720         // P: channels of a head (a multiple of 16)
+.equ CTX_SSM_STATE,         728         // N: state size (a multiple of 4)
+.equ CTX_SSM_GROUPS,        736         // G: B / C groups (head h reads group h / (H / G))
+.equ CTX_SSM_INNER,         744         // H * P
+.equ CTX_SSM_EPS,           752         // f32 bits: epsilon of the grouped RMSNorm (the file's)
+.equ CTX_SSM_GSIZE,         760         // inner / G: channels of a norm group
+.equ CTX_SIZE,              768
 .equ MOE_MAX_E,             512         // limits of moe.s (gguf.s refuses more)
 .equ MOE_MAX_K,             16
 .equ MOE_MAX_F,             2048
@@ -404,6 +416,7 @@
 .equ AF_NO_QKNORM,          1           // no per-head QK RMSNorm
 .equ AF_QKV_BIAS,           2           // q, k, v biases: layer slots 6, 7, 9
 .equ AF_ROPE_PAIRS,         4           // RoPE on adjacent pairs (llama.cpp's q / k row order)
+.equ AF_NO_ROPE,            8           // no position encoding in attention (Granite 4.0-H)
 .equ TOK_WHOLE_BITS,        19          // slots of the whole-token hash (CTX_TOK_WHOLE)
 .equ TPL_ITEMS,             12          // items per chat template sequence (arch.s g_tpl_seq)
 .equ TPL_SEQS,              5           // sequences per template: start, user prefix, generation
