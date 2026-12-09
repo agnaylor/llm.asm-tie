@@ -503,6 +503,7 @@ Engines:
 - Q4 weights for Qwen3.5 from the exporter (it refuses them; Q4_K Qwen3.5 GGUF files load).
 - Qwen3.5: the bare-metal Qwen3.5 kernel of upstream (builds, not booted); Qwen3.5-4B as a chat model and Qwen3.5-9B; sampling with `--temp` on real weights; `verify_export_qwen35.py`, upstream's `ref_numpy.py` and `verify_qwen35.py`; the RSS test and the pool stress driver with DeltaNet jobs; a kernel table tuned for Qwen3.5.
 - NaN / Inf inputs to the four Qwen3.5 math kernels, and overflow inside `conv4_step_avx2` and `deltanet_head_avx2`: their golden vectors are finite, because inf - inf gives a default NaN whose sign differs between x86 and A64 ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Exactness notes").
+- Granite 4.0-H (Mamba-2): the x86-64 engine (it refuses the files, so no ARM / x86 byte comparison exists); `ssm_scan_head` golden vectors in `make test-kernels-a64`; a synthetic `granitehybrid` file in `test-gguf-a64` (only IBM's real files ran); speculative decoding, the worker's SCORE and POINT, and the server on these files (the state copies are in place, not run); `--kv q8`; contexts past a few hundred tokens; Graviton2, 3 and 5, Apple hardware other than the M5 VM; granite-4.0-h-1b against llama.cpp's logits. Granite 4.1 and 4.2: the x86-64 engine (it lacks the `dbrx` and `granite-docling` pre-tokenizers and the templates); the 8B and 30B files; the server's rendering of template kinds 13 to 15 against a live engine.
 
 Bare-metal image (the full list is in [BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)):
 

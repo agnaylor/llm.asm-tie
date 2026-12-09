@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), Llama 3.x, Qwen2 / Qwen2.5 and Mistral v0.3 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf), [Mistral v0.3](#mistral-v03-gguf); on x86 the default build), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)). Qwen3.6 and Qwen3-Next mixtures of experts: [Qwen3.6](#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines), [Qwen3-Next](#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), Llama 3.x, Qwen2 / Qwen2.5 and Mistral v0.3 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf), [Mistral v0.3](#mistral-v03-gguf); on x86 the default build), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)). Qwen3.6 and Qwen3-Next mixtures of experts: [Qwen3.6](#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines), [Qwen3-Next](#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines). The ARM64 engine also reads Granite 4.0-H, the Mamba-2 hybrid ([Granite 4.0-H](#granite-40-h-mamba-2-hybrid-gguf-arm-engine)), and Granite 4.1 and 4.2 ([Granite 4.1 and 4.2](#granite-41-and-42-gguf-arm-engine)).
 
 ## Qwen3
 
@@ -154,6 +154,31 @@ Speed (16 threads, a 492-token prompt, then 64 tokens written after it; median o
 On x86 the fast modes now read this model's prompts faster than llama.cpp too. Fast mode's Q4_K expert rows in a prompt chunk now run as pool jobs, as exact mode's do: each expert's rows once over all its tokens, the inputs in 8-bit blocks of 256 as llama.cpp's q8_K ([BENCHMARKS.md](BENCHMARKS.md#qwen3-next-80b-a3b-december-2026)); before, they went expert by expert, and `--fast-prompt` read 111.0 tok/s on Sapphire Rapids (0.84x llama.cpp) and 111.9 on AMD Zen 4 (0.72x). The 64 GiB m7a.4xlarge ran TIE (peak 48.9 GiB) but not llama.cpp's benchmark, whose mapped file and repacked weights together need more.
 
 Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not this architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Not supported.
+
+## Granite 4.0-H (Mamba-2 hybrid, GGUF; ARM engine)
+
+| Model | Shape | File | Status |
+|---|---|---|---|
+| [granite-4.0-h-micro](https://huggingface.co/ibm-granite/granite-4.0-h-micro) (3B) | dim 2048, 40 layers: 36 Mamba-2 and 4 attention (32 heads / 8 KV heads of 64, no position encoding); Mamba-2 64 heads of 64, state 128, one group; a dense SwiGLU FFN of 8192 in every layer; Granite's four scales; tied; vocabulary 100,352 | IBM's `granite-4.0-h-micro-Q8_0.gguf` (3,397,676,704 B) and `-Q4_K_M.gguf` | runs on the ARM engine; checked against llama.cpp and a float64 reference (below) |
+| [granite-4.0-h-1b](https://huggingface.co/ibm-granite/granite-4.0-h-1b), [granite-4.0-h-350m](https://huggingface.co/ibm-granite/granite-4.0-h-350m) | the same layer pattern, smaller | IBM's `-Q8_0.gguf` files | run on the ARM engine (benchmarks); 350m checked against llama.cpp and the reference |
+| granite-4.0-h-tiny, granite-4.0-h-small | Mamba-2 hybrid with a mixture of experts | - | refused (`error: unsupported granitehybrid file`) |
+
+A Mamba-2 layer keeps a recurrent state per sequence (micro: 75.5 MB) in place of a KV cache; only the 4 attention layers have one. Prompts are read in chunks: the projections as batched matmuls, the convolution and the state update token after token, with the bytes of one token at a time. Exact mode gives the same bytes at every thread count; it is not llama.cpp's bit for bit (the state update's order and its exp / softplus differ). The chat prompt is the file's template with its default system message ("You are a helpful assistant. Please ensure responses are professional, accurate, and safe."), no tools; `tokenizer.ggml.pre` `dbrx` is Llama 3's expression without its whole-token rule.
+
+Checked on an Apple M5 (Linux VM): on 10 chat prompts the prompt ids equal llama.cpp's (`llama-tokenize` on the file's template rendered with jinja2) 10 of 10; KL to llama.cpp's logits over every prompt position 3.9e-3 (micro), 1.0e-2 (350m), about what llama.cpp's own 16-bit and 32-bit KV caches give between them on 350m; greedy answers equal on 9 / 10 (micro) and 6 / 10 (350m), each difference at a near tie. Against `scripts/arch_ref.py` (float64) TIE is as close as llama.cpp or closer on every prompt compared. On a Graviton4 (m8g.4xlarge, 16 threads, `--fast`) micro Q8_0 reads a 513-token prompt at 329 tok/s and writes at 64.9 tok/s, llama.cpp 291 and 60.1; TIE is faster on every model, thread count and mode measured ([benchmarks](BENCHMARKS.md#graviton4-granite-40-h-mamba-2-hybrid)). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Mamba-2 layers". Not yet: the x86-64 engine (it refuses these files), batched decode and slots with these models.
+
+## Granite 4.1 and 4.2 (GGUF; ARM engine)
+
+[Granite 4.1](https://huggingface.co/ibm-granite/granite-4.1-3b) (3B, 8B, 30B) and [Granite 4.2](https://huggingface.co/ibm-granite/granite-4.2-8b) (3B, 8B, 30B) are plain transformers, `general.architecture granite` as Granite 3.x: no Mamba-2 layers, no experts. They run as Granite 3.x does ([SmolLM2 and Granite 3.x](#smollm2-and-granite-3x-gguf)); what differs is read from the file:
+
+| | Granite 4.1 | Granite 4.2 |
+|---|---|---|
+| Pre-tokenizer | `dbrx`: Llama 3's expression without its whole-token rule | `granite-docling`: GPT-2's expression (numbers in runs, no digit split) |
+| Chat template | Granite 4.0's turns, a newline after `<\|end_of_text\|>`, no default system message | ChatML with an empty system turn, the reply opened by `<think></think>` (thinking off) |
+| LM head | tied | untied (`output.weight`) |
+| End of turn | `<\|end_of_text\|>` | `<\|im_end\|>` |
+
+Checked on an Apple M5 (Linux VM), `granite-4.1-3b-Q4_K_M.gguf` and `granite-4.2-3b-Q4_K_M.gguf` (IBM's files): prompt ids equal llama.cpp's on 10 of 10 chat prompts for each; greedy 16-token answers equal on 6 / 10 (4.1) and 7 / 10 (4.2); KL to llama.cpp's logits over every prompt position 2.9e-2 and 8.9e-3, most of it at the template's own tokens, where neither engine's distribution is peaked. The x86-64 engine does not have the two pre-tokenizers and templates yet.
 
 ## Embeddings and reranking: Qwen3-Embedding, Qwen3-Reranker
 

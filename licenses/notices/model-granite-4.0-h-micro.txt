@@ -1,0 +1,4 @@
+Model weights: @MODEL_UPSTREAM@ (IBM)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: Apache License 2.0 (APACHE-2.0.TXT), as the model card states
+  ("license: apache-2.0") and the GGUF file's general.license says.

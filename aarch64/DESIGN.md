@@ -2913,6 +2913,135 @@ interval key and an F16 gate; the older `ssm_in` layout with Q4_K experts,
 Q6_K down rows and a BF16 gate; 320 experts, 10 per token, Q4_K `ssm_ba`)
 and four refusals; `scripts/gguf_ref.py` reads them.
 
+## Mamba-2 layers (GGUF `granitehybrid`: Granite 4.0-H)
+
+Granite 4.0-H is a hybrid of Mamba-2 and attention layers: micro (3B) has 40
+layers, 4 of them attention (layers 5, 15, 25, 35), dim 2048, a dense SwiGLU
+FFN of 8192 in every layer, Mamba-2 with 64 heads of 64 channels, state size
+128, one group of B / C, conv kernel 4. Attention has no position encoding.
+Granite's four scales (embedding, residual, attention, logit) are those of
+Granite 3.x and are applied the same way (`.Lgp_family`, "SmolLM2 and
+Granite 3.x"). The engine reads llama.cpp's GGUF files
+(`general.architecture granitehybrid`); ARM64 engine only.
+
+Files: `aarch64/gguf.s` (keys `granitehybrid.*`, `.Lgp_gh`),
+`aarch64/transformer.s` (`mamba2_layer`, `ssm_conv_one`, `ssm_post_one`,
+`mamba_heads_range`, `.Ltb_ssm`, `PH_SSM_POST`), `aarch64/math.s`
+(`ssm_scan_head`), `aarch64/arch.s` (`AF_NO_ROPE`, templates 14-16),
+`scripts/arch_ref.py` (the float64 reference).
+
+### What the GGUF file has
+
+- Keys under `granitehybrid.`: the nine dimension keys (`head_count_kv` an
+  array: 0 for a Mamba-2 layer, one number for the attention layers), the
+  four Granite scales, `ssm.conv_kernel`, `ssm.state_size`,
+  `ssm.group_count`, `ssm.time_step_rank` (heads), `ssm.inner_size`,
+  `expert_count` (0 for the dense files) and `rope.scaling.finetuned`
+  (false: no RoPE). Refused (one line): experts (h-tiny, h-small), RoPE, KV
+  heads that differ between attention layers, conv kernel other than 4, a
+  head width that is not a multiple of 16, a state size that is not a
+  multiple of 4, groups that do not divide the heads, a norm group that is
+  not a multiple of 32 channels.
+- Per Mamba-2 layer: `ssm_in` [dim, inner + C + H] (rows z | x B C | dt,
+  C = inner + 2 G N), `ssm_conv1d.weight` F32 [4, C] and `.bias` [C],
+  `ssm_dt.bias` [H], `ssm_a` [1, H] (-exp(A_log)), `ssm_d` [1, H],
+  `ssm_norm` [inner] (or [inner / G, G]), `ssm_out` [inner, dim]; then
+  `ffn_norm` and the dense FFN as in every layer.
+- `tokenizer.ggml.pre` `dbrx`: llama.cpp's regex for it is Llama 3's, with
+  numbers in runs of up to three and without Llama 3's whole-token rule
+  (`GG_PRE` 6).
+
+### Layout
+
+A Mamba-2 layer is layer type 2 (`LAYER_TYPE_MAMBA2`). Slots: 0 attn_norm,
+1 ffn_norm, 2 `ssm_in` (one matrix; Q4_K stays Q4_K, any other type
+becomes Q8_0), 3 `ssm_out`, 4 / 5 the FFN, 6 the conv weights tap-major
+(`GI_CONV`, as Qwen3.5's), 7 A, 8 dt bias, 9 norm weights, 10 conv bias,
+11 D. An attention layer is type 0 with q | k | v one matrix (all Q4_K stays
+Q4_K, else all Q8_0), `AF_NO_ROPE` skips RoPE in `arch_qk`. The shape is in
+`CTX_SSM_*`; the state uses the DeltaNet buffers: `CTX_BUF_DN_STATE`
+[n_ssm][H][N][P] f32 (state index major, channels contiguous) and
+`CTX_BUF_DN_CONV` [n_ssm][3][C], cleared together at position 0 and
+copied whole by the code that keeps a sequence's recurrent state (worker
+SCORE, speculative steps; `CTX_DN_ZERO_BYTES`). The projection region holds
+inner + C + H floats (`CTX_CONV_DIM` = C, `CTX_VAL_DIM` = inner + H).
+Prompt-chunk slots without a KV cache get no Mamba-2 state (a chunk runs on
+the sequence's).
+
+Micro, from these formulas: state 36 layers x 64 heads x 64 x 128 x 4 B =
+75.5 MB; conv history 1.9 MB; KV cache 4 layers x 1024 x 2 x 4 B = 32 KB
+per position.
+
+### Arithmetic (exact mode: the same bytes at every thread count)
+
+Per token and Mamba-2 layer, on the normed input:
+
+1. `[z | xBC | dt] = W_in x` (one matmul).
+2. `xBC = silu(conv4(xBC) + b)`: `conv4_step_avx2`'s order (`((h0 w0 + h1
+   w1) + h2 w2) + x w3`, each product and sum rounded on its own), then the
+   bias added, then SiLU as `silu_mul_avx2(x, ones)`.
+3. Per head h (a pool job over heads, packed argument 4), group `g = h / (H /
+   G)`: in f64 `v = dt_h + dt_bias_h`, `sp = v > 20 ? v : log(1 + exp(v))`
+   (`exp_f64`, `log_f64`), `dt = (float)sp`, `dA = (float)exp((double)dt *
+   A_h)`; then for every channel p alone (`ssm_scan_head`): `xdt = x_p * dt`,
+   for n = 0 .. N-1 `s = S[n][p] * dA; s = fma(xdt, B_g[n], s); S[n][p] = s;
+   acc = fma(s, C_g[n], acc)` from +0, and `y_p = acc + x_p * D_h`. No
+   channel mixes with another, so the bytes do not depend on the vector
+   width or the thread count.
+4. `z = silu(z) * y`, then `rmsnorm` per group of inner / G channels with the
+   file's epsilon (not the one the Granite residual scale changes) times the
+   norm weights (`ssm_post_one`).
+5. `out = W_out z`; the caller adds it to the residual stream.
+
+llama.cpp computes step 3 with `expf` in f32 and reduces each channel's
+state over n in SIMD lanes; the bytes differ from it (the scan is not its
+order), not the math.
+
+### Prompt chunks (`.Ltb_ssm`)
+
+`ssm_in` and `ssm_out` run as one batched matmul each for the chunk's
+tokens; the conv runs token after token on the main thread (one history per
+layer; a speculative step's history is copied after each token, as for
+DeltaNet); the head job runs each head over the chunk's tokens in order
+(`g_ssm_job` + 16 = tokens; a speculative step's head state is copied after
+each token to `g_dn_snapv`); `PH_SSM_POST` does step 4 and quantizes z per
+token on the pool. Each token gets the bytes of one token at a time: a
+chunked prompt and `--dump-all-logits` give the same logits.
+
+### Verified, and how
+
+- Against llama.cpp (CPU build of 0a59041, through its C API: the same token
+  ids in one batch, logits of every position, then greedy decoding) on 10
+  chat prompts, granite-4.0-h-350m and micro Q8_0 (IBM's files), Apple M5
+  (Linux VM): prompt ids equal on 10 of 10 (the file's template rendered with
+  jinja2, `llama-tokenize`); KL over every prompt position 1.0e-2 (350m) and
+  3.9e-3 (micro); the same greedy 32 tokens on 6 / 10 (350m) and 9 / 10
+  (micro), each difference at a near tie. llama.cpp against itself with a
+  32-bit instead of its default 16-bit KV cache: KL 1e-2 on 350m.
+- Against `scripts/arch_ref.py` (float64, unquantized activations), last
+  position: 350m on three prompts KL(ref || TIE) 2.2e-6, 5.3e-3, 5.4e-4
+  and KL(ref || llama.cpp) 5.1e-6, 5.8e-3, 2.6e-3; micro on the prompt where
+  the two engines' first token differs: the reference picks TIE's token (KL
+  8.3e-3 TIE, 9.8e-3 llama.cpp).
+- Exact and fast builds (350m and micro Q8_0, M5 VM): the same logits and
+  text at 1, 3, 8 and 16 threads; a chunked prompt equals one token at a
+  time in both; the dual build with `--exact` equals the exact build. On
+  Graviton4 (`scripts/bench/reproduce.sh`, 350m, 1b, micro Q8_0 and
+  Q4_K_M) the same text at 1, 8 and 16 threads in every round, exact and
+  fast.
+- Every other GGUF family is unchanged: `make test-gguf-a64`,
+  `test-moe-a64`, `test-gemma-a64` pass.
+
+### Not done
+
+The x86-64 engine (it refuses these files), Granite 4.0-H tiny and small
+(Mamba-2 with a mixture of experts), NVIDIA Nemotron-H (`nemotron_h`,
+`nemotron_h_moe`: Mamba-2 with separate attention, ReLU² FFN and MoE
+blocks, the `pixtral` pre-tokenizer), batched decode and slots with a
+Mamba-2 model (refused by `tfb_setup` as for Qwen3.5), speculative decoding
+and the worker's SCORE on a Mamba-2 model (the state copies are in place,
+not run).
+
 ## Not tested, or open
 
 See [docs/VERIFICATION.md](../docs/VERIFICATION.md#not-tested), the single list for the repository.

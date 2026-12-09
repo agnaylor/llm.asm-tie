@@ -48,6 +48,12 @@ What the fragments state, and where it was read:
   models safely and responsibly and comply with all applicable law),
   which the notice passes on. The `USAGE_POLICY` file was read through a
   summarising fetch; the model card itself was not read here.
+- Granite 4.0-H, 4.1 and 4.2 (`ibm-granite/granite-4.0-h-micro-GGUF` and
+  the other `ibm-granite/granite-4.*-GGUF` repositories): `license:
+  apache-2.0` in the cards and `general.license` `apache-2.0` in the GGUF
+  files; no `LICENSE` or `NOTICE` file was read here.
+  `notices/model-granite-4.0-h-micro.txt` is the fragment for an image of
+  it (no image row yet).
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte

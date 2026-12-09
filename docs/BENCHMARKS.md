@@ -671,6 +671,42 @@ Stock Q8_0 GGUF files (bartowski's), c8g.4xlarge (Graviton4, 16 vCPU), fast buil
 
 SmolLM2-1.7B at 8 threads with an empty context is the one case where llama.cpp decodes faster (0.92×). Every ratio, the 512-context decode and the checks: [MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf).
 
+## Graviton4, Granite 4.0-H (Mamba-2 hybrid)
+
+IBM's GGUF files, m8g.4xlarge (Graviton4, 16 vCPU, Spot), `scripts/bench/reproduce.sh` with the files pinned in `pins.tsv`: prompt = reading `prompt.txt` (513 tokens) against `llama-bench -p 513`, decode = writing 64 tokens against `llama-bench -n 64`; llama.cpp b12855, flash attention at its default; median of 3 interleaved rounds. tok/s, TIE / llama.cpp, the server's mode (`--fast`):
+
+| model | threads | prompt | decode |
+|---|---:|---:|---:|
+| granite-4.0-h-350m Q8_0 | 1 | 252 / 146 | 77.7 / 59.2 |
+| granite-4.0-h-350m Q8_0 | 8 | 1491 / 1040 | 315 / 235 |
+| granite-4.0-h-350m Q8_0 | 16 | 2244 / 1779 | 465 / 294 |
+| granite-4.0-h-1b Q8_0 | 1 | 64.5 / 41.5 | 19.1 / 16.6 |
+| granite-4.0-h-1b Q8_0 | 8 | 406 / 304 | 84.0 / 72.1 |
+| granite-4.0-h-1b Q8_0 | 16 | 641 / 529 | 130 / 110 |
+| granite-4.0-h-micro Q8_0 | 1 | 30.4 / 22.1 | 9.1 / 8.4 |
+| granite-4.0-h-micro Q8_0 | 8 | 202 / 164 | 43.0 / 36.9 |
+| granite-4.0-h-micro Q8_0 | 16 | 329 / 291 | 64.9 / 60.1 |
+| granite-4.0-h-micro Q4_K_M | 1 | 29.1 / 16.2 | 10.0 / 7.4 |
+| granite-4.0-h-micro Q4_K_M | 8 | 190 / 119 | 58.5 / 45.4 |
+| granite-4.0-h-micro Q4_K_M | 16 | 314 / 209 | 88.2 / 70.2 |
+
+The same-binary A/A spread was 1.2% or less on every row. TIE wrote the same text at every thread count and round. Exact mode (`--exact`), the same machine right after:
+
+| model | threads | prompt | decode |
+|---|---:|---:|---:|
+| granite-4.0-h-350m Q8_0 | 1 | 252 / 145 | 76.7 / 61.2 |
+| granite-4.0-h-350m Q8_0 | 16 | 2245 / 1780 | 458 / 297 |
+| granite-4.0-h-1b Q8_0 | 1 | 64.9 / 41.7 | 19.1 / 16.7 |
+| granite-4.0-h-1b Q8_0 | 16 | 642 / 528 | 128 / 110 |
+| granite-4.0-h-micro Q8_0 | 1 | 30.4 / 22.0 | 9.1 / 8.1 |
+| granite-4.0-h-micro Q8_0 | 8 | 202 / 164 | 41.1 / 36.3 |
+| granite-4.0-h-micro Q8_0 | 16 | 327 / 290 | 62.4 / 59.6 |
+| granite-4.0-h-micro Q4_K_M | 1 | 26.7 / 16.0 | 10.0 / 7.2 |
+| granite-4.0-h-micro Q4_K_M | 8 | 180 / 119 | 57.2 / 42.3 |
+| granite-4.0-h-micro Q4_K_M | 16 | 302 / 208 | 78.4 / 67.2 |
+
+In exact mode the A/A spread reached 3.6% (micro Q8_0, 16 threads) and 12.3% (micro Q4_K_M, 16 threads); every ratio there is larger than its spread.
+
 ## x86, SmolLM2 and Granite 3.x
 
 The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, mean of 2 runs; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on. tok/s, TIE / llama.cpp:
