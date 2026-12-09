@@ -1361,11 +1361,56 @@ prefetches the next four rows' bytes in file order, 576 bytes (their share
 of codes and headers), so the memory system sees one forward stream again,
 one row group ahead; a thread's last group prefetches its own rows instead
 of the next thread's. Prefetching two groups ahead, into L2, or adding a
-second near prefetch into L1 measured the same on Zen 4.
+second near prefetch into L1 measured the same on Zen 4. Off Intel the
+prefetches are non-temporal (`prefetchnta`), the bytes being read once: on
+Zen 4 level at one thread and 2 to 3% faster at 4. On Sapphire Rapids the
+same made decode about 30% slower at every thread count, so Intel keeps
+`prefetcht0`.
+
+Loads: the four rows' 16 bytes per register were gathered with three 512-bit
+`vinserti32x4`, and on Zen 4 (512-bit shuffles take both halves of a shuffle
+pipe) those inserts, with the reductions, kept the shuffle pipes the busiest
+part of the loop: one core read Q4_K rows at about 22 GB/s where its memory
+gives 31. Rows 0, 1 and rows 2, 3 now meet in ymm halves (two 256-bit
+`vinserti128`) and one `vinserti64x4` joins them, the headers the same way:
+1-thread decode 4 to 6% faster on the m7a. The loop is assembled twice
+(`Q4K1V_LOOP`): this one off Intel, Intel's as it was measured. Masked `vbroadcasti32x4` loads
+instead of the inserts measured no better, and activation codes kept already
+repeated in the four lanes (to save the 16 broadcasts per super-block) were
+slower: the broadcasts are not the bottleneck, the extra 3 K bytes are.
 
 Tests: `make test-q4kv` (the 1-token kernels over a split row range, row
 counts that leave 1 to 3 rows to the AVX2 body, against the AVX2 rows byte
 for byte); `make bench-q4kv` times both.
+
+### x86 Q8_0 decode rows on AVX-512 CPUs (`q8z_rows`), huge pages
+
+One-token Q8_0 rows (Q8_0 files, and the 8-bit rows exact mode makes from a
+file's Q6_K, Q5_K and other tensors) run on the AVX2 rows (`ROWDOT_A5`)
+wherever `q8v_range` is not taken: on AMD always, on Intel for threads that
+share a core. `q8v_range` on Zen 4 is much slower than the AVX2 rows (m7a,
+Qwen3-1.7B Q4_K_M at one thread: 12.7 against 17.6 tok/s), so AMD keeps
+them. The AVX2 rows prefetch one row ahead (K bytes), into L1. On CPUs with
+AVX-512 VNNI other than Intel (`g_q8vnni`, `g_cpu_intel`) the same
+instructions run from a copy, `q8z_rows`, whose prefetch is 4 KB farther and
+non-temporal: one row of an
+LM head or a projection with K = 2048 is 2 KB, too little in flight for one
+core's share of memory. On the m7a at one thread that made Qwen3-1.7B Q4_K_M
+decode 8% faster (`prefetcht0` at the same distance: 4%; 2 or 8 KB measured
+no better). Intel, AVX2-only CPUs and `--kernel avx2` keep the original
+rows, so their instructions are unchanged. Every Q8_0 kernel's bytes are the same.
+
+The GGUF loader's image (`gguf_load`) is advised `MADV_HUGEPAGE`. Decode
+reads all of it once per token; in a virtual machine each TLB miss walks two
+page tables, and on the m7a one core's read stream (`bw`, plain AVX-512
+loads over 1 GB) went from 24.5 GB/s with 4 KB pages to 31.6 GB/s with 2 MB
+pages. The engine gained less, 1 to 3% at one thread and up to 13% at 2 to 4
+threads on Granite 4.0-H micro, because its kernels already prefetch; the
+m7i gained 0 to 1%. With the policy `never` the advice is ignored; the
+bare-metal image's Linux ABI layer answers it with 0.
+
+Tests: `make test-q8b` (the 1-token Q8_0 rows against the reference);
+exact-mode logits of real files unchanged (docs/BENCHMARKS.md).
 
 ## The two version 3 layouts
 

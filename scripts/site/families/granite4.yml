@@ -37,8 +37,8 @@ compare:
     a 513-token prompt, then 64 written tokens. llama.cpp b12855 (`llama-bench`) on the same file and Spot
     instance, `scripts/bench/reproduce.sh` with the files pinned in `pins.tsv`. Exact mode is within 5% of
     these on the Q8_0 files; on micro Q4_K_M it reads prompts up to a quarter slower (385 against 510 tok/s on the
-    Xeon) and writes 78.4 on Graviton4, still ahead of llama.cpp but in the same one case. The one loss is micro Q4_K_M at one thread on Zen 4; with the 4-bit one-token rows since
-    moved to AVX-512 VNNI it writes 8.3 tok/s there, still behind llama.cpp's 11.2. From 2 threads on, and on
+    Xeon) and writes 78.4 on Graviton4, still ahead of llama.cpp but in the same one case. The one loss is micro Q4_K_M at one thread on Zen 4; main, past
+    this release, writes 9.8 to 9.9 tok/s there, still behind llama.cpp's 11.0. From 2 threads on, and on
     the Xeon and Graviton4 at any count, TIE leads. 350m and 1b:
     [benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#x86-granite-40-h-mamba-2-hybrid).
 what:
