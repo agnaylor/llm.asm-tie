@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -465,7 +466,11 @@ func (s *Supervisor) start() (*workerProc, error) {
 		sc := bufio.NewScanner(errR)
 		sc.Buffer(make([]byte, 4096), 64<<10)
 		for sc.Scan() {
-			s.log.Warn("engine stderr", "line", sc.Text())
+			if line := sc.Text(); strings.HasPrefix(line, "cpu: ") {
+				s.log.Info("engine cpu", "line", line) // the startup line (docs/USAGE.md)
+			} else {
+				s.log.Warn("engine stderr", "line", line)
+			}
 		}
 	}()
 	go p.readLoop()
