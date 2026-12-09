@@ -9,6 +9,10 @@
 ; hooks, not in the usage text: --cpus <n> replaces avail,
 ; --cgroup-root <dir> reads the quota files under dir instead of
 ; /sys/fs/cgroup, --proc-cgroup <file> replaces /proc/self/cgroup.
+;
+; Startup line "cpu: x86-64 · ..." on stderr once the model is loaded (cpu_line; the grammar in
+; docs/USAGE.md "The cpu line", the same as the ARM engine's); --cpu-info
+; writes it to stdout and exits 0 without a model. Not in the usage text.
 ; ============================================================================
 
 bits 64
@@ -195,6 +199,7 @@ extern g_prompt_cap
 extern msg_err_kv16
 extern msg_err_kvq8
 extern matmul_isa_init
+extern matmul_kernel_name
 extern g_gg_q4any
 extern g_q4kf_off
 %if WS_ON
@@ -262,6 +267,7 @@ _start:
 
     ; Initialize default CLI options
     mov     dword [rel opt_fast], FAST_DEFAULT
+    mov     dword [rel opt_cpuinfo], 0
     mov     qword [rel opt_model], 0
     lea     rax, [rel def_prompt]
     mov     [rel opt_prompt], rax
@@ -629,6 +635,14 @@ _start:
     jmp     .arg_next
 
 .chk_kernel:
+    mov     rdi, r14
+    lea     rsi, [rel flg_cpuinfo]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_kernel1
+    mov     dword [rel opt_cpuinfo], 1
+    jmp     .arg_next
+.chk_kernel1:
     ; --kernel avx2: the AVX2 matmul kernels even where AVX-512 VNNI is
     ; there; --kernel vnni: both VNNI kernels wherever the CPU has them (the
     ; 1-token one is otherwise Intel only, matmul_isa_init); the ARM engine's
@@ -801,6 +815,13 @@ _start:
     call    matmul_isa_init
     test    eax, eax
     js      .err_fast
+    cmp     dword [rel opt_cpuinfo], 0      ; --cpu-info: the line on stdout, no model
+    je      .no_cpuinfo
+    mov     edi, 1
+    call    cpu_line
+    xor     edi, edi
+    call    sys_exit_group
+.no_cpuinfo:
     ; KV cache precision: --kv, else 16-bit in fast mode, 32-bit in exact
     ; (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16; model_init settles it)
     mov     eax, [rel opt_kv]
@@ -848,6 +869,8 @@ _start:
     call    model_init
     test    rax, rax
     js      .err_model
+    mov     edi, 2                          ; the cpu line, once the model is in
+    call    cpu_line
 
     ; Start thread pool
     mov     rdi, [rel opt_threads]
@@ -2372,6 +2395,13 @@ run_tokens:
     mov     edi, 2
     mov     rsi, [rel opt_threads]
     call    write_u64
+    mov     edi, 2                          ; ", kernel=<name>", as the ARM engine
+    lea     rsi, [rel msg_kernel_lbl]
+    call    write_cstr
+    call    matmul_kernel_name
+    mov     edi, 2
+    mov     rsi, rax
+    call    write_cstr
 
     cmp     dword [rel opt_chat], 0
     je      .stats_close_single
@@ -5286,7 +5316,269 @@ ws_step:
     ret
 %endif
 
+
+; ============================================================================
+; The cpu line (docs/USAGE.md "The cpu line"), the ARM engine's grammar:
+;   cpu: x86-64 · <maker> (fam <F> model <M>) · <features> · kernel <name> (<why>)
+; <maker>: Intel, AMD, Hygon, else unknown; F and M as /proc/cpuinfo prints
+; them (decimal, extended fields added). <features>: avx2 avx512 avx512vnni
+; amx (CPUID with the OS state enabled), or none. <name>: matmul_kernel_name.
+; <why>: features; forced (--kernel avx2|vnni); fallback: no avx512vnni
+; (--kernel vnni on a CPU without it); build (no run-time choice). Startup
+; only: nothing here runs per token.
+; ============================================================================
+
+; cl_cat(rdi = dst, rsi = NUL-terminated src) -> rax = dst past the copy.
+cl_cat:
+    mov     rax, rdi
+.lp:
+    mov     cl, [rsi]
+    test    cl, cl
+    jz      .done
+    mov     [rax], cl
+    inc     rax
+    inc     rsi
+    jmp     .lp
+.done:
+    ret
+
+; cl_dec(rdi = dst, esi = value) -> rax = dst past its decimal digits.
+cl_dec:
+    mov     eax, esi
+    mov     r8d, 10
+    xor     ecx, ecx
+.div:
+    xor     edx, edx
+    div     r8d
+    add     dl, '0'
+    push    rdx
+    inc     ecx
+    test    eax, eax
+    jnz     .div
+    mov     rax, rdi
+.out:
+    pop     rdx
+    mov     [rax], dl
+    inc     rax
+    dec     ecx
+    jnz     .out
+    ret
+
+; cpu_line(edi = fd): the line, in one write.
+cpu_line:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r15d, edi
+    lea     rdi, [rel cl_buf]
+    lea     rsi, [rel cl_s_head]
+    call    cl_cat
+    mov     r12, rax                    ; write position
+    xor     eax, eax
+    cpuid
+    mov     r13d, eax                   ; highest leaf
+    lea     rsi, [rel cl_s_unknown]
+    cmp     ebx, 'Genu'
+    jne     .not_intel
+    cmp     edx, 'ineI'
+    jne     .not_intel
+    cmp     ecx, 'ntel'
+    jne     .not_intel
+    lea     rsi, [rel cl_s_intel]
+    jmp     .maker
+.not_intel:
+    cmp     ebx, 'Auth'
+    jne     .not_amd
+    cmp     edx, 'enti'
+    jne     .not_amd
+    cmp     ecx, 'cAMD'
+    jne     .not_amd
+    lea     rsi, [rel cl_s_amd]
+    jmp     .maker
+.not_amd:
+    cmp     ebx, 'Hygo'
+    jne     .maker
+    cmp     edx, 'nGen'
+    jne     .maker
+    cmp     ecx, 'uine'
+    jne     .maker
+    lea     rsi, [rel cl_s_hygon]
+.maker:
+    mov     rdi, r12
+    call    cl_cat
+    mov     rdi, rax
+    lea     rsi, [rel cl_s_fam]
+    call    cl_cat
+    mov     r12, rax
+    mov     eax, 1
+    cpuid
+    mov     r14d, ecx                   ; leaf 1 ecx: OSXSAVE
+    mov     ebx, eax
+    shr     ebx, 8
+    and     ebx, 0xF                    ; family
+    mov     ecx, eax
+    shr     ecx, 4
+    and     ecx, 0xF                    ; model
+    mov     edx, eax
+    shr     edx, 16
+    and     edx, 0xF                    ; extended model
+    shr     eax, 20
+    and     eax, 0xFF                   ; extended family
+    cmp     ebx, 0xF
+    jne     .fam_ok
+    add     ebx, eax
+    shl     edx, 4
+    add     ecx, edx
+    jmp     .fm_done
+.fam_ok:
+    cmp     ebx, 6
+    jne     .fm_done
+    shl     edx, 4
+    add     ecx, edx
+.fm_done:
+    push    rcx
+    mov     rdi, r12
+    mov     esi, ebx
+    call    cl_dec
+    mov     rdi, rax
+    lea     rsi, [rel cl_s_model]
+    call    cl_cat
+    mov     rdi, rax
+    pop     rsi
+    call    cl_dec
+    mov     rdi, rax
+    lea     rsi, [rel cl_s_id2]
+    call    cl_cat
+    mov     r12, rax
+    mov     rbx, rax                    ; start of the features
+    ; features: leaf 7 and the OS state in XCR0
+    cmp     r13d, 7
+    jb      .feat_end
+    test    r14d, 1 << 27               ; OSXSAVE
+    jz      .feat_end
+    xor     ecx, ecx
+    xgetbv
+    mov     r13d, eax                   ; XCR0 (low)
+    mov     eax, 7
+    xor     ecx, ecx
+    cpuid
+    mov     r14d, ebx
+    push    rcx
+    push    rdx
+    mov     eax, r13d
+    and     eax, 6                      ; SSE, AVX state
+    cmp     eax, 6
+    jne     .feat_pop
+    test    r14d, 1 << 5                ; AVX2
+    jz      .f_512
+    mov     rdi, r12
+    lea     rsi, [rel cl_f_avx2]
+    call    cl_cat
+    mov     r12, rax
+.f_512:
+    mov     eax, r14d
+    and     eax, 0xC0030000             ; AVX512F DQ BW VL
+    cmp     eax, 0xC0030000
+    jne     .f_amx
+    mov     eax, r13d
+    and     eax, 0xE6                   ; opmask, ZMM_Hi256, Hi16_ZMM state
+    cmp     eax, 0xE6
+    jne     .f_amx
+    mov     rdi, r12
+    lea     rsi, [rel cl_f_avx512]
+    call    cl_cat
+    mov     r12, rax
+    test    dword [rsp + 8], 1 << 11    ; leaf 7 ecx: AVX512_VNNI
+    jz      .f_amx
+    mov     rdi, r12
+    lea     rsi, [rel cl_f_vnni]
+    call    cl_cat
+    mov     r12, rax
+.f_amx:
+    mov     eax, [rsp]                  ; leaf 7 edx: AMX-TILE (24), AMX-INT8 (25)
+    and     eax, 3 << 24
+    cmp     eax, 3 << 24
+    jne     .feat_pop
+    mov     eax, r13d
+    and     eax, 3 << 17                ; XTILECFG, XTILEDATA state
+    cmp     eax, 3 << 17
+    jne     .feat_pop
+    mov     rdi, r12
+    lea     rsi, [rel cl_f_amx]
+    call    cl_cat
+    mov     r12, rax
+.feat_pop:
+    add     rsp, 16
+.feat_end:
+    cmp     r12, rbx
+    jne     .feat_trim
+    mov     rdi, r12
+    lea     rsi, [rel cl_f_none]
+    call    cl_cat
+    mov     r12, rax
+.feat_trim:
+    dec     r12                         ; the last feature's blank
+    mov     rdi, r12
+    lea     rsi, [rel cl_s_kernel]
+    call    cl_cat
+    mov     r12, rax
+    call    matmul_kernel_name
+    mov     r13d, edx                   ; 1: no run-time choice in this build
+    mov     rdi, r12
+    mov     rsi, rax
+    call    cl_cat
+    mov     r12, rax
+    lea     rsi, [rel cl_w_build]
+    test    r13d, r13d
+    jnz     .why
+    lea     rsi, [rel cl_w_features]
+    mov     eax, [rel opt_isa_mode]
+    test    eax, eax
+    jz      .why
+    lea     rsi, [rel cl_w_forced]
+    cmp     eax, 2                      ; --kernel vnni: did it take?
+    jne     .why
+    call    matmul_kernel_name
+    lea     rsi, [rel cl_w_forced]
+    cmp     byte [rax], 'v'             ; vnni
+    je      .why
+    lea     rsi, [rel cl_w_novnni]
+.why:
+    mov     rdi, r12
+    call    cl_cat
+    mov     edi, r15d
+    lea     rsi, [rel cl_buf]
+    mov     rdx, rax
+    sub     rdx, rsi
+    call    sys_write_all
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 section .rodata
+cl_s_head:      db "cpu: x86-64 ", 0xC2, 0xB7, " ", 0
+cl_s_intel:     db "Intel", 0
+cl_s_amd:       db "AMD", 0
+cl_s_hygon:     db "Hygon", 0
+cl_s_unknown:   db "unknown", 0
+cl_s_fam:       db " (fam ", 0
+cl_s_model:     db " model ", 0
+cl_s_id2:       db ") ", 0xC2, 0xB7, " ", 0
+cl_f_avx2:      db "avx2 ", 0
+cl_f_avx512:    db "avx512 ", 0
+cl_f_vnni:      db "avx512vnni ", 0
+cl_f_amx:       db "amx ", 0
+cl_f_none:      db "none ", 0
+cl_s_kernel:    db " ", 0xC2, 0xB7, " kernel ", 0
+cl_w_features:  db " (features)", 10, 0
+cl_w_forced:    db " (forced)", 10, 0
+cl_w_novnni:    db " (fallback: no avx512vnni)", 10, 0
+cl_w_build:     db " (build)", 10, 0
 align 8
 d_1e6:          dq 1000000.0
 d_1e9:          dq 1000000000.0
@@ -5339,6 +5631,8 @@ flg_pretok:     db "--pretok", 0
 flg_nopretok:   db "--no-pretok", 0
 flg_nobatch:    db "--no-batch", 0
 flg_kernel:     db "--kernel", 0
+flg_cpuinfo:    db "--cpu-info", 0
+msg_kernel_lbl: db ", kernel=", 0
 kn_avx2:        db "avx2", 0
 kn_vnni:        db "vnni", 0
 kn_arm:         db "r1legacy", 0, "r1none", 0, "r2pf512", 0, "il16sdot", 0, "il8mmla", 0, "il4sdot", 0, 0
@@ -5459,6 +5753,8 @@ opt_has_prompt:   resd 1
 opt_print_toks:   resd 1
 opt_worker:       resd 1
 opt_isa_mode:     resd 1                  ; --kernel: 0 auto, 1 avx2, 2 vnni
+opt_cpuinfo:      resd 1                  ; --cpu-info
+cl_buf:           resb 256                ; cpu_line
 opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
 opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_slots:        resd 1

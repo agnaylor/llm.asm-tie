@@ -184,6 +184,7 @@ global dot_f32q_avx2
 global saxpy_f32q_avx2
 %endif
 global matmul_isa_init
+global matmul_kernel_name
 global q8_prompt
 %if Q8V
 global q8v_quant
@@ -3415,6 +3416,57 @@ matmul_isa_init:
 .ret:
     pop     rbx
     ret
+
+; ----------------------------------------------------------------------------
+; matmul_kernel_name() -> rax = the name of the matmul kernels matmul_isa_init
+; chose, for the cpu line and the statistics line (docs/USAGE.md "The cpu
+; line"): avx2; vnni (AVX-512 VNNI for prompt chunks and one token); vnni-avx2
+; (VNNI chunks, AVX2 for one token: not Intel, no --kernel vnni); amx-vnni,
+; amx-avx2 (AMX-INT8 for chunks). Builds without the choice: avx2, avx (AVX1),
+; f32 (FAST_Q8=0), with edx = 1 (else 0). Leaf; clobbers rcx, rdx.
+; ----------------------------------------------------------------------------
+matmul_kernel_name:
+%if Q8V
+    xor     edx, edx
+    lea     rax, [rel kn_s_avx2]
+    cmp     dword [rel g_q8vnni], 0
+    je      .r
+    mov     ecx, [rel g_q8vnni1]
+    cmp     dword [rel g_q8amx], 0
+    jne     .amx
+    lea     rax, [rel kn_s_vnni_avx2]
+    test    ecx, ecx
+    jz      .r
+    lea     rax, [rel kn_s_vnni]
+    ret
+.amx:
+    lea     rax, [rel kn_s_amx_avx2]
+    test    ecx, ecx
+    jz      .r
+    lea     rax, [rel kn_s_amx_vnni]
+.r:
+    ret
+%else
+    mov     edx, 1
+%if AVX1
+    lea     rax, [rel kn_s_avx]
+%elif FAST_Q8
+    lea     rax, [rel kn_s_avx2]
+%else
+    lea     rax, [rel kn_s_f32]
+%endif
+    ret
+%endif
+
+section .rodata
+kn_s_avx2:      db "avx2", 0             ; matmul_kernel_name
+kn_s_avx:       db "avx", 0
+kn_s_f32:       db "f32", 0
+kn_s_vnni:      db "vnni", 0
+kn_s_vnni_avx2: db "vnni-avx2", 0
+kn_s_amx_vnni:  db "amx-vnni", 0
+kn_s_amx_avx2:  db "amx-avx2", 0
+section .text
 
 ; ----------------------------------------------------------------------------
 ; uint32 q8_prompt(uint32 on): with --fast-prompt, on = 1 puts the Q8_0
