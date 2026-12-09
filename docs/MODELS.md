@@ -671,6 +671,34 @@ Speed against llama.cpp b12855 on the same machines, 16 threads ([BENCHMARKS.md]
 
 Through the server, the real 12B Q8_0 file on the M5 Max gives the CLI's answer. Not run: the server on x86 with real weights, the server with E2B, E4B or 26B-A4B, contexts past 4,096 tokens, `/v1/decide` with real weights, the bare-metal images, 4-bit 31B files, 4-bit E2B, E4B and 26B-A4B files (unsloth's 26B-A4B ones are refused), AMD Zen and GitHub-runner speed for the three new files; Zen 4, Graviton4 and the 31B on Sapphire Rapids were measured on the build before its last two prompt changes (prompt chunks' Q4_K matrices through `q4kf` on x86, rows prepared on the pool), which change only prompt reading.
 
+## gpt-oss (GGUF)
+
+`general.architecture` = `gpt-oss`: OpenAI's gpt-oss-20b (dim 2880, 24 layers, 64 query heads and 8 KV heads of 64, 32 experts of width 2880 with 4 per token, 201,088 tokens, untied LM head) and gpt-oss-120b (36 layers, 128 experts; the same code path, not run). Both engines (the x86 engine's default build), GGUF only, text only. Apache 2.0 with OpenAI's usage policy ([licenses/README.md](../licenses/README.md)). How the engines read it: [aarch64/DESIGN.md](../aarch64/DESIGN.md#gpt-oss-gpt-oss).
+
+| | gpt-oss (`gpt-oss`) |
+|---|---|
+| Layers | sliding-window (128 positions) and full attention in turn, the first layer sliding |
+| Attention | q, k, v and output biases; a learned sink per head in the softmax; scale 1/8 |
+| RoPE | NeoX, base 150,000, YaRN (factor 32 from 4,096 positions, betas 32 / 1, cos and sin times 1 + 0.1 ln 32) |
+| Feed-forward | a router with a bias, the top 4 of 32 experts, their weights the softmax of their 4 logits; per expert `swiglu_oai` (gate clamped at 7, up to ±7, gate · sigmoid(1.702 gate) · (up + 1)) with biases on gate, up and down |
+| Weights | the experts' MXFP4 rows as they are (one kernel for every mode, exact arithmetic); attention matrices Q8_0; embedding and LM head as Q8_0 rows |
+| Pre-tokenizer | `gpt-4o` (o200k), as Phi-4-mini |
+| Chat template | harmony: the file's system message (model identity, knowledge cutoff, today's date, `Reasoning: medium`, the channels), `<\|start\|>user<\|message\|>`text`<\|end\|>`, `<\|start\|>assistant`; a reply ends at `<\|return\|>` or `<\|call\|>` |
+| Reasoning | the final channel is the answer; `--think` (the server's `think`) also writes the analysis channel between `<think>` and `</think>`, as a Qwen3 reply with thinking; the server takes `reasoning_effort` |
+
+Refused with one line: MXFP4 tensors other than the expert stacks, expert counts or widths past the buffers (256 experts, 16 per token, width 4096), value heads unlike key heads, a missing window or YaRN key, another template. One sequence: no `--slots` or `--batch` (the server runs one request at a time), the KV cache f32 or f16. Tool calls are not offered: a reply that calls a tool ends at `<|call|>`.
+
+Checked under emulation with generated files (`make test-gptoss-a64`, `make test-gptoss-x86`, `make test-gptoss-cross`, [TESTING.md](TESTING.md)): token and chat ids, logits at 24 and 700 positions against a NumPy forward pass of llama.cpp's graph, MXFP4 edge cases (subnormal scales, zero blocks, widths with no whole group of four blocks), the same bytes from the x86 engine (AVX-512 VNNI and AVX2 kernels) and the ARM64 exact and run-time builds at 1 and 3 threads, prompts read in chunks or one token at a time, refusals.
+
+On the real `ggml-org/gpt-oss-20b-GGUF` file (`gpt-oss-20b-MXFP4.gguf`, revision 41e8a94, 12,109,566,624 B, sha256 27cd6c43…), against llama.cpp b12855 (llama.cpp's logits at every position through its C API, the engine's along the same tokens with `--dump-all-logits`; the date in the system message fixed with `TIE_DATE`):
+
+- Chat ids equal llama.cpp's on 8 prompts (the file's template rendered by jinja2, tokenized by llama.cpp), raw-text ids on 3 of 4 texts; the fourth holds the text `<|start|>`, which `--raw` reads as text and `llama-tokenize` as the special token.
+- 8 chat prompts, 64 greedy tokens: the text equals llama.cpp's on 5 of 8; top-1 agreement 592 of 629 positions, KL mean 3.2e-2, median 6.0e-3 (against llama.cpp without flash attention; 3.4e-2 against its default). llama.cpp with flash attention on and off differs from itself by as much: KL mean 4.3e-2, median 5.4e-3, top-1 70 of 74 on one prompt.
+- Exact mode, a 726-token chat prompt and 16 generated tokens: the logits of every step and the tokens are the same bytes on Graviton4 (m8g.4xlarge, exact and run-time builds) and Sapphire Rapids (m7i.4xlarge, AVX-512 VNNI and `--kernel avx2`), at 4 and 16 threads, on GitHub's Neoverse-N2 and AMD EPYC 9V74 runners at 2 and 4 threads, and on an Apple M5 Max (both ARM64 builds, and the x86 engine under Rosetta 2), the prompt read in chunks or one token at a time.
+- Speed against llama.cpp on the same machines ([BENCHMARKS.md](BENCHMARKS.md#gpt-oss-20b)): Graviton4 prompts 1.09x (16 threads) and 1.30x (8), writing 1.07x and 1.04x; Sapphire Rapids prompts 1.09x and 1.11x, writing 1.11x and 1.20x. The fast modes run the same MXFP4 kernels and are within 1% of exact mode.
+
+Not run: gpt-oss-120b, speed on AMD and other x86 CPUs, Graviton2/3/5, the server with real weights, contexts past 4,096 tokens, tool calls.
+
 ## Format versions
 
 | Version | Written with | Models | Layout |

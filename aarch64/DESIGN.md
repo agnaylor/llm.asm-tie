@@ -4096,6 +4096,128 @@ text only. The forward pass is llama.cpp's `gemma4` graph
   `--slots` for these files, and no draft checking for speculative
   decoding (the SPEC frame's prompt step reports 0 drafts per pass).
 
+## gpt-oss (gpt-oss)
+
+`general.architecture` = `gpt-oss`: OpenAI's gpt-oss-20b and gpt-oss-120b,
+text only. The forward pass is llama.cpp's `openai-moe` graph
+(`src/models/openai-moe.cpp`), in `aarch64/gptoss.inc` and `shared/gptoss.inc`
+(the x86 engine's default build), step for step the same on both.
+
+- `gg_parse`: keys 1..9 under `gpt-oss.` (`KEY_GO` ..) and its own
+  (`KEY_GOX` .., `GG_GO`): `expert_count`, `expert_used_count`,
+  `expert_feed_forward_length`, `attention.sliding_window` (required),
+  `rope.scaling.type` (`yarn` or `none`; `factor` and
+  `original_context_length` required with `yarn`, `yarn_beta_fast` /
+  `yarn_beta_slow` 32 and 1 where absent, as llama.cpp's defaults) and
+  `attention.value_length`. The experts' shape has the limits of the
+  buffers (1 to 256 experts, 1 to 16 per token, widths a multiple of 32 up to
+  4096; `hidden_dim` is the experts' width), `gg_header_go` the rest (value
+  heads as wide as key heads, a multiple of 32 up to 256, a window, a YaRN
+  factor of at least 1 and finite betas, fast above slow). One line each.
+- Weights (`gg_plan` `.Lgp_go`, x86 `gg_walk_go`): q | k | v as one matrix
+  and attn_output, Q8_0 rows (any type the loader converts); the q / k / v
+  and attn_output biases, `attn_sinks` (a float per head) and the router
+  (`ffn_gate_inp`, F32 [E][dim]) with its bias, as the file has them; the
+  experts stacked as in the file (`ffn_gate_exps`, `ffn_up_exps` [dim, F, E],
+  `ffn_down_exps` [F, dim, E]): the gate rows of every expert, then their up
+  rows (one matrix, so an expert's rows are `e F ..` and `(E + e) F ..`),
+  and the down rows, with their biases F32 [E][F] and [E][dim]. MXFP4 stacks
+  stay MXFP4 (weight type 5): the loader moves each row's 16-byte code
+  blocks together and its E8M0 scale bytes after them (`gg_mx_rows`, x86
+  `gg_e_mx`), no arithmetic. When `ffn_gate_exps` is not MXFP4 the stacks
+  become Q8_0 rows; MXFP4 anywhere else is refused with the tensor-type
+  line. The embedding and an untied `output.weight` are Q8_0 rows whatever
+  their type (`GM_Q8`, x86 `gg_e_mat`). Layer l is a sliding-window layer
+  when l is even (llama.cpp's `set_swa_pattern(2)`; `LT_GO_FL` / `GO_FL`).
+- MXFP4 kernels (`aarch64/mx.inc`, `shared/matmul_mx.inc`): one row of K
+  weights is K/32 blocks of 16 code bytes (byte j: weight 32b + j in its low
+  nibble, 32b + 16 + j in its high one), then the K/32 scale bytes. A code
+  is looked up in the doubled E2M1 values {0, 1, 2, 3, 4, 6, 8, 12, -0, -1,
+  .., -12} (`tbl`, `vpshufb`), multiplied by the 8-bit activations exactly
+  (`sdot`; `vpsignb` + `vpmaddubsw` + `vpmaddwd`), and the block's scale is
+  the float32 llama.cpp's `GGML_E8M0_TO_FP32_HALF` gives (bits (e - 1) << 23,
+  or 0x00200000 << e for e < 2: 2^(e - 128), exact for every byte), decoded
+  in the kernel. The float steps are exact mode's (A5, as Q8_0:
+  [VERIFICATION.md](../docs/VERIFICATION.md#what-exact-means)), so every
+  build and mode runs the same kernel and gets the same bytes; on ARM the
+  default NaN is written as x86's. Prompt chunks (`mxf4_batch`, x86
+  `mxf4_tile_range`) look a tile of rows up once (16 rows on ARM, 8 on x86,
+  on the stack: int8 values, float32 scales, and on x86 128 times each
+  block's sum of values) and run every token of the chunk on it; x86 takes
+  the token's codes as x + 128 (unsigned) against the values, `vpmaddubsw`
+  or AVX-512 VNNI `vpdpbusd`, and subtracts 128 times the block's sum, the
+  same integer. One token on AVX-512 VNNI (`mxf4_vrange`): the token's codes
+  are copied once per call in each group of four blocks as the four
+  low-nibble halves then the four high-nibble halves, so one 64-byte load of
+  codes is four blocks with no lane moves; the values go in as v + 12
+  (unsigned) and 12 times the block's sum of codes comes off; a prefetch
+  6 KB ahead in the row stream (`MXV_PF`). The experts of one token each
+  read their own activations (`q8_quant_to` vectors; x86 batch slots,
+  `mxf4_range_xp`).
+- Chat template 13 (`arch.s`, harmony): the system message as the file's
+  template writes it with no tools and no developer message (model
+  identity, knowledge cutoff 2024-06, today's date, `Reasoning: medium`,
+  the channels), `<|start|>user<|message|>`text`<|end|>`, then
+  `<|start|>assistant`. The date is the template item `D` (`tpl_date`):
+  `TIE_DATE` when it holds 10 bytes, else today in UTC, as the template's
+  `strftime_now("%Y-%m-%d")`. A reply ends at `<|return|>` or `<|call|>`;
+  `<|end|>` ends one message of it. The merge table now takes up to 7/8 of
+  its 2^19 slots (gpt-oss has 446,189 merges).
+- Reasoning: a reply is messages, `<|channel|>analysis<|message|>`...`<|end|>`
+  `<|start|>assistant<|channel|>final<|message|>`... The CLI (`go_emit`)
+  and the server (`harmonyFilter`) write the final channel's text only; with
+  `--think` (the server's `think` / `enable_thinking`) the other channels'
+  text too, each between `<think>\n` and `\n</think>\n\n`, the shape of a
+  Qwen3 reply with thinking. Control tokens are never written. The server
+  renders the conversation as the template does (a first system or developer
+  message as the developer message's instructions, earlier answers in the
+  final channel without their reasoning) and takes `reasoning_effort`
+  (low, medium, high) into the system message.
+- Forward pass (`gptoss_forward`): the embedding row; per layer h =
+  rmsnorm(x, attn_norm); q | k | v = W h plus the biases; NeoX RoPE of q and
+  k with YaRN; attention with scale 1/sqrt(64) over positions pos - 127 ..
+  pos on sliding-window layers and 0 .. pos on the others (`g_att_lo`), with
+  the head's sink in the softmax; x += W_o a + b_o; h = rmsnorm(x,
+  post_attention_norm); the router's logits plus its bias, the top k
+  (larger first, then the lower id), their weights the softmax of their
+  logits (llama.cpp's `SOFTMAX_WEIGHT`: e_j = exp(l_j - l_0) in double,
+  rounded, summed in rank order); per expert gate and up plus their biases,
+  `swiglu_oai` (x = min(g, 7), y = clamp(u, -7, 7), x / (1 + exp(-1.702 x))
+  (y + 1)), down plus its bias, weighted; x += the experts' sum, ascending
+  id, fused multiply-adds from 0; logits = W_out rmsnorm(x). Decode: the k
+  experts' gate | up rows are one pool job (blocks of 8 rows), so are their
+  down rows (`go_range`; x86 `go_j_gu`, `go_j_dn` through `tp_run`, one
+  kernel call for each thread's run of blocks in one half of one expert).
+- YaRN (`go_setup`, in double): inv_i = theta^(-2i/d) (`init_rope_freqs`);
+  corr(b) = d ln(n / (b 2 pi)) / (2 ln theta), lo = max(0, floor(corr(32))),
+  hi = min(d - 1, ceil(corr(1))); t = clamp((i - lo) / max(0.001, hi - lo),
+  0, 1); inv_i *= (1/f)(1 - (1 - t)) + (1 - t); cos and sin times
+  (float)(1 + 0.1 ln f) = 1.3466 for f = 32 (ggml's mscale; llama.cpp's
+  attention factor cancels its own), one multiply each.
+- Attention sinks (`g_att_sink`, transformer.s / transformer.asm): with one
+  chunk of positions the softmax's max M and sum S are kept and the head's
+  output is multiplied by S / (S + expf(sink - M)); with several, `ga_merge`
+  adds expf(sink - M) to its sum before the weights. The engines' own expf,
+  the same steps on both.
+- Exact arithmetic: `swiglu_oai` with `fminf` / `fmaxf` in the operand order
+  of x86's `vminps` / `vmaxps`, the engines' expf, no fused multiply-add;
+  the router's dot products as attention's (`dot_f32_avx2`). Attention items
+  are single heads on the generic path, so the bytes are the same on both
+  engines and at any thread count.
+- Prompt chunks (`gptoss_chunk`): up to `GM_CB` (128) prompt tokens at a
+  time. q | k | v and attn_output are read once for the chunk (`q8b_quant`,
+  `tp_matmul_q8_0` with `q8b_n`; x86 `bb_quant`, `bb_matmul`); the experts
+  by expert (`go_moe_chunk`): every row routed, the pairs grouped by expert,
+  and each expert that some rows picked runs one batched matmul for its gate
+  rows, one for its up rows and one for its down rows over those rows only;
+  the sum per row in ascending expert id, as one token at a time. Every row
+  gets the bytes it gets one token at a time (`make test-gptoss-a64`).
+  One sequence: no `--batch`, no `--slots`, no draft checking (the SPEC
+  prompt step reports 0 drafts per pass); the KV cache f32 or f16 (`--kv q8`
+  refused), as for Gemma 4 (`g_gm_on` = 2 selects this forward pass).
+- gpt-oss-120b (36 layers, 128 experts, the same widths) takes the same
+  code path; it was not run.
+
 ## Pre-tokenizer (`aarch64/pretok.s`, `--pretok` / `--no-pretok`)
 
 The reference tokenizer splits text with

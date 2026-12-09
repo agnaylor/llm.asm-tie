@@ -232,8 +232,8 @@ $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
 
 $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
-$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc
-$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc
+$(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc
+$(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc
 
 # Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy)
 $(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
@@ -583,7 +583,7 @@ $(A64_PSTAMP): FORCE | $(A64_BUILD)
 $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc
+$(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
@@ -617,7 +617,7 @@ A64_VDIR    := $(A64_BUILD)/var
 A64_RDIR    := $(A64_BUILD)/rt
 A64_DDIR    := $(A64_BUILD)/dual
 A64_MM_DEPS := $(A64_DIR)/matmul.s $(A64_DIR)/q8il.inc $(A64_DIR)/q8sel.inc $(A64_DIR)/q4.inc \
-               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/q6k.inc $(A64_DIR)/constants.inc
+               $(A64_DIR)/q4il.inc $(A64_DIR)/q4ck.inc $(A64_DIR)/q4cm.inc $(A64_DIR)/q4kb.inc $(A64_DIR)/q4kp.inc $(A64_DIR)/q4kq8.inc $(A64_DIR)/q4kpm.inc $(A64_DIR)/q6k.inc $(A64_DIR)/mx.inc $(A64_DIR)/constants.inc
 Q8_FAST_DEFSYM := $(if $(filter rt,$(Q8_VARIANT)),--defsym Q8_RTSEL=1,--defsym Q8_VARIANT=$(Q8_VARIANT))
 # objcopy makes matmul's file-local shared state visible to the test drivers only
 KT_GLOBALS  := --globalize-symbol=q8_xq --globalize-symbol=q8_xs --globalize-symbol=g_fp16_scales \
@@ -2234,7 +2234,7 @@ $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 
 # the engine's transformer.s with BM_KV: KV caches for the slots asked for, not
 # TFB_MAX, since a mapping is committed memory here (the Linux objects stay as they are)
-$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
+$(BM_BUILD)/engine/transformer.o: $(A64_DIR)/transformer.s $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/constants.inc $(A64_PSTAMP)
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(A64_ASFLAGS) --defsym BM_KV=1 $< -o $@
 
@@ -2526,13 +2526,42 @@ test-gemma-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
 test-gemma-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
-		--bin "fastn=$(TARGET) --fast-native"
+		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
 
 test-gemma-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(BUILD)/gemma-cross --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
 		--native x86=$(TARGET) --bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
+		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
+
+# gpt-oss (GGUF gpt-oss): small generated files (MXFP4 experts with top-k routing and the
+# clamped SwiGLU, attention sinks, sliding-window and full layers, YaRN RoPE, the harmony
+# template and a BPE vocabulary with its special tokens; one file with edge-case MXFP4 scales
+# and zero blocks) against a NumPy forward pass of llama.cpp's graph
+# (aarch64/tests/gptoss_test.py): token ids, chat ids, logits at 24 and 700 positions, the
+# same bytes at 1 and 3 threads and from every binary given, prompts read in chunks against
+# one token at a time, refusals.
+#   make test-gptoss-a64           exact and fast builds (under qemu on x86 hosts)
+#   make test-gptoss-x86           the x86 engine (also with --kernel avx2)
+#   make test-gptoss-cross         x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-gptoss-a64 test-gptoss-x86 test-gptoss-cross
+test-gptoss-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/gptoss_test.py --out $(BUILD)/gptoss --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --bin "fastn=$(A64_TARGET) --fast-native"
+
+test-gptoss-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/gptoss_test.py --out $(BUILD)/gptoss-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		--bin "x86avx2=$(TARGET) --kernel avx2" --bin "fastn=$(TARGET) --fast-native"
+
+test-gptoss-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/gptoss_test.py --out $(BUILD)/gptoss-cross --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --bin "rtmmla=$(A64_TARGET) --kernel il8mmla" \
+		--native x86=$(TARGET) --native "x86avx2=$(TARGET) --kernel avx2" \
+		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
 		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
 test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)

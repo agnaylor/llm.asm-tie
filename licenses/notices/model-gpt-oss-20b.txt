@@ -1,0 +1,7 @@
+Model weights: @MODEL_UPSTREAM@ (OpenAI)
+  Source: https://huggingface.co/@MODEL_UPSTREAM@
+  License: Apache License 2.0 (APACHE-2.0.TXT), as the GGUF file's metadata
+  (general.license "apache-2.0") and OpenAI's model repository state.
+  Usage policy: OpenAI's gpt-oss usage policy (the USAGE_POLICY file in the
+  model repository) applies to anyone who uses the model: use it safely and
+  responsibly, and comply with all applicable law.

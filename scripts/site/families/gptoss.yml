@@ -1,0 +1,104 @@
+slug: gptoss
+order: 8
+name: gpt-oss
+title: gpt-oss-20b (GGUF)
+summary: OpenAI's open-weight 20B mixture of experts, text only, from the standard GGUF file on both engines. Its experts run in their native 4-bit format; on ARM64 and x86-64 it gives the same bytes in exact mode, and it reads and writes faster than llama.cpp on the same machines.
+card: 20B mixture of experts from the GGUF file. Both engines.
+lede: >-
+  gpt-oss-20b runs on both TIE engines straight from ggml-org's GGUF file, with its experts in the 4-bit MXFP4
+  format they were trained in. Its prompts are split into the same tokens as llama.cpp's, and ARM64 and x86-64
+  give the same output, byte for byte, in exact mode. On AWS Graviton4 and Intel Sapphire Rapids it reads
+  prompts 1.09 to 1.30 times as fast as llama.cpp on the same file and writes 1.04 to 1.20 times as fast.
+  There is no server image yet: download the file and point the server at it.
+glance:
+  What it is: A 21-billion-parameter mixture of experts from OpenAI (about 3.6 billion at work per token), text only, with a reasoning channel before each answer. Apache-2.0, with OpenAI's usage policy.
+  Good for: "A reasoning model that fits in 16 GB: the whole file is 12.1 GB, and each token reads about 1.9 GB of it."
+  Shipped: "Not as an image. Download the file and point the server at it."
+  Endpoints: "`/v1/chat/completions`."
+  Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
+what:
+  - >-
+    The chat format is OpenAI's harmony: a system message with today's date and the reasoning level, then
+    `<|start|>user<|message|>` text `<|end|><|start|>assistant`. The model thinks in an analysis channel first
+    and answers in a final channel. TIE returns the final channel; with thinking on (`think`, or `--think` on
+    the command line) it also returns the analysis, between `<think>` and `</think>`, the way Qwen3 shows its
+    thinking. The server takes `reasoning_effort` (low, medium, high).
+  - >-
+    Layers alternate between looking back over the last 128 tokens and over the whole context, with a learned
+    "sink" per attention head. Each token goes to 4 of 32 experts.
+  - >-
+    The server runs one request at a time with this model. Tool calls are not offered: an answer that calls a
+    tool stops there.
+variants:
+  - name: "[gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF), MXFP4"
+    recipe: gptoss-20b
+    status: source
+    size: 12.1 GB
+    notes: "Apple M5 Max (ARM64) and Sapphire Rapids (x86-64), against llama.cpp on the same file: chat prompts split into the same tokens; 5 of 8 answers word for word, about as close as llama.cpp with and without flash attention are to each other. Graviton4 (ARM64) and Sapphire Rapids the same bytes."
+  - name: gpt-oss-120b
+    status: unshipped
+    size: "-"
+    notes: The same code path as 20b; not run.
+source:
+  text: "Build the engine and the server once, then follow the recipe. ARM64 Linux needs the GNU assembler and linker, and Go 1.22 or newer for the server. On x86-64, run `make inference server` instead (needs `nasm`) and pass `-engine build/asm-llm`."
+  code: |-
+    git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
+    make inference-a64 server
+  recipes:
+    - id: gptoss-20b
+      title: "gpt-oss-20b, MXFP4"
+      status: untested
+      text: "ggml-org's file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/gpt-oss-20b-MXFP4.gguf \
+          https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/41e8a94d15d62070b36cf4553a0250717ecf46b8/gpt-oss-20b-MXFP4.gguf
+        build/server/server -engine build/a64/asm-llm -model models/gpt-oss-20b-MXFP4.gguf
+endpoints:
+  - path: POST /v1/chat/completions
+    status: untested
+    text: "System, developer, user and assistant messages rendered as the file's template does; earlier answers lose their reasoning. `reasoning_effort` sets the reasoning level, `think` shows the reasoning. The server's tests run it with a stand-in engine; not yet with the real weights."
+    code: |-
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"reasoning_effort":"low","max_tokens":256}'
+sizing:
+  - model: gpt-oss-20b, MXFP4
+    memory: 16 GB
+    cpus: 8 to 16
+    notes: "12.1 GB for the model, plus the context. Writing speed follows memory bandwidth (about 1.9 GB read per token): 69 tok/s on Graviton4 and 35 on Sapphire Rapids at 16 vCPU."
+speed:
+  - model: gpt-oss-20b, MXFP4
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 69.0
+  - model: gpt-oss-20b, MXFP4
+    where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 34.8
+numbers:
+  - what: Answers, vs llama.cpp on the same file
+    value: identical on 5 of 8 prompts (64 tokens each); llama.cpp with and without flash attention differs from itself by as much
+    where: Apple M5 Max and Sapphire Rapids
+  - what: Text split into tokens, vs llama.cpp
+    value: identical on 8 of 8 chat prompts
+    where: Apple M5 Max and Sapphire Rapids
+  - what: ARM64 vs x86-64, exact mode
+    value: the same bytes, at 4 and 16 threads, the prompt read in chunks or one token at a time
+    where: "AWS: Graviton4, Sapphire Rapids (AVX-512 and AVX2 kernels)"
+  - what: Writing the answer, vs llama.cpp
+    value: "1.07x (16 threads) and 1.04x (8) on Graviton4; 1.11x and 1.20x on Sapphire Rapids"
+    where: AWS 16 vCPU instances
+  - what: Reading the prompt, vs llama.cpp
+    value: "1.09x (16 threads) and 1.30x (8) on Graviton4; 1.09x and 1.11x on Sapphire Rapids"
+    where: AWS 16 vCPU instances
+how: [terms, threads, context, tiers]
+licence:
+  - gpt-oss is Apache-2.0 (OpenAI), with OpenAI's gpt-oss usage policy. The GGUF file is ggml-org's conversion, under the same terms.
+  - TIE itself is MIT, and ships none of the weights.
+limits:
+  - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids) and on GitHub's x86-64 and ARM64 runners (generated files)."
+  - "One request at a time: no batched requests or prompt sharing with this model."
+  - "No tool calls. Contexts past 4,096 tokens and the server with the real weights have not been run."
+docs:
+  - label: gpt-oss in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#gpt-oss-gguf

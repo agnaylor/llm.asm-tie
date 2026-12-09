@@ -1861,6 +1861,32 @@ m7i.4xlarge (Intel Xeon Platinum 8488C, Sapphire Rapids: AVX-512, AMX), 8 and 16
 
 The first x86 run (before the attention change below) read E2B's prompt at 1222 tok/s (`--fast-prompt`) and 1142 (`--exact`) against llama.cpp's 1364 at 16 threads: 0.90x and 0.84x; E4B 497.5 and 478.9 against 475.6, 26B-A4B 142.1 and 136.9 against 95.7 (llama.cpp's numbers there from that instance; the table's from a second m7i.4xlarge). The pool's job timings (a `-DTP_PROF` build) showed why: the matmuls took the same time at 8 and 16 threads, but the attention of a prompt chunk ran as one pool job per row and layer (7,460 for this prompt), each of E2B's 8 query heads one item, so at 16 threads half the pool waited at every join, and those jobs got slower with more threads (371 against 443 million cycles in all). llama.cpp's `flash_attn_ext_tiled` takes every row and head of the batch in one operation. The engine now runs the attention of a chunk's rows below position 512 (and inside the window) as one pool job over (row, head) items, each the item it ran before, so the bytes are unchanged (the same md5 on every file, both runs): E2B's prompt went from 1222 to 1708 tok/s at 16 threads and from 1322 to 1731 at 8.
 
+## gpt-oss-20b
+
+ggml-org's `gpt-oss-20b-MXFP4.gguf` (41e8a94), llama.cpp b12855 built on the same machine (`-DGGML_NATIVE=ON`), `llama-bench -p 550 -n 64 -r 1` with its default flash attention (auto: on for this model on CPU). The engine: `scripts/bench/prompt.txt` as the user message (550 tokens with the chat template, the same length), its own prefill line; decode: 64 tokens after an 81-token chat prompt, against `tg64` with an empty context. AWS, us-west-2, Spot, Ubuntu 24.04, 16 vCPU, December 8, 2 rounds interleaved, their mean. tok/s:
+
+| Instance | threads | | `--exact` | `--fast` / `--fast-native` | llama.cpp | ratio (exact) |
+|---|---:|---|---:|---:|---:|---:|
+| m8g.4xlarge (Graviton4) | 16 | prompt | 122.0 | 122.0 | 111.8 | 1.09 |
+| | | decode | 69.0 | 68.7 | 64.2 | 1.07 |
+| | 8 | prompt | 79.6 | 79.5 | 61.2 | 1.30 |
+| | | decode | 43.5 | 43.6 | 41.8 | 1.04 |
+| m7i.4xlarge (Sapphire Rapids) | 16 | prompt | 103.0 | 103.3 | 94.7 | 1.09 |
+| | | decode | 34.8 | 35.2 | 31.2 | 1.11 |
+| | 8 | prompt | 103.3 | 103.2 | 93.0 | 1.11 |
+| | | decode | 32.3 | 32.4 | 27.0 | 1.20 |
+
+Every mode runs the same MXFP4 kernels; the fast modes differ only in the Q8_0 attention matrices and the cache, a percent or less here. The steps that got there, on the same instances (exact mode, 16 / 8 threads):
+
+| Change | Graviton4 prompt | Sapphire Rapids prompt | Sapphire Rapids decode |
+|---|---:|---:|---:|
+| first build: prompt chunks run each token's rows one vector at a time (ARM) or decode each row's codes again for every token (x86) | 106.8 / 65.8 | 67.0 / 65.2 | 28.6 / 23.6 |
+| a tile of rows decoded once per chunk (`mxf4_batch`, `mxf4_tile_range`; x86 with `vpdpbusd`) | 122.0 / 79.6 | 105.9 / 106.8 | – |
+| one token on AVX-512 VNNI: codes copied once per call so a 64-byte load is four blocks (`mxf4_vrange`) | – | – | 29.6 / 24.8 |
+| a thread's run of 8-row blocks in one call; a prefetch 6 KB ahead in the row stream | – | – | 34.8 / 32.3 |
+
+Decode reads about 1.9 GB per token (1.27 GB of MXFP4 experts, 0.62 GB of Q8_0 LM head), so writing follows memory bandwidth: on the m7i, 34.8 tok/s is about 66 GB/s. Before the prefetch the engine's MXFP4 rows took 36 to 40% of decode time at 50 GB/s, the same share with or without the VNNI kernel; the prefetch distance is the gain (1,024 bytes: 33.7 / 27.6 tok/s; 3,072: 34.7 / 31.7; 6,144: 34.8 / 32.4). The decode figures favour llama.cpp by a few tokens of context.
+
 ## Method
 
 - Both engines built on the machine they ran on.
