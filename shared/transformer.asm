@@ -91,6 +91,17 @@ extern arch_logits
 %endif
 
 extern init_rope_freqs
+; q8_scores_zq's record (--kv q8 prompt scores on AVX-512 VNNI)
+%define Q8Z_NQ      0
+%define Q8Z_T0      8
+%define Q8Z_TL      16
+%define Q8Z_TAB     24
+%define Q8Z_OFF     32
+%define Q8Z_SCALE   40
+%define Q8Z_Q       48
+%define Q8Z_SC      176
+%define Q8Z_T1      304
+%define Q8Z_SIZE    432
 extern compute_rope_cs
 extern rope_apply_avx2
 extern rmsnorm_avx2
@@ -145,7 +156,6 @@ extern saxpy_f32_avx2
 extern dot_f32h_avx2
 extern saxpy_f32h_avx2
 %if AVX1 == 0
-extern dot_f32q_avx2
 extern saxpy_f32q_avx2
 %endif
 
@@ -1135,6 +1145,8 @@ model_init:
     push    r11
     call    gbz_on
     mov     [rel g_gbz_dec], eax
+    call    q8z_detect                  ; --kv q8 prompt scores on AVX-512 VNNI
+    mov     [rel g_q8z], eax
     pop     r11
     pop     r10
     pop     r9
@@ -6680,8 +6692,11 @@ gqa_attn_ctx:
     jne     .gen_item
 %if AVX1 == 0 && PREFILL_BATCHED
 %ifndef BARE_METAL
+    cmp     dword [rel g_kv_f16], 2
+    je      .z_skip                     ; --kv q8: the AVX2 items (q8_scores_avx2)
     cmp     dword [rel g_gbz_dec], 0
     jne     .z_item
+.z_skip:
 %endif
 %endif
     cmp     qword [rel ga_pair], 0
@@ -6715,7 +6730,7 @@ gqa_attn_ctx:
 %else
     mov     rcx, [rsp + 64]
     test    ecx, KV_BLOCK_MASK          ; t0 inside a block (a sliding window):
-    jz      .sc_lp                      ; its row's address
+    jz      .sc_q8                      ; its row's address
     mov     rax, [rbx + CTX_KV_TABLE]
     mov     rdx, rcx
     shr     rdx, KV_BLOCK_SHIFT
@@ -6725,6 +6740,23 @@ gqa_attn_ctx:
     and     eax, KV_BLOCK_MASK
     imul    rax, [rsp + 96]
     add     r15, rax
+.sc_q8:
+%endif
+%if SSE2 == 0 && AVX1 == 0
+    cmp     dword [rel g_kv_f16], 2
+    jne     .sc_lp
+    push    r11                         ; --kv q8: q8_scores_avx2 over t0..t1
+    mov     rdi, r14
+    mov     rsi, [rbx + CTX_KV_TABLE]
+    mov     rdx, r13
+    mov     r8, [rsp + 16]
+    sub     r8, rcx
+    inc     r8
+    lea     r9, [r11 + rcx*4]
+    vmovss  xmm0, [rsp + 24]
+    call    q8_scores_avx2
+    pop     r11
+    jmp     .sc_done
 %endif
 .sc_lp:
     cmp     rcx, [rsp + 8]
@@ -6753,16 +6785,7 @@ gqa_attn_ctx:
     call    dot_f32_avx2
     jmp     .sc_r
 .sc_h:
-%if AVX1 == 0
-    cmp     dword [rel g_kv_f16], 2
-    je      .sc_q
-%endif
     call    dot_f32h_avx2               ; the same on the widened row
-%if AVX1 == 0
-    jmp     .sc_r
-.sc_q:
-    call    dot_f32q_avx2               ; --kv q8: the same on the widened row
-%endif
 .sc_r:
 %endif
     pop     r11
@@ -6970,6 +6993,27 @@ gqa_attn_ctx:
     mov     [rsp + 48], rax             ; scores of h + 1
     lea     r10, [r14 + rbp]            ; q of h + 1
     mov     rcx, [rsp + 64]
+%if AVX1 == 0
+    cmp     dword [rel g_kv_f16], 2
+    jne     .p_sc
+    mov     rdi, r14                    ; --kv q8: q8_scores_avx2 for h, then h + 1
+    mov     r9, [rsp + 56]
+    call    .p_q8
+    lea     rdi, [r14 + rbp]
+    mov     r9, [rsp + 48]
+    call    .p_q8
+    jmp     .p_soft
+.p_q8:                                  ; rdi = q, r9 = scores (of position 0)
+    mov     rcx, [rsp + 64 + 8]
+    lea     r9, [r9 + rcx*4]
+    mov     r8, [rsp + 8 + 8]
+    sub     r8, rcx
+    inc     r8
+    mov     rsi, [rbx + CTX_KV_TABLE]
+    mov     rdx, r13
+    vmovss  xmm0, [rsp + 16 + 8]
+    jmp     q8_scores_avx2
+%endif
 .p_sc:
     cmp     rcx, [rsp + 8]
     ja      .p_soft
@@ -6995,10 +7039,6 @@ gqa_attn_ctx:
     xor     eax, eax
     cmp     dword [rel g_kv_f16], 0
     je      .p_c
-%if AVX1 == 0
-    cmp     dword [rel g_kv_f16], 2
-    je      .p_cq
-%endif
     ; --kv f16: the row widened to float32 as it is read (r9: its offset)
     xor     r9d, r9d
 .p_ch:
@@ -7020,45 +7060,6 @@ gqa_attn_ctx:
     cmp     rax, rbp
     jb      .p_ch
     jmp     .p_red
-%if AVX1 == 0
-    ; --kv q8: the row widened to float32 as it is read (r9: its int8
-    ; offset, rdx: the block's scale)
-.p_cq:
-    mov     rdx, rbp
-    shr     rdx, 2
-    add     rdx, r15
-    xor     r9d, r9d
-.p_cql:
-    prefetcht0 [rsi + r9]
-    vpbroadcastw xmm9, [rdx]
-    vcvtph2ps ymm9, xmm9
-    vpmovsxbd ymm12, [r15 + r9]
-    vpmovsxbd ymm13, [r15 + r9 + 8]
-    vpmovsxbd ymm14, [r15 + r9 + 16]
-    vpmovsxbd ymm15, [r15 + r9 + 24]
-    vcvtdq2ps ymm12, ymm12
-    vcvtdq2ps ymm13, ymm13
-    vcvtdq2ps ymm14, ymm14
-    vcvtdq2ps ymm15, ymm15
-    vmulps  ymm12, ymm12, ymm9
-    vmulps  ymm13, ymm13, ymm9
-    vmulps  ymm14, ymm14, ymm9
-    vmulps  ymm15, ymm15, ymm9
-    VFMADD231PS ymm0, ymm12, [r14 + rax], ymm8
-    VFMADD231PS ymm1, ymm13, [r14 + rax + 32], ymm8
-    VFMADD231PS ymm2, ymm14, [r14 + rax + 64], ymm8
-    VFMADD231PS ymm3, ymm15, [r14 + rax + 96], ymm8
-    VFMADD231PS ymm4, ymm12, [r10 + rax], ymm8
-    VFMADD231PS ymm5, ymm13, [r10 + rax + 32], ymm8
-    VFMADD231PS ymm6, ymm14, [r10 + rax + 64], ymm8
-    VFMADD231PS ymm7, ymm15, [r10 + rax + 96], ymm8
-    add     rax, 128
-    add     r9, 32
-    add     rdx, 2
-    cmp     rax, rbp
-    jb      .p_cql
-    jmp     .p_red
-%endif
 .p_c:
     prefetcht0 [rsi + rax]
     prefetcht0 [rsi + rax + 64]
@@ -7701,6 +7702,106 @@ gqa_attn_ctx:
     mov     rax, [rsp + GB_T1 + rax * 8]
     mov     [rsp + 48], rax             ; last position of the group
 
+%if AVX1 == 0
+    cmp     dword [rel g_kv_f16], 2
+    jne     .s_nq8
+    ; --kv q8: per row (and head) its scores over [t0, min(its last position,
+    ; the group's)]: all of them at once by q8_scores_zq (AVX-512 VNNI), else
+    ; each by q8_scores_avx2
+%ifndef BARE_METAL
+    cmp     dword [rel g_q8z], 0
+    je      .q8_each
+%assign ZF Q8Z_SIZE + 16
+    sub     rsp, ZF
+    mov     rax, [rsp + ZF + 24]
+    mov     [rsp + Q8Z_T0], rax
+    mov     rax, [rsp + ZF + 48]
+    mov     [rsp + Q8Z_TL], rax
+    mov     rax, [rbx + CTX_KV_TABLE]
+    mov     [rsp + Q8Z_TAB], rax
+    mov     rax, [rsp + ZF + 56]
+    mov     [rsp + Q8Z_OFF], rax
+    mov     eax, [rsp + ZF + 112]
+    mov     [rsp + Q8Z_SCALE], eax
+    xor     ecx, ecx
+    mov     r8, [rsp + ZF + 32]
+.q8z_r:
+    cmp     r8, [rsp + ZF + 40]
+    jae     .q8z_go
+    mov     rdx, r8
+    and     rdx, GB_ROWS - 1
+    mov     rax, [rsp + ZF + GB_Q + rdx * 8]
+    mov     [rsp + Q8Z_Q + rcx * 8], rax
+    mov     rax, [rsp + ZF + GB_SC + rdx * 8]
+    mov     [rsp + Q8Z_SC + rcx * 8], rax
+    mov     rax, [rsp + ZF + GB_T1 + rdx * 8]
+    mov     [rsp + Q8Z_T1 + rcx * 8], rax
+    inc     rcx
+%if %1
+    mov     rax, [rsp + ZF + GB_Q + rdx * 8]
+    add     rax, [rsp + ZF + 16]
+    mov     [rsp + Q8Z_Q + rcx * 8], rax
+    mov     rax, [rsp + ZF + GB_SC + rdx * 8]
+    add     rax, [rsp + ZF + 104]
+    mov     [rsp + Q8Z_SC + rcx * 8], rax
+    mov     rax, [rsp + ZF + GB_T1 + rdx * 8]
+    mov     [rsp + Q8Z_T1 + rcx * 8], rax
+    inc     rcx
+%endif
+    inc     r8
+    jmp     .q8z_r
+.q8z_go:
+    mov     [rsp + Q8Z_NQ], rcx
+    mov     rdi, rsp
+    call    q8_scores_zq
+    add     rsp, ZF
+    jmp     .s_done
+.q8_each:
+%endif
+    mov     r8, [rsp + 32]
+.q8_r:
+    cmp     r8, [rsp + 40]
+    jae     .s_done
+    mov     [rsp + 88], r8
+    and     r8, GB_ROWS - 1
+    mov     rax, [rsp + GB_T1 + r8 * 8]
+    cmp     rax, [rsp + 48]
+    cmova   rax, [rsp + 48]
+    mov     rcx, [rsp + 24]
+    sub     rax, rcx
+    jb      .q8_rn
+    inc     rax
+    mov     [rsp + 80], rax             ; positions
+    mov     rdi, [rsp + GB_Q + r8 * 8]
+    mov     r9, [rsp + GB_SC + r8 * 8]
+    lea     r9, [r9 + rcx * 4]
+    mov     rsi, [rbx + CTX_KV_TABLE]
+    mov     rdx, [rsp + 56]
+    mov     r8, rax
+    vmovss  xmm0, [rsp + 112]
+    call    q8_scores_avx2
+%if %1
+    mov     r8, [rsp + 88]
+    and     r8, GB_ROWS - 1
+    mov     rdi, [rsp + GB_Q + r8 * 8]
+    add     rdi, [rsp + 16]             ; q of h + 1
+    mov     r9, [rsp + GB_SC + r8 * 8]
+    add     r9, [rsp + 104]
+    mov     rcx, [rsp + 24]
+    lea     r9, [r9 + rcx * 4]
+    mov     rsi, [rbx + CTX_KV_TABLE]
+    mov     rdx, [rsp + 56]
+    mov     r8, [rsp + 80]
+    vmovss  xmm0, [rsp + 112]
+    call    q8_scores_avx2
+%endif
+.q8_rn:
+    mov     r8, [rsp + 88]
+    inc     r8
+    jmp     .q8_r
+.s_nq8:
+%endif
+
 %if %2
     ; Scores, AVX-512: per KV block, its K rows widened (16-bit cache) and
     ; staged in the order of the dot products' four accumulators (gbz_sc),
@@ -7789,16 +7890,6 @@ gqa_attn_ctx:
     and     eax, KV_BLOCK_MASK
     imul    rax, [rsp + 128]
     add     r15, rax                    ; K row of t
-%if AVX1 == 0
-    cmp     dword [rel g_kv_f16], 2
-    jne     .s_w
-    mov     r10, r15                    ; --kv q8: widened once into the K
-    mov     r15, [rsp + GBZ_KS]         ; stage for all the rows
-    mov     r11, r15
-    mov     eax, 1
-    call    kvq_widen
-.s_w:
-%endif
     mov     r9, [rsp + 16]
     mov     r8, [rsp + 32]
 .s_r:
@@ -7821,7 +7912,7 @@ gqa_attn_ctx:
     vxorps  ymm7, ymm7, ymm7
     xor     eax, eax
     cmp     dword [rel g_kv_f16], 1
-    jne     .s_c                        ; float32 rows (--kv q8: the stage)
+    jne     .s_c                        ; float32 rows
     ; --kv f16: the K row widened to float32 as it is read (r11: its offset)
     xor     r11d, r11d
 .s_ch:
@@ -8262,8 +8353,6 @@ gbz_kstage:
     mov     r10, rdx
     cmp     dword [rel g_kv_f16], 0
     je      .f32
-    cmp     dword [rel g_kv_f16], 2
-    je      .q_row
 .h_row:
     xor     eax, eax
     xor     r9d, r9d
@@ -8282,36 +8371,6 @@ gbz_kstage:
     add     rdi, rcx
     dec     rdx
     jnz     .h_row
-    jmp     .tail
-    ; --kv q8: int8 * scale (exact), r9 = the int8, r11 = the block's scale
-.q_row:
-    xor     eax, eax
-    xor     r9d, r9d
-    mov     r11, rcx
-    shr     r11, 2
-    add     r11, rsi                    ; the row's scales
-.q_k:
-    vpbroadcastw ymm20, [r11]
-    vcvtph2ps zmm20, ymm20
-    vpmovsxbd zmm16, [rsi + r9]
-    vpmovsxbd zmm17, [rsi + r9 + 16]
-    vcvtdq2ps zmm16, zmm16
-    vcvtdq2ps zmm17, zmm17
-    vmulps  zmm16, zmm16, zmm20
-    vmulps  zmm17, zmm17, zmm20
-    vshuff64x2 zmm18, zmm16, zmm17, 0x44
-    vshuff64x2 zmm19, zmm16, zmm17, 0xEE
-    vmovaps [rdi + rax], zmm18
-    vmovaps [rdi + rax + 64], zmm19
-    add     r9, 32
-    add     r11, 2
-    add     rax, 128
-    cmp     rax, rcx
-    jb      .q_k
-    add     rsi, r8
-    add     rdi, rcx
-    dec     rdx
-    jnz     .q_row
     jmp     .tail
 .f32:
     xor     eax, eax
@@ -9032,6 +9091,522 @@ kvq_row:
     pop     r10
     ret
 
+;
+; q8_scores_avx2: the attention scores of one query head against --kv q8
+; rows, llama.cpp's way (q8_0 x q8_0) and ARM's (q8_scores): q quantized as
+; a cached row (kvq_row), then per row and block b the int32 total i_b of the
+; int8 products (exact), t_b = i_b * (dq_b * dk_b) (the scale product is exact
+; in float32; one rounding), s = (t0 + t1) + (t2 + t3) (blocks past
+; head_dim / 32 are 0), then s * att_scale. rdi = q (head_dim float32),
+; rsi = the KV block table, rdx = the layer and KV head's offset in a block,
+; rcx = first position, r8 = positions (may be 0), r9 = scores (of the first
+; position), xmm0 = att_scale. head_dim <= 128. Clobbers rax, rcx, rdx, rsi,
+; rdi, r8-r11, ymm0-ymm15.
+;
+%macro Q8X_LDH 3                        ; %1 xmm (zeroed past the blocks), %2 address, %3 blocks
+%if %3 == 1
+    vpxor   %1, %1, %1
+    vpinsrw %1, %1, [%2], 0
+%elif %3 == 2
+    vmovd   %1, [%2]
+%elif %3 == 3
+    vmovd   %1, [%2]
+    vpinsrw %1, %1, [%2 + 4], 2
+%else
+    vmovq   %1, [%2]
+%endif
+%endmacro
+; Q8X_E blocks, row: ymm0 = the row's block totals as vphaddd leaves them
+; (lane b: block b's low-half sum, lane 4 + b: its high-half sum; 0 past the
+; blocks). Clobbers ymm1-ymm3.
+%macro Q8X_E 2
+    vmovdqu ymm0, [%2]
+    vpsignb ymm0, ymm0, ymm12
+    vpmaddubsw ymm0, ymm8, ymm0
+    vpmaddwd ymm0, ymm0, ymm7
+%if %1 >= 2
+    vmovdqu ymm1, [%2 + 32]
+    vpsignb ymm1, ymm1, ymm13
+    vpmaddubsw ymm1, ymm9, ymm1
+    vpmaddwd ymm1, ymm1, ymm7
+%else
+    vpxor   ymm1, ymm1, ymm1
+%endif
+%if %1 >= 3
+    vmovdqu ymm2, [%2 + 64]
+    vpsignb ymm2, ymm2, ymm14
+    vpmaddubsw ymm2, ymm10, ymm2
+    vpmaddwd ymm2, ymm2, ymm7
+%else
+    vpxor   ymm2, ymm2, ymm2
+%endif
+%if %1 >= 4
+    vmovdqu ymm3, [%2 + 96]
+    vpsignb ymm3, ymm3, ymm15
+    vpmaddubsw ymm3, ymm11, ymm3
+    vpmaddwd ymm3, ymm3, ymm7
+%else
+    vpxor   ymm3, ymm3, ymm3
+%endif
+    vphaddd ymm0, ymm0, ymm1
+    vphaddd ymm2, ymm2, ymm3
+    vphaddd ymm0, ymm0, ymm2
+%endmacro
+; Q8X_T2 blocks, ea, eb, rowa, rowb, out: out = t_b of rows a and b (lanes
+; 0-3 / 4-7) from their Q8X_E results ea, eb (ymm, kept). Clobbers ymm4,
+; ymm5, rax.
+%macro Q8X_T2 6
+    vperm2i128 ymm4, %2, %3, 0x20
+    vperm2i128 ymm5, %2, %3, 0x31
+    vpaddd  %6, ymm4, ymm5              ; i_b of row a | row b
+    vcvtdq2ps %6, %6
+    lea     rax, [%4 + rdi]
+    Q8X_LDH xmm4, rax, %1
+    lea     rax, [%5 + rdi]
+    Q8X_LDH xmm5, rax, %1
+    vpunpcklqdq xmm4, xmm4, xmm5
+    vcvtph2ps ymm4, xmm4
+    vmulps  ymm4, ymm4, ymm6            ; dq_b * dk_b, exact
+    vmulps  %6, %6, ymm4                ; t_b
+%endmacro
+; Q8X_ROWS blocks: the row loop for head_dim = 32 * blocks. rsi = the row
+; of position r13, r10 = bytes of a row; four rows of one KV block at a
+; time, else one.
+%macro Q8X_ROWS 1
+.r%1:
+    cmp     r14, 4
+    jb      .r1_%1
+    mov     eax, r13d
+    and     eax, KV_BLOCK_MASK
+    cmp     eax, KV_BLOCK_MASK - 3
+    ja      .r1_%1
+    ; four rows: rsi, + r10, + 2 r10, + 3 r10
+    Q8X_E   %1, rsi
+    vmovdqa [rsp + 192], ymm0
+    lea     r11, [rsi + r10]
+    Q8X_E   %1, r11
+    vmovdqa [rsp + 224], ymm0
+    lea     r11, [r11 + r10]
+    Q8X_E   %1, r11
+    vmovdqa [rsp + 256], ymm0
+    lea     r11, [r11 + r10]
+    Q8X_E   %1, r11
+    vmovdqa ymm2, [rsp + 256]
+    lea     r9, [rsi + r10*2]
+    Q8X_T2  %1, ymm2, ymm0, r9, r11, ymm3   ; rows 2, 3
+    vmovdqa ymm0, [rsp + 192]
+    vmovdqa ymm1, [rsp + 224]
+    lea     r9, [rsi + r10]
+    Q8X_T2  %1, ymm0, ymm1, rsi, r9, ymm2   ; rows 0, 1
+    vhaddps ymm2, ymm2, ymm3            ; per row t0 + t1, t2 + t3 (0, 2 | 1, 3)
+    vhaddps ymm2, ymm2, ymm2            ; (t0 + t1) + (t2 + t3)
+    vextractf128 xmm3, ymm2, 1
+    vunpcklps xmm2, xmm2, xmm3          ; rows 0, 1, 2, 3
+    vmulps  xmm2, xmm2, [rsp + 160]
+    vmovups [r15], xmm2
+    add     r15, 16
+    add     r13, 4
+    lea     rsi, [r11 + r10]
+    sub     r14, 4
+    jmp     .next%1
+.r1_%1:
+    Q8X_E   %1, rsi
+    vextracti128 xmm1, ymm0, 1
+    vpaddd  xmm0, xmm0, xmm1            ; i_0 .. i_3
+    vcvtdq2ps xmm0, xmm0
+    lea     rax, [rsi + rdi]
+    Q8X_LDH xmm1, rax, %1
+    vcvtph2ps xmm1, xmm1
+    vmulps  xmm1, xmm1, xmm6            ; dq_b * dk_b, exact
+    vmulps  xmm0, xmm0, xmm1            ; t_b
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0            ; (t0 + t1) + (t2 + t3)
+    vmulss  xmm0, xmm0, [rsp + 160]
+    vmovss  [r15], xmm0
+    add     r15, 4
+    inc     r13
+    add     rsi, r10
+    dec     r14
+.next%1:
+    test    r14, r14
+    jz      .done
+    test    r13d, KV_BLOCK_MASK
+    jnz     .r%1
+    mov     rax, r13                    ; a new KV block
+    shr     rax, KV_BLOCK_SHIFT
+    mov     rsi, [rbx + rax*8]
+    add     rsi, r12
+    jmp     .r%1
+%endmacro
+
+q8_scores_avx2:
+    test    r8, r8
+    jz      .z
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 320
+    and     rsp, -32
+    vbroadcastss xmm0, xmm0
+    vmovups [rsp + 160], xmm0           ; att_scale x 4
+    mov     rbx, rsi
+    mov     r12, rdx
+    mov     r13, rcx
+    mov     r14, r8
+    mov     r15, r9
+    mov     r10, rdi
+    mov     r11, rsp
+    call    kvq_row                     ; q as a cached row at [rsp]
+    vmovdqu ymm12, [rsp]
+    vmovdqu ymm13, [rsp + 32]
+    vmovdqu ymm14, [rsp + 64]
+    vmovdqu ymm15, [rsp + 96]
+    vpabsb  ymm8, ymm12
+    vpabsb  ymm9, ymm13
+    vpabsb  ymm10, ymm14
+    vpabsb  ymm11, ymm15
+    vpcmpeqw ymm7, ymm7, ymm7
+    vpsrlw  ymm7, ymm7, 15              ; 16-bit ones
+    mov     rdi, [rel g_ctx + CTX_HEAD_DIM]
+    mov     r10, [rel g_kv_rb]
+    mov     rax, r13                    ; the row of the first position
+    shr     rax, KV_BLOCK_SHIFT
+    mov     rsi, [rbx + rax*8]
+    add     rsi, r12
+    mov     eax, r13d
+    and     eax, KV_BLOCK_MASK
+    imul    rax, r10
+    add     rsi, rax
+    lea     rax, [rsp + rdi]            ; q's scales
+    mov     rcx, rdi
+    shr     rcx, 5                      ; blocks
+    cmp     ecx, 2
+    jb      .q1
+    je      .q2
+    cmp     ecx, 3
+    je      .q3
+    Q8X_LDH xmm6, rax, 4
+    vcvtph2ps xmm6, xmm6
+    vinsertf128 ymm6, ymm6, xmm6, 1     ; dq_b, both halves
+    jmp     .r4
+.q1:
+    Q8X_LDH xmm6, rax, 1
+    vcvtph2ps xmm6, xmm6
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    jmp     .r1
+.q2:
+    Q8X_LDH xmm6, rax, 2
+    vcvtph2ps xmm6, xmm6
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    jmp     .r2
+.q3:
+    Q8X_LDH xmm6, rax, 3
+    vcvtph2ps xmm6, xmm6
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    jmp     .r3
+    Q8X_ROWS 1
+    Q8X_ROWS 2
+    Q8X_ROWS 3
+    Q8X_ROWS 4
+.done:
+    lea     rsp, [rbp - 40]
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+.z:
+    ret
+
+;
+; q8_scores_zq: q8_scores_avx2 for up to 16 query heads of one KV head at
+; once, with AVX-512 VNNI (g_q8z): the query heads are the lanes. rdi = a
+; Q8Z_* record: nq, t0, tl, the KV block table, the layer and KV head's
+; offset in a block, att_scale, then per query head its q, its scores (of
+; position 0) and its last position; scores of [t0, min(tl, its last)].
+; Each query is quantized as a cached row (kvq_row) and stored transposed,
+; +128 (unsigned): Qt[m] lane j = dword m of query j. Per KV block of
+; positions, per block b of the row: vpdpbusd of Qt[8b..8b+7] with the
+; row's dwords broadcast gives lane j sum((q + 128) k) = i_b + 128 sum(k),
+; and sum(k) = vpsadbw(k + 128) - 4096; i_b is exact. Then t_b = i_b *
+; (dq_b * dk_b), (t0 + t1) + (t2 + t3) (0 past the blocks), times
+; att_scale: q8_scores_avx2's operations per score. Clobbers rax, rcx, rdx,
+; rsi, rdi, r8-r11, zmm0-zmm15.
+;
+%define ZQ_QT       0                   ; 32 x 64: Qt
+%define ZQ_DQ       2048                ; 4 x 64: dq_b per lane
+%define ZQ_S        2304                ; 32 x 4 x 64: per row and block, the lanes
+%define ZQ_SK       10496               ; 32 x 4 x 4: per row and block, 128 sum(k)
+%define ZQ_QROW     11008               ; 16 x 144: the quantized queries
+%define ZQ_OUT      13312               ; 64: one row's 16 scores
+%define ZQ_FRAME    13376
+q8_scores_zq:
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, ZQ_FRAME + 64
+    and     rsp, -64
+    mov     rbx, rdi
+    xor     r12d, r12d
+.qz:
+    cmp     r12, [rbx + Q8Z_NQ]
+    jae     .qz_done
+    mov     r10, [rbx + Q8Z_Q + r12*8]
+    imul    r11, r12, 144
+    lea     r11, [rsp + ZQ_QROW + r11]
+    call    kvq_row
+    inc     r12
+    jmp     .qz
+.qz_done:
+    vpxord  zmm0, zmm0, zmm0
+    xor     eax, eax
+.qt0:
+    vmovdqa64 [rsp + ZQ_QT + rax], zmm0
+    add     eax, 64
+    cmp     eax, ZQ_S
+    jb      .qt0
+    mov     r13, [rel g_ctx + CTX_HEAD_DIM]
+    xor     r12d, r12d                  ; j
+.qt_j:
+    cmp     r12, [rbx + Q8Z_NQ]
+    jae     .qt_done
+    imul    rsi, r12, 144
+    lea     rsi, [rsp + ZQ_QROW + rsi]
+    xor     ecx, ecx                    ; m
+.qt_m:
+    mov     eax, [rsi + rcx*4]
+    xor     eax, 0x80808080
+    mov     rdx, rcx
+    shl     rdx, 6
+    lea     rdx, [rdx + r12*4]
+    mov     [rsp + ZQ_QT + rdx], eax
+    inc     rcx
+    lea     rax, [rcx*4]
+    cmp     rax, r13
+    jb      .qt_m
+    xor     ecx, ecx                    ; b
+.qt_b:
+    lea     rax, [rcx*8]
+    shl     rax, 2
+    cmp     rax, r13
+    jae     .qt_jn
+    lea     rax, [rsi + r13]
+    movzx   eax, word [rax + rcx*2]
+    vmovd   xmm1, eax
+    vcvtph2ps xmm1, xmm1
+    mov     rdx, rcx
+    shl     rdx, 6
+    lea     rdx, [rdx + r12*4]
+    vmovss  [rsp + ZQ_DQ + rdx], xmm1
+    inc     rcx
+    jmp     .qt_b
+.qt_jn:
+    inc     r12
+    jmp     .qt_j
+.qt_done:
+    mov     r12, [rbx + Q8Z_T0]         ; t
+.tile:
+    cmp     r12, [rbx + Q8Z_TL]
+    ja      .done
+    mov     r14, r12
+    or      r14, KV_BLOCK_MASK
+    cmp     r14, [rbx + Q8Z_TL]
+    cmova   r14, [rbx + Q8Z_TL]
+    sub     r14, r12
+    inc     r14                         ; rows of this KV block
+    mov     rax, r12
+    shr     rax, KV_BLOCK_SHIFT
+    mov     rdx, [rbx + Q8Z_TAB]
+    mov     r15, [rdx + rax*8]
+    add     r15, [rbx + Q8Z_OFF]
+    mov     eax, r12d
+    and     eax, KV_BLOCK_MASK
+    imul    rax, [rel g_kv_rb]
+    add     r15, rax                    ; the row of t
+    mov     r10, [rel g_kv_rb]
+    vpxor   xmm10, xmm10, xmm10
+    vpcmpeqb ymm11, ymm11, ymm11
+    vpabsb  ymm11, ymm11                ; 0x01 bytes
+    vpsllw  ymm11, ymm11, 7             ; 0x80 bytes
+    xor     r8d, r8d                    ; b
+.blk:
+    lea     rax, [r8*8]
+    shl     rax, 2
+    cmp     rax, r13
+    jae     .pass2
+    mov     rax, r8
+    shl     rax, 9                      ; 8 x 64
+    vmovdqa64 zmm0, [rsp + ZQ_QT + rax]
+    vmovdqa64 zmm1, [rsp + ZQ_QT + rax + 64]
+    vmovdqa64 zmm2, [rsp + ZQ_QT + rax + 128]
+    vmovdqa64 zmm3, [rsp + ZQ_QT + rax + 192]
+    vmovdqa64 zmm4, [rsp + ZQ_QT + rax + 256]
+    vmovdqa64 zmm5, [rsp + ZQ_QT + rax + 320]
+    vmovdqa64 zmm6, [rsp + ZQ_QT + rax + 384]
+    vmovdqa64 zmm7, [rsp + ZQ_QT + rax + 448]
+    mov     rsi, r15
+    lea     rsi, [rsi + r8*8]
+    lea     rsi, [rsi + r8*8]
+    lea     rsi, [rsi + r8*8]
+    lea     rsi, [rsi + r8*8]           ; the block's bytes in the row
+    xor     r9d, r9d                    ; i
+.row:
+    vpxord  zmm8, zmm8, zmm8
+    vpdpbusd zmm8, zmm0, [rsi]{1to16}
+    vpdpbusd zmm8, zmm1, [rsi + 4]{1to16}
+    vpdpbusd zmm8, zmm2, [rsi + 8]{1to16}
+    vpdpbusd zmm8, zmm3, [rsi + 12]{1to16}
+    vpdpbusd zmm8, zmm4, [rsi + 16]{1to16}
+    vpdpbusd zmm8, zmm5, [rsi + 20]{1to16}
+    vpdpbusd zmm8, zmm6, [rsi + 24]{1to16}
+    vpdpbusd zmm8, zmm7, [rsi + 28]{1to16}
+    lea     rax, [r9*4 + r8]
+    shl     rax, 6
+    vmovdqa32 [rsp + ZQ_S + rax], zmm8
+    vpxor   ymm9, ymm11, [rsi]          ; k + 128
+    vpsadbw ymm9, ymm9, ymm10
+    vextracti128 xmm12, ymm9, 1
+    vpaddq  xmm9, xmm9, xmm12
+    vpshufd xmm12, xmm9, 0x4E
+    vpaddq  xmm9, xmm9, xmm12
+    vmovd   eax, xmm9
+    sub     eax, 4096                   ; sum(k)
+    shl     eax, 7
+    lea     rdx, [r9*4 + r8]
+    mov     [rsp + ZQ_SK + rdx*4], eax
+    add     rsi, r10
+    inc     r9
+    cmp     r9, r14
+    jb      .row
+    inc     r8
+    jmp     .blk
+.pass2:
+    vbroadcastss zmm15, [rbx + Q8Z_SCALE]
+    xor     r9d, r9d                    ; i
+    mov     rsi, r15
+.p2:
+    vpxord  zmm3, zmm3, zmm3
+    vpxord  zmm4, zmm4, zmm4
+    vpxord  zmm5, zmm5, zmm5
+    vpxord  zmm6, zmm6, zmm6
+    xor     r8d, r8d
+.p2b:
+    lea     rax, [r8*8]
+    shl     rax, 2
+    cmp     rax, r13
+    jae     .p2s
+    lea     rax, [r9*4 + r8]
+    mov     rdx, rax
+    shl     rax, 6
+    vmovdqa32 zmm1, [rsp + ZQ_S + rax]
+    vpbroadcastd zmm2, [rsp + ZQ_SK + rdx*4]
+    vpsubd  zmm1, zmm1, zmm2            ; i_b
+    vcvtdq2ps zmm1, zmm1
+    lea     rax, [rsi + r13]
+    movzx   eax, word [rax + r8*2]
+    vmovd   xmm2, eax
+    vcvtph2ps xmm2, xmm2
+    vbroadcastss zmm2, xmm2             ; dk_b
+    mov     rax, r8
+    shl     rax, 6
+    vmulps  zmm2, zmm2, [rsp + ZQ_DQ + rax] ; dq_b * dk_b, exact
+    vmulps  zmm1, zmm1, zmm2            ; t_b
+    cmp     r8, 1
+    jb      .t0
+    je      .t1
+    cmp     r8, 2
+    je      .t2
+    vmovaps zmm6, zmm1
+    jmp     .tn
+.t0:
+    vmovaps zmm3, zmm1
+    jmp     .tn
+.t1:
+    vmovaps zmm4, zmm1
+    jmp     .tn
+.t2:
+    vmovaps zmm5, zmm1
+.tn:
+    inc     r8
+    jmp     .p2b
+.p2s:
+    vaddps  zmm3, zmm3, zmm4
+    vaddps  zmm5, zmm5, zmm6
+    vaddps  zmm3, zmm3, zmm5            ; (t0 + t1) + (t2 + t3)
+    vmulps  zmm3, zmm3, zmm15
+    vmovups [rsp + ZQ_OUT], zmm3
+    lea     rdx, [r12 + r9]             ; t
+    xor     ecx, ecx
+.st:
+    cmp     rcx, [rbx + Q8Z_NQ]
+    jae     .st_done
+    cmp     rdx, [rbx + Q8Z_T1 + rcx*8]
+    ja      .st_n
+    mov     eax, [rsp + ZQ_OUT + rcx*4]
+    mov     rdi, [rbx + Q8Z_SC + rcx*8]
+    mov     [rdi + rdx*4], eax
+.st_n:
+    inc     rcx
+    jmp     .st
+.st_done:
+    add     rsi, r10
+    inc     r9
+    cmp     r9, r14
+    jb      .p2
+    add     r12, r14
+    jmp     .tile
+.done:
+    lea     rsp, [rbp - 40]
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
+; uint32 q8z_detect(void): 1 with AVX-512 F, BW, VL and VNNI (and the OS
+; saving ZMM state): q8_scores_zq can run
+q8z_detect:
+    push    rbx
+    xor     r8d, r8d
+    xor     eax, eax
+    cpuid
+    cmp     eax, 7
+    jb      .no
+    mov     eax, 1
+    cpuid
+    test    ecx, 1 << 27                ; OSXSAVE
+    jz      .no
+    mov     eax, 7
+    xor     ecx, ecx
+    cpuid
+    mov     eax, ebx
+    and     eax, 0xC0010000             ; AVX512F(16) BW(30) VL(31)
+    cmp     eax, 0xC0010000
+    jne     .no
+    test    ecx, 1 << 11                ; AVX512_VNNI
+    jz      .no
+    xor     ecx, ecx
+    xgetbv
+    and     eax, 0xE6
+    cmp     eax, 0xE6
+    jne     .no
+    mov     r8d, 1
+.no:
+    mov     eax, r8d
+    pop     rbx
+    ret
+
 ; kvq_widen: rax (> 0) 8-bit cached rows at r10 (g_kv_rb bytes apart)
 ; widened exactly to float32 rows of head_dim at r11: int8 * scale, as the
 ; readers of gqa_attn_ctx. Clobbers rax, ymm0-ymm4.
@@ -9446,6 +10021,7 @@ bb_rctx: resb PREFILL_BATCH_MAX * CTX_GA_SIZE ; row contexts
 %ifndef BARE_METAL
 g_gbz: resd 1                           ; gbz_on: 0 not looked, 1 no AVX-512, 2 yes
 g_gbz_dec: resd 1                       ; 1: attention on AVX-512 (gbz_on)
+g_q8z:     resd 1                       ; 1: q8_scores_zq (AVX-512 VNNI) for --kv q8 prompt scores
 alignb 8
 gb_units: resq 1                        ; ga_block: pairs of query heads
 gb_groups: resq 1                       ; ... groups of GB_ROWS tokens

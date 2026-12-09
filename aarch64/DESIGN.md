@@ -2178,15 +2178,35 @@ division), the stored scale is d rounded to a 16-bit float (to nearest
 even), q = x * (1 / d) rounded to the nearest integer, ties to even, and
 saturated to int8; when the stored scale is 0 the block's q are 0.
 
-Attention reads a row by widening it exactly: int8 * scale is a product of
-an 8-bit integer and an 11-bit significand, which float32 holds without
-rounding. The widened values then go through the float32 arithmetic of the
-32-bit cache in the same order (`KV_LD8Q` in the pair path, `dot_f32q` /
-`saxpy_f32q` for one head, `GB_WIDENQ` for prompt chunks, which always
-widen a block of `GB_VBLK` rows into `GB_KW`), so the output is the same on
-every machine and thread count, and depends only on the stored rows. The
-x86 engine reads them in its AVX2 paths (its AVX-512 attention, `gbz_*`,
-stays off with `--kv q8`); the AVX1 and SSE2 builds refuse the flag.
+Scores read K as llama.cpp's CPU backend reads a q8_0 K cache (`vec_dot`
+of q8_0 by q8_0): the query head is quantized as a cached row is (the same
+`KVQ_ROW` / `kvq_row`), then per cached row and block b the int8 products
+are added up as an int32, i_b, which is exact (`sdot` here, its ARMv8.0 form
+`smull` / `sadalp` in the `A64_PORTABLE` build; `vpsignb`, `vpmaddubsw`,
+`vpmaddwd` on x86). t_b = i_b * (dq_b * dk_b): the product of two 16-bit
+scales is exact in float32, so t_b is rounded once. The score is
+(t0 + t1) + (t2 + t3), blocks past `head_dim / 32` counting as 0 (two
+`faddp`, two `vhaddps`), then times the attention scale, with x86's default
+NaN for ARM's. One routine per engine does this for a range of positions of
+one query head (`q8_scores` here, `q8_scores_avx2` on x86, which walks the
+paged cache's block table, four rows a pass); the one-head path, the pair
+path and the prompt chunks (`gb_scores_tiled`, `GA_BLOCK`) all call it, so
+their scores are the same bytes. On x86 CPUs with AVX-512 F, BW, VL and VNNI
+(`q8z_detect`), a prompt chunk's scores go to `q8_scores_zq` instead: up to
+16 query heads (a group's rows, and both heads of a pair) as the lanes, the
+queries quantized and stored transposed plus 128 (unsigned), `vpdpbusd`
+against each row's broadcast dwords giving i_b + 128 sum(k), and sum(k) from
+`vpsadbw`, so i_b is the same exact integer; the steps after it are the ones
+above. x86 decode with `--kv q8` uses its AVX2 attention items, not the
+AVX-512 ones (`gbz_*`).
+
+V is read by widening a row exactly: int8 * scale is a product of an 8-bit
+integer and an 11-bit significand, which float32 holds without rounding.
+The widened values go through the float32 arithmetic of the 32-bit cache in
+the same order (`KV_LD8Q` in the pair path, `saxpy_f32q` for one head,
+`GB_WIDENQ` for prompt chunks). So the output is the same on every machine
+and thread count, and depends only on the stored rows and the query; the
+AVX1 and SSE2 builds refuse the flag.
 
 `g_kv_f16` holds the format (0 float32, 1 16-bit, 2 8-bit; `main.s` passes 3
 for `--kv q8`, `model_init` settles it). `KVHALF` turns float32 byte counts

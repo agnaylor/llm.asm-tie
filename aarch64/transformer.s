@@ -4526,6 +4526,20 @@ gqa_attn_range:
         ldr     x26, [sp, #GA_T0]
         ldr     x9, [sp, #GA_RB]
         madd    x24, x26, x9, x24               // k of t0
+        ADDR    x10, g_kv_f16
+        ldr     x10, [x10]
+        cmp     x10, #2
+        b.ne    1f
+        mov     x0, x23                         // --kv q8: q8_scores over t0..t1
+        mov     x1, x24
+        mov     x2, x9
+        ldr     x3, [sp, #GA_T1]
+        sub     x3, x3, x26
+        add     x3, x3, #1
+        add     x4, x25, x26, lsl #2
+        ldr     s0, [sp, #GA_SCALE]
+        bl      q8_scores
+        b       2f
 1:
         ldr     x9, [sp, #GA_T1]
         cmp     x26, x9
@@ -4539,14 +4553,7 @@ gqa_attn_range:
         bl      dot_f32_avx2
         b       .Lga_scr
 .Lga_sch:
-        ADDR    x9, g_kv_f16
-        ldr     x9, [x9]
-        cmp     x9, #2
-        b.eq    .Lga_scq
         bl      dot_f32h_avx2                   // --kv f16: the same on the widened row
-        b       .Lga_scr
-.Lga_scq:
-        bl      dot_f32q                        // --kv q8: the same on the widened row
 .Lga_scr:
         ldr     s1, [sp, #GA_SCALE]
         fmul    s0, s0, s1
@@ -4663,6 +4670,34 @@ gqa_attn_range:
         lsl     x9, x9, #2
         add     x14, x25, x9                    // scores of h + 1
         add     x15, x23, x20                   // q of h + 1
+        ADDR    x10, g_kv_f16
+        ldr     x10, [x10]
+        cmp     x10, #2
+        b.ne    .Lgp_k
+        stp     x14, x15, [sp, #GA_QB]          // --kv q8: q8_scores for h, then h + 1
+        mov     x0, x23
+        mov     x4, x25
+        bl      .Lgp_q8
+        ldp     x4, x0, [sp, #GA_QB]
+        bl      .Lgp_q8
+        ldp     x14, x15, [sp, #GA_QB]
+        ldr     x12, [sp, #GA_T1]
+        b       .Lgp_soft
+.Lgp_q8:                                        // x0 = q, x4 = scores (of position 0)
+        mov     x17, x30                        // (q8_scores keeps x17)
+        ldr     x9, [sp, #GA_T0]
+        ldr     x1, [sp, #GA_KCB]
+        add     x1, x1, x22
+        ldr     x2, [sp, #GA_RB]
+        madd    x1, x9, x2, x1
+        ldr     x3, [sp, #GA_T1]
+        sub     x3, x3, x9
+        add     x3, x3, #1
+        add     x4, x4, x9, lsl #2
+        ldr     s0, [sp, #GA_SCALE]
+        bl      q8_scores
+        ret     x17
+.Lgp_k:
         ldr     x24, [sp, #GA_KCB]
         add     x24, x24, x22
         ldr     x26, [sp, #GA_T0]
@@ -6013,7 +6048,7 @@ gb_scores_tiled:
         ADDR    x9, g_kv_f16
         ldr     x9, [x9]
         cmp     x9, #2
-        b.eq    .Lgbt_w                         // --kv q8: always widened (head_dim <= 128)
+        b.eq    .Lgbt_q8                        // --kv q8: q8_scores per query
         ADDR    x9, g_gb_widen
         ldr     x9, [x9]
         cbz     x9, .Lgbt_h1
@@ -6039,19 +6074,9 @@ gb_scores_tiled:
         csel    x1, x1, x9, ls                  // block end
         madd    x6, x0, x3, x2
         mov     x7, x4
-        ADDR    x9, g_kv_f16
-        ldr     x9, [x9]
-        cmp     x9, #2
-        b.ne    1f
-        sub     x17, x1, x0
-        add     x17, x17, #1                    // its rows
-        GB_WIDENQ x6, x7, x17, x9, x10
-        b       2f
-1:
         sub     x17, x1, x0
         madd    x17, x17, x3, x3                // its bytes
         GB_WIDEN x6, x7, x17
-2:
         msub    x28, x0, x20, x4                // row t at x28 + t * head_bytes
         mov     x13, x20
         mov     x22, #0
@@ -6059,6 +6084,38 @@ gb_scores_tiled:
 .Lgbt_bn:
         add     x0, x1, #1
         b       .Lgbt_blk
+        // --kv q8: each query's scores over [t0, min(its last position, the
+        // group's)] by q8_scores (the quads' padding copies give the same values)
+.Lgbt_q8:
+        mov     x22, #0
+        ldr     x23, [x8, #GB_NQUAD]
+        lsl     x23, x23, #2
+.Lgbt_q8l:
+        cmp     x22, x23
+        b.hs    .Lgbt_done
+        add     x9, x8, #GB_QT1
+        ldr     x24, [x9, x22, lsl #3]
+        ldr     x10, [x8, #GB_TL]
+        cmp     x24, x10
+        csel    x24, x24, x10, ls
+        ldr     x25, [x8, #GB_T0]
+        cmp     x24, x25
+        b.lo    1f
+        add     x9, x8, #GB_QQ
+        ldr     x0, [x9, x22, lsl #3]
+        add     x9, x8, #GB_QS
+        ldr     x4, [x9, x22, lsl #3]
+        add     x4, x4, x25, lsl #2
+        ldr     x2, [x8, #GB_RB]
+        ldr     x1, [x8, #GB_KS]
+        madd    x1, x25, x2, x1
+        sub     x3, x24, x25
+        add     x3, x3, #1
+        ldr     s0, [x8, #GB_SCALE]
+        bl      q8_scores
+1:
+        add     x22, x22, #1
+        b       .Lgbt_q8l
 .Lgbt_done:
         ldp     x29, x30, [sp], #16
         ret
@@ -6750,9 +6807,146 @@ mm_prompt_q6:
         ret
 
 // ----------------------------------------------------------------------------
-// float dot_f32q(const float *a, const int8 *row, uint64 n) -> s0
+// void q8_scores(x0 = q (head_dim float32), x1 = 8-bit cached K row of the
+// first position, x2 = bytes of a cached row, x3 = positions (may be 0),
+// x4 = scores out, s0 = att_scale): the attention scores of one query head
+// against --kv q8 rows, llama.cpp's way (q8_0 x q8_0): q is quantized as a
+// cached row is (KVQ_ROW: int8 and a 16-bit scale per block of 32), then per
+// row and block b the int32 total i_b of the int8 products (exact) and
+// t_b = i_b * (dq_b * dk_b) (the scale product is exact in float32; one
+// rounding), s = (t0 + t1) + (t2 + t3) (blocks past head_dim / 32 are 0),
+// x86's default NaN for ARM's, then s * att_scale. x86 does the same steps
+// (q8_scores_avx2). head_dim <= 128. Clobbers x0-x4, x9-x16, v0-v7,
+// v16-v31; keeps x5-x8, x17-x30 and d8-d15.
+// ----------------------------------------------------------------------------
+        .ifdef A64_PORTABLE
+        .macro  KQDOT d, a, b                   // d += sdot(a, b), lane totals
+        smull   v30.8h, \a\().8b, \b\().8b
+        smull2  v31.8h, \a\().16b, \b\().16b
+        sadalp  \d\().4s, v30.8h
+        sadalp  \d\().4s, v31.8h
+        .endm
+        .else
+        .macro  KQDOT d, a, b
+        sdot    \d\().4s, \a\().16b, \b\().16b
+        .endm
+        .endif
+
+// Q8S_ROWS nb: the row loop for head_dim = 32 * nb (x1 row, x2 row bytes,
+// x3 count, x4 out, x14 = head_dim: the scales' offset in a row)
+.macro  Q8S_ROWS nb
+.Lq8s_r\nb:
+        movi    v0.4s, #0
+        ldp     q4, q5, [x1]
+        KQDOT   v0, v4, v16
+        KQDOT   v0, v5, v17
+        movi    v1.4s, #0
+.if \nb >= 2
+        ldp     q4, q5, [x1, #32]
+        KQDOT   v1, v4, v18
+        KQDOT   v1, v5, v19
+.endif
+        movi    v2.4s, #0
+.if \nb >= 3
+        ldp     q4, q5, [x1, #64]
+        KQDOT   v2, v4, v20
+        KQDOT   v2, v5, v21
+.endif
+        movi    v3.4s, #0
+.if \nb >= 4
+        ldp     q4, q5, [x1, #96]
+        KQDOT   v3, v4, v22
+        KQDOT   v3, v5, v23
+.endif
+        addp    v0.4s, v0.4s, v1.4s
+        addp    v2.4s, v2.4s, v3.4s
+        addp    v0.4s, v0.4s, v2.4s             // i_0 .. i_3
+        scvtf   v0.4s, v0.4s
+        add     x9, x1, x14                     // the row's scales: exactly nb of them
+.if \nb == 1
+        ldr     h1, [x9]
+.elseif \nb == 2
+        ldr     s1, [x9]
+.elseif \nb == 3
+        ldr     s1, [x9]
+        add     x9, x9, #4
+        ld1     {v1.h}[2], [x9]
+.else
+        ldr     d1, [x9]
+.endif
+        fcvtl   v1.4s, v1.4h
+        fmul    v1.4s, v1.4s, v24.4s            // dq_b * dk_b, exact
+        fmul    v0.4s, v0.4s, v1.4s             // t_b
+        faddp   v0.4s, v0.4s, v0.4s
+        faddp   s0, v0.2s                       // (t0 + t1) + (t2 + t3)
+        fmov    w9, s0
+        cmp     w9, w10
+        csel    w9, w11, w9, eq                 // 0x7FC00000 -> 0xFFC00000
+        fmov    s0, w9
+        fmul    s0, s0, v26.s[0]
+        str     s0, [x4], #4
+        add     x1, x1, x2
+        subs    x3, x3, #1
+        b.ne    .Lq8s_r\nb
+        b       .Lq8s_done
+.endm
+
+        .type q8_scores, %function
+q8_scores:
+        cbz     x3, 9f
+        stp     x29, x30, [sp, #-176]!
+        mov     x29, sp
+        str     s0, [sp, #16]
+        ADDR    x9, g_ctx
+        ldr     x14, [x9, #CTX_HEAD_DIM]
+        lsl     x12, x14, #2                    // head bytes (KVQ_ROW)
+        mov     x13, x0
+        add     x11, sp, #32                    // q as a cached row
+        KVQ_ROW x13, x11
+        ldp     q16, q17, [x11]
+        ldp     q18, q19, [x11, #32]
+        ldp     q20, q21, [x11, #64]
+        ldp     q22, q23, [x11, #96]
+        add     x9, x11, x14                    // q's scales
+        movi    v24.2d, #0
+        lsr     x15, x14, #5                    // blocks
+        cmp     x15, #2
+        b.lo    1f
+        b.eq    2f
+        cmp     x15, #3
+        b.eq    3f
+        ldr     d24, [x9]
+        b       4f
+1:      ldr     h24, [x9]
+        b       4f
+2:      ldr     s24, [x9]
+        b       4f
+3:      ldr     s24, [x9]
+        add     x9, x9, #4
+        ld1     {v24.h}[2], [x9]
+4:      fcvtl   v24.4s, v24.4h                  // dq_b, 0 past the blocks
+        ldr     s26, [sp, #16]
+        movz    w10, #0x7FC0, lsl #16
+        movz    w11, #0xFFC0, lsl #16
+        cmp     x15, #2
+        b.lo    .Lq8s_r1
+        b.eq    .Lq8s_r2
+        cmp     x15, #3
+        b.eq    .Lq8s_r3
+        b       .Lq8s_r4
+        Q8S_ROWS 1
+        Q8S_ROWS 2
+        Q8S_ROWS 3
+        Q8S_ROWS 4
+.Lq8s_done:
+        ldp     x29, x30, [sp], #176
+9:
+        ret
+        .size q8_scores, . - q8_scores
+
+// ----------------------------------------------------------------------------
 // void saxpy_f32q(float *dst, const int8 *row, uint64 n, float alpha)
-// dot_f32_avx2 and saxpy_f32_avx2 with b / src an 8-bit cached row (--kv
+// saxpy_f32_avx2 with src an 8-bit cached row (--kv
 // q8: n int8, then a 16-bit scale per block of 32): each value is widened
 // exactly to float32 (int8 * scale) and goes through the same operations in
 // the same order. Leaf; clobbers x9-x12, v0-v7, v16-v31.
@@ -6774,61 +6968,6 @@ mm_prompt_q6:
         fmul    v27.4s, v27.4s, \scale\().s[0]
 .endm
 
-        .type dot_f32q, %function
-dot_f32q:
-        movi    v16.2d, #0
-        movi    v17.2d, #0
-        movi    v18.2d, #0
-        movi    v19.2d, #0
-        movi    v20.2d, #0
-        movi    v21.2d, #0
-        movi    v22.2d, #0
-        movi    v23.2d, #0
-        add     x12, x1, x2                     // the scales
-        lsl     x2, x2, #2
-        mov     x9, #0
-1:
-        cmp     x9, x2
-        b.hs    2f
-        add     x10, x0, x9
-        ldp     q0, q1, [x10]
-        ldp     q2, q3, [x10, #32]
-        ldp     q4, q5, [x10, #64]
-        ldp     q6, q7, [x10, #96]
-        add     x11, x1, x9, lsr #2
-        ldp     q28, q29, [x11]
-        ldr     h30, [x12], #2
-        fcvt    s30, h30
-        DQ32H   v28, v30
-        fmla    v16.4s, v0.4s, v24.4s
-        fmla    v17.4s, v1.4s, v25.4s
-        fmla    v18.4s, v2.4s, v26.4s
-        fmla    v19.4s, v3.4s, v27.4s
-        DQ32H   v29, v30
-        fmla    v20.4s, v4.4s, v24.4s
-        fmla    v21.4s, v5.4s, v25.4s
-        fmla    v22.4s, v6.4s, v26.4s
-        fmla    v23.4s, v7.4s, v27.4s
-        add     x9, x9, #128
-        b       1b
-2:
-        fadd    v16.4s, v16.4s, v18.4s
-        fadd    v17.4s, v17.4s, v19.4s
-        fadd    v20.4s, v20.4s, v22.4s
-        fadd    v21.4s, v21.4s, v23.4s
-        fadd    v16.4s, v16.4s, v20.4s
-        fadd    v17.4s, v17.4s, v21.4s
-        fadd    v16.4s, v16.4s, v17.4s
-        faddp   v16.4s, v16.4s, v16.4s
-        faddp   s0, v16.2s
-        fmov    w9, s0
-        movz    w10, #0x7FC0, lsl #16
-        movz    w11, #0xFFC0, lsl #16
-        cmp     w9, w10
-        csel    w9, w11, w9, eq
-        fmov    s0, w9
-        ret
-        .size dot_f32q, . - dot_f32q
 
         .type saxpy_f32q, %function
 saxpy_f32q:
