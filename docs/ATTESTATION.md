@@ -17,8 +17,8 @@ was built without attestation; build with tie build --attest") and
 exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
 run and verified on Azure, AWS and Google Cloud (on the last two the SNP
-report itself carries the measurements; [Clouds](#clouds)). The bare-metal image
-does not attest yet ([below](#the-bare-metal-image)).
+report itself carries the measurements; [Clouds](#clouds)). The x86 bare-metal
+image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
@@ -343,43 +343,41 @@ TDX on Google.
 
 ## The bare metal image
 
-Not built; feasible, a project of several weeks. What the Azure CVM gives
-an image with no OS (from the run above and the Linux kernel's Hyper-V
-documentation):
+The x86 confidential VM image (`make baremetal-image-x86-cvm`, Azure
+DCasv5, AMD SEV-SNP with the paravisor) attests the same way as the
+server, through the VM's vTPM, with no hashing or signing code of its own
+(`x86/baremetal/platform/attest.asm`; default images do not contain it).
 
-- Azure CVMs run the guest at VMPL2 under the paravisor in vTOM mode, with
-  #VC exceptions routed to the paravisor: CPUID, MSRs, port I/O and MMIO
-  from an unenlightened guest are handled for it, and guest memory below
-  vTOM is already validated. This removes most of the SEV-SNP work listed
-  in the Notion spec (#VC handler, PVALIDATE).
-- The vTPM is a TPM 2.0 CRB device at the standard MMIO address
-  (ACPI `TPM2` table, start method 7, `MSFT1001`), emulated by the
-  paravisor. A polled CRB driver (locality, command buffer, start bit) plus
-  marshalling of a handful of TPM commands (PCR_Read, PCR_Extend,
-  ReadPublic, NV_ReadPublic, NV_Read, NV_Write, NV_DefineSpace, Quote)
-  needs no cryptography: password sessions with empty auth.
-- Measuring without a hash in the image: before ExitBootServices the
-  firmware's EFI_TCG2_PROTOCOL `HashLogExtendEvent` hashes a buffer and
-  extends a PCR (with a TCG event log entry); the firmware already measures
-  the EFI binary into PCR 4. The model would be measured in chunks as it
-  streams in (the verifier recomputes the same chunk chain from the file).
-- Networking: SR-IOV is not offered to isolated VMs, so netvsc on VMBus
-  (built, phase 8) is the card, but its ring buffers and GPADLs must be
-  host-visible: allocated above vTOM and announced with Hyper-V's
-  host-visibility hypercall. **Unknown**: how hypercalls and the SynIC
-  behave for an unenlightened guest under the paravisor.
-- **Unknown**: starting the other cores (INIT-SIPI through the paravisor,
-  or Hyper-V's start-VP hypercall); uploading a custom image as a
-  CVM-capable gallery image and whether secure boot can stay off.
-- The endpoint then matches the container's evidence format, measured
-  once per boot as the container measures once per start, with the EFI
-  binary's PCR 4 digest in place of the engine and server events, so
-  `tie verify --attest` serves both. The image serves plain HTTP (TLS is
-  a load balancer's job there), so it has no `tls` event.
-
-Order if it goes ahead: boot the existing x86 image on a DCasv5 with
-attestation off (cores, netvsc host visibility), then the CRB driver and
-TCG2 measurements, then the endpoint.
+- **Measured at boot.** Before it leaves boot services, the image asks the
+  firmware (`EFI_TCG2_PROTOCOL.HashLogExtendEvent`) to measure into PCR 15,
+  in order: `LLM.CFG`, the build manifest `\LICENSES\BUILD.JSON`, and the
+  model as loaded (the engine then runs on those bytes). Each is an
+  `EV_IPL` event named `tie:config`, `tie:manifest`, `tie:model` whose
+  SHA-256 is the file's, extended by the server's rule, so PCR 15 replays
+  from zero. A missing file is measured as zero bytes and marked absent.
+  The firmware itself measures the image (`BOOTX64.EFI`, its Authenticode
+  digest) into PCR 4. The image keeps a copy of the TCG event log.
+- **Cost.** About 7–8 s for a 643 MB model on DC2as_v5 (all three PCR banks
+  are active; limiting the TPM to SHA-256 made no difference under OVMF).
+  `LLM.CFG`, and with it the token it holds, is part of the measurement.
+- **Evidence.** `GET /v1/attestation?nonce=HEX` (behind the token) answers
+  the server's `tie.attestation/v1` with `"kind":"baremetal"`, events
+  `config`, `manifest`, `model`, PCRs 0–7 and 15 quoted by the vTPM's
+  attestation key, the HCL report refreshed with the nonce, the AK
+  certificate, the manifest and the event log. The nonce is hashed by the
+  vTPM (`TPM2_Hash`), giving the server's exact qualifying data and report
+  data. The image does not fetch the VCEK; `tie-attest --fetch-certs` gets
+  it from AMD.
+- **Verifying.** `tie-attest verify --url URL --token T --fetch-certs
+  --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
+  server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
+  manifest and model), plus the event log replayed to the quoted PCR 4 and
+  PCR 15, PCR 15's events equal to the served measurements, and PCR 4's
+  boot application equal to the Authenticode digest of the `BOOTX64.EFI`
+  given (`--image-digest` takes the digest instead).
+- **Not covered.** The token from the VM's user data (read after boot) and
+  anything the host writes later are not measured; the launch measurement
+  is the paravisor's, pinned with `--snp-measurement` as for the server.
 
 ## Tested
 
