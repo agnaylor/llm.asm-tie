@@ -97,6 +97,7 @@
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B">Qwen3-Embedding-0.6B</a></td><td class="st"><span class="badge ok">shipped</span></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Turns text into vectors for search, through <code>/v1/embeddings</code>. Server image.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-Reranker-0.6B">Qwen3-Reranker-0.6B</a></td><td class="st"><span class="badge ok">shipped</span></td><td class="n" data-label="Weights">about 640 MB</td><td class="q">Ranks documents by how well they answer a query, through <code>/v1/rerank</code>. Server image.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3-8B">Qwen3-8B</a>, <a href="https://huggingface.co/Qwen/Qwen3-14B">14B</a>, <a href="https://huggingface.co/Qwen/Qwen3-32B">32B</a></td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-qwen3-8b">how</a></td><td class="n" data-label="Weights">8.71, 15.70 and 34.82 GB (Q8_0); 9.00 and 19.76 GB (Q4_K_M, 14B and 32B)</td><td class="q">Qwen&#39;s GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B; 32B from the Q4_K_M file). In the engine; no prebuilt image.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/unsloth/Qwen3-8B-128K-GGUF">Qwen3-8B-128K</a> (YaRN), Q4_K_M</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-qwen3-128k">how</a></td><td class="n" data-label="Weights">5.03 GB</td><td class="q">Unsloth&#39;s file for 131,072 tokens of context, which asks for YaRN. With the 8-bit KV cache (<code>--kv q8</code>, 76.5 KiB a token) the engine found a fact hidden in the middle of 60,331 tokens of text and in the middle of 125,704, on Graviton4.</td></tr>
     </tbody>
   </table></div>
 
@@ -135,6 +136,12 @@ build/server/server -engine build/a64/asm-llm -model models/Qwen3-1.7B-Q4_K_M.gg
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-8B-Q8_0.gguf \
   https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf
 build/a64/asm-llm -m models/Qwen3-8B-Q8_0.gguf -p &quot;What is the capital of France?&quot; -n 32</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-qwen3-128k">Qwen3-8B with 128K of context <span class="badge warn">next release</span></h4>
+  <p>Unsloth&#39;s Q4_K_M file of Qwen3-8B-128K asks for YaRN (factor 4 over Qwen3&#39;s 32,768 positions), which the engine applies. <code>-ctx auto</code> takes the file&#39;s 131,072 tokens as far as the memory holds their KV cache; <code>--kv q8</code> keeps it at 8 bits: 76.5 KiB a token, 9.6 GiB at 131,072 tokens instead of 36 GiB at 32 bits. On a Graviton4 c8g.8xlarge or m8g.8xlarge (32 vCPU) a 125,704-token prompt took 71 minutes to read and answers came at 6.3 tok/s at that depth; peak memory 17.3 GiB. We ran these on the engine&#39;s worker, the way the server drives it; not through the server itself.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-8B-128K-Q4_K_M.gguf \
+  https://huggingface.co/unsloth/Qwen3-8B-128K-GGUF/resolve/4a4ca8eeed6a9f3cdf58de9a1e86f7376d0059f9/Qwen3-8B-128K-Q4_K_M.gguf
+build/server/server -engine build/a64/asm-llm -model models/Qwen3-8B-128K-Q4_K_M.gguf -model-name qwen3-8b-128k \
+  -ctx auto -engine-args &quot;--kv q8&quot;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   <h4 id="build-qwen3-embedding">Qwen3-Embedding-0.6B <span class="badge ok">verified</span></h4>
   <p>Qwen&#39;s own Q8_0 file. Answers <code>/v1/embeddings</code>. Both engines.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/Qwen3-Embedding-0.6B-Q8_0.gguf \
@@ -668,7 +675,7 @@ asmllm_spec_accepted_total 39</code></pre>
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens.</li>
+    <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens in the released images; from the next release a prompt can fill the context, a GGUF file that asks for YaRN (Unsloth&#39;s 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (<code>CTX_LEN=auto</code>: as much as fits).</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
     <li>The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure&#39;s v7 sizes (Intel and AMD) and Google Cloud&#39;s N2; the 0.6.1 release&#39;s file has run on all three. Google&#39;s C3 and later machine types need a gVNIC driver, which it doesn&#39;t have yet.</li>
     <li>Qwen3-8B, 14B and 32B: run from Qwen&#39;s GGUF files with the engine; through the server, only 8B Q4_K_M has run so far (arm64, in Docker: <a href="#drafting">Drafting</a>). On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance&#39;s disk, 2 to 7 s once it is in the page cache.</li>

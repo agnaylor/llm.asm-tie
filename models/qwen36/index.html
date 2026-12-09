@@ -86,6 +86,7 @@
   <p>The layers are Qwen3.5&#39;s: three in four (Gated DeltaNet) keep a fixed-size memory instead of a growing KV cache. Each layer&#39;s feed-forward part is 256 small experts plus one shared one; a router picks 8 experts per token, so most of the weights sit idle for any one token. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines">Details</a></p>
   <p>In exact mode the router&#39;s scores, the choice between two equal scores and the order the experts&#39; outputs are added in are fixed, so the output is the same bytes on ARM64 and x86-64 and at every thread count. It is not llama.cpp&#39;s output bit for bit: llama.cpp breaks ties and adds the experts in another order.</p>
   <p>A prompt is read in chunks, by expert: each expert&#39;s weights are read once for all the tokens in the chunk that picked it. In exact mode that gives the same bytes as one token at a time.</p>
+  <p>Only the 10 full-attention layers keep a KV cache (40 KiB a token at 32 bits), so long contexts are cheap in memory. With the next release (prompts as long as the context), on a Graviton4 c8g.8xlarge (32 vCPU), it found a fact hidden in the middle of 127,898 tokens of text: the prompt took 30 minutes to read, the answer came at 12.8 tok/s, and the engine peaked at 30.9 GiB.</p>
 
   <h2 id="variants">Variants</h2>
   <div class="table-scroll wide"><table class="bench variants">
