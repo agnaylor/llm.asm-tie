@@ -1,0 +1,143 @@
+slug: qwen3next
+order: 3
+name: Qwen3-Next
+title: Qwen3-Next-80B-A3B
+summary: An 80B mixture of experts with about 3B at work per token, from the standard GGUF files. Runs on both engines, with the same output on each. Needs a 64 GB-class machine for the 4-bit file.
+card: 80B-A3B from the 4-bit GGUF file, on a machine with 64 GB of memory or more. Both engines.
+lede: >-
+  Qwen3-Next-80B-A3B is the model Qwen3.5 and Qwen3.6 grew out of: the same hybrid layers and the same kind of
+  mixture of experts, at 80 billion weights with about 3 billion used per token. TIE runs it from Unsloth's
+  4-bit GGUF file on ARM64 and x86-64. Its answers match llama.cpp's on 7 of 8 prompts, and in exact mode the
+  output is the same bytes on both machines and at every thread count. There is no prebuilt image: download
+  the file and point the server at it.
+glance:
+  What it is: "Qwen3-Next-80B-A3B-Instruct, Alibaba's mixture-of-experts chat model. Apache-2.0."
+  Good for: "The largest model here, on a CPU with the memory for it: about 49 GiB with 4-bit weights."
+  Shipped: "Not as an image. Download the GGUF file and point the server at it."
+  Endpoints: "`/v1/chat/completions`."
+  Engines: "ARM64 (the same engine as every other model), x86-64 (the Qwen3.5 build: `make inference MODEL_ARCH=qwen35`)."
+compare:
+  title: Speed against llama.cpp
+  head: [" ", TIE, llama.cpp]
+  rows:
+    - [r7g.4xlarge (Graviton3), reading the prompt, 105.2 (fast) / 99.9 (exact), "92.3"]
+    - [r7g.4xlarge (Graviton3), writing, 43.8 / 43.7, "34.4"]
+    - [r7i.4xlarge (Sapphire Rapids), reading the prompt, 169.6 (fast) / 164.8 (exact), "131.6"]
+    - [r7i.4xlarge (Sapphire Rapids), writing, 29.1 / 29.2, "22.2"]
+    - [r7a.4xlarge (AMD Zen 4), reading the prompt, 193.3 (fast), "155.9"]
+    - [r7a.4xlarge (AMD Zen 4), writing, 22.3 (fast), "18.9"]
+  note: >-
+    Tokens per second at 16 threads, median of 2 interleaved rounds: a 492-token prompt, then 64 written tokens
+    after it. llama.cpp b12855 (`llama-bench`, the same prompt length and depth) on the same file and instance.
+what:
+  - >-
+    Three layers in four are Gated DeltaNet: a fixed-size memory instead of a growing KV cache. Each layer's
+    feed-forward part is 512 small experts plus one shared one; a router picks 10 experts per token.
+    [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines)
+  - >-
+    The layers compute what Qwen3.6-35B-A3B's do, so it runs on the same code; what differs is how the file
+    stores them (the head order, beta and alpha in one tensor, the Qwen3 vocabulary), which the loaders handle.
+  - >-
+    The Instruct model doesn't think out loud: its chat template opens no think block, with or without
+    `--think`.
+variants:
+  - name: "[Qwen3-Next-80B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct), Q4_K_M"
+    recipe: qwen3next-q4
+    status: source
+    size: 48.5 GB
+    notes: "Unsloth's 4-bit file. Graviton3 and Sapphire Rapids: 7 of 8 answers equal llama.cpp's, ARM64 and x86-64 the same bytes in exact mode."
+  - name: "[Qwen3-Next-80B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct), Qwen's Q4_K_M"
+    recipe: qwen3next-qwen
+    status: source
+    size: 48.4 GB
+    notes: "Qwen's own 4-bit file (an older layout of the same tensors). Graviton3: 3 of 4 answers equal llama.cpp's."
+  - name: "[Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next)"
+    status: unshipped
+    size: "-"
+    notes: The same architecture; not run. Unsloth's Q4_K_M file has MXFP4 tensors, which TIE doesn't read.
+source:
+  text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch the model file. On x86-64, run `make inference MODEL_ARCH=qwen35 server` instead (needs `nasm`) and pass `-engine build/asm-llm-qwen35`."
+  code: |-
+    git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
+    make inference-a64 server
+  recipes:
+    - id: qwen3next-q4
+      title: "Qwen3-Next-80B-A3B-Instruct, Q4_K_M"
+      status: untested
+      text: "Unsloth's 4-bit file, pinned to the one we tested. The last line asks it a question from the command line."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf \
+          https://huggingface.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF/resolve/6688872b7a4e5eb8a121ceea08009530a024ba1d/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf
+        build/a64/asm-llm -m models/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -p "What is 2+2?" -n 64
+    - id: qwen3next-qwen
+      title: "Qwen3-Next-80B-A3B-Instruct, Qwen's Q4_K_M"
+      status: untested
+      text: "Qwen's own 4-bit file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/qwen/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf \
+          https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct-GGUF/resolve/4c8630cf7af926a9c5095cb4bbbbc65d36e20f77/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf
+        build/a64/asm-llm -m models/qwen/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -p "What is 2+2?" -n 64
+recipes:
+  - id: server
+    title: Your own server
+    status: untested
+    text: >-
+      On the machine you built on, start the server on the model file; `API_KEY` turns on the bearer token.
+    code: |-
+      TOKEN=$(openssl rand -hex 24)
+      API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
+        -model models/Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf -model-name qwen3-next-80b-a3b
+    gotchas:
+      - "One request at a time per engine."
+      - "Loading 48.5 GB takes one to two minutes (1 min 42 s on an r7i.4xlarge from EBS); `/readyz` answers 503 until then."
+      - "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer."
+endpoints:
+  - path: POST /v1/chat/completions
+    status: untested
+    text: OpenAI chat completions, as for every model.
+    code: |-
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"model":"qwen3-next-80b-a3b","messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
+sizing:
+  - model: Qwen3-Next-80B-A3B-Instruct, Q4_K_M
+    memory: 64 GiB
+    cpus: "16"
+    notes: "Peak memory 48.7 GiB on Graviton3 and 48.9 GiB on Sapphire Rapids (the 48.5 GB file; its 5- and 6-bit rows become 8-bit at load). A 64 GiB machine is the smallest that fits; llama.cpp on the same file needs more than that."
+speed:
+  - model: Qwen3-Next-80B-A3B-Instruct, Q4_K_M
+    where: r7g.4xlarge (AWS Graviton3, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 43.8
+  - model: Qwen3-Next-80B-A3B-Instruct, Q4_K_M
+    where: r7i.4xlarge (AWS Sapphire Rapids, 16 vCPU), 16 threads
+    vcpu: 16
+    tok_s: 29.1
+numbers:
+  - what: Answers, vs llama.cpp on the same file
+    value: "identical on 7 of 8 prompts (48 tokens each); the eighth parts after 12 characters at a near-tie"
+    where: Graviton3 (r7g.4xlarge), exact mode
+  - what: Text split into tokens, vs llama.cpp
+    value: identical
+    where: 12 texts and 8 chat prompts
+  - what: Next-token agreement and KL, vs llama.cpp (wikitext-2, 1,020 scored tokens)
+    value: "the same top token 97.8% of the time; mean KL 0.0062 (fast), 0.0033 (exact, 510 tokens); perplexity 3.758 against llama.cpp's 3.756"
+    where: Graviton3 (r7g.4xlarge)
+  - what: ARM64 vs x86-64, exact mode
+    value: the same bytes, at 1, 5, 7 and 16 threads
+    where: "AWS: Graviton3, AMD Zen 4, Sapphire Rapids; GitHub runners (synthetic files)"
+how: [terms, threads, tiers]
+licence:
+  - Qwen3-Next-80B-A3B-Instruct is Apache-2.0 (Qwen team, Alibaba Cloud). The GGUF file is Unsloth's conversion, under the same licence.
+  - TIE itself is MIT, and ships none of the weights.
+limits:
+  - "No image: a 48.5 GB file is past what the release images carry."
+  - GGUF files only; there is no `.asmbin` form.
+  - "One request at a time per engine."
+  - "The Thinking model (Qwen3-Next-80B-A3B-Thinking) is refused: its template opens a think block, which this support does not render yet."
+  - "The server has answered one chat request with this model, on x86-64 (Sapphire Rapids, the fast mode it picked by itself); not yet on ARM64."
+docs:
+  - label: Qwen3-Next in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines
+  - label: How it runs (DESIGN.md)
+    url: https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md#qwen3-next-gguf-qwen3next
