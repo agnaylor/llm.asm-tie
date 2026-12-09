@@ -284,11 +284,11 @@ hv_post:
     mov     rdx, r13
     call    k_memcpy
 %ifdef BM_CVM
-    cmp     qword [rel g_cvm_on], 0     ; [linux] hv_post_message: the whole
-    je      .hvc                        ; 256-byte input through the GHCB
-    mov     edi, HVCALL_POST_MESSAGE
-    mov     rsi, rbx
-    mov     edx, 256
+    cmp     qword [rel g_cvm_on], 0     ; [linux] hv_post_message, through the
+    je      .hvc                        ; GHCB: only the header and this payload
+    mov     edi, HVCALL_POST_MESSAGE    ; (the rest of the page is zeroed there,
+    mov     rsi, rbx                    ; nothing older reaches the host)
+    lea     rdx, [r13 + 16]
     call    cvm_hvcall
     jmp     .st
 .hvc:
@@ -938,6 +938,12 @@ vmbus_open:
     mov     edx, 2                      ; the shared event connection
     test    eax, eax
     cmovz   ecx, edx
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_on], 0     ; isolated: the interrupt page is not
+    je      .sig                        ; the host's to read, so every channel
+    mov     ecx, [r13 + OF_CONN]        ; signals its own connection id
+.sig:                                   ; ([linux] vmbus_onoffer: sig_event)
+%endif
     mov     [r12 + CH_SIG], rcx
     mov     rdi, r13
     mov     rsi, rbx
