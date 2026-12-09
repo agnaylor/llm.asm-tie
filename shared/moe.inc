@@ -886,8 +886,8 @@ moe_dn_range:
 ; per expert with tokens: the pairs' x quantized into batch slots, one job over
 ; (expert, block of 32 gate | up rows) with h quantized per block, one over
 ; blocks of output rows for down and the fma chain (the same bytes). Pools of
-; fewer than 4 threads, fast mode's Q4_K experts (q4kf) and more than MOE_PMAX
-; pairs keep the per-expert path (moe_pj_ok).
+; fewer than 4 threads and more than MOE_PMAX pairs keep the per-expert path
+; (moe_pj_ok).
 ; ----------------------------------------------------------------------------
 moe_chunk:
     push    rbx
@@ -1299,8 +1299,11 @@ moe_brt_range:
 ; less than the per-expert path's kernels: on Sapphire Rapids it read prompts
 ; 2-10% slower at 1 and 2 threads, as fast at 4), AVX-512 VNNI, at
 ; most MOE_PMAX pairs, dim a multiple of 128, and both expert matrices on a
-; kernel that takes a range of batch slots (moe_pj_t). Fast mode's Q4_K chunks
-; (q4kf: inputs quantized per 256, tables per 16 tokens) stay per expert.
+; kernel that takes a range of batch slots (moe_pj_t). Fast mode's Q4_K
+; experts take it too, on q4ke_tr: the way llama.cpp runs a mixture's prompt
+; (each expert's rows once over all the tokens that picked it, inputs in
+; 8-bit blocks), where q4kf one expert at a time read Qwen3-Next's prompts
+; slower than llama.cpp (512 experts, about 10 tokens each in a chunk).
 ; ----------------------------------------------------------------------------
 %define MOE_PJ_MIN      4
 moe_pj_ok:
@@ -1330,8 +1333,8 @@ moe_pj_ok:
     ret
 
 ; moe_pj_t(rdi = K, rsi = type) -> eax = 1: Q8_0 with K a multiple of 128
-; (q8f_vnni_tr), or Q4_K with K a multiple of 256 that q35b_bmm would not
-; read on q4kf (q4ke_tr). Leaf.
+; (q8f_vnni_tr), or Q4_K with K a multiple of 256 (q4ke_tr), in either mode.
+; Leaf.
 moe_pj_t:
     xor     eax, eax
     test    rsi, rsi
@@ -1345,14 +1348,6 @@ moe_pj_t:
     jne     .no
     test    edi, 255
     jnz     .no
-    cmp     dword [rel g_q35f_on], 0
-    je      .yes
-    cmp     dword [rel g_q35vnni], 0
-    je      .yes
-    cmp     dword [rel g_q4kf_off], 0
-    jne     .yes
-    cmp     rdi, PREFILL_MAX_K
-    jbe     .no
 .yes:
     mov     eax, 1
 .no:
