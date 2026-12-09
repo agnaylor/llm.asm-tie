@@ -163,7 +163,7 @@
     <thead><tr><th>Option</th><th>Status</th><th>What it adds</th><th>Notes</th></tr></thead>
     <tbody>
 <% byo['options'].each do |o| -%>
-      <tr><td class="k"><code><%= h o['flag'] %></code></td><td class="st"><%= badge(o['status']) %></td><td class="n" data-label="What it adds"><%= md o['what'] %></td><td class="q"><%= md o['notes'] %></td></tr>
+      <tr><td class="k"><code><%= h o['flag'] %></code></td><td class="st"><%= badge(o['status']) %></td><td class="n"><%= md o['what'] %></td><td class="q"><%= md o['notes'] %></td></tr>
 <% end -%>
     </tbody>
   </table></div>
