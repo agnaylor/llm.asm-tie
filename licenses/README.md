@@ -10,6 +10,7 @@ FORM OUTDIR` assembles them from this directory for one row of
 |---|---|---|
 | `MIT-llm.asm.txt` | `MIT-LLMASM.TXT` | the engine, the bare-metal platform, the server: a copy of the repository's `LICENSE` |
 | `Apache-2.0.txt` | `APACHE-2.0.TXT` | Qwen3 and Qwen3.5 weights, Gemma 4 weights, gpt-oss weights, Kev adapters and heads: the Apache License 2.0 text as Debian ships it in `/usr/share/common-licenses` |
+| `NVIDIA-Nemotron-Open-Model-License.txt` | not shipped (no image row) | Nemotron 3 Nano weights: the licence text as NVIDIA's page has it (v. December 15, 2025) |
 | `BSD-3-Clause-Go.txt` | `GO-LICENSE.TXT` | the Go runtime and standard library linked into `/server`: the `LICENSE` file of the Go distribution |
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
 
@@ -57,8 +58,9 @@ What the fragments state, and where it was read:
 - Nemotron 3 Nano (`nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF`,
   `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16`): the cards say `license:
   other`, `license_name: nvidia-nemotron-open-model-license`, linking the
-  NVIDIA Nemotron Open Model License (last modified December 15, 2025; read
-  through a summarising fetch). It is permissive: perpetual, worldwide,
+  NVIDIA Nemotron Open Model License (last modified December 15, 2025;
+  `NVIDIA-Nemotron-Open-Model-License.txt` is its text, taken from the
+  page's HTML with the markup removed). It is permissive: perpetual, worldwide,
   royalty-free, irrevocable, commercial use and derivatives allowed, NVIDIA
   claims no outputs. Redistribution must give recipients a copy of the
   licence, keep existing notices, and, where the work has a NOTICE file,
@@ -69,9 +71,9 @@ What the fragments state, and where it was read:
   `LICENSE` file is empty (0 bytes) and has no `NOTICE` file; some
   third-party 30B-A3B GGUF files carry the older `nvidia-open-model-license`
   in `general.license` (the NVIDIA Open Model License, which adds a
-  guardrail clause and NVIDIA's Trustworthy AI terms). The licence text is
-  not in this directory: no image of these models is built or shipped.
-  `notices/model-nemotron-3-nano-4b.txt` is the fragment for one.
+  guardrail clause and NVIDIA's Trustworthy AI terms). No image of these
+  models is built or shipped; `notices/model-nemotron-3-nano-4b.txt` is the
+  fragment for one.
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte

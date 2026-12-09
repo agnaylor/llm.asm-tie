@@ -1,5 +1,5 @@
 Model weights: @MODEL_UPSTREAM@ (NVIDIA)
   Source: https://huggingface.co/@MODEL_UPSTREAM@
-  License: NVIDIA Nemotron Open Model License,
+  License: NVIDIA Nemotron Open Model License (licenses/NVIDIA-Nemotron-Open-Model-License.txt),
   https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-nemotron-open-model-license/
   Licensed by NVIDIA Corporation under the NVIDIA Nemotron Model License.
