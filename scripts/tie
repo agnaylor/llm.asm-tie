@@ -24,6 +24,12 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                       | --model FILE) [--manifest BUILD.JSON]
       check a running server, an image or a model file against its manifest
 
+  scripts/tie chip [--bench [-m MODEL] [-t T ...] [-n TOKENS]] [--engine BIN]
+      the engine's cpu line: chip, features, the kernels it picks and why
+      (docs/USAGE.md "The cpu line"). --bench times the engine's pick and
+      every kernel the CPU runs, forced, in exact mode, and prints a GitHub
+      issue body (default model: Qwen3-1.7B Q4_K_M, downloaded once)
+
   scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls]
                      [--snp-measurement HEX]... [--save DIR]
       check a server's hardware-rooted attestation: which engine and model it
@@ -41,6 +47,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -706,8 +713,8 @@ def build_row(a):
     return 0
 
 
-def fetch_url(url, sha, dest):
-    say("# downloading %s" % url)
+def fetch_url(url, sha, dest, log=say):
+    log("# downloading %s" % url)
     tmp = dest + ".part"
     h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "tie-build"})
@@ -862,6 +869,291 @@ def build_user(a):
 
 
 # ------------------------------------------------------------------ verify
+# ------------------------------------------------------------- tie chip
+# The engine's startup line (docs/USAGE.md "The cpu line"); the one grammar.
+CPU_LINE_RE = re.compile(
+    r"^cpu: (?P<arch>arm64|x86-64) · (?P<chip>[A-Za-z0-9 ]+) "
+    r"\((?P<id>0x[0-9a-f]{2}/0x[0-9a-f]{3}|fam [0-9]+ model [0-9]+)\) · "
+    r"(?P<features>[a-z0-9]+(?: [a-z0-9]+)*) · "
+    r"(?P<kw>kernels?) (?P<kernels>[a-z0-9-]+(?: \+ [a-z0-9-]+)?) "
+    r"\((?P<why>table|features|forced|build|fallback: [A-Za-z0-9 ]+)\)$")
+ARM_Q8_KERNELS = ["r1legacy", "r1none", "r2pf512", "il16sdot", "il8mmla", "il4sdot"]
+ARM_Q4_KERNELS = ["q4r1", "q4il"]
+X86_KERNELS = ["avx2", "vnni"]
+# the model of the site's Qwen3 section (scripts/site/families/qwen3.yml,
+# scripts/bench/pins.tsv)
+CHIP_MODEL_URL = ("https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/"
+                  "d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf")
+CHIP_MODEL_SHA = "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897"
+CHIP_MODEL_SIZE = 1107409472
+# about 600 tokens of plain English for the prompt-reading timings
+CHIP_PROMPT = " ".join(
+    "Part %d. A lighthouse keeper on a small northern island writes down the weather every morning: the "
+    "direction of the wind, the height of the waves, the colour of the sky over the mainland and the "
+    "number of fishing boats that leave the harbour before sunrise. Over many years these notes become "
+    "a record that scientists use to study how storms move along the coast, how the sea warms in late "
+    "summer and why some winters bring more fog than others." % i for i in range(1, 8)) + \
+    " Summarise what the keeper's notes show, in three sentences."
+STATS_PREFILL_RE = re.compile(r"\[asm-llm\] prefill: ([0-9]+) tok in [0-9.]+ ms \(([0-9.]+) tok/s\)")
+STATS_DECODE_RE = re.compile(r"\[asm-llm\] decode : ([0-9]+) tok in [0-9.]+ ms \(([0-9.]+) tok/s, threads=([0-9]+)"
+                             r"(?:, kernel=([a-z0-9-]+))?(?:, q4=([a-z0-9]+))?")
+
+
+def parse_cpu_line(line):
+    """The fields of a cpu line, or None if it does not follow the grammar."""
+    m = CPU_LINE_RE.match(line.rstrip("\n"))
+    if not m:
+        return None
+    d = m.groupdict()
+    if (d["arch"] == "arm64") != d["id"].startswith("0x"):
+        return None
+    d["kernels"] = d["kernels"].split(" + ")
+    if (d["kw"] == "kernels") != (len(d["kernels"]) == 2):
+        return None
+    d["features"] = [] if d["features"] == "none" else d["features"].split()
+    return d
+
+
+def find_cpu_line(text):
+    for line in text.splitlines():
+        if line.startswith("cpu: "):
+            return line
+    return None
+
+
+class Engine:
+    """The engine binary, run here (Linux) or in a container (docker: any
+    host, as run_engine does)."""
+
+    def __init__(self, path, docker_arch=None, wrap=None):
+        self.path, self.docker_arch = path, docker_arch
+        self.wrap = shlex.split(wrap or "")       # TIE_ENGINE_RUN: e.g. qemu-aarch64 -cpu max (tests)
+
+    def run(self, args, model=None, timeout=3600):
+        if self.docker_arch is None:
+            argv = self.wrap + [self.path] + (["-m", model] if model else []) + args
+            r = subprocess.run(argv, capture_output=True, timeout=timeout)
+        else:
+            argv = ["docker", "run", "--rm", "--platform", "linux/" + self.docker_arch, "--network", "none",
+                    "-v", os.path.dirname(os.path.abspath(self.path)) + ":/e:ro"]
+            if model:
+                argv += ["-v", os.path.dirname(os.path.abspath(model)) + ":/m:ro"]
+            argv += [os.environ.get("TIE_RUN_IMAGE", "debian:bookworm-slim"), "/e/asm-llm"]
+            if model:
+                argv += ["-m", "/m/" + os.path.basename(model)]
+            r = subprocess.run(argv + args, capture_output=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace")
+
+    def shell(self, cmd):
+        """A command's output where the engine runs (cpu count, /proc/cpuinfo)."""
+        if self.docker_arch is None:
+            return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True).stdout
+        return subprocess.run(["docker", "run", "--rm", "--platform", "linux/" + self.docker_arch,
+                               os.environ.get("TIE_RUN_IMAGE", "debian:bookworm-slim"), "sh", "-c", cmd],
+                              capture_output=True, text=True).stdout
+
+
+def find_engine(given, work):
+    """--engine, TIE_ENGINE, the release image's /asm-llm, this checkout's
+    build, asm-llm on PATH; on a host that is not Linux, the engine of the
+    images built with docker and run in a container."""
+    for p in (given, os.environ.get("TIE_ENGINE")):
+        if p:
+            if not os.access(p, os.X_OK):
+                raise Refused("%s: not an executable engine" % p)
+            return Engine(p, wrap=os.environ.get("TIE_ENGINE_RUN"))
+    if sys.platform.startswith("linux"):
+        mach = os.uname().machine
+        rel = {"aarch64": "build/a64/asm-llm", "x86_64": "build/asm-llm"}.get(mach)
+        for p in ("/asm-llm", rel and os.path.join(REPO, rel), shutil.which("asm-llm")):
+            if p and os.access(p, os.X_OK):
+                return Engine(p)
+        raise Refused("no engine: build it (make), or give --engine PATH")
+    if not shutil.which("docker"):
+        raise Refused("the engine is a Linux binary: on this host tie chip runs it with docker, which is not here")
+    arch = native_arch()
+    sys.stderr.write("tie: building the linux/%s engine with docker\n" % arch)
+    return Engine(engine_binary(arch, "qwen3", work), docker_arch=arch)
+
+
+def chip_model(path):
+    if path:
+        if not os.path.isfile(path):
+            raise Refused("%s: no such file" % path)
+        return path
+    cache = os.environ.get("TIE_CACHE") or os.path.join(os.path.expanduser("~"), ".cache", "tie")
+    os.makedirs(cache, exist_ok=True)
+    dest = os.path.join(cache, os.path.basename(CHIP_MODEL_URL))
+    if os.path.isfile(dest) and os.path.getsize(dest) == CHIP_MODEL_SIZE:
+        return dest
+    sys.stderr.write("tie: no -m given: downloading Qwen3-1.7B Q4_K_M (%.1f GB) from\n  %s\n  to %s\n"
+                     % (CHIP_MODEL_SIZE / 1e9, CHIP_MODEL_URL, dest))
+    try:
+        return fetch_url(CHIP_MODEL_URL, CHIP_MODEL_SHA, dest, log=lambda m: None)
+    except OSError as e:
+        raise Refused("download failed (%s); give a model with -m" % getattr(e, "reason", e))
+
+
+def chip_run(eng, model, threads, tokens, force):
+    """One timed run in exact mode -> dict (rc, refused, timings, checksum)."""
+    args = ["--raw", "-p", CHIP_PROMPT, "-n", str(tokens), "--exact", "-t", str(threads)] + force
+    rc, so, se = eng.run(args, model=model)
+    r = {"force": force, "threads": threads, "rc": rc}
+    line = find_cpu_line(se)
+    r["cpu"] = parse_cpu_line(line) if line else None
+    if rc:
+        r["refused"] = (se.strip().splitlines() or ["exit %d" % rc])[-1]
+        return r
+    if r["cpu"] and r["cpu"]["why"].startswith("fallback") and force:
+        r["refused"] = "the CPU cannot run it (%s)" % r["cpu"]["why"]
+        return r
+    p, d = STATS_PREFILL_RE.search(se), STATS_DECODE_RE.search(se)
+    if not p or not d:
+        r["refused"] = "no statistics line"
+        return r
+    r.update(prompt_tokens=int(p.group(1)), prefill=float(p.group(2)), decode=float(d.group(2)),
+             kernels=[k for k in (d.group(4), d.group(5)) if k], checksum=hashlib.sha256(so).hexdigest()[:12])
+    return r
+
+
+def chip_combos(arch, q4):
+    if arch == "x86-64":
+        return [["--kernel", k] for k in X86_KERNELS]
+    if not q4:
+        return [["--kernel", k] for k in ARM_Q8_KERNELS]
+    return [["--kernel", k, "--q4-kernel", q] for k in ARM_Q8_KERNELS for q in ARM_Q4_KERNELS]
+
+
+def cpuinfo_lines(eng):
+    text = eng.shell("cat /proc/cpuinfo")
+    keep = ("vendor_id", "cpu family", "model", "model name", "stepping", "flags", "CPU implementer",
+            "CPU architecture", "CPU variant", "CPU part", "CPU revision", "Features")
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            if out:
+                break
+            continue
+        k = line.split(":", 1)[0].strip()
+        if k in keep:
+            out.append(re.sub(r"\s+:", ":", line, count=1))
+    return out
+
+
+def chip_version(eng):
+    rev = ""
+    try:
+        rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--tags"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    v = os.environ.get("VERSION", "")
+    return ", ".join(x for x in (v and "version " + v, rev and "commit " + rev,
+                                 "engine sha256 " + sha256_of(eng.path)[:16]) if x)
+
+
+def fmt_force(force):
+    return " ".join(force) if force else "(engine's pick)"
+
+
+def chip_bench(a, eng, line):
+    model = chip_model(a.model)
+    info = parse_cpu_line(line)
+    ncpu = a.cpus or int((eng.shell("nproc").strip() or "0")) or os.cpu_count() or 1
+    threads = a.threads or sorted({min(4, ncpu), ncpu})
+    log = lambda m: sys.stderr.write("tie: " + m + "\n")
+    results = []
+    for t in threads:
+        log("%d threads: the engine's pick" % t)
+        pick = chip_run(eng, model, t, a.tokens, [])
+        if pick.get("refused"):
+            raise Refused("the engine failed on %s at %d threads: %s" % (model, t, pick["refused"]))
+        results.append(pick)
+        for force in chip_combos(info["arch"], len(pick["kernels"]) > 1):
+            log("%d threads: %s" % (t, fmt_force(force)))
+            results.append(chip_run(eng, model, t, a.tokens, force))
+    sums = {r["checksum"] for r in results if "checksum" in r}
+    out = []
+    w = out.append
+    w("Title: kernel timings: %s (%s), %s" % (info["chip"], info["id"], info["arch"]))
+    w("")
+    w("### Chip")
+    w("")
+    w("```")
+    w(line)
+    w("```")
+    w("")
+    w("### /proc/cpuinfo (first CPU)")
+    w("")
+    w("```")
+    out.extend(cpuinfo_lines(eng) or ["(not readable)"])
+    w("```")
+    w("")
+    w("### Run")
+    w("")
+    w("- engine: %s" % chip_version(eng))
+    w("- model: %s (%d bytes)" % (os.path.basename(model), os.path.getsize(model)))
+    w("- prompt: %d tokens, %d generated, exact mode, `--raw`" % (results[0]["prompt_tokens"], a.tokens))
+    w("- threads: %s (CPUs: %d)" % (", ".join(map(str, threads)), ncpu))
+    w("")
+    w("### Timings")
+    w("")
+    w("| threads | run | kernels | prefill tok/s | decode tok/s | checksum |")
+    w("|---:|---|---|---:|---:|---|")
+    for r in results:
+        if r.get("refused"):
+            w("| %d | `%s` | refused | | | %s |" % (r["threads"], fmt_force(r["force"]), r["refused"].replace("|", "/")))
+        else:
+            w("| %d | %s | %s | %.2f | %.2f | `%s` |" % (r["threads"], "`%s`" % fmt_force(r["force"]) if r["force"]
+                                                     else "**engine's pick**", " + ".join(r["kernels"]),
+                                                     r["prefill"], r["decode"], r["checksum"]))
+    w("")
+    w("All checksums equal: %s" % ("yes" if len(sums) == 1 else "no (exact mode must give the same bytes: a bug)"))
+    w("")
+    w("### Recommendation")
+    w("")
+    recs = []
+    for t in threads:
+        runs = [r for r in results if r["threads"] == t and "checksum" in r]
+        pick = runs[0]
+        best = None
+        for r in runs[1:]:
+            gp, gd = r["prefill"] / pick["prefill"] - 1, r["decode"] / pick["decode"] - 1
+            if (gp >= 0.05 and gd >= -0.02) or (gd >= 0.05 and gp >= -0.02):
+                if best is None or gp + gd > best[1] + best[2]:
+                    best = (r, gp, gd)
+        if best:
+            r, gp, gd = best
+            recs.append("At %d thread%s `%s` (%s) beats the engine's pick (%s): prefill %+.0f%%, decode %+.0f%%."
+                        % (t, "" if t == 1 else "s", fmt_force(r["force"]), " + ".join(r["kernels"]),
+                           " + ".join(pick["kernels"]),
+                           gp * 100, gd * 100))
+    if recs:
+        out.extend(recs)
+        w("")
+        w("(One run each: worth repeating before a selection table row changes.)")
+    else:
+        w("None: no forced combination beats the engine's pick by 5% or more without losing over 2% elsewhere.")
+    return "\n".join(out) + "\n"
+
+
+def chip(a):
+    work = tempfile.mkdtemp(prefix="tie-chip-")
+    try:
+        eng = find_engine(a.engine, work)
+        rc, so, se = eng.run(["--cpu-info"] + (["-t", str(a.threads[0])] if a.threads else []))
+        line = so.decode("utf-8", "replace").strip()
+        if rc or not parse_cpu_line(line):
+            raise Refused("the engine gave no cpu line (exit %d): %s" % (rc, (se.strip() or line)[-400:]))
+        if not a.bench:
+            say(line)
+            return 0
+        sys.stdout.write(chip_bench(a, eng, line))
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def http_json(url, token=None, body=None, timeout=600):
     req = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
@@ -1023,8 +1315,17 @@ def main(argv):
     v.add_argument("--snp-measurement", action="append", help="with --attest: an accepted SEV-SNP launch measurement")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
+    ch = sub.add_parser("chip", help="the engine's cpu line; --bench: kernel timings as a GitHub issue body")
+    ch.add_argument("--bench", action="store_true")
+    ch.add_argument("-m", "--model", help="GGUF or .asmbin (default: Qwen3-1.7B Q4_K_M, downloaded)")
+    ch.add_argument("-t", "--threads", type=int, nargs="+", help="thread counts (default: min(4, CPUs) and all CPUs)")
+    ch.add_argument("-n", "--tokens", type=int, default=64, help="tokens generated per run (default 64)")
+    ch.add_argument("--engine", help="the asm-llm binary (default: TIE_ENGINE, /asm-llm, this checkout's build)")
+    ch.add_argument("--cpus", type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "chip":
+            return chip(a)
         if a.cmd == "check":
             report, (g, fixed) = check(a.model, template_as=a.template_as, for_raw=a.raw)
             if a.json:
