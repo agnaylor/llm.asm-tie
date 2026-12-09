@@ -29,7 +29,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/systemone` | typed questions about a state, answered by a Kev decision model (a trained pointer head, no generation), in the request and response shape of Kev's own server: [Kev decision models](#kev-decision-models-v1systemone). Only with `-kev-head` |
 | `POST /v1/embeddings` | OpenAI embeddings (`input` a string, strings, token ids or lists of token ids; `encoding_format` float or base64; `dimensions`), for an embedding model such as Qwen3-Embedding: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
-| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3 or gemma4 GGUF file its file name without `.gguf`); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
+| `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3 or gemma4 GGUF file its file name without `.gguf`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
 | `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: the engine, server, manifest and model digests (and with TLS the certificate's key) measured at start, and evidence over the nonce (16 to 64 bytes) rooted in AMD's chain: on an Azure confidential VM a vTPM quote and the SEV-SNP report that ties the vTPM to it, on AWS and Google Cloud an SEV-SNP report carrying the nonce and the measurements ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off or not built in |
 | `GET /healthz` | liveness: 200 while the process runs |
@@ -589,8 +589,12 @@ floats where the server starts the engine with `--fast`, `--fast-prompt` or
 `--fast-native` (Qwen3-0.6B 112 KiB per token, 224 MiB at 2,048 tokens; Qwen3-4B 144 KiB)
 and in 32-bit floats in exact mode, twice that; `--kv f16`, `--kv f32` or
 `--kv q8` (8-bit blocks, 17/64 of the 32-bit size) in `ENGINE_ARGS` chooses. The pages are given back when its request ends, so memory
-follows the requests that are running; size `SLOTS` and `CTX_LEN` so that
-the model plus `SLOTS` full caches fit.
+follows the requests that are running. The engine lowers its context to
+what the memory available after the model holds of `SLOTS` full caches
+(per worker: the server passes `--mem-share WORKERS`), so a request that
+would not fit is refused with 400 `context_length_exceeded` instead of the
+engine running out of memory in the middle of it; `CTX_LEN=auto` takes as
+much as fits.
 
 On 12 CPUs of a Graviton3 (c7g.4xlarge) with Qwen3-0.6B Q8_0, answers of
 46 tokens (64 at most), median answer time (`scripts/load/slots.sh`; the x86
@@ -781,7 +785,7 @@ Every flag has an environment variable; the flag wins.
 | `-threads` | `THREADS` | 0 | engine `-t` per worker, 0..64; 0 = automatic (one per usable CPU, at most 64; with several workers one per CPU of each worker's share), see below (always passed to the engine as `-t`) |
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
-| `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length) |
+| `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
 | `-draft-p-min` | `DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `DRAFT_K`) |

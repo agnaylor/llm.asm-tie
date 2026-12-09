@@ -563,6 +563,9 @@ func TestOtherEndpoints(t *testing.T) {
 	if c != 200 || m["data"].([]any)[0].(map[string]any)["id"] != "qwen3-0.6b" {
 		t.Errorf("models %d %s", c, b)
 	}
+	if d := m["data"].([]any)[0].(map[string]any); d["context_length"] != 2048.0 || d["max_model_len"] != 2048.0 {
+		t.Errorf("models: context_length / max_model_len %v / %v, want the engine's 2048", d["context_length"], d["max_model_len"])
+	}
 	if c, b := get("/nope"); c != 404 || !strings.Contains(b, `"not_found"`) {
 		t.Errorf("404: %d %s", c, b)
 	}
@@ -624,6 +627,19 @@ func TestConfigEnvAndFlags(t *testing.T) {
 	t.Setenv("CTX_LEN", "abc")
 	if _, _, err := parseConfig(nil, io.Discard); err == nil {
 		t.Error("bad env accepted")
+	}
+	// CTX_LEN=auto: the engine's -c auto; several workers share the memory (--mem-share)
+	t.Setenv("CTX_LEN", "auto")
+	c, _, err = parseConfig([]string{"-threads", "4", "-slots", "1", "-workers", "2"}, io.Discard)
+	if err != nil || c.CtxLen != 0 {
+		t.Fatalf("CTX_LEN=auto: %v %d", err, c.CtxLen)
+	}
+	c.EngineRun = ""
+	if a := strings.Join(engineArgv(c), " "); a != "/asm-llm -m /m.asmbin -c auto -t 4 --mem-share 2 --worker" {
+		t.Fatalf("argv %q", a)
+	}
+	if _, _, err := parseConfig([]string{"-ctx", "-1"}, io.Discard); err == nil {
+		t.Error("-ctx -1 accepted")
 	}
 }
 

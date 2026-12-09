@@ -115,6 +115,25 @@ def main():
     check("synth-s3-v2.asmbin --kv q8, %d-byte prompt, -t 1 vs -t 3: same text and logits" % len(longp),
           outs[0] == outs[1], "exit %d vs %d" % (outs[0][0], outs[1][0]))
 
+    # the context lowered to what the memory available holds of the KV cache: a cgroup limit
+    # under --cgroup-root (2.2 MB once its usage less inactive file pages is taken off; the
+    # model's 512 bytes a position at 32 bits, 136 with --kv q8, three slots and --mem-share 2)
+    with tempfile.TemporaryDirectory() as cg:
+        for f, v in (("memory.max", "3000000\n"), ("memory.current", "2300000\n"),
+                     ("memory.stat", "anon 100\nfile 5000000\ninactive_file 1500000\nactive_file 10\n")):
+            open(os.path.join(cg, f), "w").write(v)
+        for args, want in ((["-c", "4096"], 3759), (["-c", "auto"], 3759), (["-c", "1000"], None),
+                           (["-c", "4096", "--kv", "q8", "--slots", "3", "--mem-share", "2"], 2359)):
+            outs = []
+            for b in (X, A):
+                r = run(b + ["-m", m, "-p", "hello", "--raw", "-n", "8", "-t", "2", "--cgroup-root", cg] + args, T)
+                outs.append((r[0], r[1], [l for l in r[2].decode(errors="replace").splitlines() if "context:" in l]))
+            line = "[asm-llm] context: %d tokens, what the memory available holds of the KV cache (asked for 4096)" % want \
+                if want else None
+            check("%s with a 3 MB cgroup limit: context %s on both, same text" % (" ".join(args), want or "as asked"),
+                  outs[0] == outs[1] and outs[0][0] == 0 and outs[0][2] == ([line] if line else []),
+                  "%r vs %r" % (outs[0][2], outs[1][2]))
+
     m = os.path.join(md, "synth-s1-v2.asmbin")
     for k in ("avx2", "vnni", "r2pf512", "il16sdot"):
         rx, ra = run(X + ["-m", m, "-p", "hi", "-n", "2", "--kernel", k], T), run(A + ["-m", m, "-p", "hi", "-n", "2", "--kernel", k], T)

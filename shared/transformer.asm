@@ -92,6 +92,11 @@ extern arch_logits
 %endif
 
 extern init_rope_freqs
+%ifndef BARE_METAL
+extern mem_avail
+%endif
+global g_mem_div
+global g_mem_low
 ; q8_scores_zq's record (--kv q8 prompt scores on AVX-512 VNNI)
 %define Q8Z_NQ      0
 %define Q8Z_T0      8
@@ -1157,6 +1162,13 @@ model_init:
     pop     rdx
     pop     rcx
 %endif
+%endif
+%ifndef BARE_METAL
+    push    rcx
+    push    rdx
+    call    ctx_mem_cap                 ; as much context as memory holds
+    pop     rdx
+    pop     rcx
 %endif
     mov     rax, [rbx + CTX_MAX_SEQ]
     add     rax, KV_BLOCK_MASK
@@ -9025,6 +9037,90 @@ gbz_on:
 %endif
 
 
+%ifndef BARE_METAL
+; ----------------------------------------------------------------------------
+; ctx_mem_cap(rbx = context): ARM's ctx_mem_cap (transformer.s): with
+; g_mem_div set (main: the slots times --mem-share), CTX_MAX_SEQ at most the
+; positions whose KV cache (K and V of every layer with one, g_mem_div
+; copies) fits in 7/8 of mem_avail (0: unknown, no cap), not below min(256,
+; the context asked for); g_mem_low = the context asked for when it was
+; lowered, and g_prompt_cap follows the new context. Called by model_init once
+; g_kv_f16 is settled, before the KV geometry. Clobbers rax, rcx, rdx.
+; ----------------------------------------------------------------------------
+ctx_mem_cap:
+    mov     qword [rel g_mem_low], 0
+    cmp     qword [rel g_mem_div], 0
+    je      .ret
+%ifndef QWEN35
+    cmp     qword [rel g_gm_on], 1      ; Gemma 4 (1): its own KV store, not sized
+    je      .ret                        ; here (gpt-oss, 2, is)
+%endif
+    push    rsi
+    push    rdi
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    push    r12
+    call    mem_avail
+    test    rax, rax
+    jz      .out
+    mov     rcx, rax
+    shr     rcx, 3
+    sub     rax, rcx                    ; 7/8 of it
+    mov     r12, rax
+    mov     rax, [rbx + CTX_HEAD_DIM]   ; bytes of a cached row
+    cmp     dword [rel g_kv_f16], 2
+    je      .q8
+    shl     rax, 2
+    mov     ecx, [rel g_kv_f16]
+    shr     rax, cl
+    jmp     .rb
+.q8:
+    mov     rcx, rax
+    shr     rcx, 4
+    add     rax, rcx
+.rb:
+%ifdef QWEN35
+    imul    rax, [rbx + CTX_N_FULL]
+%else
+    imul    rax, [rbx + CTX_N_LAYERS]
+%endif
+    imul    rax, [rbx + CTX_N_KV_HEADS]
+    shl     rax, 1                      ; K and V of one position
+    imul    rax, [rel g_mem_div]
+    test    rax, rax
+    jz      .out
+    mov     rcx, rax
+    mov     rax, r12
+    xor     edx, edx
+    div     rcx                         ; positions that fit
+    mov     rcx, [rbx + CTX_MAX_SEQ]
+    cmp     rax, rcx
+    jae     .out
+    mov     edx, 256
+    cmp     rcx, rdx
+    cmovb   rdx, rcx
+    cmp     rax, rdx
+    cmovb   rax, rdx
+    mov     [rbx + CTX_MAX_SEQ], rax
+    mov     [rel g_mem_low], rcx
+    mov     ecx, MAX_PROMPT_TOKENS
+    cmp     rax, rcx
+    cmovb   rax, rcx
+    mov     [rel g_prompt_cap], rax
+.out:
+    pop     r12
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdi
+    pop     rsi
+.ret:
+    ret
+%endif
+
 ;
 %if SSE2 == 0 && AVX1 == 0
 ; ----------------------------------------------------------------------------
@@ -10034,6 +10130,8 @@ alignb 8
 g_kv_f16: resq 1                        ; 1: the KV cache in 16-bit floats (--kv f16)
 g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
+g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
+g_mem_low: resq 1                       ; ctx_mem_cap: the context asked for, when memory lowered it
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
 ; the pool's atomic decrements bounce no line other threads read (heads <=

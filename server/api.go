@@ -161,6 +161,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		"object": "list",
 		"data": []map[string]any{{
 			"id": s.cfg.ModelName, "object": "model", "created": s.started.Unix(), "owned_by": "llm.asm",
+			"context_length": s.eng.Info().MaxSeq, "max_model_len": s.eng.Info().MaxSeq,
 		}},
 	}
 	if h := s.kev; h != nil { // the list in the shape of Kev's server: both names answer /v1/systemone

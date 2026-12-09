@@ -43,6 +43,8 @@
         .global g_ctx
         .global g_model_err
         .global g_kv_f16
+        .global g_mem_div
+        .global g_mem_low
         .global g_prompt_cap
         .global g_gb_widen
         .global model_init
@@ -376,6 +378,7 @@ model_init:
         cset    x11, ne
 3:
         str     x11, [x10]
+        bl      ctx_mem_cap                     // as much context as memory holds
         // prompt buffer: the larger of MAX_PROMPT_TOKENS and the context
         ldr     x9, [x19, #CTX_MAX_SEQ]
         mov     x10, #MAX_PROMPT_TOKENS
@@ -414,6 +417,63 @@ model_init:
         ret
         .size model_init, . - model_init
 
+
+// ----------------------------------------------------------------------------
+// void ctx_mem_cap(void): with g_mem_div set (main.s: the slots times
+// --mem-share; 0 = no check), CTX_MAX_SEQ at most the positions whose KV
+// cache (K and V of every layer with one, g_mem_div copies) fits in 7/8 of
+// mem_avail() (main.s; 0 = unknown: no cap), and not below min(256, the
+// context asked for). g_mem_low = the context asked for when it was lowered
+// (else 0). Called by model_init once the cache format is settled.
+// ----------------------------------------------------------------------------
+        .type ctx_mem_cap, %function
+ctx_mem_cap:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        ADDR    x19, g_ctx
+        ADDR    x9, g_mem_low
+        str     xzr, [x9]
+        ADDR    x9, g_mem_div
+        ldr     x9, [x9]
+        cbz     x9, 9f
+        ADDR    x9, g_gm_on                     // Gemma 4 (1): its own KV store, not sized
+        ldr     x9, [x9]                        // here (gpt-oss, 2, is)
+        cmp     x9, #1
+        b.eq    9f
+        bl      mem_avail
+        cbz     x0, 9f
+        lsr     x1, x0, #3
+        sub     x0, x0, x1                      // 7/8 of it
+        ldr     x9, [x19, #CTX_N_FULL]          // Mamba-2 layers too, as the x86 engine's
+        ldr     x10, [x19, #CTX_N_SSM]          // cache has a place for every layer
+        add     x9, x9, x10
+        ldr     x10, [x19, #CTX_KV_DIM]
+        mul     x9, x9, x10
+        lsl     x9, x9, #2
+        cbz     x9, 9f
+        KVHALF  x9, x10
+        lsl     x9, x9, #1                      // K and V of one position
+        ADDR    x10, g_mem_div
+        ldr     x10, [x10]
+        mul     x9, x9, x10
+        udiv    x0, x0, x9                      // positions that fit
+        ldr     x11, [x19, #CTX_MAX_SEQ]
+        cmp     x0, x11
+        b.hs    9f
+        mov     x12, #256
+        cmp     x11, x12
+        csel    x12, x11, x12, lo
+        cmp     x0, x12
+        csel    x0, x12, x0, lo
+        str     x0, [x19, #CTX_MAX_SEQ]
+        ADDR    x9, g_mem_low
+        str     x11, [x9]
+9:
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size ctx_mem_cap, . - ctx_mem_cap
 
 // ----------------------------------------------------------------------------
 // int64 ctx_alloc_arena(void): allocate the activation buffers, KV cache and
@@ -7015,6 +7075,8 @@ g_ctx:
         .skip   CTX_SIZE
 g_slot_len:                                     // byte length of the 12 slots of a type 0 layer,
         .skip   192                             // then of a type 1 layer (0: slot not used)
+g_mem_div: .skip  8                          // ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
+g_mem_low: .skip  8                          // ctx_mem_cap: the context asked for, when memory lowered it
 g_kv_f16:  .skip  8                          // KV cache: 0 f32, 1 f16 (main: 2 = --kv f16)
 g_prompt_cap: .skip 8                        // prompt buffer tokens: max(MAX_PROMPT_TOKENS, max_seq)
 g_gb_widen: .skip 8                          // 1: prompt attention widens 16-bit K / V blocks once per item (main: no i8mm)

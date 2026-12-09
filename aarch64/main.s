@@ -303,6 +303,7 @@ _start:
         STQ     wzr, opt_nopfb
         STQ     xzr, opt_pfcount
         STQ     xzr, opt_slots
+        STQ     xzr, opt_mem_share
         STQ     xzr, opt_midr
         STQ     xzr, opt_cpuinfo
         STQ     xzr, g_ksel_rule
@@ -445,6 +446,12 @@ _start:
         STQ     x0, opt_slots
         b       .Larg_next
 .Lchk_slots:
+        FLAG    flg_memshare, .Lchk_memshare
+        NEXTARG
+        bl      parse_u64
+        STQ     x0, opt_mem_share
+        b       .Larg_next
+.Lchk_memshare:
         FLAG    flg_nobatch, .Lchk_nopfb        // --no-batch: x86's name
         b       .Lnopfb
 .Lchk_nopfb:
@@ -720,12 +727,45 @@ _start:
         cbnz    x0, .Lerr_numa_build
         LDQ     x0, opt_model
 
+        // KV cache memory check (ctx_mem_cap): every slot's copy, times
+        // --mem-share (engines sharing the machine)
+        LDQ     x11, opt_slots                  // (LDQ uses x9)
+        cmp     x11, #1
+        csinc   x11, x11, xzr, hi
+        LDQ     x12, opt_mem_share
+        cmp     x12, #1
+        csinc   x12, x12, xzr, hi
+        mul     x11, x11, x12
+        ADDR    x10, g_mem_div
+        str     x11, [x10]
+
         // Load the model
         LDQ     x1, opt_ctx_len
         bl      model_init
         tbnz    x0, #63, .Lerr_model
         mov     x0, #2                          // the cpu line, once the model is in
         bl      cpu_line
+        ADDR    x9, g_mem_low                   // the context lowered to what memory holds
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        mov     x0, #2
+        ADDR    x1, msg_memcap1
+        bl      write_cstr
+        mov     x0, #2
+        ADDR    x9, g_ctx
+        ldr     x1, [x9, #CTX_MAX_SEQ]
+        bl      write_u64
+        mov     x0, #2
+        ADDR    x1, msg_memcap2
+        bl      write_cstr
+        mov     x0, #2
+        ADDR    x9, g_mem_low
+        ldr     x1, [x9]
+        bl      write_u64
+        mov     x0, #2
+        ADDR    x1, msg_memcap3
+        bl      write_cstr
+1:
 
         // Start thread pool
         LDQ     x0, opt_threads
@@ -5893,6 +5933,10 @@ flg_noq4kb:     .asciz "--no-q4k-batch"
 flg_nobatch:    .asciz "--no-batch"
 flg_pfcount:    .asciz "--print-prompt-chunks"
 flg_slots:      .asciz "--slots"
+flg_memshare:   .asciz "--mem-share"
+msg_memcap1:    .asciz "[asm-llm] context: "
+msg_memcap2:    .asciz " tokens, what the memory available holds of the KV cache (asked for "
+msg_memcap3:    .asciz ")\n"
 kname_il8mmla:  .asciz "il8mmla"
 kname_avx2:     .asciz "avx2"
 kname_vnni:     .asciz "vnni"
@@ -5988,7 +6032,8 @@ msg_usage:
         .ascii "  -p <prompt>          Prompt text (default: Hello!)\n"
         .ascii "  -n <max_tokens>      Max generated tokens (default: 128)\n"
         .ascii "  -t <threads>         Thread count (default: auto)\n"
-        .ascii "  -c <ctx_len>         Max context / KV cache length (default: 2048)\n"
+        .ascii "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),\n"
+        .ascii "                       lowered to what the memory available holds of the KV cache\n"
         .ascii "  --chat               Interactive multi-turn chat (preserves KV-cache)\n"
         .ascii "  --think              Enable Qwen3 <think> reasoning mode\n"
         .ascii "  --raw                Do not wrap prompt in Qwen3 chat template\n"
@@ -6023,6 +6068,7 @@ opt_nopfb:        .skip 8
 opt_pfcount:      .skip 8
 pf_chunked:       .skip 8
 opt_slots:        .skip 8
+opt_mem_share:    .skip 8
 opt_q4_kernel:    .skip 8
 opt_q4_id:        .skip 8
 opt_dump_all:     .skip 8

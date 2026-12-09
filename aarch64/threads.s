@@ -233,6 +233,9 @@
         .global tp_usable_cpus
         .global tp_set_cpus
         .global tp_set_cgroup_root
+        .global tp_cg_read
+        .global mem_avail
+        .global tp_cg_buf
         .global tp_set_proc_cgroup
         .global tp_get_spin_us
         .global tp_affinity_cpus
@@ -2337,6 +2340,196 @@ tp_cg_cat:
 2:
         ret
 
+// ----------------------------------------------------------------------------
+// uint64 mem_avail(void): bytes of memory this process can still use:
+// MemAvailable of /proc/meminfo, and where the cgroup mount root (or
+// --cgroup-root) has a limit, at most it less the usage (v2 memory.max and
+// memory.current; v1 memory/memory.limit_in_bytes and usage_in_bytes, a
+// limit of 2^62 or more being none; the usage less the inactive file pages
+// of memory.stat, which the kernel can drop, as MemAvailable counts them).
+// 0 = /proc/meminfo unreadable.
+// ----------------------------------------------------------------------------
+        .type mem_avail, %function
+mem_avail:
+        stp     x29, x30, [sp, #-320]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, #0
+        ADDR    x0, s_meminfo
+        bl      sys_openat_ro
+        tbnz    x0, #63, 9f
+        mov     x20, x0
+        add     x1, sp, #48
+        mov     x2, #255
+        mov     x8, #SYS_read
+        svc     #0
+        mov     x21, x0
+        mov     x0, x20
+        bl      sys_close
+        cmp     x21, #0
+        b.le    9f
+        add     x9, sp, #48
+        strb    wzr, [x9, x21]
+        // find "MemAvailable:"
+        ADDR    x10, s_memavail
+1:
+        ldrb    w11, [x9]
+        cbz     w11, 9f
+        mov     x12, #0
+2:
+        ldrb    w13, [x10, x12]
+        cbz     w13, 3f
+        ldrb    w14, [x9, x12]
+        cmp     w13, w14
+        b.ne    4f
+        add     x12, x12, #1
+        b       2b
+4:
+        add     x9, x9, #1
+        b       1b
+3:
+        add     x0, x9, x12
+5:
+        ldrb    w11, [x0]
+        cmp     w11, #' '
+        b.ne    6f
+        add     x0, x0, #1
+        b       5b
+6:
+        bl      parse_u64
+        lsl     x19, x0, #10                    // kB -> bytes
+        // cgroup v2, then v1
+        ADDR    x0, s_cg_mmax
+        ADDR    x1, s_cg_mcur
+        ADDR    x2, s_cg_mstat
+        ADDR    x3, s_cg_inact
+        bl      .Lma_cg
+        ADDR    x0, s_cg1_lim
+        ADDR    x1, s_cg1_use
+        ADDR    x2, s_cg1_stat
+        ADDR    x3, s_cg1_inact
+        bl      .Lma_cg
+9:
+        mov     x0, x19
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #320
+        ret
+        // x19 = min(x19, limit file x0 - (usage file x1 - inactive file pages: the
+        // line x3 of stat file x2)) when the limit is a number below 2^62
+.Lma_cg:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x1, x2, [sp, #16]
+        str     x3, [sp, #32]
+        mov     x1, #0
+        mov     x2, #0
+        ADDR    x3, s_mempty
+        bl      tp_cg_read
+        cmp     x0, #0
+        b.le    8f
+        ADDR    x0, tp_cg_buf
+        ldrb    w9, [x0]
+        sub     w9, w9, #'0'
+        cmp     w9, #9
+        b.hi    8f
+        bl      parse_u64
+        lsr     x9, x0, #62
+        cbnz    x9, 8f
+        str     x0, [sp, #40]                   // limit
+        ldr     x0, [sp, #16]
+        mov     x1, #0
+        mov     x2, #0
+        ADDR    x3, s_mempty
+        bl      tp_cg_read
+        mov     x9, #0
+        cmp     x0, #0
+        b.le    7f
+        ADDR    x0, tp_cg_buf
+        bl      parse_u64
+        mov     x9, x0
+7:
+        str     x9, [sp, #48]                   // usage
+        ldp     x0, x1, [sp, #24]               // stat file, key
+        bl      .Lma_stat
+        ldr     x9, [sp, #48]
+        subs    x9, x9, x0
+        csel    x9, xzr, x9, lo                 // usage less the inactive file pages
+        ldr     x10, [sp, #40]
+        subs    x10, x10, x9
+        csel    x10, xzr, x10, lo
+        cmp     x10, x19
+        csel    x19, x10, x19, lo
+8:
+        ldp     x29, x30, [sp], #64
+        ret
+        // x0 = the number after the line x1 (a C string: "\n" name " ") of the
+        // file x0 under the cgroup root, 0 if none; reads up to 4095 bytes
+.Lma_stat:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x20, x21, [sp, #16]
+        mov     x21, x1
+        ADDR    x4, tp_cg_path
+        mov     x5, #0
+        mov     x20, x0
+        ADDR    x9, tp_cg_root
+        ldr     x6, [x9]
+        cbnz    x6, 1f
+        ADDR    x6, s_cg_root
+1:
+        bl      tp_cg_cat
+        mov     x6, x20
+        bl      tp_cg_cat
+        mov     x20, #0
+        cmp     x5, #CG_PATH_BYTES
+        b.hs    9f
+        strb    wzr, [x4, x5]
+        mov     x0, x4
+        bl      sys_openat_ro
+        tbnz    x0, #63, 9f
+        mov     x20, x0
+        ADDR    x1, mem_stat_buf
+        mov     x2, #4095
+        mov     x8, #SYS_read
+        svc     #0
+        mov     x9, x0
+        mov     x0, x20
+        mov     x20, #0
+        stp     x9, xzr, [sp, #-16]!
+        bl      sys_close
+        ldp     x9, xzr, [sp], #16
+        cmp     x9, #0
+        b.le    9f
+        ADDR    x10, mem_stat_buf
+        strb    wzr, [x10, x9]
+2:
+        ldrb    w11, [x10]
+        cbz     w11, 9f
+        mov     x12, #0
+3:
+        ldrb    w13, [x21, x12]
+        cbz     w13, 4f
+        ldrb    w14, [x10, x12]
+        cmp     w13, w14
+        b.ne    5f
+        add     x12, x12, #1
+        b       3b
+5:
+        add     x10, x10, #1
+        b       2b
+4:
+        add     x0, x10, x12
+        bl      parse_u64
+        mov     x20, x0
+9:
+        mov     x0, x20
+        ldp     x20, x21, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size mem_avail, . - mem_avail
+
 // int64 tp_cg_read(x0 = C string, x1 = dir, x2 = dir length, x3 = C string):
 // read <root><x0><dir><x3> into tp_cg_buf (at most 63 bytes, NUL-terminated)
 // -> bytes read, <= 0 if unreadable / empty / the path is too long.
@@ -2399,6 +2592,18 @@ tp_cg_read:
 
         .section .rodata
 s_cg_root:  .asciz "/sys/fs/cgroup"
+s_meminfo:      .asciz "/proc/meminfo"
+s_memavail:     .asciz "MemAvailable:"
+s_cg_mmax:      .asciz "/memory.max"
+s_cg_mcur:      .asciz "/memory.current"
+s_cg1_lim:      .asciz "/memory/memory.limit_in_bytes"
+s_cg1_use:      .asciz "/memory/memory.usage_in_bytes"
+s_mempty:       .asciz ""
+s_cg_mstat:     .asciz "/memory.stat"
+s_cg_inact:     .asciz "\ninactive_file "
+s_cg1_stat:     .asciz "/memory/memory.stat"
+s_cg1_inact:    .asciz "\ntotal_inactive_file "
+
 s_proc_cg:  .asciz "/proc/self/cgroup"
 s_cg_none:  .asciz ""
 s_cg_v2:    .asciz "/cpu.max"
@@ -2760,6 +2965,8 @@ tp_cg_path:
         .skip   CG_PATH_BYTES
 tp_cg_buf:
         .skip   64
+mem_stat_buf:                           // mem_avail: a cgroup memory.stat
+        .skip   4096
 tp_cg_proc:
         .skip   CG_PROC_BYTES
         .if A64_TP_DEBUG

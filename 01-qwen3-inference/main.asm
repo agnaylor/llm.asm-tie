@@ -170,6 +170,8 @@ extern str_eq
 extern parse_u64
 extern parse_f32
 extern write_cstr
+extern g_mem_div
+extern g_mem_low
 extern write_u64
 extern write_f64_2dp
 
@@ -750,7 +752,7 @@ _start:
     lea     rsi, [rel flg_slots]
     call    str_eq
     test    eax, eax
-    jz      .chk_cpus
+    jz      .chk_memshare
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
@@ -761,6 +763,21 @@ _start:
     mov     eax, WS_MAX
 .slots_n:
     mov     [rel opt_slots], eax        ; 0: no --slots (no READY field)
+    jmp     .arg_next
+
+.chk_memshare:
+    ; --mem-share N: N engines share the machine's memory (ctx_mem_cap)
+    mov     rdi, r14
+    lea     rsi, [rel flg_memshare]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_cpus
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    parse_u64
+    mov     [rel opt_mem_share], rax
     jmp     .arg_next
 
 .chk_cpus:
@@ -916,6 +933,18 @@ _start:
     jz      .usage
 
 
+    ; KV cache memory check (ctx_mem_cap): every slot's copy, times
+    ; --mem-share (engines sharing the machine)
+    mov     eax, [rel opt_slots]
+    mov     ecx, 1
+    cmp     eax, 1
+    cmovbe  eax, ecx
+    mov     rdx, [rel opt_mem_share]
+    cmp     rdx, 1
+    cmovbe  rdx, rcx
+    imul    rax, rdx
+    mov     [rel g_mem_div], rax
+
     ; Load & mmap model
     mov     rsi, [rel opt_ctx_len]
     call    model_init
@@ -923,6 +952,24 @@ _start:
     js      .err_model
     mov     edi, 2                          ; the cpu line, once the model is in
     call    cpu_line
+    cmp     qword [rel g_mem_low], 0    ; the context lowered to what memory holds
+    je      .mem_ok
+    mov     edi, 2
+    lea     rsi, [rel msg_memcap1]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, [rel g_ctx + CTX_MAX_SEQ]
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel msg_memcap2]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, [rel g_mem_low]
+    call    write_u64
+    mov     edi, 2
+    lea     rsi, [rel msg_memcap3]
+    call    write_cstr
+.mem_ok:
 
     ; Start thread pool
     mov     rdi, [rel opt_threads]
@@ -5792,6 +5839,10 @@ flg_ptoks:      db "--print-tokens", 0
 flg_chat:       db "--chat", 0
 flg_worker:     db "--worker", 0
 flg_slots:      db "--slots", 0
+flg_memshare:   db "--mem-share", 0
+msg_memcap1:    db "[asm-llm] context: ", 0
+msg_memcap2:    db " tokens, what the memory available holds of the KV cache (asked for ", 0
+msg_memcap3:    db ")", 10, 0
 flg_pretok:     db "--pretok", 0
 flg_nopretok:   db "--no-pretok", 0
 flg_nobatch:    db "--no-batch", 0
@@ -5877,7 +5928,8 @@ msg_usage:
     db "  -p <prompt>          Prompt text (default: Hello!)", 10
     db "  -n <max_tokens>      Max generated tokens (default: 128)", 10
     db "  -t <threads>         Thread count (default: auto)", 10
-    db "  -c <ctx_len>         Max context / KV cache length (default: 2048)", 10
+    db "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),", 10
+    db "                       lowered to what the memory available holds of the KV cache", 10
     db "  --chat               Interactive multi-turn chat (preserves KV-cache)", 10
     db "  --think              Enable Qwen3 <think> reasoning mode", 10
     db "  --raw                Do not wrap prompt in Qwen3 chat template", 10
@@ -5933,6 +5985,8 @@ cl_buf:           resb 256                ; cpu_line
 opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
 opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_slots:        resd 1
+                  resd 1
+opt_mem_share:    resq 1
 w_nslots:         resd 1                ; worker slots (1 without --slots)
 w_active:         resd 1                ; slots with a request
 w_tag:            resd 1                ; slot in the header of every frame sent

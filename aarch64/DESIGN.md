@@ -2238,6 +2238,26 @@ of 2 z^(2j+1) / (2j + 1), plus e ln 2). The x86 engine (`arch.asm`,
 float64 operations in the same order, so both engines give the same bytes.
 `scripts/gguf_ref.py` computes the reference with llama.cpp's logarithms.
 
+### Memory and the context
+
+`model_init` calls `ctx_mem_cap` once the KV cache format is settled and
+before the arena is sized: with `g_mem_div` set (`main.s`: the worker slots
+times `--mem-share`), `CTX_MAX_SEQ` becomes at most the positions whose
+K and V rows (every full-attention layer, and the Mamba-2 layers too, as
+the x86 engine's cache keeps a place for each; `g_mem_div` copies: one arena
+per slot) fit in 7/8 of `mem_avail()`, and not less than min(256, the
+context asked for); Gemma 4, whose KV store is its own, is not capped. `g_mem_low` keeps the context asked for, and `main.s` prints
+both. `mem_avail` (`threads.s`, next to the cgroup CPU quota code, whose
+`--cgroup-root` it follows) is MemAvailable of `/proc/meminfo`, at most the
+cgroup mount root's limit less its usage less the inactive file pages of
+its `memory.stat` (v2: `memory.max`, `memory.current`, `inactive_file`; v1:
+`memory/memory.limit_in_bytes`, `memory.usage_in_bytes`,
+`total_inactive_file`; a limit of 2^62 or more is none), 0 when
+`/proc/meminfo` cannot be read (the bare-metal image: no cap). A request
+past the lowered context is then refused like any request past the context
+(error 8). The x86 engine does the same (`ctx_mem_cap` in
+`shared/transformer.asm`, `mem_avail` in `shared/threads.asm`).
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per
@@ -3562,7 +3582,7 @@ cache and the sampler.
 - `main.s` only: `worker_main` (frame loop, validation, prompt assembly with
   `tok_encode_bpe` / `tok_build_chat_prompt`), `w_read_exact`, `w_send_tx`,
   `w_send_error`, `w_emit_token`, `w_poll_cancel`. Static buffers in `.bss`
-  (64 KiB receive buffer, chat text copy, 256-byte transmit buffer).
+  (1 MiB receive buffer, chat text copy, 256-byte transmit buffer).
 - SCORE: the segment loop of GENERATE also records the GROUP / CAND markers
   with the token offset they stand at (`w_marks`); `run_score` checks the
   structure (`rs_check`) and runs it (`rs_forward`, `rs_prep`, `rs_lp`,

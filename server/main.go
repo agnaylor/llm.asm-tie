@@ -96,7 +96,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		ints[envName] = p
 		*p = def
 		fs.Func(name, fmt.Sprintf("%s (env %s, default %d)", usage, envName, def), func(s string) error {
-			v, err := strconv.Atoi(s)
+			v, err := atoiAuto(envName, s)
 			*p = v
 			return err
 		})
@@ -151,7 +151,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
 	num(&c.DraftK, "draft-k", "DRAFT_K", 6, "tokens the draft model proposes per verify pass (1..15)")
-	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens")
+	num(&c.CtxLen, "ctx", "CTX_LEN", 2048, "context length (KV cache) in tokens; auto: the model's own, as far as memory holds its KV cache (the engine lowers any context to that, and READY and /v1/models report it)")
 	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
@@ -173,7 +173,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	// environment for the numeric settings, before flags override them
 	for name, p := range ints {
 		if v, ok := os.LookupEnv(name); ok {
-			n, err := strconv.Atoi(v)
+			n, err := atoiAuto(name, v)
 			if err != nil {
 				return c, false, fmt.Errorf("%s=%q: %v", name, v, err)
 			}
@@ -215,8 +215,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("workers must be 1..64")
 	case c.Slots < 1 || c.Slots > 16:
 		return c, false, errors.New("slots must be 1..16")
-	case c.CtxLen < 1:
-		return c, false, errors.New("ctx must be >= 1")
+	case c.CtxLen < 0:
+		return c, false, errors.New("ctx must be >= 1, or auto")
 	case c.DraftK < 1 || c.DraftK > maxDraft:
 		return c, false, fmt.Errorf("draft-k must be 1..%d", maxDraft)
 	case !(c.DraftPMin >= 0 && c.DraftPMin <= 1):
@@ -286,11 +286,18 @@ func engineArgvThreads(c Config, threads int) []string {
 
 func engineArgvModel(c Config, model string, threads int) []string {
 	argv := strings.Fields(c.EngineRun)
-	argv = append(argv, c.EnginePath, "-m", model, "-c", strconv.Itoa(c.CtxLen))
+	ctx := strconv.Itoa(c.CtxLen)
+	if c.CtxLen == 0 {
+		ctx = "auto"
+	}
+	argv = append(argv, c.EnginePath, "-m", model, "-c", ctx)
 	argv = append(argv, "-t", strconv.Itoa(threads))
 	argv = append(argv, strings.Fields(c.EngineArgs)...)
 	if c.Slots > 1 {
 		argv = append(argv, "--slots", strconv.Itoa(c.Slots))
+	}
+	if c.Workers > 1 { // the engines share the memory their KV caches may take
+		argv = append(argv, "--mem-share", strconv.Itoa(c.Workers))
 	}
 	return append(argv, "--worker")
 }
@@ -608,4 +615,12 @@ func main() {
 		sup.Stop()
 	}
 	log.Info("stopped")
+}
+
+// atoiAuto is strconv.Atoi, and "auto" for CTX_LEN is 0 (the engine's -c auto).
+func atoiAuto(name, s string) (int, error) {
+	if name == "CTX_LEN" && s == "auto" {
+		return 0, nil
+	}
+	return strconv.Atoi(s)
 }

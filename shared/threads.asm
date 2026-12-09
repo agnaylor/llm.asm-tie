@@ -89,6 +89,7 @@ global tp_matmul_q8_0
 global tp_n_threads                     ; read-only outside: threads in the pool (main --worker READY)
 global tp_set_cpus
 global tp_set_cgroup_root
+global mem_avail
 global tp_set_proc_cgroup
 global tp_set_sysfs_cpu                 ; test hooks of the thread placement
 global tp_place_report
@@ -2932,6 +2933,212 @@ cg_read:
     pop     rbx
     ret
 
+; ----------------------------------------------------------------------------
+; uint64 mem_avail(void) -> rax: bytes of memory this process can still use,
+; as ARM's mem_avail (threads.s): MemAvailable of /proc/meminfo, at most the
+; cgroup limit at the mount root (or --cgroup-root) less its usage less the
+; inactive file pages of memory.stat (v2 memory.max, memory.current,
+; inactive_file; v1 memory/memory.limit_in_bytes, usage_in_bytes,
+; total_inactive_file; a limit of 2^62 or more is none). 0 = /proc/meminfo
+; unreadable. Clobbers rcx, rdx, rsi, rdi, r8-r11.
+; ----------------------------------------------------------------------------
+mem_avail:
+    push    rbx
+    push    r12
+    push    r13
+    sub     rsp, 272
+    xor     r12d, r12d
+    lea     rdi, [rel s_meminfo]
+    call    sys_openat_ro
+    test    rax, rax
+    js      .out
+    mov     rbx, rax
+    mov     rdi, rax
+    lea     rsi, [rsp + 8]
+    mov     edx, 255
+    mov     eax, SYS_read
+    syscall
+    mov     r13, rax
+    mov     rdi, rbx
+    call    sys_close
+    test    r13, r13
+    jle     .out
+    mov     byte [rsp + 8 + r13], 0
+    lea     rsi, [rsp + 8]
+    lea     rdi, [rel s_memavail]
+    call    ma_find
+    test    rax, rax
+    jz      .out
+.sp:
+    cmp     byte [rax], ' '
+    jne     .num
+    inc     rax
+    jmp     .sp
+.num:
+    mov     rdi, rax
+    call    parse_u64
+    shl     rax, 10                     ; kB -> bytes
+    mov     r12, rax
+    lea     rdi, [rel s_cg_mmax]
+    lea     rsi, [rel s_cg_mcur]
+    lea     rdx, [rel s_cg_mstat]
+    lea     rcx, [rel s_cg_inact]
+    call    ma_cg
+    lea     rdi, [rel s_cg1_lim]
+    lea     rsi, [rel s_cg1_use]
+    lea     rdx, [rel s_cg1_stat]
+    lea     rcx, [rel s_cg1_inact]
+    call    ma_cg
+.out:
+    mov     rax, r12
+    add     rsp, 272
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ma_find(rdi = key, rsi = NUL-terminated text) -> rax = just after the first
+; occurrence of key, 0 if none. Clobbers rcx, rdx, r8.
+ma_find:
+.lp:
+    cmp     byte [rsi], 0
+    je      .no
+    xor     ecx, ecx
+.cmp:
+    movzx   edx, byte [rdi + rcx]
+    test    edx, edx
+    jz      .yes
+    movzx   r8d, byte [rsi + rcx]
+    cmp     edx, r8d
+    jne     .next
+    inc     rcx
+    jmp     .cmp
+.next:
+    inc     rsi
+    jmp     .lp
+.yes:
+    lea     rax, [rsi + rcx]
+    ret
+.no:
+    xor     eax, eax
+    ret
+
+; ma_cg(rdi = limit file, rsi = usage file, rdx = stat file, rcx = stat key):
+; r12 = min(r12, limit - (usage - inactive file pages)) when the limit is a
+; number below 2^62. Clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
+ma_cg:
+    push    rbx
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     r13, rsi
+    mov     r14, rdx
+    mov     r15, rcx
+    xor     esi, esi
+    xor     edx, edx
+    lea     rcx, [rel s_mempty]
+    call    cg_read
+    test    rax, rax
+    jle     .out
+    movzx   eax, byte [rel tp_cg_buf]
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .out
+    lea     rdi, [rel tp_cg_buf]
+    call    parse_u64
+    mov     rcx, rax
+    shr     rcx, 62
+    jnz     .out
+    mov     rbx, rax                    ; limit
+    mov     rdi, r13
+    xor     esi, esi
+    xor     edx, edx
+    lea     rcx, [rel s_mempty]
+    call    cg_read
+    xor     r13d, r13d
+    test    rax, rax
+    jle     .use
+    lea     rdi, [rel tp_cg_buf]
+    call    parse_u64
+    mov     r13, rax                    ; usage
+.use:
+    mov     rdi, r14                    ; the inactive file pages
+    mov     rsi, r15
+    call    ma_stat
+    sub     r13, rax
+    jae     .u
+    xor     r13d, r13d
+.u:
+    sub     rbx, r13
+    jae     .l
+    xor     ebx, ebx
+.l:
+    cmp     rbx, r12
+    cmovb   r12, rbx
+.out:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     rbx
+    ret
+
+; ma_stat(rdi = file, rsi = key "\n" name " ") -> rax = the number after the
+; key in <root><file> (up to 4095 bytes read), 0 if none.
+ma_stat:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r13, rsi
+    mov     r8, rdi
+    lea     r10, [rel tp_cg_path]
+    xor     r9d, r9d
+    mov     rdi, r8
+    mov     r8, [rel tp_cg_root]
+    test    r8, r8
+    jnz     .root
+    lea     r8, [rel s_cg_root]
+.root:
+    call    cg_cat
+    mov     r8, rdi
+    call    cg_cat
+    xor     r12d, r12d
+    cmp     r9, CG_PATH_BYTES
+    jae     .out
+    mov     byte [r10 + r9], 0
+    mov     rdi, r10
+    call    sys_openat_ro
+    test    rax, rax
+    js      .out
+    mov     rbx, rax
+    mov     rdi, rax
+    lea     rsi, [rel mem_stat_buf]
+    mov     edx, 4095
+    mov     eax, SYS_read
+    syscall
+    push    rax
+    mov     rdi, rbx
+    call    sys_close
+    pop     rax
+    test    rax, rax
+    jle     .out
+    lea     rsi, [rel mem_stat_buf]
+    mov     byte [rsi + rax], 0
+    mov     rdi, r13
+    call    ma_find
+    test    rax, rax
+    jz      .out
+    mov     rdi, rax
+    call    parse_u64
+    mov     r12, rax
+.out:
+    mov     rax, r12
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 section .rodata
 %ifdef TP_PROF
 pr_kind: db "prof kind ", 0
@@ -2962,6 +3169,17 @@ s_pl_none:  db "none", 10, 0
 s_pl_comma: db ",", 0
 s_pl_nl:    db 10, 0
 s_cg_root:  db CGROUP_ROOT, 0
+s_meminfo:      db "/proc/meminfo", 0
+s_memavail:     db "MemAvailable:", 0
+s_cg_mmax:      db "/memory.max", 0
+s_cg_mcur:      db "/memory.current", 0
+s_cg_mstat:     db "/memory.stat", 0
+s_cg_inact:     db 10, "inactive_file ", 0
+s_cg1_lim:      db "/memory/memory.limit_in_bytes", 0
+s_cg1_use:      db "/memory/memory.usage_in_bytes", 0
+s_cg1_stat:     db "/memory/memory.stat", 0
+s_cg1_inact:    db 10, "total_inactive_file ", 0
+s_mempty:       db 0
 s_proc_cg:  db PROC_CGROUP, 0
 s_cg_none:  db 0
 s_cg_v2:    db "/cpu.max", 0
@@ -3075,3 +3293,4 @@ tp_proc_cg:   resq 1                    ; tp_set_proc_cgroup value (0 = default)
 tp_cg_path:   resb CG_PATH_BYTES
 tp_cg_proc:   resb CG_PROC_BYTES
 tp_cg_buf:    resb 64
+mem_stat_buf: resb 4096                 ; mem_avail: a cgroup memory.stat
