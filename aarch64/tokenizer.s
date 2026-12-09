@@ -23,6 +23,7 @@
         .global tok_build_chat_prompt
         .global tok_write_stdout
         .global tok_tpl_close
+        .global g_bpe_bos
 
 .macro  ADDR reg, sym
         adrp    \reg, \sym
@@ -340,6 +341,18 @@ tok_build_chat_prompt:
         bl      tok_spm_raw
         b       .Lcp_ret
 12:
+        ADDR    x9, g_bpe_bos                   // tekken (Nemotron 3): the BOS first
+        ldr     x10, [x9]
+        cbz     x10, 13f
+        cbz     x3, 13f
+        sub     w10, w10, #1
+        str     w10, [x2], #4
+        sub     x3, x3, #1
+        bl      tok_encode_bpe
+        tbnz    x0, #63, .Lcp_ret
+        add     x0, x0, #1
+        b       .Lcp_ret
+13:
         bl      tok_encode_bpe
         b       .Lcp_ret
 
@@ -1248,6 +1261,8 @@ g_tie_date:                                     // TIE_DATE (main.s), or 0
         .skip   8
 tpl_datebuf:                                    // tpl_date
         .skip   16
+g_bpe_bos:                                      // 1 + the BOS id a --raw BPE prompt starts with, 0: none
+        .skip   8                               // (gg_plan: tekken; loader.s clears it)
 
         .data
         .balign 8

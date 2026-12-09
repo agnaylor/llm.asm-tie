@@ -69,6 +69,7 @@
         .global conv4_step_avx2
         .global deltanet_head_avx2
         .global ssm_scan_head
+        .global relu2_f32
         .global vec_add_avx2
         .global argmax_f32
         .global sample_top_p
@@ -1068,6 +1069,32 @@ ssm_scan_head:
 4:
         ret
         .size ssm_scan_head, . - ssm_scan_head
+
+// ----------------------------------------------------------------------------
+// void relu2_f32(float *x, uint64 n): x[i] = max(x[i], 0)^2 in place (Nemotron-H's
+// FFN: relu, then the square; one multiply per element, any width gives the same
+// bytes). n a multiple of 16. Leaf; clobbers x0, x1, v0-v4.
+// ----------------------------------------------------------------------------
+        .type relu2_f32, %function
+relu2_f32:
+        movi    v4.2d, #0
+1:
+        cbz     x1, 2f
+        ld1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x0]
+        fmax    v0.4s, v0.4s, v4.4s
+        fmax    v1.4s, v1.4s, v4.4s
+        fmax    v2.4s, v2.4s, v4.4s
+        fmax    v3.4s, v3.4s, v4.4s
+        fmul    v0.4s, v0.4s, v0.4s
+        fmul    v1.4s, v1.4s, v1.4s
+        fmul    v2.4s, v2.4s, v2.4s
+        fmul    v3.4s, v3.4s, v3.4s
+        st1     {v0.4s, v1.4s, v2.4s, v3.4s}, [x0], #64
+        sub     x1, x1, #16
+        b       1b
+2:
+        ret
+        .size relu2_f32, . - relu2_f32
 
 // ----------------------------------------------------------------------------
         .type vec_add_avx2, %function

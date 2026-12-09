@@ -361,6 +361,8 @@ model_load:
         str     xzr, [x13]
         ADDR    x13, g_tok_tpl                  // the built-in Qwen template (tokenizer.s)
         str     xzr, [x13]
+        ADDR    x13, g_bpe_bos                  // no BOS before --raw text (tokenizer.s)
+        str     xzr, [x13]
         ldr     x9, [x19, #CTX_N_LAYERS]
         str     x9, [x19, #CTX_N_FULL]
         ldr     x9, [x19, #CTX_VOCAB_SIZE]

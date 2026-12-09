@@ -1851,6 +1851,8 @@ transformer_forward:
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
+        ldrb    w9, [x27, #LT_NOFFN]            // Nemotron-H: a mixer with no FFN block
+        cbnz    w9, .Ltf_next_layer
 
         // 3h. Post-attention RMSNorm + SwiGLU MLP + residual
         ldr     x0, [x19, #CTX_BUF_XB]
@@ -1866,6 +1868,20 @@ transformer_forward:
         bl      moe_ffn
         b       2f
 1:
+        ldr     w9, [x19, #CTX_AFLAGS]          // Nemotron-H: up, relu(x)^2, down
+        tbz     w9, #4, 3f                      // (AF_RELU2)
+        SET_WT  LT_WT_GU
+        ldr     x0, [x27, #LT_SLOT + 4*8]
+        ldr     x1, [x19, #CTX_BUF_XB]
+        ldr     x2, [x19, #CTX_BUF_GATE]
+        ldr     x3, [x19, #CTX_HIDDEN_DIM]
+        ldr     x4, [x19, #CTX_DIM]
+        bl      tp_matmul_q8_0
+        ldr     x0, [x19, #CTX_BUF_GATE]
+        ldr     x1, [x19, #CTX_HIDDEN_DIM]
+        bl      relu2_f32
+        b       4f
+3:
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]       // gate_proj rows, then up_proj rows
         ldr     x1, [x19, #CTX_BUF_XB]
@@ -1879,7 +1895,7 @@ transformer_forward:
         ldr     x1, [x19, #CTX_BUF_UP]
         ldr     x2, [x19, #CTX_HIDDEN_DIM]
         bl      silu_mul_avx2
-
+4:
         SET_WT  LT_WT_DOWN
         ldr     x0, [x27, #LT_SLOT + 5*8]       // down_proj
         ldr     x1, [x19, #CTX_BUF_GATE]
@@ -1893,6 +1909,7 @@ transformer_forward:
         ldr     x2, [x19, #CTX_DIM]
         bl      vec_add_avx2
 
+.Ltf_next_layer:
         ldr     x9, [sp, #TF_L]
         add     x9, x9, #1
         str     x9, [sp, #TF_L]
@@ -2218,6 +2235,7 @@ tfb_setup:
         .equ    PH_DN_POST, 8                   // DeltaNet: z = silu(z) * o; quantize z
         .equ    PH_GM, 9                        // Gemma 4: gm_phase (gemma.inc)
         .equ    PH_SSM_POST, 10                 // Mamba-2: ssm_post_one; quantize z
+        .equ    PH_RELU2, 11                    // Nemotron-H FFN: relu(up)^2; quantize it
 
 .macro  SLOTP reg, field
         ldr     \reg, [x19, #(\field - TFB_LO)]
@@ -2294,6 +2312,8 @@ tfb_phase_one:
         b.eq    .Lph_gm
         cmp     x23, #PH_SSM_POST
         b.eq    .Lph_ssm_post
+        cmp     x23, #PH_RELU2
+        b.eq    .Lph_relu2
 .Lph_in:
         SLOTP   x0, CTX_BUF_XB
         SLOTP   x1, CTX_BUF_X
@@ -2343,6 +2363,13 @@ tfb_phase_one:
         SLOTP   x1, CTX_BUF_UP
         ldr     x2, [x20, #CTX_HIDDEN_DIM]
         bl      silu_mul_avx2
+        SLOTP   x0, CTX_BUF_GATE
+        ldr     x1, [x20, #CTX_HIDDEN_DIM]
+        b       .Lph_quant
+.Lph_relu2:
+        SLOTP   x0, CTX_BUF_GATE
+        ldr     x1, [x20, #CTX_HIDDEN_DIM]
+        bl      relu2_f32
         SLOTP   x0, CTX_BUF_GATE
         ldr     x1, [x20, #CTX_HIDDEN_DIM]
         b       .Lph_quant
@@ -3444,6 +3471,8 @@ transformer_forward_batch:
         PROF_E 0
         TRC_E   TRC_K_O
 .Ltb_post:
+        ldrb    w9, [x27, #LT_NOFFN]            // Nemotron-H: a mixer with no FFN block (its
+        cbnz    w9, .Ltb_ffn_done               // output goes in with PH_RES_IN / PH_RES_FIN)
         mov     x0, #PH_POST
         PROF_B
         TRC_B   (TRC_K_PH+PH_POST)
@@ -3456,6 +3485,26 @@ transformer_forward_batch:
         bl      tfb_moe
         b       .Ltb_ffn_done
 .Ltb_dense_ffn:
+        ldr     w9, [x19, #CTX_AFLAGS]          // Nemotron-H: up, relu(x)^2, down
+        tbz     w9, #4, 1f                      // (AF_RELU2)
+        SET_WT  LT_WT_GU
+        ldr     x0, [x27, #LT_SLOT + 4*8]
+        ldr     x1, [x19, #CTX_HIDDEN_DIM]
+        ldr     x2, [x19, #CTX_DIM]
+        mov     x3, #CTX_BUF_GATE
+        PROF_B
+        TRC_B   TRC_K_GU
+        bl      tfb_mm
+        PROF_E 0
+        TRC_E   TRC_K_GU
+        mov     x0, #PH_RELU2
+        PROF_B
+        TRC_B   (TRC_K_PH+PH_SILU)
+        bl      tfb_run
+        PROF_E 1
+        TRC_E   (TRC_K_PH+PH_SILU)
+        b       2f
+1:
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]       // gate | up
         ldr     x1, [x19, #CTX_HIDDEN_DIM]
@@ -3473,6 +3522,7 @@ transformer_forward_batch:
         bl      tfb_run
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_SILU)
+2:
         SET_WT  LT_WT_DOWN
         ldr     x0, [x27, #LT_SLOT + 5*8]       // down
         ldr     x1, [x19, #CTX_DIM]
@@ -3640,6 +3690,8 @@ t_l2eps:
         .balign 8
 d_twenty:
         .double 20.0
+d_m110:
+        .double -110.0
 
 // ----------------------------------------------------------------------------
 // void proj_pieces(x0 layer-table entry): the pieces of the layer's projection
@@ -4232,10 +4284,16 @@ mamba_heads_range:
         ldr     d1, d_twenty
         fcmp    d0, d1
         b.gt    1f                              // softplus(v) = v (false on NaN)
+        ldr     d1, d_m110                      // below -110: log(1 + exp(v)) is 0 in f64
+        fcmp    d0, d1                          // (exp_f64 has no range below about -708)
+        b.mi    2f
         bl      exp_f64
         fmov    d1, #1.0
         fadd    d0, d0, d1
         bl      log_f64
+        b       1f
+2:
+        movi    d0, #0
 1:
         fcvt    s0, d0
         str     s0, [sp, #MH_DT]
@@ -4244,7 +4302,14 @@ mamba_heads_range:
         ldr     s1, [x9, x21, lsl #2]
         fcvt    d1, s1
         fmul    d0, d0, d1
+        ldr     d1, d_m110                      // dA: below -110, exp is 0 in f32
+        fcmp    d0, d1
+        b.mi    3f
         bl      exp_f64
+        b       4f
+3:
+        movi    d0, #0
+4:
         fcvt    s0, d0
         str     s0, [sp, #MH_DA]
 

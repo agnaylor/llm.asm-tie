@@ -466,6 +466,8 @@ arch_tpls:
         // 16 ChatML with an empty system turn, the reply opened by an empty
         // <think></think> (thinking off): Granite 4.2, Nemotron 3
         .quad   tc_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
+        // 17 template 16 after the BOS token <s> (Nemotron 3: add_bos_token)
+        .quad   tn_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -610,6 +612,13 @@ tg4_close:
         .byte   0
 
 tc_start:
+        TS      "<|im_start|>"
+        TT      "system\n"
+        TS      "<|im_end|>"
+        TT      "\n"
+        .byte   0
+tn_start:
+        TS      "<s>"
         TS      "<|im_start|>"
         TT      "system\n"
         TS      "<|im_end|>"

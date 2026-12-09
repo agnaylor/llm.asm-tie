@@ -123,7 +123,8 @@
         .equ    GG_TPLH,        408             // FNV-1a of the chat template
         .equ    GG_KIDX,        416             // index in gg_keys of the key being read
         .equ    GG_PRE,         424             // tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
-                                                // 4 smollm / refact, 5 gpt-4o, 6 dbrx, 7 granite-docling
+                                                // 4 smollm / refact, 5 gpt-4o, 6 dbrx, 7 granite-docling,
+                                                // 8 tekken / pixtral
         .equ    GG_TPLK,        432             // the chat template's kind (gg_tpl_sniff, ARCH_TPL_*), 0: none known
         .equ    GG_SPM,         440             // 1: tokenizer.ggml.model llama (SentencePiece), 0: gpt2
         .equ    GG_SC_OFF,      448             // SentencePiece scores: file offset of the first, count
@@ -156,7 +157,9 @@
         .equ    GG_YARN,        888             // qwen3: 1 rope.scaling.type yarn
         .equ    GG_YS,          896             // its rope.scaling.factor (f32 bits)
         .equ    GG_YOCTX,       904             // its rope.scaling.original_context_length
-        .equ    GG_SIZE,        912
+        .equ    GG_NEMO,        912             // 1: nemotron_h, 2: nemotron_h_moe (GG_ARCH GA_GRANITEH)
+        .equ    GG_NMLAYERS,    920             // nemotron: the engine's layers (a mixer, its FFN block)
+        .equ    GG_SIZE,        928
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -590,6 +593,73 @@ gg_alias9:
 9:
         ret
 
+// gg_alias_nm(x0 name, x1 length) -> x0, x1: a nemotron_h.* or nemotron_h_moe.* name
+// as the same key under granitehybrid. (a copy in gg_name, names up to 63 bytes), else
+// the name as it is. Leaf; clobbers x9-x15.
+gg_alias_nm:
+        ADDR    x12, gg_s_nemoh
+        mov     x13, #15                        // "nemotron_h_moe."
+        cmp     x1, x13
+        b.ls    3f
+        mov     x9, #0
+1:
+        ldrb    w10, [x0, x9]
+        ldrb    w11, [x12, x9]
+        cmp     w10, w11
+        b.ne    3f
+        add     x9, x9, #1
+        cmp     x9, x13
+        b.lo    1b
+        b       5f
+3:
+        mov     x13, #10                        // "nemotron_h", then a dot
+        cmp     x1, #11
+        b.ls    9f
+        mov     x9, #0
+4:
+        ldrb    w10, [x0, x9]
+        ldrb    w11, [x12, x9]
+        cmp     w10, w11
+        b.ne    9f
+        add     x9, x9, #1
+        cmp     x9, x13
+        b.lo    4b
+        ldrb    w10, [x0, x13]
+        cmp     w10, #'.'
+        b.ne    9f
+        add     x13, x13, #1
+5:
+        sub     x14, x1, x13                    // the rest after the prefix
+        add     x15, x14, #14                   // "granitehybrid." + rest
+        cmp     x15, #63
+        b.hi    9f
+        ADDR    x12, gg_s_graniteh
+        ADDR    x11, gg_name
+        mov     x9, #0
+6:
+        ldrb    w10, [x12, x9]
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        cmp     x9, #13
+        b.lo    6b
+        mov     w10, #'.'
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        add     x12, x0, x13
+7:
+        cbz     x14, 8f
+        ldrb    w10, [x12], #1
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        sub     x14, x14, #1
+        b       7b
+8:
+        strb    wzr, [x11, x9]
+        mov     x0, x11
+        mov     x1, x15
+9:
+        ret
+
 // gg_strlen(x0 NUL-terminated) -> x0. Leaf; clobbers x9, x10.
 gg_strlen:
         mov     x9, x0
@@ -703,6 +773,14 @@ gg_parse:
         bl      gg_alias9
         mov     x24, x0
 49:
+        ldr     x9, [x20, #GG_NEMO]             // nemotron_h(_moe): its keys are read as the
+        cbz     x9, 48f                         // granitehybrid ones (gg_alias_nm)
+        mov     x0, x24
+        mov     x1, x25
+        bl      gg_alias_nm
+        mov     x24, x0
+        mov     x25, x1
+48:
         ADDR    x26, gg_keys
         mov     x27, #0                         // key index
 5:
@@ -1015,6 +1093,25 @@ gg_parse:
         bl      gg_eq
         mov     x9, #GA_GRANITEH
         cbnz    x0, 92f
+        mov     x0, x24                         // nemotron_h: granitehybrid's layers one block
+        mov     x1, x25                         // each (GG_NEMO 1), nemotron_h_moe: experts in
+        ADDR    x2, gg_s_nemoh                  // the FFN blocks (2)
+        mov     x3, #10
+        bl      gg_eq
+        mov     x10, #1
+        cbnz    x0, 96f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_nemoh
+        mov     x3, #14
+        bl      gg_eq
+        mov     x10, #2
+        cbz     x0, 97f
+96:
+        str     x10, [x20, #GG_NEMO]
+        mov     x9, #GA_GRANITEH
+        b       92f
+97:
         FAIL    gg_e_arch
 92:
         str     x9, [x20, #GG_ARCH]
@@ -1161,6 +1258,20 @@ gg_parse:
         mov     x3, #6
         bl      gg_eq
         mov     x9, #4
+        cbnz    x0, 1f
+        mov     x0, x24                         // tekken / pixtral (Nemotron 3): o200k's expression
+        mov     x1, x25                         // without contractions, one digit at a time, and
+        ADDR    x2, gg_s_tekken                 // the whole-token rule (llama.cpp's TEKKEN)
+        mov     x3, #6
+        bl      gg_eq
+        mov     x9, #8
+        cbnz    x0, 1f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_pixtral
+        mov     x3, #7
+        bl      gg_eq
+        mov     x9, #8
         cbnz    x0, 1f
         mov     x0, x24                         // Phi-4-mini: o200k's expression (pretok.s)
         mov     x1, x25
@@ -1461,6 +1572,11 @@ gg_parse:
         cmp     x27, #9
         b.hs    1f
         add     x27, x27, #1
+        cmp     x27, #4                         // nemotron_h: feed_forward_length per layer
+        b.ne    12f                             // (0: a Mamba-2 or attention block)
+        ldr     x9, [x20, #GG_NEMO]
+        cbnz    x9, .Lkv_gm_ff
+12:
         cmp     x27, #6                         // head_count_kv: KV heads per layer (an array),
         b.ne    2f                              // or one number for every layer
         ldr     x9, [x20, #GG_HAVE]
@@ -1544,8 +1660,17 @@ gg_parse:
 140:
         cmp     x11, #GA_GRANITEH               // granitehybrid: and its scales and the five
         b.ne    141f                            // ssm keys (16..20)
-        orr     x12, x12, #(0xF << KEY_GSCALE)
         orr     x12, x12, #(0x1F << KEY_Q35_FIRST)
+        ldr     x10, [x20, #GG_NEMO]            // nemotron_h: no scales, no RoPE base (its
+        cbnz    x10, 142f                       // attention has no RoPE)
+        orr     x12, x12, #(0xF << KEY_GSCALE)
+        b       141f
+142:
+        bic     x12, x12, #(1 << 9)
+        tbnz    x9, #9, 141f
+        movz    w10, #0x4000                    // (10000.0 for the tables nothing reads)
+        movk    w10, #0x461C, lsl #16
+        str     x10, [x20, #GG_THETA]
 141:
         ldr     x10, [x20, #GG_SPM]             // SentencePiece: scores, no merges, any
         cbz     x10, 14f                        // pre-tokenizer (llama.cpp reads none)
@@ -1688,6 +1813,14 @@ gg_parse:
 142:
         FAIL    gg_e_template
 143:
+        ldr     x9, [x20, #GG_NEMO]             // nemotron_h: ChatML with <think></think> after
+        cbz     x9, 1f                          // its BOS (17)
+        ldr     x9, [x20, #GG_TPLK]
+        cmp     x9, #16
+        b.ne    1f
+        mov     x9, #17
+        str     x9, [x20, #GG_TPLK]
+1:
         // ---- tensor table ----
         ldr     x22, [x20, #GG_NT]
 .Ltn:
@@ -1791,6 +1924,9 @@ gg_parse:
         cmp     x9, #GA_GRANITEH                // Mamba-2 layer and one number for the others;
         b.ne    1f                              // no experts, no RoPE (Granite 4.0-H dense)
         ldr     x9, [x20, #GG_GHEXP]
+        ldr     x10, [x20, #GG_NEMO]            // (nemotron_h_moe: experts)
+        cmp     x10, #2
+        csel    x9, xzr, x9, eq
         ldr     x10, [x20, #GG_GHROPE]
         orr     x9, x9, x10
         cbnz    x9, 3f
@@ -1813,7 +1949,59 @@ gg_parse:
 5:
         cbz     x13, 3f
         str     x13, [x20, #GG_HEADS_KV]
+        ldr     x9, [x20, #GG_NEMO]
+        cbz     x9, 1f
+        cmp     x9, #2                          // nemotron_h_moe: experts not yet
+        b.eq    9f
+        // nemotron_h: a layer is attention (KV heads), FFN (a width) or Mamba-2
+        // (neither). An FFN block joins the mixer before it as one engine layer
+        // (gg_nm_map: the mixer's layer, then the FFN's or 0xFF); every FFN block
+        // has one width (GG_FF), a multiple of 32
+        ldr     x10, [x20, #GG_GM_NFF]
+        ldr     x11, [x20, #GG_BLOCKS]
+        cmp     x10, x11
+        b.ne    6f
+        ldr     x15, [x20, #GG_FF]
+        cbz     x15, 6f
+        tst     x15, #31
+        b.ne    6f
+        ADDR    x12, gg_gm_kvh
+        ADDR    x13, gg_gm_ffa
+        ADDR    x14, gg_nm_map
+        mov     x9, #0                          // file layer
+        mov     x10, #0                         // engine layers
+        mov     x16, #-1                        // the engine layer that may take an FFN block
+7:
+        cmp     x9, x11
+        b.hs    8f
+        ldrb    w17, [x12, x9]
+        ldr     w0, [x13, x9, lsl #2]
+        cbz     w0, 71f
+        cbnz    w17, 6f                         // attention and an FFN width: not one block
+        cmp     x0, x15
+        b.ne    6f
+        tbnz    x16, #63, 6f                    // an FFN block with no mixer before it
+        add     x1, x14, x16, lsl #1
+        strb    w9, [x1, #1]
+        mov     x16, #-1
+        b       72f
+71:
+        add     x1, x14, x10, lsl #1
+        strb    w9, [x1]
+        mov     w2, #0xFF
+        strb    w2, [x1, #1]
+        mov     x16, x10
+        add     x10, x10, #1
+72:
+        add     x9, x9, #1
+        b       7b
+8:
+        str     x10, [x20, #GG_NMLAYERS]
         b       1f
+9:
+        FAIL    gg_e_nmmoe
+6:
+        FAIL    gg_e_nm
 3:
         FAIL    gg_e_gh
 1:
@@ -1861,6 +2049,11 @@ gg_parse:
         str     w13, [x10], #4
         subs    x12, x12, #1
         b.ne    20b
+        ldr     x9, [x20, #GG_NEMO]             // nemotron_h: a mixer and its FFN block are
+        cbz     x9, 1f                          // one layer of the engine
+        ldr     x9, [x20, #GG_NMLAYERS]
+        str     w9, [x23, #HDR_N_LAYERS]
+1:
         ldr     x9, [x20, #GG_TOK_N]
         str     w9, [x23, #HDR_VOCAB_SIZE]
         ldr     x9, [x20, #GG_CTX_LEN]          // the file's context, at most 2^20
@@ -3226,7 +3419,13 @@ gg_plan:
         b.eq    1f
         mov     w11, #(AF_NO_QKNORM | AF_NO_ROPE) // granitehybrid: granite's scales, no RoPE
         cmp     x9, #GA_GRANITEH
-        b.eq    1f
+        b.ne    3f
+        ldr     x12, [x20, #GG_NEMO]            // nemotron_h: no scales; FFN up, ReLU^2, down
+        cbz     x12, 1f
+        mov     w10, #ARCH_QWEN2
+        mov     w11, #(AF_NO_QKNORM | AF_NO_ROPE | AF_RELU2)
+        b       1f
+3:
         mov     w10, #ARCH_QWEN2                // qwen2: NeoX RoPE as Qwen3
         mov     w11, #AF_NO_QKNORM
         cmp     x9, #GA_PHI3
@@ -3299,10 +3498,30 @@ gg_plan:
         csel    x10, x11, x10, eq
         ADDR    x11, g_tok_gpt2
         str     x10, [x11]
-        cmp     x9, #5                          // gpt-4o: its own expression (pretok.s)
-        cset    x10, eq
+        cmp     x9, #5                          // gpt-4o: its own expression (pretok.s); tekken:
+        cset    x10, eq                         // without contractions, single digits (2)
+        cmp     x9, #8
+        mov     x11, #2
+        csel    x10, x11, x10, eq
         ADDR    x11, g_tok_gpt4o
         str     x10, [x11]
+        b.ne    26f                             // tekken: a BOS before --raw text too (llama.cpp's
+        ldr     x10, [x20, #GG_HAVE]            // add_bos for tekken, unless the file says no)
+        tbz     x10, #KEY_ADDBOS, 261f
+        ldr     x11, [x20, #GG_ADDBOS]
+        cbz     x11, 26f
+261:
+        mov     x11, #1                         // bos_token_id (1 unless the file names another)
+        tbz     x10, #KEY_BOS, 262f
+        ldr     x11, [x20, #GG_BOS]
+262:
+        ldr     x12, [x19, #CTX_VOCAB_SIZE]
+        cmp     x11, x12
+        b.hs    26f
+        add     x11, x11, #1
+        ADDR    x12, g_bpe_bos
+        str     x11, [x12]
+26:
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_PHI3
         b.eq    .Lgp_phi3_rope
@@ -3671,10 +3890,17 @@ gg_plan:
         mov     x10, #0
         mov     x11, #0
         ldr     x12, [x19, #CTX_N_LAYERS]
+        ADDR    x14, gg_nm_map
+        ldr     x15, [x20, #GG_NEMO]
 1:
         cmp     x10, x12
         b.hs    2f
-        ldrb    w13, [x9, x10]
+        mov     x13, x10                        // (nemotron_h: its mixer's file layer)
+        cbz     x15, 3f
+        add     x13, x14, x10, lsl #1
+        ldrb    w13, [x13]
+3:
+        ldrb    w13, [x9, x13]
         cmp     w13, #0
         cinc    x11, x11, eq
         add     x10, x10, #1
@@ -3684,13 +3910,26 @@ gg_plan:
         sub     x11, x12, x11
         str     x11, [x19, #CTX_N_FULL]
 .Lgp_gh_layer:
+        ldr     x9, [x20, #GG_NEMO]             // nemotron_h: the mixer's tensors are those of
+        cbz     x9, 1f                          // file layer gg_nm_map[layer]
+        ADDR    x9, gg_nm_map
+        add     x9, x9, x22, lsl #1
+        ldrb    w9, [x9]
+        mov     x10, #TN_PER_LAYER
+        mul     x23, x9, x10
+1:
         str     xzr, [x24, #LT_NPC]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
         PLAN_VEC 0, x25, 0                      // attn_norm
+        ldr     x9, [x20, #GG_NEMO]             // (nemotron_h: the FFN block's attn_norm, below)
+        cbnz    x9, 1f
         PLAN_VEC 3, x25, 1                      // ffn_norm
+1:
         ADDR    x9, gg_gm_kvh
-        ldrb    w9, [x9, x22]
+        mov     x10, #TN_PER_LAYER              // (the mixer's file layer)
+        udiv    x10, x23, x10
+        ldrb    w9, [x9, x10]
         cbz     w9, .Lgp_gh_ssm
         str     xzr, [x24, #LT_TYPE]
         add     x9, x27, x28, lsl #1
@@ -3778,7 +4017,10 @@ gg_plan:
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_OUT]
 .Lgp_gh_ffn:
+        ldr     x9, [x20, #GG_NEMO]
+        cbnz    x9, .Lgp_nm_ffn
         PLAN_FFN
+.Lgp_gh_next:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
         add     x22, x22, #1
@@ -3788,6 +4030,53 @@ gg_plan:
         b       .Lgp_emb
 .Lgp_ssm:
         FAIL    gg_e_ssm
+        // nemotron_h: the FFN block after the mixer (gg_nm_map), its attn_norm as the
+        // layer's post norm, then up (slot 4: hidden rows, no gate) and down; none:
+        // LT_NOFFN
+.Lgp_nm_ffn:
+        ADDR    x9, gg_nm_map
+        add     x9, x9, x22, lsl #1
+        ldrb    w9, [x9, #1]
+        mov     w10, #1
+        cmp     w9, #0xFF
+        b.eq    1f
+        mov     x10, #TN_PER_LAYER
+        mul     x23, x9, x10
+        ADDR    x11, gg_tens                    // a gate: not this FFN
+        add     x12, x23, #8
+        mov     x13, #TN_SIZE
+        madd    x11, x12, x13, x11
+        ldr     x11, [x11, #TN_SEEN]
+        cbnz    x11, 2f
+        PLAN_VEC 0, x25, 1                      // the FFN block's attn_norm
+        PLAN_RUN 0, 9, x26, x25                 // ffn_up [dim, hidden]
+        ldr     x9, [sp, #PL_RT]
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x26
+        mov     x1, x25
+        add     x2, x24, #LT_SLOT + 4 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_GU]
+        mov     x0, x26
+        mov     x1, x25
+        PLAN_Q6 2, 1
+        PLAN_SEG 0, 10, x25, x26                // ffn_down [hidden, dim]
+        mov     x0, x25
+        mov     x1, x26
+        add     x2, x24, #LT_SLOT + 5 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_DOWN]
+        mov     x0, x25
+        mov     x1, x26
+        PLAN_Q6 3, 1
+        mov     w10, #0
+1:
+        strb    w10, [x24, #LT_NOFFN]
+        b       .Lgp_gh_next
+2:
+        FAIL    gg_e_nm
 
         // gemma4: no arch_qk; the global layers' shape and RoPE (rope_freqs.weight:
         // their key_length / 2 divisors, g_gm_ropeff), the window, the scales
@@ -5346,6 +5635,77 @@ gg_q8_rows:
         ret
         .size gg_q8_rows, . - gg_q8_rows
 
+// gg_q5_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF Q5_0 rows (K/32 blocks of
+// an fp16 d, 32 high bits, 16 bytes of low nibbles; weight j = d * (q_j - 16))
+// to the engine's Q8_0 rows with no arithmetic but the integers: q8 = q - 16
+// (it fits), the block's own d. Leaf; clobbers x0-x2, x9-x13, v0-v7, v16-v20.
+        .type gg_q5_rows, %function
+gg_q5_rows:
+        lsr     x9, x3, #5                      // blocks per row
+        cbz     x2, 3f
+        ADDR    x12, gg_q5_tab
+        ld1     {v16.16b, v17.16b, v18.16b}, [x12] // byte selectors (low, high half), bit masks
+        movi    v19.16b, #0x10
+        movi    v20.16b, #0x0F
+1:
+        add     x10, x1, x3                     // scales of this row
+        mov     x11, x9
+2:
+        ldrh    w12, [x0]
+        ldur    w13, [x0, #2]                   // qh
+        ldur    q0, [x0, #6]                    // qs
+        add     x0, x0, #22
+        fmov    s1, w13
+        tbl     v2.16b, {v1.16b}, v16.16b       // byte j / 8 of qh in lane j (j < 16)
+        tbl     v3.16b, {v1.16b}, v17.16b       // byte 2 + j / 8 (elements 16..31)
+        cmtst   v2.16b, v2.16b, v18.16b         // bit j % 8 of it
+        cmtst   v3.16b, v3.16b, v18.16b
+        and     v2.16b, v2.16b, v19.16b
+        and     v3.16b, v3.16b, v19.16b
+        and     v4.16b, v0.16b, v20.16b
+        ushr    v5.16b, v0.16b, #4
+        orr     v4.16b, v4.16b, v2.16b
+        orr     v5.16b, v5.16b, v3.16b
+        sub     v4.16b, v4.16b, v19.16b
+        sub     v5.16b, v5.16b, v19.16b
+        stp     q4, q5, [x1], #32
+        strh    w12, [x10], #2
+        subs    x11, x11, #1
+        b.ne    2b
+        mov     x1, x10
+        subs    x2, x2, #1
+        b.ne    1b
+3:
+        ret
+        .size gg_q5_rows, . - gg_q5_rows
+
+// gg_d_q5_0: a Q5_0 block -> 32 float32 weights d * (q - 16) (one product each;
+// gg_item's rows as floats). Leaf.
+gg_d_q5_0:
+        ldr     h0, [x0]
+        fcvt    s0, h0
+        ldur    w2, [x0, #2]
+        mov     x3, #0
+1:
+        and     x4, x3, #15
+        add     x5, x0, #6
+        ldrb    w5, [x5, x4]
+        cmp     x3, #16
+        lsr     w6, w5, #4
+        csel    w5, w6, w5, hs
+        and     w5, w5, #15
+        lsr     w6, w2, w3
+        and     w6, w6, #1
+        orr     w5, w5, w6, lsl #4
+        sub     w5, w5, #16
+        scvtf   s1, w5
+        fmul    s1, s1, s0
+        str     s1, [x1, x3, lsl #2]
+        add     x3, x3, #1
+        cmp     x3, #32
+        b.lo    1b
+        ret
+
 // gg_mx_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF MXFP4 rows (K/32 blocks of
 // an E8M0 byte and 16 code bytes) to the engine's (mx.inc): the code bytes of
 // the row, then its K/32 scale bytes. No arithmetic. Leaf; clobbers x0-x2,
@@ -5520,8 +5880,9 @@ gg_tokenizer:
 40:
         mov     x11, #((MODEL_HT_MASK + 1) * 16)
         add     x0, x10, x11
-        ldr     x11, [x20, #GG_PRE]             // llama-bpe: | whole-token hash (ignore_merges)
+        ldr     x11, [x20, #GG_PRE]             // llama-bpe, tekken: | whole-token hash (ignore_merges)
         cmp     x11, #1
+        ccmp    x11, #8, #4, ne
         b.ne    1f
         mov     x11, #(4 << TOK_WHOLE_BITS)
         add     x0, x0, x11
@@ -5538,6 +5899,7 @@ gg_tokenizer:
         ldp     x9, x10, [sp], #32
         ldr     x11, [x20, #GG_PRE]
         cmp     x11, #1
+        ccmp    x11, #8, #4, ne
         b.ne    3f
         mov     x11, #((MODEL_HT_MASK + 1) * 16)
         add     x11, x11, x10
@@ -6742,6 +7104,8 @@ gg_s_smollm:    .ascii  "smollm"
 gg_s_refact:    .ascii  "refact"
 gg_s_phi3:      .ascii  "phi3"
 gg_s_gpt4o:     .ascii  "gpt-4o"
+gg_s_tekken:    .ascii  "tekken"
+gg_s_pixtral:   .ascii  "pixtral"
 gg_n_ropes:     .asciz  "rope_factors_short.weight"
 gg_n_ple:       .asciz  "per_layer_token_embd.weight"
 gg_n_plep:      .asciz  "per_layer_model_proj.weight"
@@ -6920,6 +7284,7 @@ gg_k163:        .asciz  "granitehybrid.ssm.inner_size"
 gg_k164:        .asciz  "granitehybrid.expert_count"
 gg_k165:        .asciz  "granitehybrid.rope.scaling.finetuned"
 gg_s_graniteh:  .ascii  "granitehybrid"
+gg_s_nemoh:     .ascii  "nemotron_h_moe."
 gg_s_dbrx:      .ascii  "dbrx"
 gg_s_gdocl:     .ascii  "granite-docling"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
@@ -7010,8 +7375,13 @@ gg_x52:         .asciz  "ssm_d"
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
-        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 0xFF
+        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 6, MF_GG_Q5_0, 0xFF
 // GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
+        .balign 16
+gg_q5_tab:                                      // gg_q5_rows: tbl selectors, then bit masks
+        .byte   0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1
+        .byte   2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3
+        .byte   1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
 gg_type_names:
         .byte   0
         .asciz  "F32"
@@ -7075,6 +7445,8 @@ gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is no
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
 gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
 gg_e_gh:        .asciz  "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)\n"
+gg_e_nmmoe:     .asciz  "error: unsupported nemotron_h_moe file (Nemotron-H with experts: not yet)\n"
+gg_e_nm:        .asciz  "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)\n"
 gg_e_ssm:       .asciz  "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads)\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
@@ -7093,7 +7465,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
         .global gg_conv
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
-        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows
+        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -7112,6 +7484,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     gg_d_bf16, 0, 64, 32, 0         // BF16
         FMT     0, 0, 210, 256, 208             // Q6_K kept (fast mode)
         FMT     0, 0, 17, 32, 0                 // MXFP4 kept (gpt-oss's experts)
+        FMT     gg_d_q5_0, 0, 22, 32, 0         // Q5_0 (to Q8_0 rows: gg_q5_rows)
 gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, gg_k8, gg_k9
                 .quad   gg_k10, gg_k11, gg_k12, gg_k13, gg_k14, gg_k15, gg_k16, gg_k17, gg_k18, gg_k19
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
@@ -7200,6 +7573,8 @@ g_gg:
         .skip   GG_SIZE
 gg_name:
         .skip   64
+gg_nm_map:                                      // nemotron_h: per engine layer the file layers
+        .skip   MODEL_MAX_LAYERS * 2            // of its mixer and its FFN block (0xFF: none)
 gg_gm_kvh:                                      // gemma4: KV heads per layer
         .skip   MODEL_MAX_LAYERS + 1
 gg_gm_swa:                                      // gemma4: 1 for a sliding-window layer

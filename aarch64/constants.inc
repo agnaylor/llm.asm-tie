@@ -247,6 +247,7 @@
 .equ MF_GG_BF16,            10          //   BF16 -> float32 -> Q8_0 rows
 .equ MF_GG_Q6_KEEP,         11          //   Q6_K rows as the file has them (fast mode's copies, engine type 3)
 .equ MF_GG_MXFP4,           12          //   MXFP4 blocks -> MXFP4 rows (gpt-oss's experts, engine type 5; mx.inc)
+.equ MF_GG_Q5_0,            13          //   Q5_0 -> Q8_0 rows: q - 16 and the block's scale (no arithmetic)
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
@@ -419,6 +420,7 @@
 .equ AF_QKV_BIAS,           2           // q, k, v biases: layer slots 6, 7, 9
 .equ AF_ROPE_PAIRS,         4           // RoPE on adjacent pairs (llama.cpp's q / k row order)
 .equ AF_NO_ROPE,            8           // no position encoding in attention (Granite 4.0-H)
+.equ AF_RELU2,              16          // FFN: up, relu(x)^2, down, no gate (Nemotron-H; slot 4 = up rows)
 .equ TOK_WHOLE_BITS,        19          // slots of the whole-token hash (CTX_TOK_WHOLE)
 .equ TPL_ITEMS,             12          // items per chat template sequence (arch.s g_tpl_seq)
 .equ TPL_SEQS,              5           // sequences per template: start, user prefix, generation
@@ -463,6 +465,7 @@
 .equ LT_WT_DOWN,            123         //   down_proj
 .equ LT_WT_V,               124         //   v_proj when it is a matrix of its own (slot LT_V_SLOT), else LT_WT_FUSED
 .equ LT_WT_FUSED,           0xFF
+.equ LT_NOFFN,              125         // byte: 1 = no FFN block after the mixer (Nemotron-H)
 .equ LT_V_SLOT,             8           // slot of a separate v_proj (free in a full-attention layer)
 // W_proj of a Qwen3.5 layer in a GGUF file whose runs have different weight types in the engine
 // (attn_qkv with attn_gate; attn_q with attn_k, attn_v): the first run(s) are W_proj, each further

@@ -49,7 +49,9 @@
 //
 // with C = (?i:'s|'t|'re|'ve|'m|'ll|'d), in which the reference's case
 // folding lets 's be "'\u017F" (long s) too. Words split at a change from
-// lower to upper case; Lm, Lo and the marks belong to both halves.
+// lower to upper case; Lm, Lo and the marks belong to both halves. With
+// g_tok_gpt4o = 2 (tekken, pixtral: Nemotron 3) the same without C and with
+// \p{N} one digit at a time.
 // ============================================================================
 
         .arch   armv8.2-a
@@ -626,6 +628,10 @@ pretok_next:
 
         // x0 = end of the word: (?i:'s|'t|'re|'ve|'m|'ll|'d)?
 .Lpg_suffix:
+        ADDR    x9, g_tok_gpt4o                 // tekken (2): no contractions
+        ldr     x9, [x9]
+        cmp     x9, #2
+        b.eq    8f
         sub     x9, x20, x0                     // bytes left
         cmp     x9, #2
         b.lo    8f
@@ -801,7 +807,7 @@ g_tok_num3:                                     // 1 = numbers in runs of up to 
 g_tok_gpt2:                                     // 1 = digits alone, then GPT-2's expression (smollm,
                                                 // refact); 2 = GPT-2's expression (granite-docling);
         .quad   0                               // set at load
-g_tok_gpt4o:                                    // 1 = the gpt-4o expression (Phi-4-mini); set at load
+g_tok_gpt4o:                                    // 1 = the gpt-4o expression (Phi-4-mini), 2 = tekken; set at load
         .quad   0
 
         .section .rodata
