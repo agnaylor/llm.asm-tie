@@ -59,6 +59,13 @@ type Expect struct {
 	// connection to the server was made with; the measured tls event must
 	// equal it. Empty: the tls event, if any, is reported only.
 	TLSKey string
+	// ImageDigests: accepted Authenticode SHA-256s (hex) of the bare-metal
+	// image's BOOTX64.EFI (ImageDigestFile), checked against PCR 4's boot
+	// application events. Empty: reported with a warning.
+	ImageDigests []string
+	// ConfigSHA256: expected SHA-256 of the bare-metal image's LLM.CFG;
+	// empty: reported only.
+	ConfigSHA256 string
 	// Now: time for certificate validity; zero: now.
 	Now time.Time
 	// roots replaces AMD's roots (tests with a test-only signer).
@@ -232,8 +239,16 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 	value, _ := hex.DecodeString(ev.PCRs[strconv.Itoa(ev.PCR)])
 	r.PCRValue = value
 	base, err := hex.DecodeString(ev.PCRBase)
-	r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
-	r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	bare := ev.Kind == attest.KindBareMetal
+	if bare {
+		// measured by the firmware into a PCR that is zero at boot: no
+		// base to take on trust
+		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
+		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	} else {
+		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
+		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	}
 	replayed, err := attest.Replay(base, ev.Events)
 	r.add(err == nil && bytes.Equal(replayed, value), "events replay to the quoted PCR %d value", ev.PCR)
 	for _, e := range ev.Events {
@@ -244,6 +259,11 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 
 	// 3. The platform: AMD's signature over an SNP report that covers the AK.
 	verifyPlatform(r, ev, akPub, exp)
+	if bare {
+		verifyBareMetal(r, ev, exp)
+	} else if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
+		r.add(false, "boot image or LLM.CFG pinned, but the evidence is not from the bare-metal image")
+	}
 
 	// 4. What was measured against what the client expects.
 	verifyExpectations(r, ev, exp)
@@ -392,7 +412,7 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
 			r.add(m.Model.SHA256 != "" && events["model"].SHA256 == m.Model.SHA256,
 				"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
-			if exp.EngineSHA256 == "" && m.Reference.EngineSHA256 != "" && m.Reference.Platform == "linux/"+ev.Arch {
+			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" && m.Reference.EngineSHA256 != "" && m.Reference.Platform == "linux/"+ev.Arch {
 				r.add(events["engine"].SHA256 == m.Reference.EngineSHA256, "measured engine is the one the manifest's reference was recorded with")
 			}
 		}

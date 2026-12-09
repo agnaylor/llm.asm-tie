@@ -7,13 +7,17 @@
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
 // --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
-// (repeatable), --allow-no-platform, --fetch-certs.
+// (repeatable), --allow-no-platform, --fetch-certs; for the bare-metal
+// image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4) and
+// --config LLM.CFG. With --fetch-certs and --save, a VCEK fetched from AMD
+// is saved with the evidence.
 // Exit status 0 when every check passes, 1 when one fails, 2 on usage errors.
 package main
 
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -41,6 +45,8 @@ func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 type common struct {
 	manifest, engine, server string
 	snp, pcrs                list
+	efis, images             list
+	config                   string
 	noPlatform, fetch        bool
 	jsonOut                  bool
 }
@@ -54,6 +60,9 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
+	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 (repeatable)")
+	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode sha256 of BOOTX64.EFI, hex (repeatable)")
+	fs.StringVar(&c.config, "config", "", "bare metal: the expected LLM.CFG")
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
@@ -65,6 +74,22 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 			return e, err
 		}
 		e.Manifest = b
+	}
+	e.ImageDigests = append(e.ImageDigests, c.images...)
+	for _, f := range c.efis {
+		d, err := verify.ImageDigestFile(f)
+		if err != nil {
+			return e, fmt.Errorf("--efi %s: %v", f, err)
+		}
+		e.ImageDigests = append(e.ImageDigests, d)
+	}
+	if c.config != "" {
+		b, err := os.ReadFile(c.config)
+		if err != nil {
+			return e, err
+		}
+		s := sha256.Sum256(b)
+		e.ConfigSHA256 = hex.EncodeToString(s[:])
 	}
 	for _, p := range c.pcrs {
 		n, v, ok := strings.Cut(p, "=")
@@ -198,6 +223,15 @@ func cmdVerify(args []string) (bool, error) {
 	var ev attest.Evidence
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		return false, fmt.Errorf("evidence: %v", err)
+	}
+	if c.fetch && ev.Platform != nil && ev.Platform.VCEK == "" {
+		// the bare-metal image serves no VCEK: fetched here from AMD, and
+		// saved with the evidence so it can be checked offline
+		if err := verify.FillVCEK(&ev); err != nil {
+			fmt.Fprintln(os.Stderr, "tie-attest:", err)
+		} else if b, err := json.Marshal(&ev); err == nil {
+			raw = b
+		}
 	}
 	exp, err := c.expect(nonce)
 	if err != nil {

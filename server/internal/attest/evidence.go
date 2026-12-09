@@ -33,6 +33,31 @@ var (
 	OptionalEvents = []string{"draft", "kev", "tls"}
 )
 
+// KindBareMetal marks evidence from the bare-metal image on an Azure
+// confidential VM (x86/baremetal/platform/attest.asm): the firmware measured
+// LLM.CFG, the build manifest and the model into the PCR before the image
+// left boot services (EV_IPL events "tie:config", "tie:manifest",
+// "tie:model", each the SHA-256 of the file), the image itself is in PCR 4
+// (its Authenticode digest, measured by the firmware), and the TCG event
+// log comes with the evidence.
+const KindBareMetal = "baremetal"
+
+// BareMetalEvents are the bare-metal image's measurements, in order.
+var BareMetalEvents = []string{"config", "manifest", "model"}
+
+// CheckBareMetalEventNames: exactly BareMetalEvents, in order.
+func CheckBareMetalEventNames(events []Event) error {
+	if len(events) != len(BareMetalEvents) {
+		return fmt.Errorf("%d events, want %d", len(events), len(BareMetalEvents))
+	}
+	for i, n := range BareMetalEvents {
+		if events[i].Name != n {
+			return fmt.Errorf("event %d is %q, want %q", i, events[i].Name, n)
+		}
+	}
+	return nil
+}
+
 // TLSKeyDigest is the tls event's digest: SHA-256 of the certificate's
 // SubjectPublicKeyInfo (DER), so a renewed certificate for the same key
 // gives the same digest. A client compares it with the key its TLS
@@ -116,6 +141,11 @@ type Evidence struct {
 	// Build: the build manifest's bytes as the server read them (base64),
 	// so their SHA-256 can be compared with the manifest event.
 	Build []byte `json:"build,omitempty"`
+	// Kind: empty for the server, KindBareMetal for the bare-metal image.
+	Kind string `json:"kind,omitempty"`
+	// EventLog: the firmware's TCG event log (crypto-agile format) as it
+	// stood before ExitBootServices (bare metal).
+	EventLog []byte `json:"event_log,omitempty"`
 }
 
 // Replay extends the events onto base and returns the PCR value they give.
