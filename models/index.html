@@ -99,6 +99,20 @@
     </a>
   </div>
   <p class="note">Every container image: <code>curl -L trustedinference.ai/images</code>. Bare-metal images and checksums: <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>.</p>
+  <h2 id="your-chip">Slower than you expected?</h2>
+  <p>If TIE runs slower than you'd expect on your machine, the likely reason is that we don't recognize your chip yet, so it isn't using the speedups your chip supports. TIE knows the chips we've measured and picks the fastest settings for each one. On any other chip it plays it safe.</p>
+  <h3>How to tell</h3>
+  <p>Ask TIE what it sees. You need Python 3. On Linux, build TIE first with <code>make inference</code> (you'll need <code>make</code>, and GNU binutils on ARM64 or <code>nasm</code> on x86-64); on a Mac it builds and runs in Docker by itself.</p>
+  <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm &amp;&amp; cd llm.asm
+scripts/tie chip</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <p>It prints one line: the chip, the features TIE found on it, the settings it picked, and why. On ARM, this is the tell:</p>
+  <div class="cmd multi"><pre class="snippet"><code>cpu: arm64 · unknown (0x48/0xd01) · dotprod · kernels r2pf512 + q4r1 (fallback: chip not recognized)</code></pre></div>
+  <p>If it says <code>MIDR unreadable</code> instead, TIE couldn't read the chip's ID where you ran it, as happens in some containers; run it on the machine itself. On x86-64 TIE goes by which instructions the chip has rather than a list of chips, so the line never says this. If a recent x86 chip runs slow, the timings below still show whether another setting would help.</p>
+  <p>TIE prints the same line every time it starts, so the server's log has it too, as <code>engine cpu</code> <span class="badge warn">next release</span>.</p>
+  <h3>How to help</h3>
+  <p>Time every setting on your chip. This downloads a 1.1 GB test model once, answers the same prompt with each setting, checks that every answer is the same, and prints a report ready to paste. It can take half an hour on a big machine, and shows the time left as it goes.</p>
+  <div class="cmd multi"><pre class="snippet"><code>scripts/tie chip --bench</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <p>Then <a href="https://github.com/jpr5/llm.asm/issues/new?template=chip-support.yml">open a chip report</a> and paste what it printed. If a setting beats TIE's own pick, we'll add your chip so the next release picks it by itself. The Snapdragon 8 Elite got its entry this way: one person's numbers (<a href="https://github.com/jpr5/llm.asm/issues/3">issue #3</a>) took its prompt speed from 245 to 563 tokens a second, with the same answers word for word.</p>
 </main>
 <footer class="site-footer">
   <div class="wrap">
@@ -106,6 +120,8 @@
     <span><a href="https://github.com/jpr5/llm.asm">github.com/jpr5/llm.asm</a></span>
   </div>
 </footer>
+<script src="/terminal-hl.js?v=2" defer></script>
+<script src="/models.js?v=4" defer></script>
 <script src="/nav.js?v=1" defer></script>
 </body>
 </html>
