@@ -352,6 +352,7 @@ model_load:
         str     xzr, [x19, #CTX_EMB_MUL]        // (CTX_LOGIT_MUL too) no Granite scales
         str     wzr, [x19, #CTX_ATT_SCALE]
         str     wzr, [x19, #CTX_ROPE_AF]
+        str     xzr, [x19, #CTX_YARN_S]         // (CTX_YARN_OCTX too) no YaRN
         ADDR    x13, g_tok_num3                 // \p{N} one at a time (pretok.s)
         str     xzr, [x13]
         ADDR    x13, g_tok_gpt2                 // Qwen's expression, not GPT-2's (pretok.s)

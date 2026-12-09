@@ -132,8 +132,18 @@ class Bf16Ref:
             return (x / np.sqrt(np.mean(x.astype(np.float64) ** 2, axis=-1, keepdims=True) + eps)).astype(np.float32) * w
 
         inv = (1.0 / theta ** (np.arange(0, hd, 2, dtype=np.float64) / hd))
+        mscale = 1.0
+        if c.get("yarn"):                    # (factor, original context): llama.cpp's rope_yarn
+            fs, octx = c["yarn"]
+            corr = lambda beta: hd * np.log(octx / (beta * 2 * np.pi)) / (2 * np.log(theta))
+            lo, hi = max(0.0, np.floor(corr(32.0))), min(hd - 1.0, np.ceil(corr(1.0)))
+            y = np.clip((np.arange(hd // 2) - lo) / max(0.001, hi - lo), 0, 1)
+            mix = 1 - y
+            inv = inv * ((1 - mix) / fs + mix)
+            mscale = np.float32(1 + 0.1 * np.log(fs))
         ang = np.arange(N, dtype=np.float64)[:, None] * inv[None, :]
-        cos, sin = np.cos(ang).astype(np.float32)[:, None, :], np.sin(ang).astype(np.float32)[:, None, :]
+        cos = (np.cos(ang).astype(np.float32) * np.float32(mscale))[:, None, :]
+        sin = (np.sin(ang).astype(np.float32) * np.float32(mscale))[:, None, :]
 
         def rope(x):  # [N, nh, hd]
             x1, x2 = x[..., : hd // 2], x[..., hd // 2 :]

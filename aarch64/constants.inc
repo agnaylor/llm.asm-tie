@@ -402,7 +402,9 @@
 .equ CTX_SSM_INNER,         744         // H * P
 .equ CTX_SSM_EPS,           752         // f32 bits: epsilon of the grouped RMSNorm (the file's)
 .equ CTX_SSM_GSIZE,         760         // inner / G: channels of a norm group
-.equ CTX_SIZE,              768
+.equ CTX_YARN_S,            768         // f32 bits: YaRN factor (GGUF rope.scaling.type yarn), 0: none
+.equ CTX_YARN_OCTX,         772         // u32: YaRN rope.scaling.original_context_length
+.equ CTX_SIZE,              776
 .equ MOE_MAX_E,             512         // limits of moe.s (gguf.s refuses more)
 .equ MOE_MAX_K,             16
 .equ MOE_MAX_F,             2048

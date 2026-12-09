@@ -127,7 +127,7 @@ def main():
         import gguf_to_asmbin
         files = json.load(open(os.path.join(a.gguf_dir, "gguf.json")))
         with tempfile.TemporaryDirectory() as d:
-            for name in files["good"] + files.get("mixed", []) + files.get("mixed35", []):
+            for name in files["good"] + files.get("mixed", []) + files.get("mixed35", []) + files.get("yarn", []):
                 g = os.path.join(a.gguf_dir, name)
                 gf = gguf_to_asmbin.GGUF(g)
                 xb = X
@@ -143,7 +143,8 @@ def main():
                         check("%s --kv %s: refused the same" % (name, kv),
                               rx[0] == ra[0] == 2 and err_lines(rx[2]) == err_lines(ra[2]),
                               "exit %d vs %d" % (rx[0], ra[0]))
-                if name not in files.get("mixed35", []):  # (Qwen3.5 with Q4_K matrices: no .asmbin)
+                # (Qwen3.5 with Q4_K matrices, YaRN: no .asmbin)
+                if name not in files.get("mixed35", []) + files.get("yarn", []):
                     w = os.path.join(d, "w.asmbin")
                     gguf_to_asmbin.convert(gf, w, widen=True)
                     models.append((w, name + " --widen .asmbin"))

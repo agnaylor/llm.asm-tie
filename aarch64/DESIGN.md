@@ -2213,6 +2213,31 @@ for `--kv q8`, `model_init` settles it). `KVHALF` turns float32 byte counts
 into cache byte counts (`* 17 / 64` for 8-bit). Qwen3.5 layers and
 `head_dim` over 128 refuse `--kv q8` with the same message on both engines.
 
+### YaRN
+
+A `qwen3` GGUF file with `qwen3.rope.scaling.type` = `yarn` (keys 166..168:
+the type, `factor` as float32, `original_context_length`; `GG_YARN`, `GG_YS`,
+`GG_YOCTX`) gets `CTX_YARN_S` and `CTX_YARN_OCTX`; `gg_plan` refuses a factor
+not above 1 (or not finite) and a missing original context. `model_init`
+calls `arch_rope_yarn` after the inverse frequencies are made (`inv[i] =
+base^(-2i / rot_dim)` in float64): llama.cpp's `rope_yarn` with
+`beta_fast` 32, `beta_slow` 1 and `ext_factor` 1, applied to the inverse
+frequencies once instead of to every angle. llama.cpp's correction dims are
+`floor` and `ceil` of `rot_dim * ln(L / (2 pi beta)) / (2 ln base)`;
+`arch_rope_yarn` finds the same integers by comparing f(k) = base^(-2k /
+rot_dim) (the table, or a table entry divided by base past it) with
+2 pi beta / L, so no logarithm enters them: low is one less than the count
+of k < rot_dim with f(k) >= 2 pi 32 / L (at least 0), high the first k with
+f(k) <= 2 pi / L (at most rot_dim - 1). Then per i: y = clamp((i - low) /
+max(0.001, high - low), 0, 1), mix = 1 - y, inv[i] *= (1 - mix) / factor +
+mix. cos and sin are multiplied by `CTX_ROPE_AF` = (float)(1 + 0.1 ln
+factor) (`arch_rope_cs`, as phi3's attention factor), with ln factor from
+a fixed series in float64 (factor = m 2^e, z = (m - 1) / (m + 1), 24 terms
+of 2 z^(2j+1) / (2j + 1), plus e ln 2). The x86 engine (`arch.asm`,
+`g_arch_ys`, `g_arch_yoctx`; keys 146..148 of its default build) does the same
+float64 operations in the same order, so both engines give the same bytes.
+`scripts/gguf_ref.py` computes the reference with llama.cpp's logarithms.
+
 ### Profiling build
 
 `--defsym TFB_PROF=1` on `transformer.s` and `main.s` adds timer counts per

@@ -153,7 +153,10 @@
         .equ    GG_GOHAVE,      864             // bit i: value i of GG_GO was read
         .equ    GG_GHEXP,       872             // granitehybrid: expert_count (0: a dense FFN)
         .equ    GG_GHROPE,      880             // granitehybrid: rope.scaling.finetuned (1: RoPE)
-        .equ    GG_SIZE,        888
+        .equ    GG_YARN,        888             // qwen3: 1 rope.scaling.type yarn
+        .equ    GG_YS,          896             // its rope.scaling.factor (f32 bits)
+        .equ    GG_YOCTX,       904             // its rope.scaling.original_context_length
+        .equ    GG_SIZE,        912
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -231,6 +234,8 @@
         .equ    K_UBIAS,        49
         .equ    K_DBIAS,        50
         .equ    GG_TYPE_MXFP4,  39
+        .equ    KEY_YARN,       166             // 166..168: qwen3 rope.scaling.type, factor,
+                                                // original_context_length
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
         .equ    GA_QWEN2,       4
         .equ    GA_GRANITE,     5
@@ -719,6 +724,8 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_YARN
+        b.hs    .Lkv_yarn
         cmp     x27, #KEY_GH                    // granitehybrid.*: .Lkv_gh
         b.hs    .Lkv_gh
         cmp     x27, #KEY_GO                    // gpt-oss.*: keys 1..9 under its prefix (bit 8),
@@ -1211,6 +1218,49 @@ gg_parse:
         str     x9, [x10]
         mov     x0, #1
         bl      gg_adv
+        b       .Lkv
+.Lkv_yarn:                                      // qwen3 rope.scaling: type (none or yarn),
+        ldr     x10, [x20, #GG_PFX]             // factor (FLOAT32), original_context_length (UINT32)
+        orr     x10, x10, #1
+        str     x10, [x20, #GG_PFX]
+        bl      gg_u32
+        mov     x28, x0
+        cmp     x27, #KEY_YARN
+        b.ne    2f
+        cmp     x28, #8
+        b.ne    .Lkv_type
+        bl      gg_str
+        mov     x24, x0
+        mov     x25, x1
+        ADDR    x2, gg_s_yarn
+        mov     x3, #4
+        bl      gg_eq
+        cbz     x0, 1f
+        mov     x9, #1
+        str     x9, [x20, #GG_YARN]
+        b       .Lkv
+1:
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_none
+        mov     x3, #4
+        bl      gg_eq
+        cbnz    x0, .Lkv
+        FAIL    gg_e_ropescale
+2:
+        cmp     x27, #KEY_YARN + 1
+        mov     x9, #4
+        mov     x10, #6
+        csel    x9, x10, x9, eq
+        cmp     x28, x9
+        b.ne    .Lkv_type
+        bl      gg_u32
+        mov     x9, #GG_YS
+        cmp     x27, #KEY_YARN + 1
+        b.eq    3f
+        mov     x9, #GG_YOCTX
+3:
+        str     x0, [x20, x9]
         b       .Lkv
 .Lkv_phi3:                                      // rope.dimension_count, original_context_length
         cmp     x27, #KEY_PHI3X + 1             // (UINT32); attn_factor (FLOAT32)
@@ -3133,6 +3183,23 @@ gg_plan:
         add     x2, x19, #CTX_FINAL_NORM_PTR
         bl      ld_add_item
         cbnz    x0, .Lgp_range
+        ldr     x9, [x20, #GG_YARN]             // qwen3 YaRN: factor > 1 (finite) and an
+        cbz     x9, 1f                          // original context, or refused
+        ldr     x9, [x20, #GG_YS]
+        mov     w10, #0x3F800000
+        cmp     w9, w10
+        b.ls    2f
+        mov     w10, #0x7F800000
+        cmp     w9, w10
+        b.hs    2f
+        ldr     x10, [x20, #GG_YOCTX]
+        cbz     x10, 2f
+        str     w9, [x19, #CTX_YARN_S]
+        str     w10, [x19, #CTX_YARN_OCTX]
+        b       1f
+2:
+        FAIL    gg_e_yarn
+1:
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_LLAMA
         b.hs    .Lgp_family
@@ -6783,6 +6850,9 @@ gg_k100:        .asciz  "qwen35moe.expert_count"        // GG_MOEV
 gg_k101:        .asciz  "qwen35moe.expert_used_count"
 gg_k102:        .asciz  "qwen35moe.expert_feed_forward_length"
 gg_k103:        .asciz  "qwen35moe.expert_shared_feed_forward_length"
+gg_k166:        .asciz  "qwen3.rope.scaling.type"
+gg_k167:        .asciz  "qwen3.rope.scaling.factor"
+gg_k168:        .asciz  "qwen3.rope.scaling.original_context_length"
 gg_s_qwen35moe: .ascii  "qwen35moe"
 gg_k104:        .asciz  "gemma4.block_count"            // keys 1..9 of a gemma4 file
 gg_k105:        .asciz  "gemma4.context_length"
@@ -7014,6 +7084,7 @@ gg_e_gomoe:     .asciz  "error: unsupported mixture of experts (needs 1 to 256 e
 gg_e_goshape:   .asciz  "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)\n"
 gg_e_gscale:    .asciz  "error: GGUF granite scales must be positive numbers\n"
 gg_e_ropescale: .asciz  "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported\n"
+gg_e_yarn:      .asciz  "error: GGUF rope.scaling.type yarn needs a rope.scaling.factor above 1 and a rope.scaling.original_context_length\n"
 gg_e_tplspecial: .asciz "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary\n"
 gg_e_outq4:     .asciz  "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head\n"
 gg_e_phi3rot:   .asciz  "error: GGUF phi3.rope.dimension_count is larger than the head or not a multiple of 16, which is not supported\n"
@@ -7057,7 +7128,7 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k130, gg_k131, gg_k132, gg_k133, gg_k134, gg_k135, gg_k136, gg_k137, gg_k138, gg_k139
                 .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, gg_k146, gg_k147, gg_k148, gg_k149
                 .quad   gg_k150, gg_k151, gg_k152, gg_k153, gg_k154, gg_k155, gg_k156, gg_k157, gg_k158, gg_k159
-                .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, 0
+                .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, gg_k166, gg_k167, gg_k168, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30

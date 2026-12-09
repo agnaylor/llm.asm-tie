@@ -130,6 +130,31 @@ def main():
                                        capture_output=True, timeout=3600)
                     check("%s %s: logits agree with the numpy reference on the weights the loader makes" % (f, name),
                           p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
+            # YaRN: against the numpy forward pass (llama.cpp's rope_yarn with its logarithms), and
+            # the same bytes at 1 and 3 threads and one token at a time. A matmul input that the
+            # engine's 8-bit rounding sends the other way from the reference's changes every later
+            # position by a few thousandths of the spread (gguf_ref.py), so: within 1e-2 on short
+            # prompts, and in exact mode three of them within 1e-6 (no rounding went the other way)
+            ytoks = ["17,42,7", "900,33,5", "17,42,7,900,33", "5,1000,2000,3,77,4000,9,12",
+                     "151644,872,198,1084,1104,1101,1032,1113,1117,1105,1099,1107,1032,1098,1114,2009,1110"]
+            for f in files.get("yarn", []):
+                for name, binary in bins:
+                    tight = ["--tight", "1e-6", "--min-tight", "3"] if KV[name] == "f32" else []
+                    p = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "scripts", "gguf_ref.py"),
+                                        "--gguf", os.path.join(a.dir, f), "--bin", binary, "--run", a.run,
+                                        "--threads", "2", "--act-quant", "--tol", "1e-2", "--kv", KV[name]]
+                                       + tight + [x for t in ytoks for x in ("--tokens", t)],
+                                       capture_output=True, timeout=3600)
+                    check("%s %s: logits agree with the numpy reference (YaRN)" % (f, name),
+                          p.returncode == 0, (p.stdout + p.stderr).decode(errors="replace"))
+                    m = os.path.join(a.dir, f)
+                    r1 = run(runner, binary, m, PROMPTS[1], a.n, 1, [], tmp, "y1")
+                    r3 = run(runner, binary, m, PROMPTS[1], a.n, 3, [], tmp, "y3")
+                    rn = run(runner, binary, m, PROMPTS[1], a.n, 2, ["--no-batch"], tmp, "yn")
+                    same = [(r[0], r[1], r[3]) for r in (r1, r3, rn)]
+                    check("%s %s: the same bytes at 1 and 3 threads and with --no-batch" % (f, name),
+                          r1[0] == 0 and same[0] == same[1] == same[2] and len(r1[3]) > 0,
+                          (r1[2] + r3[2]).decode(errors="replace"))
             # the same files read in prompt chunks (v_proj of its own weight type in layer 0): with
             # --no-q4k-batch the logits of one at a time, byte for byte; with q4kb (i8mm) equal at 2 and
             # 3 threads and within 0.02 of the largest logit of q4kb_ref.py, the same arithmetic in numpy

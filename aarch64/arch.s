@@ -41,6 +41,7 @@
         .text
         .global arch_qk
         .global arch_rope_freqs
+        .global arch_rope_yarn
         .global arch_emb
         .global arch_logits
         .global rope_pairs
@@ -224,6 +225,133 @@ arch_rope_freqs:
         .size arch_rope_freqs, . - arch_rope_freqs
 
 // ----------------------------------------------------------------------------
+// void arch_rope_yarn(void): YaRN (GGUF rope.scaling.type yarn: factor s,
+// original context L), llama.cpp's rope_yarn with beta_fast 32, beta_slow 1
+// and ext_factor 1, on the double inverse frequencies inv[i] (i < rot_dim /
+// 2), when CTX_YARN_S is set. With f(k) = base^(-2k / rot_dim) (inv[k], or
+// inv[k - rot_dim / 2] / base past the table), low = max(0, floor(corr(32)))
+// is one less than the count of k < rot_dim with f(k) >= 2 pi 32 / L, and
+// high = min(rot_dim - 1, ceil(corr(1))) the first k with f(k) <= 2 pi / L:
+// llama.cpp's corr dims without a logarithm. Then per i: y = clamp((i - low)
+// / max(0.001, high - low), 0, 1), mix = 1 - y, inv[i] *= (1 - mix) / s +
+// mix. CTX_ROPE_AF = (float)(1 + 0.1 ln s) (cos and sin times it): ln s by
+// a fixed series, the same double operations as x86 (arch.asm). Leaf.
+// ----------------------------------------------------------------------------
+        .type arch_rope_yarn, %function
+arch_rope_yarn:
+        ADDR    x9, g_ctx
+        ldr     w10, [x9, #CTX_YARN_S]
+        cbz     w10, 9f
+        fmov    s0, w10
+        fcvt    d16, s0                         // s
+        ldr     w10, [x9, #CTX_YARN_OCTX]
+        ucvtf   d17, w10                        // L
+        ldr     s0, [x9, #CTX_ROPE_THETA]
+        fcvt    d18, s0                         // base
+        ldr     x11, [x9, #CTX_BUF_INV_FREQ]
+        ldr     x12, [x9, #CTX_ROT_DIM]         // d
+        lsr     x13, x12, #1                    // n = d / 2
+        cbz     x13, 9f
+        ADDR    x10, ay_c
+        ldp     d19, d20, [x10]                 // 2 pi, 32
+        fmul    d21, d19, d20
+        fdiv    d21, d21, d17                   // 2 pi 32 / L
+        fdiv    d22, d19, d17                   // 2 pi / L
+        // low: count of f(k) >= 2 pi 32 / L; high: the first f(k) <= 2 pi / L
+        mov     x14, #0                         // k
+        mov     x15, #0                         // count
+        mov     x16, x12                        // first (d: none)
+1:
+        cmp     x14, x13
+        b.hs    2f
+        ldr     d0, [x11, x14, lsl #3]
+        b       3f
+2:
+        sub     x10, x14, x13
+        ldr     d0, [x11, x10, lsl #3]
+        fdiv    d0, d0, d18
+3:
+        fcmp    d0, d21
+        cinc    x15, x15, ge
+        fcmp    d0, d22
+        b.hi    4f
+        cmp     x16, x12
+        csel    x16, x14, x16, eq
+4:
+        add     x14, x14, #1
+        cmp     x14, x12
+        b.lo    1b
+        subs    x15, x15, #1
+        csel    x15, xzr, x15, lt               // low
+        sub     x10, x12, #1
+        cmp     x16, x10
+        csel    x16, x10, x16, hi               // high
+        scvtf   d23, x15                        // low
+        scvtf   d24, x16
+        fsub    d24, d24, d23                   // high - low
+        ADDR    x10, ay_c
+        ldp     d25, d26, [x10, #16]            // 0.001, 1.0
+        fcmp    d24, d25
+        fcsel   d24, d24, d25, gt               // max(0.001, high - low)
+        movi    d27, #0
+        mov     x14, #0
+5:
+        scvtf   d0, x14
+        fsub    d0, d0, d23
+        fdiv    d0, d0, d24                     // y
+        fcmp    d0, d27
+        fcsel   d0, d0, d27, gt
+        fcmp    d0, d26
+        fcsel   d0, d0, d26, lt                 // clamp(y, 0, 1)
+        fsub    d1, d26, d0                     // mix
+        fsub    d2, d26, d1
+        fdiv    d2, d2, d16
+        fadd    d2, d2, d1                      // (1 - mix) / s + mix
+        ldr     d3, [x11, x14, lsl #3]
+        fmul    d3, d3, d2
+        str     d3, [x11, x14, lsl #3]
+        add     x14, x14, #1
+        cmp     x14, x13
+        b.lo    5b
+        // ln s: s = m 2^e, m in [1, 2); z = (m - 1) / (m + 1); ln m = 2 sum
+        // z^(2j+1) / (2j+1), j < 24; ln s = ln m + e ln 2
+        fmov    x10, d16
+        lsr     x14, x10, #52
+        sub     x14, x14, #1023                 // e (s > 1: a normal number)
+        and     x10, x10, #0x000FFFFFFFFFFFFF
+        orr     x10, x10, #0x3FF0000000000000
+        fmov    d0, x10                         // m
+        fsub    d1, d0, d26
+        fadd    d2, d0, d26
+        fdiv    d1, d1, d2                      // z
+        fmul    d2, d1, d1                      // z^2
+        movi    d3, #0                          // sum
+        mov     x15, #0
+6:
+        lsl     x10, x15, #1
+        add     x10, x10, #1
+        scvtf   d4, x10
+        fdiv    d4, d1, d4
+        fadd    d3, d3, d4
+        fmul    d1, d1, d2
+        add     x15, x15, #1
+        cmp     x15, #24
+        b.lo    6b
+        fadd    d3, d3, d3                      // ln m
+        scvtf   d4, x14
+        ADDR    x10, ay_c
+        ldp     d5, d6, [x10, #32]              // ln 2, 0.1
+        fmul    d4, d4, d5
+        fadd    d3, d3, d4                      // ln s
+        fmul    d3, d3, d6
+        fadd    d3, d3, d26                     // 1 + 0.1 ln s
+        fcvt    s3, d3
+        str     s3, [x9, #CTX_ROPE_AF]
+9:
+        ret
+        .size arch_rope_yarn, . - arch_rope_yarn
+
+// ----------------------------------------------------------------------------
 // void arch_emb(float *x): x[i] *= CTX_EMB_MUL, i < dim (a multiple of 32),
 // when that is set. void arch_logits(float *z): z[i] *= CTX_LOGIT_MUL, i <
 // vocab size (any number), when that is set. Leaves: x0-x2, x9-x11, v0-v2.
@@ -294,6 +422,8 @@ arch_logits:
 
         .section .rodata
         .balign 8
+ay_c:           .double 6.283185307179586, 32.0, 0.001, 1.0  // arch_rope_yarn: 2 pi, beta_fast, 0.001, 1
+                .double 0.6931471805599453, 0.1         // ln 2, 0.1
 arch_tpls:
         // 1 Llama 3.1 / 3.2 / 3.3: the system header with its dates, as the
         // template writes it with no system message (date_string default)

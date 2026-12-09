@@ -258,8 +258,9 @@ def kv(key, t, v):
 
 def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=None, retype=None,
           drop_tensor=None, reshape=None, extra_tensor=None, bad_offset=None, bad_merge=False, user_at=872,
-          vocab=None, shape=(64, 96, 2, 2, 1, 32), mtypes=None, head=None):
-    """mtypes: tensor name suffix (or whole name) -> GGUF type of that matrix; default Q8_0.
+          vocab=None, shape=(64, 96, 2, 2, 1, 32), mtypes=None, head=None, extra_keys=()):
+    """extra_keys: (key, type, value) added after the others.
+    mtypes: tensor name suffix (or whole name) -> GGUF type of that matrix; default Q8_0.
     head: an untied LM head (output.weight) after the other tensors: a GGUF type (random rows), or
     "copy" (the embedding's bytes and type). The other tensors are those of the file without it."""
     dim, hidden, layers, heads, kv_heads, head_dim = shape
@@ -283,7 +284,7 @@ def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=
             ("tokenizer.ggml.bos_token_id", U32, 151643), ("tokenizer.ggml.add_bos_token", BOOL, False),
             ("tokenizer.chat_template", STR, template), ("general.quantization_version", U32, 2),
             ("general.file_type", U32, 7)]
-    keys = [k for k in keys if k[0] != drop_key]
+    keys = [k for k in keys if k[0] != drop_key] + list(extra_keys)
     keys = [(k, STR, b"64") if k == key_as_string else (k, t, v) for k, t, v in keys]
     q, kvd = heads * head_dim, kv_heads * head_dim
     tens = [("output_norm.weight", T_F32, [dim]), ("token_embd.weight", T_Q8_0, [dim, VOCAB])]
@@ -667,6 +668,19 @@ def main():
     open(os.path.join(a.out, "synth-w2-wide-untied.gguf"), "wb").write(blob)
     files["untied"].append("synth-w2-wide-untied.gguf")
     files["conv"].append("synth-w2-wide-untied.gguf")
+    # YaRN (qwen3.rope.scaling.type yarn, factor, original_context_length): no .asmbin form, so
+    # against the numpy forward pass ("yarn"); head_dim 128 and an original context of 4096 put
+    # llama.cpp's ramp between pair 13 and pair 31 of 64
+    Y = [("qwen3.rope.scaling.type", STR, b"yarn"), ("qwen3.rope.scaling.factor", F32, 4.0),
+         ("qwen3.rope.scaling.original_context_length", U32, 4096)]
+    blob, _ = build(np.random.default_rng(a.seed + 8), template, shape=big, extra_keys=Y)
+    open(os.path.join(a.out, "synth-y1-yarn.gguf"), "wb").write(blob)
+    files["yarn"] = ["synth-y1-yarn.gguf"]
+    YE = "error: GGUF rope.scaling.type yarn needs a rope.scaling.factor above 1 and a rope.scaling.original_context_length"
+    bad["bad-yarn-type"] = (dict(extra_keys=[("qwen3.rope.scaling.type", STR, b"linear")]),
+                            "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported")
+    bad["bad-yarn-factor"] = (dict(extra_keys=[Y[0], ("qwen3.rope.scaling.factor", F32, 1.0), Y[2]]), YE)
+    bad["bad-yarn-octx"] = (dict(extra_keys=Y[:2]), YE)
     for name, (kw, line) in bad.items():
         tpl = kw.pop("template", template)
         blob, _ = build(np.random.default_rng(a.seed), tpl, **kw)

@@ -640,6 +640,7 @@ ctx_alloc_arena:
         ldr     s0, [x19, #CTX_ROPE_THETA]
         bl      init_rope_freqs
         bl      arch_rope_freqs                 // Llama 3 frequency divisors (arch.s)
+        bl      arch_rope_yarn                  // YaRN (arch.s)
 
         mov     x0, #0
         b       9f

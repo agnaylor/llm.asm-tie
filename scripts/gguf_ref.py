@@ -80,6 +80,8 @@ class GgufRef(eval_quant.Bf16Ref):
                     "head_dim": kv["qwen3.attention.key_length"],
                     "rms_norm_eps": kv["qwen3.attention.layer_norm_rms_epsilon"],
                     "rope_theta": kv["qwen3.rope.freq_base"], "num_hidden_layers": kv["qwen3.block_count"]}
+        if kv.get("qwen3.rope.scaling.type") in (b"yarn", "yarn"):
+            self.cfg["yarn"] = (kv["qwen3.rope.scaling.factor"], kv["qwen3.rope.scaling.original_context_length"])
         self.emb_rows = len(kv["tokenizer.ggml.tokens"])
 
     def matrix(self, name, r0=0, r1=None, to_q8=False):

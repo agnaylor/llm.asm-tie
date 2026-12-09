@@ -72,6 +72,8 @@ extern g_tok_gpt2
 extern g_tok_gpt4o
 extern g_arch_rot
 extern g_arch_af
+extern g_arch_ys
+extern g_arch_yoctx
 extern g_arch_emb
 extern g_arch_attsc
 extern g_arch_logit
@@ -273,6 +275,8 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %define GA_GRANITEH     9               ; granitehybrid (Granite 4.0-H: Mamba-2 and attention)
 %endif
 
+%define KEY_YARN        146             ; default build: 146..148, qwen3 rope.scaling.type, factor,
+                                        ; original_context_length (gg_yarn)
 %define KEY_REQUIRED    0x7FFF          ; keys 0..14
 %define KEY_Q35_FIRST   16              ; keys 16..22: qwen35 only
 %define KEY_ALIAS       22              ; key 22 + i is key i (1..9) under the qwen35 prefix
@@ -822,6 +826,10 @@ gg_parse:
 .found:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
+%ifndef QWEN35
+    cmp     ebp, KEY_YARN
+    jae     .kv_yarn
+%endif
 %ifdef QWEN35
     cmp     ebp, KEY_MOE                ; qwen35moe.*: keys 1..9 and 16..22 under its
     jb      .not_moe                    ; prefix (bit 6), then its four expert keys
@@ -1176,6 +1184,39 @@ gg_parse:
     lea     rcx, [rel gg_val]
     mov     [rcx + rbp*8], rax
     jmp     .kv
+%ifndef QWEN35
+.kv_yarn:                               ; qwen3 rope.scaling: type (none or yarn),
+    or      qword [rel gg_pfx], 1       ; factor (FLOAT32), original_context_length (UINT32)
+    call    gg_u32
+    mov     r15d, eax
+    cmp     ebp, KEY_YARN
+    jne     .yarn_num
+    cmp     r15d, 8
+    jne     .kv_type
+    call    gg_str
+    mov     r13, rax
+    mov     r14, rdx
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_yarn]
+    mov     ecx, 4
+    call    gg_eq
+    test    eax, eax
+    jz      .kv_scale
+    mov     qword [rel gg_yarn], 1
+    jmp     .kv
+.yarn_num:
+    mov     eax, 4
+    mov     ecx, 6
+    cmp     ebp, KEY_YARN + 1
+    cmove   eax, ecx
+    cmp     r15d, eax
+    jne     .kv_type
+    call    gg_u32
+    lea     rcx, [rel gg_yarn]
+    mov     [rcx + rbp*8 - 8 * KEY_YARN], rax
+    jmp     .kv
+%endif
 .kv_phi3:                               ; rope.dimension_count, original_context_length
     mov     eax, 4                      ; (UINT32); attn_factor (FLOAT32)
     mov     ecx, 6
@@ -1562,6 +1603,24 @@ gg_parse:
     bts     qword [rel gg_have], KEY_Q35_FIRST + 5
     mov     qword [rel gg_q35 + 5*8], 4
 .interval_ok:
+%endif
+%ifndef QWEN35
+    cmp     qword [rel gg_yarn], 0      ; qwen3 YaRN: factor > 1 (finite) and an
+    je      .no_yarn                    ; original context, or refused
+    mov     eax, [rel gg_yarn + 8]
+    cmp     eax, 0x3F800000
+    jbe     .bad_yarn
+    cmp     eax, 0x7F800000
+    jae     .bad_yarn
+    mov     rcx, [rel gg_yarn + 16]
+    test    ecx, ecx
+    jz      .bad_yarn
+    mov     [rel g_arch_ys], eax
+    mov     [rel g_arch_yoctx], ecx
+    jmp     .no_yarn
+.bad_yarn:
+    FAIL    gg_e_yarn
+.no_yarn:
 %endif
     mov     rax, [rel gg_have]
     mov     rbx, [rel gg_arch]
@@ -8660,7 +8719,10 @@ KS gx47, "ssm_d"
 gg_s_graniteh:  db "granitehybrid"
 gg_s_dbrx:      db "dbrx"
 gg_s_gdocl:     db "granite-docling"
-%define GG_NKEYS 146
+KS gk146, "qwen3.rope.scaling.type"     ; gg_yarn
+KS gk147, "qwen3.rope.scaling.factor"
+KS gk148, "qwen3.rope.scaling.original_context_length"
+%define GG_NKEYS 149
 %define GG_NSFX  48
 %endif
 
@@ -8855,6 +8917,7 @@ gg_e_gomoe:     db "error: unsupported mixture of experts (needs 1 to 256 expert
 gg_e_goshape:   db "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)", 10, 0
 gg_e_gscale:    db "error: GGUF granite scales must be positive numbers", 10, 0
 gg_e_ropescale: db "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported", 10, 0
+gg_e_yarn:      db "error: GGUF rope.scaling.type yarn needs a rope.scaling.factor above 1 and a rope.scaling.original_context_length", 10, 0
 gg_e_tplspecial: db "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary", 10, 0
 gg_e_phi3rot:   db "error: GGUF phi3.rope.dimension_count is larger than the head or not a multiple of 16, which is not supported", 10, 0
 gg_e_phi3freqs: db "error: GGUF phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read", 10, 0
@@ -8898,6 +8961,7 @@ gg_g_att:       resd 1
 gg_g_logit:     resd 1
                 resd 1
 gg_p3:          resq 3                  ; phi3: rope.dimension_count, attn_factor (f32 bits), original_context_length; 0: absent
+gg_yarn:        resq 3                  ; qwen3: 1 rope.scaling.type yarn, factor (f32 bits), original_context_length
 gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
 gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
 gg_x_ropeff:    resq 1

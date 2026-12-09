@@ -80,6 +80,7 @@ extern arch_reset
 extern arch_qk
 extern arch_qk_group
 extern arch_rope_freqs
+extern arch_rope_yarn
 extern arch_rope_cs
 extern g_arch_flags
 extern g_arch_rot
@@ -1298,6 +1299,7 @@ model_init:
     call    init_rope_freqs
 %if ARCH_GG
     call    arch_rope_freqs             ; Llama 3 frequency divisors (arch.asm)
+    call    arch_rope_yarn              ; YaRN (arch.asm)
 %endif
 
 %if PREFILL_BATCHED
