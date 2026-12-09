@@ -2508,6 +2508,32 @@ test-phi3-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) \
 		$(if $(PHI3_VOCAB),--vocab-from $(PHI3_VOCAB) $(PRETOK_TEXTS))
 
+# Granite 4.0-H (GGUF granitehybrid: Mamba-2 and attention layers), Granite 4.1 and 4.2
+# (granite: the dbrx and granite-docling pre-tokenizers, templates 14 to 16): small generated
+# files (aarch64/tests/granite_test.py) against scripts/arch_ref.py: logits after prompts of 5,
+# 17 and 40 tokens (Q8_0 and Q4_K / Q5_K / Q6_K matrices, one and two B / C groups), the same
+# bytes at 1 and 3 threads, one token at a time and in chunks, and from every exact binary
+# given; token ids, chat ids, refusals (experts, RoPE, conv kernel, state size).
+#   make test-granite-a64          exact and fast builds (under qemu on x86 hosts)
+#   make test-granite-x86          the x86 engine
+#   make test-granite-cross        x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-granite-a64 test-granite-x86 test-granite-cross
+test-granite-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/granite_test.py --out $(BUILD)/granite --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
+
+test-granite-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/granite_test.py --out $(BUILD)/granite-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		--bin "fastx86=$(TARGET) --fast"
+
+test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/granite_test.py --out $(BUILD)/granite-cross --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
+		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast"
+
 # Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
 # softcapping, a BPE vocabulary with merges; one of Q4_K, Q5_K and Q6_K matrices) against a
 # NumPy forward pass of llama.cpp's graph (aarch64/tests/gemma_test.py): token ids, chat ids,

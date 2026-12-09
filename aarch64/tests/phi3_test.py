@@ -225,7 +225,7 @@ REFUSE = {
                          E + "tensor blk.0.ffn_up.weight does not have the shape the model's dimensions give"),
     "bad-phi3-freqs.gguf": (dict(rope_freqs=True),
                             E + "phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read"),
-    "bad-phi3-pre.gguf": (dict(pre=b"dbrx"),
+    "bad-phi3-pre.gguf": (dict(pre=b"jais"),
                           E + "tokenizer.ggml.pre names a pre-tokenizer the engine does not have "
                           "(it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)"),
     "bad-phi3-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
