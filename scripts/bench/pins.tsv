@@ -9,3 +9,4 @@ granite-4.0-h-350m-q8_0	ibm-granite/granite-4.0-h-350m-GGUF	ddc201ef6faff3b04a26
 granite-4.0-h-1b-q8_0	ibm-granite/granite-4.0-h-1b-GGUF	408580999f394d67b425c1e99ae9fe4a540c9672	granite-4.0-h-1b-Q8_0.gguf	1558926560	f29248184ca766350e56e6d161c2a637ad302a6d595e15d4a62cd58327a0ac0e
 granite-4.0-h-micro-q8_0	ibm-granite/granite-4.0-h-micro-GGUF	4a3531463f3d8d2294ee6f629e2f691f15f8f5c3	granite-4.0-h-micro-Q8_0.gguf	3397676704	a009111abf2865b7aad1e66326a6c772cddc29bccd22898f470292068b27bb59
 granite-4.0-h-micro-q4_k_m	ibm-granite/granite-4.0-h-micro-GGUF	4a3531463f3d8d2294ee6f629e2f691f15f8f5c3	granite-4.0-h-micro-Q4_K_M.gguf	1942564512	bcc78b9b25450101d1ad90d4b9a264e1bac892f534dfb76066f4eec792fdf023
+nemotron-3-nano-4b-q4_k_m	nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF	ba223d14e45525f7fae81db77ea8cabeb2fc6c25	NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf	2837072864	be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2

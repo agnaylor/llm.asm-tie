@@ -213,8 +213,9 @@ def pretok_gpt2(text, digits=True):
 WS = set("\t\n\v\f\r \x85\xa0\u1680\u2028\u2029\u202f\u205f\u3000") | {chr(c) for c in range(0x2000, 0x200B)}
 
 
-def pretok_gpt4o(text):
-    """o200k's expression, as a backtracking matcher takes it:
+def pretok_gpt4o(text, contractions=True, nmax=3):
+    """o200k's expression, as a backtracking matcher takes it (contractions False, nmax 1: tekken /
+    pixtral, Mistral's and Nemotron 3's: no C, \\p{N} one digit at a time):
     [^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+C?
     |[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*C?
     |\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+
@@ -235,7 +236,7 @@ def pretok_gpt4o(text):
         return cat[k] in ("Ll", "Lm", "Lo") or cat[k][0] == "M"
 
     def contraction(k):
-        if k < n and text[k] == "'":
+        if contractions and k < n and text[k] == "'":
             for suf in ("s", "t", "re", "ve", "m", "ll", "d"):
                 w = text[k + 1:k + 1 + len(suf)]
                 if len(w) == len(suf) and all(a.casefold() == b for a, b in zip(w, suf)):
@@ -264,7 +265,7 @@ def pretok_gpt4o(text):
         e = word(i, True) or word(i, False)
         if e is None and num(i):
             e = i + 1
-            while e < n and e < i + 3 and num(e):
+            while e < n and e < i + nmax and num(e):
                 e += 1
         if e is None:
             j = i + 1 if text[i] == " " else i
@@ -314,13 +315,17 @@ class Tokenizer:
             self.rank.setdefault((a, b), r)
         pre = kv.get("tokenizer.ggml.pre", b"").decode()
         if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact", "gpt-4o", "dbrx",
-                       "granite-docling"):
+                       "granite-docling", "tekken", "pixtral"):
             raise SystemExit("arch_ref.py: pre-tokenizer %r not implemented" % pre)
         self.gpt2 = pre in ("smollm", "refact", "granite-docling")
         self.gpt2_digits = pre != "granite-docling"
-        self.gpt4o = pre == "gpt-4o"
+        self.gpt4o = pre in ("gpt-4o", "tekken", "pixtral")
+        self.tekken = pre in ("tekken", "pixtral")    # gpt-4o's without contractions, single digits
         self.num3 = pre in ("llama-bpe", "dbrx")      # dbrx: Llama 3's expression, no ignore_merges
-        self.ignore_merges = pre == "llama-bpe"
+        self.ignore_merges = pre in ("llama-bpe", "tekken", "pixtral")
+        # llama.cpp: tekken / pixtral add a BOS unless the file says not to
+        self.bos = [kv.get("tokenizer.ggml.bos_token_id", 1)] if self.tekken and \
+            kv.get("tokenizer.ggml.add_bos_token", True) else []
         self.special = sorted((t for t, ty in zip(self.tokens, self.types) if ty in (3, 4) and t),
                               key=len, reverse=True)
         self.alpha = byte_alphabet()
@@ -345,13 +350,14 @@ class Tokenizer:
 
     def encode_text(self, text):
         ids = []
-        for p in (pretok_gpt2(text, self.gpt2_digits) if self.gpt2 else pretok_gpt4o(text) if self.gpt4o else
+        for p in (pretok_gpt2(text, self.gpt2_digits) if self.gpt2 else
+                  pretok_gpt4o(text, not self.tekken, 1 if self.tekken else 3) if self.gpt4o else
                   pretok(text, self.num3)):
             ids += self.bpe(p)
         return ids
 
     def encode(self, text, specials=True):
-        ids, i, start = [], 0, 0
+        ids, i, start = list(self.bos), 0, 0
         while specials and i < len(text):
             for s in self.special:
                 if text.startswith(s, i):
@@ -551,7 +557,7 @@ def chat_prompt(g, prompt, think=None, today=False, drop_items=False):
     eos = toks[kv["tokenizer.ggml.eos_token_id"]].decode() if "tokenizer.ggml.eos_token_id" in kv else ""
     t = template_env(today, drop_items).from_string(kv["tokenizer.chat_template"].decode())
     extra = {}
-    if think is None and kv["general.architecture"] == b"qwen3":
+    if think is None and kv["general.architecture"] in (b"qwen3", b"nemotron_h", b"nemotron_h_moe"):
         think = False
     if think is not None:
         extra["enable_thinking"] = think
@@ -577,6 +583,15 @@ class Weights:
         if len(dims) == 2 and t in ga.SRC_ROW:          # K-quants, F16, BF16: the file's values
             return ga.file_weights(self.g, name, dims[1], dims[0]).astype(np.float64)
         raise SystemExit("arch_ref.py: tensor %s has type %d" % (name, t))
+
+    def get3(self, name):
+        """A stack [E, M, K] of matrices (experts), each as get gives it."""
+        dims, t, off = self.g.tensors[name]
+        K, M, E = dims
+        if t == 0:
+            return self.get(name)
+        return np.stack([ga.file_weights(self.g, name, M * E, K, e * M, (e + 1) * M).astype(np.float64)
+                         for e in range(E)])
 
     def rows(self, name, ids):
         dims, t, off = self.g.tensors[name]
@@ -661,7 +676,8 @@ def forward(g, ids, aq=False, verbose=True, kv16=False):
     hd = kv.get(p + "attention.key_length", dim // nh)
     L = kv[p + "block_count"]
     eps = kv[p + "attention.layer_norm_rms_epsilon"]
-    base = kv[p + "rope.freq_base"]
+    base = kv.get(p + "rope.freq_base", 10000.0)
+    nemo = arch in ("nemotron_h", "nemotron_h_moe")
     if arch in ("granite", "granitehybrid"):
         es, rs = kv[p + "embedding_scale"], kv[p + "residual_scale"]
         a_scale, ls = kv[p + "attention.scale"], kv[p + "logit_scale"]
@@ -731,9 +747,54 @@ def forward(g, ids, aq=False, verbose=True, kv16=False):
 
     x = W.rows("token_embd.weight", ids) * es
     mask = np.triu(np.full((T, T), -np.inf), 1)
+    def relu2(z):
+        return np.maximum(z, 0.0) ** 2
+
+    def nemo_moe(b, h, l):                           # NemotronHMoE: sigmoid router with a bias for the choice
+        E = kv[p + "expert_count"]
+        k = kv[p + "expert_used_count"]
+        scale = kv.get(p + "expert_weights_scale", 1.0)
+        norm_w = kv.get(p + "expert_weights_norm", False)
+        logits = h @ W.get(b + "ffn_gate_inp.weight").T          # router in float (as llama.cpp: F32)
+        prob = 1 / (1 + np.exp(-logits))
+        sel = prob + W.get(b + "exp_probs_b.bias")
+        up_all, dn_all = W.get3(b + "ffn_up_exps.weight"), W.get3(b + "ffn_down_exps.weight")
+        out = np.zeros_like(h)
+        for t in range(h.shape[0]):
+            top = np.argsort(-sel[t], kind="stable")[:k]
+            w = prob[t, top]
+            if norm_w:
+                w = w / w.sum()
+            w = w * scale
+            for j, e in enumerate(top):
+                out[t] += w[j] * mm(dn_all[e], relu2(mm(up_all[e], h[t:t + 1])))[0]
+        sh = mm(W.get(b + "ffn_down_shexp.weight"), relu2(mm(W.get(b + "ffn_up_shexp.weight"), h)))
+        return out + sh
+
+    ff_layer = kv.get(p + "feed_forward_length")
     for l in range(L):
         b = "blk.%d." % l
         h = norm(x, W.get(b + "attn_norm.weight"))
+        if nemo:                                     # NemotronH: each block one of Mamba-2, attention, FFN
+            if kv_layer[l] > 0:
+                q = mm(W.get(b + "attn_q.weight"), h).reshape(T, nh, hd)
+                k = mm(W.get(b + "attn_k.weight"), h).reshape(T, nkv, hd)
+                v = mm(W.get(b + "attn_v.weight"), h).reshape(T, nkv, hd)
+                rep_ = nh // nkv
+                k, v = np.repeat(k, rep_, axis=1), np.repeat(v, rep_, axis=1)
+                att = np.einsum("thd,shd->hts", q, k) * a_scale + mask
+                att = np.exp(att - att.max(axis=-1, keepdims=True))
+                att /= att.sum(axis=-1, keepdims=True)
+                o = np.einsum("hts,shd->thd", att, v).reshape(T, nh * hd)
+                x = x + mm(W.get(b + "attn_output.weight"), o)
+            elif ff_layer[l] > 0:
+                if b + "ffn_gate_inp.weight" in g.tensors:
+                    x = x + nemo_moe(b, h, l)
+                else:
+                    x = x + mm(W.get(b + "ffn_down.weight"), relu2(mm(W.get(b + "ffn_up.weight"), h)))
+            else:
+                x = x + mamba2(b, h)
+            continue
         if kv_layer is not None and kv_layer[l] == 0:
             x = x + mamba2(b, h) * rs
             h = norm(x, W.get(b + "ffn_norm.weight"))

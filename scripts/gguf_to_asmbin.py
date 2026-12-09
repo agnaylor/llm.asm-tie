@@ -55,11 +55,12 @@ HT_BITS, FIB_MULT = 19, 0x9E3779B97F4A7C15
 HT_SIZE, HT_MASK = 1 << HT_BITS, (1 << HT_BITS) - 1
 MAX_SEQ_LEN = 4096                      # export_weights.py's default
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
+T_Q5_0 = 6
 # bytes of a block in the file and weights in it
 BLOCK = {T_F32: (4, 1), T_F16: (2, 1), T_BF16: (2, 1), T_Q8_0: (34, 32), T_Q2_K: (84, 256), T_Q3_K: (110, 256),
-         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256)}
+         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q5_0: (22, 32)}
 SRC_ROW = {t: (lambda K, b=b, n=n: K // n * b) for t, (b, n) in BLOCK.items()}
-TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
+TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
               30: "BF16"}
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
@@ -174,6 +175,25 @@ def q8_rows(blk):
     """[n, K/32, 34] GGUF Q8_0 blocks -> rows: K int8, then K/32 fp16 scales."""
     n, nb, _ = blk.shape
     return np.concatenate([blk[:, :, 2:].reshape(n, nb * 32), blk[:, :, :2].reshape(n, nb * 2)], axis=1)
+
+
+def q5_0_ints(blk):
+    """[n, K/32, 22] GGUF Q5_0 blocks (fp16 d, u32 high bits, 16 bytes of low nibbles) -> int8 [n, K/32, 32]
+    v = q - 16 (weight d * v) and the fp16 bits of d [n, K/32]."""
+    n, nb, _ = blk.shape
+    d = blk[:, :, 0:2]
+    qh = blk[:, :, 2:6].copy().view("<u4")[..., 0].astype(np.uint32)
+    qs = blk[:, :, 6:22].astype(np.uint32)
+    hi = (qh[..., None] >> np.arange(32, dtype=np.uint32)) & 1
+    q = np.concatenate([qs & 15, qs >> 4], axis=2) | (hi << 4)
+    return (q.astype(np.int16) - 16).astype(np.int8), d
+
+
+def q5_0_rows(blk):
+    """-> Q8_0 rows with no arithmetic: q8 = q - 16 (it fits), the block's own scale."""
+    n, nb, _ = blk.shape
+    v, d = q5_0_ints(blk)
+    return np.concatenate([v.reshape(n, nb * 32).view(np.uint8), d.reshape(n, nb * 2)], axis=1)
 
 
 def q4k_fields(blk):
@@ -320,7 +340,7 @@ def ints_q8_rows(v, dbits):
     return np.concatenate([q8.reshape(n, K).view(np.uint8), sc.view(np.uint8).reshape(n, K // 16)], axis=1)
 
 
-ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows}
+ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q5_0: q5_0_rows}
 
 
 def rows_for(g, name, M, K, r0=0, r1=None, q4k_to_q8=False):
@@ -348,6 +368,8 @@ def file_weights(g, name, M, K, r0=0, r1=None):
     blk = np.asarray(g.m[off:off + (r1 - r0) * rs]).reshape(r1 - r0, rs)
     if t == T_Q8_0:
         return dequant(q8_rows(blk.reshape(r1 - r0, -1, 34)), 0, K)
+    if t == T_Q5_0:
+        return dequant(q5_0_rows(blk.reshape(r1 - r0, -1, 22)), 0, K)
     if t in (T_Q6_K, T_Q3_K):
         v, d = (q6k_ints if t == T_Q6_K else q3k_ints)(blk.reshape(r1 - r0, -1, BLOCK[t][0]))
         return d.astype("<u2").view("<f2").astype(np.float32).repeat(256, axis=1) * v.astype(np.float32)
