@@ -19,6 +19,7 @@ global sys_mmap_anon
 global sys_munmap
 global sys_write_all
 global sys_clock_ns
+global sys_clock_real_s
 global sys_exit_group
 %ifndef BARE_METAL
 global sys_detect_cpus
@@ -162,6 +163,28 @@ sys_clock_ns:
     mov     rax, [rsp]          ; tv_sec
     imul    rax, rax, 1000000000
     add     rax, [rsp + 8]      ; + tv_nsec
+    add     rsp, 24
+    ret
+
+; ----------------------------------------------------------------------------
+; uint64 sys_clock_real_s(void)
+; Returns CLOCK_REALTIME seconds since 1970, 0 if the call fails.
+; ----------------------------------------------------------------------------
+sys_clock_real_s:
+    sub     rsp, 24
+    xor     edi, edi            ; CLOCK_REALTIME
+    mov     rsi, rsp
+    mov     eax, SYS_clock_gettime
+    syscall
+    test    rax, rax
+    mov     rax, [rsp]
+    jz      .ok
+    xor     eax, eax
+.ok:
+    test    rax, rax
+    jns     .ret
+    xor     eax, eax
+.ret:
     add     rsp, 24
     ret
 

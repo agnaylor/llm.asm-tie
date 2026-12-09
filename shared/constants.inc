@@ -281,6 +281,28 @@
 %define GMF_SH              4           ; reads another layer's KV (no k, v of its own)
 %define GMF_MOE             8           ; experts beside the dense feed-forward
 %define GMF_V               2           ; attn_v present (else v is the raw k projection)
+; gpt-oss layers (gptoss.inc g_go_lt, filled by gguf.asm gg_walk_go / gg_publish):
+; addresses of the layer's tensors, then flags and weight types
+%define GO_AN               0           ; attn_norm [dim]
+%define GO_PN               8           ; post_attention_norm [dim] (the FFN's norm)
+%define GO_BQ               16          ; attn_q.bias [q rows], attn_k.bias, attn_v.bias [KV rows]
+%define GO_BK               24
+%define GO_BV               32
+%define GO_BO               40          ; attn_output.bias [dim]
+%define GO_SK               48          ; attn_sinks.weight [heads]
+%define GO_RB               56          ; ffn_gate_inp.bias [E]
+%define GO_BG               64          ; ffn_gate_exps.bias, ffn_up_exps.bias [E][F]
+%define GO_BU               72
+%define GO_BD               80          ; ffn_down_exps.bias [E][dim]
+%define GO_RT               88          ; ffn_gate_inp.weight, F32 [E][dim]
+%define GO_WQ               96          ; q | k | v rows (Q8_0)
+%define GO_WO               104         ; attn_output rows (Q8_0)
+%define GO_WGU              112         ; the experts' gate rows (E x F), then their up rows
+%define GO_WD               120         ; their down rows (E x dim, F wide)
+%define GO_FL               128         ; GOF_*
+%define GO_WT               136         ; engine weight types: bytes gate | up, down (0 Q8_0, 5 MXFP4)
+%define GO_LT_SZ            144
+%define GOF_SWA             1           ; a sliding-window layer
 %ifdef BARE_METAL
 %define GM_CB_SHIFT 5                   ; gemma_chunk (gemma.inc): up to GM_CB prompt tokens
 %else

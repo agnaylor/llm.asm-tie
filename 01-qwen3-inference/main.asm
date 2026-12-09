@@ -157,6 +157,9 @@ extern sys_openat_wr
 %ifdef QWEN35
 extern q35_moe_dump_fd
 %endif
+%if ARCH_GG
+extern g_go_dump_fd
+%endif
 extern sys_close
 extern sys_write_all
 extern sys_clock_ns
@@ -228,6 +231,7 @@ extern tok_tpl_close
 extern g_tok_tpl
 extern g_tpl_seq
 extern g_tpl_force
+extern g_tie_date
 %endif
 
 _start:
@@ -235,6 +239,38 @@ _start:
     mov     r12, [rsp]                  ; argc
     lea     r13, [rsp + 8]              ; argv
     and     rsp, -16                    ; 16-byte align stack for all calls
+%if ARCH_GG
+    lea     rsi, [r13 + r12*8 + 8]      ; envp: TIE_DATE=YYYY-MM-DD, gpt-oss's
+.env_lp:                                ; system message date (tpl_date)
+    mov     rdi, [rsi]
+    test    rdi, rdi
+    jz      .env_done
+    add     rsi, 8
+    lea     rdx, [rel env_date]
+    xor     ecx, ecx
+.env_c:
+    movzx   eax, byte [rdx + rcx]
+    test    eax, eax
+    jz      .env_v
+    cmp     al, [rdi + rcx]
+    jne     .env_lp
+    inc     ecx
+    jmp     .env_c
+.env_v:
+    add     rdi, rcx                    ; the value: 10 bytes, then its end
+    xor     ecx, ecx
+.env_n:
+    cmp     byte [rdi + rcx], 0
+    je      .env_lp
+    inc     ecx
+    cmp     ecx, 10
+    jb      .env_n
+    cmp     byte [rdi + rcx], 0
+    jne     .env_lp
+    mov     [rel g_tie_date], rdi
+    jmp     .env_lp
+.env_done:
+%endif
 
     ; Require the build's instruction sets with YMM state enabled by the OS
     ;   default: AVX2 + FMA + F16C      AVX1=1: AVX + SSSE3 + SSE4.1
@@ -460,6 +496,21 @@ _start:
     mov     [rel q35_moe_dump_fd], rax
     jmp     .arg_next
 .chk_dump0:
+%endif
+%if ARCH_GG
+    mov     rdi, r14                    ; test hook: the experts each token picks (gptoss.inc)
+    lea     rsi, [rel flg_dump_exp]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_dumpgo
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    sys_openat_wr
+    mov     [rel g_go_dump_fd], rax
+    jmp     .arg_next
+.chk_dumpgo:
 %endif
     mov     rdi, r14
     lea     rsi, [rel flg_dump_all]
@@ -2152,6 +2203,9 @@ run_tokens:
     mov     [rel tm_decode_start], rax
 
     mov     dword [rsp], 0              ; last_tok_unfed = 0
+%if ARCH_GG
+    mov     qword [rel go_state], 0     ; gpt-oss: a reply starts outside any message
+%endif
     xor     r15d, r15d                  ; n_gen = 0
     mov     rbx, [rel opt_max_tok]
 .decode_lp:
@@ -2172,7 +2226,11 @@ run_tokens:
     mov     rdi, r14
     cmp     dword [rel opt_worker], 0
     jne     .emit_worker
+%if ARCH_GG
+    call    go_emit
+%else
     call    tok_write_stdout
+%endif
     jmp     .emitted
 .emit_worker:
     cmp     dword [rel w_lp_on], 0
@@ -2912,6 +2970,101 @@ spec_batch_ok:
     mov     [rel spec_lbuf], rax
 .r:
     add     rsp, 8
+    ret
+%endif
+
+%if ARCH_GG
+; ----------------------------------------------------------------------------
+; go_emit(rdi token): a generated token to stdout. A gpt-oss chat reply (the
+; harmony template, not --raw) is messages: <|channel|> NAME <|message|>
+; TEXT <|end|> <|start|> assistant ...; only the text of the final channel
+; is written, and with --think the other channels' text too, each between
+; "<think>\n" and "\n</think>\n\n" (the shape a Qwen3 reply with thinking
+; has). Control tokens are never written. Every other reply:
+; tok_write_stdout. go_state: 0 outside a message, 1 after <|channel|> (its
+; first token names the channel), 2 writing a message, 3 a message not
+; written; go_fin: the channel is final (2: its name not seen yet). Ids from
+; g_tpl_seq (arch.asm template 13). aarch64/main.s go_emit.
+; ----------------------------------------------------------------------------
+%define GO_SEQ (TPL_ITEMS * 16)         ; bytes of a g_tpl_seq sequence
+go_emit:
+    cmp     qword [rel g_tok_tpl], 13
+    jne     tok_write_stdout
+    cmp     dword [rel opt_raw], 0
+    jne     tok_write_stdout
+    push    rbx
+    mov     rbx, rdi
+    lea     rcx, [rel g_tpl_seq]
+    cmp     rbx, [rcx + 4 * GO_SEQ + 8] ; <|channel|>
+    je      .chan
+    cmp     rbx, [rcx + 1 * GO_SEQ + 40] ; <|message|>
+    je      .msg
+    cmp     rbx, [rcx + 3 * GO_SEQ + 8] ; <|end|>
+    je      .end
+    cmp     rbx, [rcx + 1 * GO_SEQ + 8] ; <|start|>
+    je      .end
+    mov     rax, [rel go_state]
+    cmp     rax, 1
+    je      .name
+    cmp     rax, 2
+    jne     .ret
+    mov     rdi, rbx
+    call    tok_write_stdout
+    jmp     .ret
+.chan:
+    mov     qword [rel go_state], 1
+    mov     qword [rel go_fin], 2       ; 2: the name's first token not seen yet
+    jmp     .ret
+.name:                                  ; the channel's first token: "final"?
+    cmp     qword [rel go_fin], 2
+    jne     .ret
+    lea     rax, [rel g_ctx]
+    mov     rcx, [rax + CTX_TOK_OFFS_PTR]
+    mov     edx, [rcx + rbx*4]
+    mov     r8d, [rcx + rbx*4 + 4]
+    sub     r8, rdx
+    xor     r9d, r9d
+    cmp     r8, 5
+    jne     .fin
+    mov     rcx, [rax + CTX_TOK_BYTES_PTR]
+    add     rcx, rdx
+    cmp     dword [rcx], 0x616e6966     ; "fina"
+    jne     .fin
+    cmp     byte [rcx + 4], 'l'
+    sete    r9b
+.fin:
+    mov     [rel go_fin], r9
+    jmp     .ret
+.msg:
+    cmp     qword [rel go_state], 1
+    jne     .ret
+    mov     eax, 2
+    cmp     qword [rel go_fin], 1
+    je      .msg_set
+    mov     eax, 3
+    cmp     dword [rel opt_think], 0
+    je      .msg_set
+    mov     edi, 1                      ; --think: an analysis message, framed
+    lea     rsi, [rel go_think_open]
+    mov     edx, 8
+    call    sys_write_all
+    mov     eax, 2
+.msg_set:
+    mov     [rel go_state], rax
+    jmp     .ret
+.end:
+    cmp     qword [rel go_state], 2
+    jne     .end_set
+    cmp     qword [rel go_fin], 1
+    je      .end_set
+    mov     edi, 1                      ; the end of a written analysis message
+    lea     rsi, [rel go_think_close]
+    mov     edx, 11
+    call    sys_write_all
+.end_set:
+    mov     qword [rel go_state], 0
+.ret:
+    pop     rbx
     ret
 %endif
 
@@ -5622,6 +5775,8 @@ msg_embed_open: db "error: cannot open the --embed output file", 10, 0
 flg_dump_all:   db "--dump-all-logits", 0
 %ifdef QWEN35
 flg_dump_exp:   db "--dump-experts", 0
+%elif ARCH_GG
+flg_dump_exp:   db "--dump-experts", 0
 %endif
 flg_ptoks:      db "--print-tokens", 0
 flg_chat:       db "--chat", 0
@@ -5666,6 +5821,11 @@ cmd_think:      db "/think", 0
 cmd_nothink:    db "/nothink", 0
 
 def_prompt:     db "Hello!", 0
+%if ARCH_GG
+env_date:       db "TIE_DATE=", 0
+go_think_open:  db "<think>", 10
+go_think_close: db 10, "</think>", 10, 10
+%endif
 msg_nl:         db 10
 msg_comma:      db ","
 msg_slash:      db "/", 0
@@ -5747,6 +5907,11 @@ w_close_toks:     resd 16
 opt_temp:         resd 1
 opt_topp:         resd 1
 opt_think:        resd 1
+%if ARCH_GG
+alignb 8
+go_state:         resq 1                ; go_emit
+go_fin:           resq 1
+%endif
 opt_raw:          resd 1
 opt_chat:         resd 1
 opt_has_prompt:   resd 1

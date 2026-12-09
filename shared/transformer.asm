@@ -1162,8 +1162,8 @@ model_init:
 %endif
     mov     [rbx + CTX_KV_HEAD_BYTES], rax
 %if ARCH_GG
-    cmp     qword [rel g_gm_on], 0      ; Gemma 4: a layer's place holds a global
-    je      .kv_lb                      ; layer's wider rows too (g_gm_kva), and
+    cmp     qword [rel g_gm_on], 1      ; Gemma 4: a layer's place holds a global
+    jne     .kv_lb                      ; layer's wider rows too (g_gm_kva), and
     imul    rax, [rel g_gm_kva]         ; only layers 0 .. S - 1 have one (the
     mov     [rbx + CTX_KV_LAYER_BYTES], rax ; rest read theirs: gemma.inc)
     imul    rax, [rel g_gm_s]
@@ -2579,8 +2579,12 @@ kv_discard:
 ; ----------------------------------------------------------------------------
 transformer_forward:
 %if ARCH_GG
-    cmp     qword [rel g_gm_on], 0      ; Gemma 4 (gemma.inc)
-    jne     gemma_forward
+    cmp     qword [rel g_gm_on], 0      ; Gemma 4 (gemma.inc), gpt-oss (2: gptoss.inc)
+    je      .not_own
+    cmp     qword [rel g_gm_on], 2
+    je      gptoss_forward
+    jmp     gemma_forward
+.not_own:
 %endif
     push    rbx
     push    rbp
@@ -3479,7 +3483,13 @@ transformer_prefill:
     mov     rdx, r14
     push    rsi
     sub     rsp, 8
+    cmp     qword [rel g_gm_on], 2      ; 2: gpt-oss (gptoss.inc)
+    je      .go_chunk
     call    gemma_chunk
+    jmp     .gm_chunk_done
+.go_chunk:
+    call    gptoss_chunk
+.gm_chunk_done:
     add     rsp, 8
     pop     rsi
     lea     r12, [r12 + rsi*4]
@@ -6744,7 +6754,14 @@ gqa_attn_ctx:
     cmp     qword [rbx + CTX_GA_NCHUNK], 1
     je      .sm1
     lea     rdx, [r14 + rbp]            ; max, sum after the outputs
+    jmp     .sm2
 .sm1:
+%if ARCH_GG
+    cmp     qword [rel g_att_sink], 0   ; attention sinks (gpt-oss), one chunk: the
+    je      .sm2                        ; max and the sum at [rsp + 112]
+    lea     rdx, [rsp + 112 + 16]
+%endif
+.sm2:
     call    softmax_ml_avx2
     add     rsp, 8
     pop     r11
@@ -6838,6 +6855,32 @@ gqa_attn_ctx:
 
 .s_done:
 %if SSE2 == 0
+%if ARCH_GG
+    ; attention sinks (gpt-oss), one chunk: the head's output times S / (S +
+    ; expf(sink_h - M)), M and S the softmax's max and sum (with chunks
+    ; ga_merge adds the sink's term to its sum); aarch64/transformer.s's
+    cmp     qword [rbx + CTX_GA_NCHUNK], 1
+    jne     .nosink
+    mov     rax, [rel g_att_sink]
+    test    rax, rax
+    jz      .nosink
+    vmovss  xmm0, [rax + r12*4]
+    vsubss  xmm0, xmm0, [rsp + 112]
+    call    fast_expf_scalar            ; clobbers ymm0..ymm5
+    vmovss  xmm1, [rsp + 116]
+    vaddss  xmm2, xmm1, xmm0
+    vdivss  xmm1, xmm1, xmm2
+    vbroadcastss ymm1, xmm1
+    xor     eax, eax
+.sk_lp:
+    vmulps  ymm2, ymm1, [r14 + rax]
+    vmovups [r14 + rax], ymm2
+    add     rax, 32
+    cmp     rax, rbp
+    jb      .sk_lp
+    vzeroupper
+.nosink:
+%endif
     GA_DONE r12
 %endif
 .h_next:
@@ -9096,6 +9139,16 @@ ga_merge:
     inc     rcx
     jmp     .w_lp
 .w_done:
+%if ARCH_GG
+    mov     rax, [rel g_att_sink]       ; attention sinks (gpt-oss): L += expf(sink_h - M)
+    test    rax, rax
+    jz      .no_sink
+    vmovss  xmm0, [rax + r12*4]
+    vsubss  xmm0, xmm0, xmm9
+    call    fast_expf_scalar            ; clobbers ymm0..ymm5
+    vaddss  xmm8, xmm8, xmm0
+.no_sink:
+%endif
     ; a_c = w_c / L (into the max slot)
     xor     ecx, ecx
     mov     rdx, r13
@@ -9147,6 +9200,7 @@ ga_merge:
 %endif
 %if ARCH_GG
 %include "gemma.inc"
+%include "gptoss.inc"
 %endif
 
 section .rodata
@@ -9254,6 +9308,8 @@ alignb 8
 g_att_lo:  resq 1                       ; ga_attend: the first position attended (0: from the
 g_att_c0:  resq 1                       ; start), its chunk; 1: single heads on the generic
 g_att_gen: resq 1                       ; path (gemma.inc sets all three per layer)
+g_att_sink: resq 1                      ; ga_attend: f32 per head, the attention sinks
+                                        ; (gpt-oss: gptoss.inc), 0: none
 alignb 64
 g_ctx: resb CTX_GA_SIZE                ; the struct, then its attention state
 alignb 8

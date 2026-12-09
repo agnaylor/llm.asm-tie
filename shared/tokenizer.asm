@@ -31,6 +31,11 @@ extern pretok_next
 global tok_write_stdout
 %if ARCH_GG
 global tok_tpl_close
+%if ARCH_GG
+global tpl_date
+global g_tie_date
+extern sys_clock_real_s
+%endif
 extern g_tok_whole
 extern g_tok_tpl
 extern g_tpl_seq
@@ -558,8 +563,18 @@ tok_tpl_items:
     inc     r14
     jmp     .item
 .text:
+%if ARCH_GG
+    cmp     rax, 3                      ; today's date (gpt-oss's system message)
+    jne     .text_t
+    call    tpl_date
+    mov     rdi, rax
+    mov     esi, 10
+    jmp     .text_go
+.text_t:
+%endif
     movzx   esi, byte [r15]
     lea     rdi, [r15 + 1]
+.text_go:
     lea     rdx, [r12 + r14*4]
     mov     rcx, r13
     sub     rcx, r14
@@ -1298,6 +1313,118 @@ tok_write_stdout:
     ret
 
 %ifndef BARE_METAL
+%if ARCH_GG
+; ----------------------------------------------------------------------------
+; tpl_date() -> rax = "YYYY-MM-DD" (10 bytes): the TIE_DATE environment value
+; when main found one of 10 bytes (g_tie_date), else today's date in UTC
+; (CLOCK_REALTIME; 1970-01-01 if the clock gives none), as the gpt-oss
+; template's strftime_now("%Y-%m-%d"); aarch64/tokenizer.s tpl_date.
+; civil_from_days (H. Hinnant). Clobbers rcx, rdx, rsi, rdi, r8-r11.
+; ----------------------------------------------------------------------------
+tpl_date:
+    mov     rax, [rel g_tie_date]
+    test    rax, rax
+    jnz     .ret
+    sub     rsp, 8
+    call    sys_clock_real_s            ; seconds since 1970 (0 on failure)
+    add     rsp, 8
+    xor     edx, edx
+    mov     ecx, 86400
+    div     rcx                         ; days since 1970-01-01
+    add     rax, 719468                 ; z
+    xor     edx, edx
+    mov     ecx, 146097
+    div     rcx
+    mov     r8, rax                     ; era
+    mov     r9, rdx                     ; doe
+    mov     rax, r9
+    xor     edx, edx
+    mov     ecx, 1460
+    div     rcx
+    mov     r10, r9
+    sub     r10, rax                    ; doe - doe / 1460
+    mov     rax, r9
+    xor     edx, edx
+    mov     ecx, 36524
+    div     rcx
+    add     r10, rax
+    mov     rax, r9
+    xor     edx, edx
+    mov     ecx, 146096
+    div     rcx
+    sub     r10, rax
+    mov     rax, r10
+    xor     edx, edx
+    mov     ecx, 365
+    div     rcx
+    mov     r10, rax                    ; yoe
+    imul    r11, r8, 400
+    add     r11, r10                    ; y
+    imul    rax, r10, 365
+    mov     rcx, r10
+    shr     rcx, 2
+    add     rax, rcx
+    push    rax
+    mov     rax, r10
+    xor     edx, edx
+    mov     ecx, 100
+    div     rcx
+    mov     rcx, rax
+    pop     rax
+    sub     rax, rcx
+    sub     r9, rax                     ; doy
+    lea     rax, [r9 + r9*4 + 2]
+    xor     edx, edx
+    mov     ecx, 153
+    div     rcx
+    mov     r10, rax                    ; mp
+    imul    rax, r10, 153
+    add     rax, 2
+    xor     edx, edx
+    mov     ecx, 5
+    div     rcx
+    sub     r9, rax
+    inc     r9                          ; d
+    lea     rsi, [r10 + 3]
+    lea     rdi, [r10 - 9]
+    cmp     r10, 10
+    cmovae  rsi, rdi                    ; m
+    cmp     rsi, 2
+    ja      .ny
+    inc     r11
+.ny:
+    lea     r8, [rel tpl_datebuf]
+    mov     ecx, 10
+    mov     rax, r11
+    mov     edi, 3
+.y:
+    xor     edx, edx
+    div     rcx
+    add     dl, '0'
+    mov     [r8 + rdi], dl
+    dec     edi
+    jns     .y
+    mov     byte [r8 + 4], '-'
+    mov     byte [r8 + 7], '-'
+    mov     rax, rsi
+    xor     edx, edx
+    div     rcx
+    add     al, '0'
+    add     dl, '0'
+    mov     [r8 + 5], al
+    mov     [r8 + 6], dl
+    mov     rax, r9
+    xor     edx, edx
+    div     rcx
+    add     al, '0'
+    add     dl, '0'
+    mov     [r8 + 8], al
+    mov     [r8 + 9], dl
+    mov     rax, r8
+.ret:
+    ret
+%endif
+
 section .data
 align 8
 ; 1 = pre-tokenize as the reference does (the default; --no-pretok / --pretok)
@@ -1310,6 +1437,11 @@ tok_u8len:                              ; UTF-8 length by the lead byte's top 4 
 %endif
 
 section .bss
+%if ARCH_GG
+alignb 8
+g_tie_date:     resq 1                  ; TIE_DATE (main.asm), or 0
+tpl_datebuf:    resb 16                 ; tpl_date
+%endif
 alignb 64
 tok_work:       resd TOK_WORK_SLOTS     ; tok_bpe_piece: a piece longer than its room
 %endif

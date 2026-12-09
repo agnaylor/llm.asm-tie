@@ -474,6 +474,10 @@ arch_tpls:
     dq      tgm_start, tgm_pre, tgm_suf, tgm_close, tq_none, tgm_eot, tgm_eos
     ; 12 Gemma 4, a template without the empty thought channel
     dq      tgm_start, tgm_pre, tgm_suf12, tgm_close, tq_none, tgm_eot, tgm_eos
+    ; 13 gpt-oss (harmony): the system message as the file's template writes
+    ; it with no tools and no developer message, today's date ('D'); the reply
+    ; ends at <|return|> or <|call|> (<|end|> ends a message, not the turn)
+    dq      tho_start, tho_pre, tho_suf, tho_close, tho_more, tho_ret, tho_call
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -641,6 +645,34 @@ tgm_close:
 tgm_eot: TX "<turn|>"
 tgm_eos: TX "<eos>"
 
+tho_start:
+    TS      "<|start|>"
+    TT      "system"
+    TS      "<|message|>"
+    TT      `You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: `
+    db      'D', 0
+    TT      `\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.`
+    TS      "<|end|>"
+    db      0
+tho_pre:
+    TS      "<|start|>"
+    TT      "user"
+    TS      "<|message|>"
+    db      0
+tho_suf:
+    TS      "<|end|>"
+    TS      "<|start|>"
+    TT      "assistant"
+    db      0
+tho_close:
+    TS      "<|end|>"
+    db      0
+tho_more:
+    TS      "<|channel|>"
+    db      0
+tho_ret: TX "<|return|>"
+tho_call: TX "<|call|>"
+
 section .data
 align 8
 g_tpl_force:                            ; tok_tpl_chat: -1: a conversation starts at
@@ -658,7 +690,7 @@ g_arch_logit:   resd 1                  ; Granite: f32 bits, logits times this (
 g_arch_af:      resd 1                  ; phi3: f32 bits, RoPE cos / sin times this (attn_factor), 0: none
 g_arch_rot:     resq 1                  ; phi3: RoPE on the first this many dims of a head, 0: head_dim
 g_tok_whole:    resq 1                  ; u32 [2^TOK_WHOLE_BITS] token bytes -> 1 + id (llama-bpe)
-g_tok_tpl:      resq 1                  ; the kind (1..10, arch_tpls) of the file's template
+g_tok_tpl:      resq 1                  ; the kind (1..13, arch_tpls) of the file's template
                                         ; in g_tpl_seq; 0: none (Qwen3)
 g_tpl_seq:      resb TPL_SEQS * TPL_ITEMS * 16 ; TPL_SEQS sequences of {u64 kind, u64 value}: 1 token
                                         ; id, 2 text (address of len, bytes); kind 0 ends

@@ -1488,6 +1488,8 @@ align 16
 ; token b < q8b_n. Without the VNNI kernels: q4b_avx2.
 ; ----------------------------------------------------------------------------
 q4_batch_range:
+    cmp     dword [rel g_wq4], 5
+    je      mxf4_batch_range            ; MXFP4 rows (matmul_mx.inc)
 %if Q8V && !Q4KF35
     cmp     dword [rel g_wq4], 3
     je      q6_batch_range              ; Q6_K rows (fast mode)
@@ -1518,6 +1520,8 @@ q4_batch_range:
 
 ; Dispatch for matmul_q8_0_range when g_wq4 != 0: 1 = Q4_0, 2 = Q4_K
 matmul_q4_dispatch:
+    cmp     dword [rel g_wq4], 5
+    je      mxf4_range                  ; 5 = MXFP4 (matmul_mx.inc)
     cmp     dword [rel g_wq4], 2
     je      matmul_q4k_range
 %if Q8V && !Q4KF35
@@ -1532,6 +1536,8 @@ matmul_q4_dispatch:
     jmp     q6m_range                   ; 4 = q|k Q4_K + v Q6_K
 %endif
     jmp     matmul_q4_0_range
+
+%include "matmul_mx.inc"
 
 %if 1 ; Qwen3.5 build: moe.inc; default build: gemma.inc (26B-A4B's experts)
 ; ----------------------------------------------------------------------------
@@ -4097,7 +4103,7 @@ f16_magic:     times 4 dd 0x77800000    ; 2^112
 section .bss
 alignb 64
 g_fp16_scales: resd 1
-g_wq4:        resd 1                    ; 0 = Q8_0, 1 = Q4_0, 2 = Q4_K, 3 = Q6_K, 4 = Q4_K | Q6_K (FAST_Q8 only)
+g_wq4:        resd 1                    ; 0 = Q8_0, 1 = Q4_0, 2 = Q4_K, 3 = Q6_K, 4 = Q4_K | Q6_K, 5 = MXFP4 (FAST_Q8 only)
 %if FAST_Q8
 alignb 64
 q8_xq:        resb Q8_MAX_K
