@@ -45,6 +45,13 @@ Comparison rules (the ONLY transformations applied; see DESIGN.md):
      must equal the number of decode lines in the golden. The A64 value is
      then compared byte for byte like everything else.
 
+  4. The startup line "cpu: ..." (docs/USAGE.md "The cpu line") names the
+     CPU and the kernels, so it differs by machine and architecture: it is
+     removed from stderr on both sides (with the timing mask; not counted in
+     its line count). So is the x86 engine's ", kernel=<name>" after
+     threads=<T> (avx2, vnni, ...: names the ARM engine never prints); the
+     ARM engine's own suffix is left for strip_kernel_suffix.
+
 Nothing else is masked, normalised or skipped.
 
 Thread-determinism groups: cases named "tdet-<shape>-<kind>-t<T>"
@@ -112,6 +119,9 @@ def usage_to_a64(golden_stderr):
     return golden_stderr.replace(X86_BANNER, A64_BANNER)
 
 _NUM = rb"[0-9]+\.[0-9][0-9]"
+CPU_LINE_RE = re.compile(rb"(?m)^cpu: [^\n]*\n")
+X86_KERNEL_RE = re.compile(rb"(\[asm-llm\] decode : [^\n]*threads=[0-9]+), kernel="
+                           rb"(?:vnni-avx2|amx-vnni|amx-avx2|avx2|avx|f32|vnni)(?![a-z0-9-])")
 TIMING_RES = [
     re.compile(rb"(\[asm-llm\] prefill: [0-9]+ tok in )" + _NUM + rb"( ms \()" + _NUM + rb"( tok/s\)\n)"),
     re.compile(rb"(\[asm-llm\] decode : [0-9]+ tok in )" + _NUM + rb"( ms \()" + _NUM + rb"( tok/s, threads=[0-9]+)"),
@@ -282,7 +292,8 @@ def set_decode_threads(masked_stderr, old, new):
 # ", kernel=<name>" after threads=<T>: printed only by the run-time kernel
 # selection build (matmul.s Q8_RTSEL=1); never by the exact build.
 # For a model with Q4 tensors it is followed by ", q4=<name>" (the Q4 kernel).
-KERNEL_SUFFIX_RE = re.compile(rb"(\[asm-llm\] decode : [^\n]*threads=[0-9]+), kernel=([a-z0-9]+)"
+KERNEL_SUFFIX_RE = re.compile(rb"(\[asm-llm\] decode : [^\n]*threads=[0-9]+), "
+                              rb"kernel=(r1legacy|r1none|r2pf512|il16sdot|il8mmla|il4sdot)"
                               rb"(?:, q4=([a-z0-9]+))?")
 
 
@@ -301,7 +312,10 @@ def strip_kernel_suffix(stderr, q4_names=None):
 
 
 def mask_timing(stderr):
-    """Return (masked_bytes, number_of_lines_masked)."""
+    """Return (masked_bytes, number_of_lines_masked); also drops the cpu
+    line and the x86 kernel suffix (rule 4)."""
+    stderr = CPU_LINE_RE.sub(b"", stderr)
+    stderr = X86_KERNEL_RE.sub(rb"\1", stderr)
     n = 0
     for rx in TIMING_RES:
         stderr, k = rx.subn(rb"\1#\2#\3", stderr)

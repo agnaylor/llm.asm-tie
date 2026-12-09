@@ -1463,6 +1463,33 @@ test-rt-sel-a64: $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(GOLDEN_E2E_DEP)
 
 test-rt-a64: test-rt-sel-a64 test-rt-kernels-a64 test-rt-e2e-a64
 
+# The startup line of both engines (docs/USAGE.md "The cpu line") against one
+# grammar (scripts/tie parse_cpu_line): ARM64 chips through --midr (and
+# RT_RUN_NOI8MM), x86-64 natively on an x86_64 host (and X86_RUN_NOVNNI: a
+# runner for a CPU without AVX-512 VNNI). test-tie-chip: tie chip and tie chip
+# --bench on a small GGUF file, with the x86 engine natively (x86_64 host) and
+# the ARM64 one (A64_RUN: under qemu-user), and on a CPU without i8mm
+# (RT_RUN_NOI8MM: il8mmla refused).
+CPU_LINE_PY    := $(A64_DIR)/tests/cpu_line_test.py
+X86_RUN_NOVNNI ?= $(if $(filter x86_64,$(HOST_ARCH)),$(if $(shell command -v qemu-x86_64 2>/dev/null),qemu-x86_64 -cpu Haswell-noTSX))
+CPU_LINE_X86   := $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET))
+.PHONY: test-cpu-line test-tie-chip
+test-cpu-line: $(A64_DUAL_TARGET) $(A64_RDIR)/asm-llm $(A64_EXACT_TARGET) $(CPU_LINE_X86) $(GOLDEN_E2E_DEP)
+	$(PYTHON) $(CPU_LINE_PY) line --a64 $(A64_DUAL_TARGET) --a64-rt $(A64_RDIR)/asm-llm \
+		--a64-exact $(A64_EXACT_TARGET) --run "$(A64_RUN)" \
+		$(if $(strip $(RT_RUN_NOI8MM)),--run-noi8mm "$(RT_RUN_NOI8MM)") \
+		$(if $(CPU_LINE_X86),--x86 $(TARGET) --x86-q35 $(Q35_TARGET) \
+			$(if $(strip $(X86_RUN_NOVNNI)),--x86-run-novnni "$(X86_RUN_NOVNNI)")) \
+		--model $(GOLDEN_E2E)/models/synth-s3-v2.asmbin --q4-model $(GOLDEN_E2E)/models/synth-q0-q40e.asmbin
+
+test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) $(GGUF_DIR)/gguf.json
+	$(if $(filter x86_64,$(HOST_ARCH)),$(PYTHON) $(CPU_LINE_PY) bench --engine $(TARGET) \
+		--model $(GGUF_DIR)/synth-g4-mix.gguf)
+	$(PYTHON) $(CPU_LINE_PY) bench --engine $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+		--model $(GGUF_DIR)/synth-g4-mix.gguf
+	$(if $(strip $(RT_RUN_NOI8MM)),$(PYTHON) $(CPU_LINE_PY) bench --engine $(A64_DUAL_TARGET) \
+		--run "$(RT_RUN_NOI8MM)" --model $(GGUF_DIR)/synth-g4-mix.gguf)
+
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
 # il16sdot and pass for the other kernels; the target fails if they do not.
