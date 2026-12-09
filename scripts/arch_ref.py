@@ -162,7 +162,7 @@ def pretok(text, num3):
 GPT2_CONTRACTIONS = ("s", "t", "re", "ve", "m", "ll", "d")
 
 
-def pretok_gpt2(text):
+def pretok_gpt2(text, digits=True):
     """\\p{N} | the rest, then on each rest
     's|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+(?!\\S)|\\s+
     (Digits(individual_digits=True), then ByteLevel's expression: the end of a
@@ -180,7 +180,7 @@ def pretok_gpt2(text):
                     i += 1 + len(suf)
                     continue
             j = i + 1 if c == " " and i + 1 < n else i
-            if seg[j].isalpha() or (not seg[j].isspace() and cls(seg[j]) == "O"):
+            if seg[j].isalpha() or (not seg[j].isspace() and cls(seg[j]) in ("O", "N")):
                 kind = cls(seg[j])
                 k = j
                 while k < n and cls(seg[k]) == kind and not seg[k].isspace():
@@ -195,6 +195,9 @@ def pretok_gpt2(text):
                 k -= 1
             out.append(seg[i:k])
             i = k
+    if not digits:                                   # granite-docling: GPT-2's expression alone
+        gpt2(text)
+        return out
     for c in text:
         if cls(c) == "N":
             gpt2("".join(rest))
@@ -310,11 +313,13 @@ class Tokenizer:
             a, b = m.decode().split(" ")
             self.rank.setdefault((a, b), r)
         pre = kv.get("tokenizer.ggml.pre", b"").decode()
-        if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact", "gpt-4o"):
+        if pre not in ("llama-bpe", "qwen2", "deepseek-r1-qwen", "smollm", "refact", "gpt-4o", "dbrx",
+                       "granite-docling"):
             raise SystemExit("arch_ref.py: pre-tokenizer %r not implemented" % pre)
-        self.gpt2 = pre in ("smollm", "refact")
+        self.gpt2 = pre in ("smollm", "refact", "granite-docling")
+        self.gpt2_digits = pre != "granite-docling"
         self.gpt4o = pre == "gpt-4o"
-        self.num3 = pre == "llama-bpe"
+        self.num3 = pre in ("llama-bpe", "dbrx")      # dbrx: Llama 3's expression, no ignore_merges
         self.ignore_merges = pre == "llama-bpe"
         self.special = sorted((t for t, ty in zip(self.tokens, self.types) if ty in (3, 4) and t),
                               key=len, reverse=True)
@@ -340,7 +345,7 @@ class Tokenizer:
 
     def encode_text(self, text):
         ids = []
-        for p in (pretok_gpt2(text) if self.gpt2 else pretok_gpt4o(text) if self.gpt4o else
+        for p in (pretok_gpt2(text, self.gpt2_digits) if self.gpt2 else pretok_gpt4o(text) if self.gpt4o else
                   pretok(text, self.num3)):
             ids += self.bpe(p)
         return ids
@@ -649,11 +654,15 @@ def forward(g, ids, aq=False, verbose=True):
     dim = kv[p + "embedding_length"]
     nh = kv[p + "attention.head_count"]
     nkv = kv[p + "attention.head_count_kv"]
+    kv_layer = None
+    if isinstance(nkv, (list, tuple, np.ndarray)):    # granitehybrid: per layer, 0 = Mamba-2
+        kv_layer = [int(n) for n in nkv]
+        nkv = max(kv_layer)
     hd = kv.get(p + "attention.key_length", dim // nh)
     L = kv[p + "block_count"]
     eps = kv[p + "attention.layer_norm_rms_epsilon"]
     base = kv[p + "rope.freq_base"]
-    if arch == "granite":
+    if arch in ("granite", "granitehybrid"):
         es, rs = kv[p + "embedding_scale"], kv[p + "residual_scale"]
         a_scale, ls = kv[p + "attention.scale"], kv[p + "logit_scale"]
     else:
@@ -692,11 +701,45 @@ def forward(g, ids, aq=False, verbose=True):
     def norm(x, w):
         return x / np.sqrt((x * x).mean(axis=-1, keepdims=True) + eps) * w
 
+    def mamba2(b, h):                                # GraniteMoeHybridMambaLayer, one sequence
+        inner, N = kv[p + "ssm.inner_size"], kv[p + "ssm.state_size"]
+        H, G = kv[p + "ssm.time_step_rank"], kv[p + "ssm.group_count"]
+        P, C = inner // H, inner + 2 * G * N
+        zxbcdt = mm(W.get(b + "ssm_in.weight"), h)
+        z, xbc, dt = zxbcdt[:, :inner], zxbcdt[:, inner:inner + C], zxbcdt[:, inner + C:]
+        cw = W.get(b + "ssm_conv1d.weight")          # [C, kernel]
+        kk = cw.shape[1]
+        xp = np.concatenate([np.zeros((kk - 1, C)), xbc])
+        y = sum(xp[j:j + T] * cw[:, j] for j in range(kk)) + W.get(b + "ssm_conv1d.bias")
+        y = y / (1 + np.exp(-y))
+        xs = y[:, :inner].reshape(T, H, P)
+        Bm = y[:, inner:inner + G * N].reshape(T, G, N)
+        Cm = y[:, inner + G * N:].reshape(T, G, N)
+        A, Dv = W.get(b + "ssm_a").ravel(), W.get(b + "ssm_d").ravel()
+        v = dt + W.get(b + "ssm_dt.bias")
+        sp = np.where(v > 20, v, np.log1p(np.exp(np.minimum(v, 20))))
+        grp = np.arange(H) // (H // G)
+        S = np.zeros((H, P, N))
+        out = np.empty((T, H, P))
+        for t in range(T):
+            S = S * np.exp(sp[t] * A)[:, None, None] + (xs[t] * sp[t][:, None])[:, :, None] * Bm[t][grp][:, None, :]
+            out[t] = (S * Cm[t][grp][:, None, :]).sum(-1) + xs[t] * Dv[:, None]
+        yy = (out.reshape(T, inner) * (z / (1 + np.exp(-z)))).reshape(T, G, inner // G)
+        yy = yy / np.sqrt((yy * yy).mean(axis=-1, keepdims=True) + eps)
+        yy = yy.reshape(T, inner) * W.get(b + "ssm_norm.weight").ravel()
+        return mm(W.get(b + "ssm_out.weight"), yy)
+
     x = W.rows("token_embd.weight", ids) * es
     mask = np.triu(np.full((T, T), -np.inf), 1)
     for l in range(L):
         b = "blk.%d." % l
         h = norm(x, W.get(b + "attn_norm.weight"))
+        if kv_layer is not None and kv_layer[l] == 0:
+            x = x + mamba2(b, h) * rs
+            h = norm(x, W.get(b + "ffn_norm.weight"))
+            gt, up = mm(W.get(b + "ffn_gate.weight"), h), mm(W.get(b + "ffn_up.weight"), h)
+            x = x + mm(W.get(b + "ffn_down.weight"), gt / (1 + np.exp(-gt)) * up) * rs
+            continue
         if arch == "phi3":                           # qkv_proj: q, k, v rows
             qkv = mm(W.get(b + "attn_qkv.weight"), h)
             q, k, v = np.split(qkv, [nh * hd, (nh + nkv) * hd], axis=1)
@@ -711,7 +754,8 @@ def forward(g, ids, aq=False, verbose=True):
         q, k = q.reshape(T, nh, hd), k.reshape(T, nkv, hd)
         if arch == "qwen3":                          # Qwen3Attention: q_norm / k_norm over head_dim
             q, k = norm(q, W.get(b + "attn_q_norm.weight")), norm(k, W.get(b + "attn_k_norm.weight"))
-        q, k = rope(q), rope(k)
+        if arch != "granitehybrid":                  # Granite 4.0-H: no position encoding
+            q, k = rope(q), rope(k)
         v = v.reshape(T, nkv, hd)
         rep = nh // nkv
         k, v = np.repeat(k, rep, axis=1), np.repeat(v, rep, axis=1)
