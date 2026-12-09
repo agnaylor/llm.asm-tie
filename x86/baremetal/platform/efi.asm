@@ -54,6 +54,10 @@ section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
 global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
+%ifdef BM_CVMPROBE
+global efi_puts, efi_puthex, efi_putu
+extern cvm_probe_efi
+%endif
 
 efi_entry:
     push    rbp
@@ -312,6 +316,9 @@ efi_entry:
 .no_time:
     ; ---- what the ACPI tables say, while the firmware console still works ----
     call    efi_acpi_report
+%ifdef BM_CVMPROBE
+    call    cvm_probe_efi
+%endif
 
     lea     rdi, [rel s_exit_bs]
     call    efi_puts

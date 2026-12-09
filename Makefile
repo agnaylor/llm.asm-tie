@@ -2939,6 +2939,24 @@ $(BMX_BUILD)/selftest/BOOTX64.EFI: $(BMX_BUILD)/selftest/image.elf
 	$(X86_OBJCOPY) -O binary $< $@
 	truncate -s %4096 $@
 
+# The Azure confidential VM probe: the platform assembled with BM_CVMPROBE
+# (cvmprobe.asm) and the echo engine. Never shipped.
+#   make baremetal-image-x86-probe [BMX_CFG=file] -> $(BMX_BUILD)/probe/disk.img
+BMX_PR_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvmprobe,$(BMX_BUILD)/platform-probe/$(o).o)
+$(BMX_BUILD)/platform-probe/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVMPROBE $< -o $@
+$(BMX_BUILD)/probe/image.elf: $(BMX_PR_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_PR_OBJS) $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/probe/BOOTX64.EFI: $(BMX_BUILD)/probe/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+.PHONY: baremetal-image-x86-probe
+baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
+	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/probe/disk.img $< $(BMX_CFG)
+
 baremetal-image-x86: $(BMX_EFI)
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG) \
 		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)

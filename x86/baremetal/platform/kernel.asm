@@ -24,6 +24,9 @@ extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main,
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top, g_cpus, g_arena_end
 extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_arena
+%ifdef BM_CVMPROBE
+extern cvm_probe_late
+%endif
 
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
@@ -75,6 +78,9 @@ kernel_main:
     xor     ebp, ebp
     call    clock_init
     call    cpu_init
+%ifdef BM_CVMPROBE
+    call    cvm_probe_late              ; before power_init brings VMBus up
+%endif
     call    power_init                  ; the stop signal (power.asm)
     mov     edi, BOOT_PLATFORM
     call    boot_mark
