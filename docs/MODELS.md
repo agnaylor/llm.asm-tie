@@ -1,6 +1,6 @@
 # Models and weight files
 
-The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), Llama 3.x, Qwen2 / Qwen2.5 and Mistral v0.3 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf), [Mistral v0.3](#mistral-v03-gguf); on x86 the default build), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)).
+The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), Llama 3.x, Qwen2 / Qwen2.5 and Mistral v0.3 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf), [Mistral v0.3](#mistral-v03-gguf); on x86 the default build), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)). Qwen3.6 and Qwen3-Next mixtures of experts: [Qwen3.6](#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines), [Qwen3-Next](#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines).
 
 ## Qwen3
 
@@ -110,6 +110,50 @@ Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Qwen3.5 (`.asm
 | [Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) | the Qwen3.5 hybrid with dim 2048, 40 layers: 10 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 key heads and 32 value heads of 128; attention 16 heads / 2 KV heads of 256; a mixture-of-experts FFN per layer: 256 experts of width 512, 8 per token, and a shared expert of width 512; untied LM head; vocabulary 248,320 | Unsloth's `Qwen3.6-35B-A3B-Q8_0.gguf` (36,903,140,320 B) and `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` (22,134,528,992 B) | real weights run on an Apple M5 Max (Linux VM, ARM engine): correct short answers; Q8_0 the same bytes at 4, 7 and 16 threads in exact and fast mode, peak RSS 34.4 GiB; Q4_K_M the same bytes at 3 and 8 threads, peak RSS 24.4 GiB. Test suites: synthetic files (`make test-moe-a64`) |
 
 The file is read as llama.cpp writes it (`general.architecture qwen35moe`): the experts' gate, up and down tensors stacked per layer, an F32 router, an F32 gate for the shared expert. In exact mode the router's logits are F32 dots, top-k takes the larger logit and then the lower expert id, and the experts' outputs are added in ascending expert id, so the output is the same at every thread count; it is not llama.cpp's bit for bit (llama.cpp's sort is unstable on ties and sums in rank order). Prompts are read in chunks, by expert, with the bytes of one token at a time. Q8_0 needs 34.4 GiB of memory, Q4_K_M 24.4 GiB (its Q5_K / Q6_K expert rows become Q8_0 at load). The x86 engine reads the same files (`make inference MODEL_ARCH=qwen35`) with the same exact-mode bytes as ARM; in fast mode on AVX-512 VNNI CPUs its Q4_K rows match ARM fast too. On a Graviton3 r7g.4xlarge at 16 threads: Q8_0 183.2 prompt / 46.8 written tokens per second, Q4_K_M 146.4 / 50.5 (exact). Not yet: `.asmbin`, thinking on by default as the Qwen3.6 template has it (the CLI renders the built-in Qwen template, thinking off unless `--think`). Implementation notes: [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Mixture of experts".
+
+## Qwen3-Next (mixture of experts, GGUF; ARM and x86 engines)
+
+| Model | Shape | File | Status |
+|---|---|---|---|
+| [Qwen3-Next-80B-A3B-Instruct](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct) | dim 2048, 48 layers: 12 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 key heads and 32 value heads of 128; attention 16 heads / 2 KV heads of 256, RoPE on 64 dims, base 1e7; a mixture-of-experts FFN per layer: 512 experts of width 512, 10 per token, and a shared expert of width 512; untied LM head; the Qwen3 vocabulary (151,936) | Unsloth's `Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf` (48,506,100,512 B) | real weights run on Graviton3 (r7g.4xlarge, ARM engine) and on Sapphire Rapids (r7i.4xlarge) and AMD Zen 4 (m7a.4xlarge, x86 engine): 7 of 8 greedy answers equal llama.cpp's, the same token ids, exact mode the same bytes on all three machines at 1 to 16 threads; peak RSS 48.7 GiB (ARM), 48.9 GiB (x86). Qwen's own Q4_K_M file (the older `ssm_in` layout, 48,410,988,384 B) on Graviton3: 3 of 4 answers equal llama.cpp's, the same bytes at 5 and 16 threads. Test suites: synthetic files (`make test-moe-a64`) |
+| [Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next) | the same shape, RoPE base 5e6 | - | the same architecture and keys; not run. Qwen's own GGUF files are split in four (merge them with llama.cpp's `llama-gguf-split --merge`); Unsloth's Q4_K_M file has MXFP4 tensors, which the loaders refuse |
+
+Qwen3-Next is the architecture Qwen3.5 and Qwen3.6 grew out of, and its layers compute what Qwen3.6-35B-A3B's do: the same Gated DeltaNet (convolution, L2-normed q and k, gated delta rule, gated RMSNorm), the same gated attention (q and its sigmoid gate in one projection, q / k norms, RoPE on a quarter of each head), the same router (softmax, top-k, the selected weights renormalised) and the same shared expert with its sigmoid gate. What differs is in the file, so the support is in the loaders; the forward pass and its kernels are Qwen3.6's:
+
+| | Qwen3.6 (`qwen35moe`) | Qwen3-Next (`qwen3next`) |
+|---|---|---|
+| keys | `qwen35moe.*` | `qwen3next.*`, the same names (the loaders read them as the qwen35moe keys); Unsloth's Instruct file has no `full_attention_interval`: 4, as llama.cpp takes it |
+| experts | 256, 8 per token | 512, 10 per token (both engines now take up to 512) |
+| DeltaNet value heads in the file | llama.cpp's tiled order (head j reads key head j % 16) | the Hugging Face order (head j reads key head j / 2), as in an `.asmbin` |
+| beta, alpha | `ssm_beta`, `ssm_alpha` | one tensor, `ssm_ba`: per key head the beta rows of its two value heads, then their alpha rows; the loaders make the two float32 matrices, the file's values |
+| q, k, v, z | `attn_qkv`, `attn_gate` | the same in current conversions; older ones (Qwen's own GGUF files) have `ssm_in`, per key head q, k, v, z: the loaders take its rows in W_proj's order (moved, not recomputed) |
+| shared expert's gate | F32 | F16 (Qwen's files) or BF16 (Unsloth's): float32 at load, the file's values |
+| vocabulary, template | Qwen3.5's (248,320), thinking template | Qwen3's (151,936) and its pre-tokenizer (combining marks are not letters); a ChatML template with no think block. A template that opens one (Qwen3-Next-80B-A3B-Thinking) is refused |
+| MTP head | not in the files | not in the published files |
+
+The chat prompt is `<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n`, with `--think` or without; the engine tells a front end so (READY's last word 2: no think block), and the server renders it that way.
+
+Verified against llama.cpp b12855 (`9a278b0`) on the same file and instance ([VERIFICATION.md](VERIFICATION.md#qwen3-next-real-files)):
+
+- Token ids: 12 raw texts (code, whitespace, digits, combining marks, CJK, emoji, Cyrillic, HTML) through a small model built with the file's tokenizer (`gen_gguf.py --tokenizer-from`) and the 8 chat prompts on the real file: the same ids as `llama-tokenize`.
+- Greedy answers, 48 tokens, 8 chat prompts, exact mode: 7 of 8 the same text; the eighth (a Japanese question) parts after 12 characters (`東京**です` against `東京**（とうきょう）です`) at a near-tie.
+- wikitext-2, 4 chunks of 512 (1,020 scored tokens, `scripts/quality/quality.py`): the same top token as llama.cpp at 97.8% of positions, mean KL 0.0062 (fast build) and 0.0033 (exact build, 2 chunks), perplexity 3.758 against llama.cpp's 3.756; llama.cpp's own `--kl-divergence` on the fast build's logits agrees with the script (KL 0.00311, same top 98.0%).
+- Exact mode: an 86-token prompt and 16 written tokens give one sha256 of the logits and text (`b2f5369ceed078a1`, first 64 bits) on Graviton3 (dual and exact builds, 1, 5, 7 and 16 threads), AMD Zen 4 (1, 7, 16) and Sapphire Rapids (5, 16); again on the final commits, with fast mode's pool jobs, on Graviton3 (both builds, 5 and 16 threads) and AMD Zen 4 (r7a.4xlarge, 5 and 16).
+
+Speed (16 threads, a 492-token prompt, then 64 tokens written after it; median of 2 interleaved rounds, tok/s, TIE / llama.cpp `llama-bench` with the same prompt length and depth):
+
+| Machine | Mode | Prompt | Writing |
+|---|---|---:|---:|
+| Graviton3 r7g.4xlarge | `--fast` | 105.2 / 92.3 (1.14x) | 43.8 / 34.4 (1.27x) |
+| Graviton3 r7g.4xlarge | `--exact` | 99.9 / 92.3 (1.08x) | 43.7 / 34.4 (1.27x) |
+| Sapphire Rapids r7i.4xlarge | `--fast-prompt` | 169.6 / 131.6 (1.29x) | 29.1 / 22.2 (1.31x) |
+| Sapphire Rapids r7i.4xlarge | `--fast-native` | 169.3 / 131.6 (1.29x) | 29.2 / 22.2 (1.32x) |
+| Sapphire Rapids r7i.4xlarge | `--exact` | 164.8 / 131.6 (1.25x) | 29.2 / 22.2 (1.32x) |
+| AMD Zen 4 r7a.4xlarge | `--fast-prompt` | 193.3 / 155.9 (1.24x) | 22.3 / 18.9 (1.18x) |
+
+On x86 the fast modes now read this model's prompts faster than llama.cpp too. Fast mode's Q4_K expert rows in a prompt chunk now run as pool jobs, as exact mode's do: each expert's rows once over all its tokens, the inputs in 8-bit blocks of 256 as llama.cpp's q8_K ([BENCHMARKS.md](BENCHMARKS.md#qwen3-next-80b-a3b-december-2026)); before, they went expert by expert, and `--fast-prompt` read 111.0 tok/s on Sapphire Rapids (0.84x llama.cpp) and 111.9 on AMD Zen 4 (0.72x). The 64 GiB m7a.4xlarge ran TIE (peak 48.9 GiB) but not llama.cpp's benchmark, whose mapped file and repacked weights together need more.
+
+Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not this architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Not supported.
 
 ## Embeddings and reranking: Qwen3-Embedding, Qwen3-Reranker
 

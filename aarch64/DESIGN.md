@@ -2837,6 +2837,41 @@ it matches too.
   Qwen2.5-0.5B and SmolLM2-360M files: 1,874 comparisons. No Mistral or
   Phi-4-mini file was compared.
 
+### Qwen3-Next (GGUF `qwen3next`)
+
+Qwen3-Next-80B-A3B runs the forward pass above unchanged; only `gguf.s` (and
+`shared/gguf.asm`) know the file:
+
+- `general.architecture qwen3next` sets `GG_MOE` and `GG_NEXT`. Its keys are
+  read as the qwen35moe ones (`gg_alias9` swaps the 9-byte prefix in a copy of
+  the name; a missing key is reported under the file's own prefix).
+  `general.architecture` comes first in llama.cpp's files, so the prefix is
+  known before any other key. No `full_attention_interval`: 4.
+- `CTX_LIN_TILED` stays 0: these files keep the Hugging Face value-head order.
+- `ssm_ba` (tensor kind 43) gives slots 10 and 11 through `GI_BAROWS`
+  items (`gg_item_ba`): value head i is file row (i / r) * 2r + part * r +
+  i % r, decoded as `GI_FROWS` decodes a row (F32 copied).
+- `ssm_in` (kind 44, older files) gives W_proj as four runs of one tensor:
+  q, k (blocks of D rows), v, z (blocks of r D rows), one block per key head,
+  2D + 2rD rows apart. `ME_GRP` above 16 bits holds a block size per run
+  (16 bits each) and `ME_GMASK >> 16` the rows from block to block; with the
+  upper bits 0 both mean what they did (every other block of `ME_GRP` rows,
+  Qwen3.5's attn_q), so no other file's matrices change. `gg_add_proj`
+  shifts the per-run sizes with the runs it hands to a piece.
+- The shared expert's gate may be any vector type (F16, BF16 in the
+  published files): a `GI_FROWS` item.
+- The template must be ChatML without a system message and without
+  `<think>` (`gg_tpl_sniff` kind 6); the header gets `HDR_FLAG2_NO_THINK`,
+  the loader sets `CTX_TPL_THINK_NL` to 2, and `tok_build_chat_prompt` then
+  appends no think block. `g_tok_marks` is cleared (Qwen3's pre-tokenizer).
+- `MOE_MAX_E` is 512 (moe.inc's per-expert arrays); nothing else in the
+  mixture-of-experts code depends on the count.
+
+Tests: `gen_moe_gguf.py` writes three qwen3next files (Q8_0 without the
+interval key and an F16 gate; the older `ssm_in` layout with Q4_K experts,
+Q6_K down rows and a BF16 gate; 320 experts, 10 per token, Q4_K `ssm_ba`)
+and four refusals; `scripts/gguf_ref.py` reads them.
+
 ## Not tested, or open
 
 See [docs/VERIFICATION.md](../docs/VERIFICATION.md#not-tested), the single list for the repository.

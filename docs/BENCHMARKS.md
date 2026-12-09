@@ -4,6 +4,24 @@ Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says 
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
 
+## Qwen3-Next-80B-A3B, December 2026
+
+Unsloth's Q4_K_M file (48.5 GB), 16 threads, a 492-token prompt (`scripts/bench/prompt.txt`) and 64 tokens written after it in one run; llama.cpp b12855 `llama-bench -p 492` and `-n 64 -d 492` on the same instance. Median of 2 interleaved rounds, tok/s, TIE / llama.cpp; A/A (TIE's second run in each round) within 1.1%.
+
+| Machine | TIE mode | Prompt | Writing |
+|---|---|---:|---:|
+| r7g.4xlarge (Graviton3) | `--fast` | 105.2 / 92.3 (1.14x) | 43.8 / 34.4 (1.27x) |
+| r7g.4xlarge (Graviton3) | `--exact` | 99.9 / 92.3 (1.08x) | 43.7 / 34.4 (1.27x) |
+| r7i.4xlarge (Sapphire Rapids) | `--fast-prompt` | 169.6 / 131.6 (1.29x) | 29.1 / 22.2 (1.31x) |
+| r7i.4xlarge (Sapphire Rapids) | `--fast-native` | 169.3 / 131.6 (1.29x) | 29.2 / 22.2 (1.32x) |
+| r7i.4xlarge (Sapphire Rapids) | `--exact` | 164.8 / 131.6 (1.25x) | 29.2 / 22.2 (1.32x) |
+| r7a.4xlarge (AMD Zen 4) | `--fast-prompt` | 193.3 / 155.9 (1.24x) | 22.3 / 18.9 (1.18x) |
+
+- On x86 a chunk of 128 tokens with 10 experts a token has 1,280 (token, expert) pairs; with the old limit of 1,024 the prompt took the per-expert path: 124.9 tok/s exact (0.96x llama.cpp on a first r7i). Raising `MOE_PMAX` to 2,048 brought it to 155.9 there with the same bytes.
+- x86 fast mode's Q4_K expert rows in a prompt chunk went expert by expert (`q4kf`, one expert's tokens at a time): `--fast-prompt` read 111.0 tok/s (0.84x llama.cpp). llama.cpp's `mul_mat_id` runs each expert's rows once over every token routed to it, with the inputs rounded to 8 bits per 256 values (q8_K). Fast mode now does the same through the pool-job path exact mode already used (`moe_pj`), with fast mode's Q4_K kernel: 169.6 tok/s (1.29x). On AMD Zen 4 (r7a.4xlarge, VNNI without AMX) `--fast-prompt` went from 111.9 (0.72x) to 193.3 (1.24x). Exact mode's bytes are unchanged.
+- Qwen3.6-35B-A3B UD-Q4_K_M on the same instance, `--fast-prompt` before / after: prompt 146.4 / 202.8 tok/s (0.90x / 1.24x llama.cpp's 163.2), writing 29.4 / 29.5; `--exact` 203.5 / 203.0, unchanged.
+- Spot instances, us-west-2c (the r7a.4xlarge us-west-2a), one run of each binary per round.
+
 ## Speculative decoding, December 2026
 
 Greedy decode with a draft model ([server/README.md](../server/README.md#speculative-decoding)): tok/s from the first written token to the last, the target alone (GENERATE) / with Qwen3-0.6B Q8_0 as draft (SPEC steps, `aarch64/tests/spec_test.py`), 3 chat and extraction prompts, 48 to 96 tokens, the same tokens in both. GitHub runners with 4 vCPUs at 4 threads; the x86 runner's CPU differed from run to run (runs 47967911325, 47969747158, 47971813117, 47975631161).

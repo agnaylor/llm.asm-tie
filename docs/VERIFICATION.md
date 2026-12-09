@@ -246,6 +246,21 @@ Every file loaded on its instances and answered `-p "What is the capital of Fran
 | Gemma 4 E2B, E4B, 26B-A4B on generated files, `make test-gemma-cross` | development host; GitHub runners (x86 natively and ARM64 under qemu; ARM64 natively) | pass |
 | Existing families after the change: `e2e.py compare` of the 391 Qwen3 cases and the 202 Qwen3.5 cases against recordings of main | development host (x86 default and Qwen3.5 builds; ARM64 exact and run-time builds under qemu) | byte-identical (x86: usage banners aside); the run-time build's status lines (kernel names) differ from the x86 recordings in the same 329 cases as main's own run-time build, and nowhere else |
 
+## Qwen3-Next: real files
+
+Unsloth's `Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf` (unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF at 6688872, 48,506,100,512 B, sha256 `f73551b55e3796526c37772c96227151fa11af328802b8f9865d635104e280fd`) and Qwen's (Qwen/Qwen3-Next-80B-A3B-Instruct-GGUF at 4c8630c, 48,410,988,384 B, sha256 `d103b2733ec1012a52d01edda66b7e5c24ae50508c9f99f5297ea459ef3c061a`); llama.cpp b12855 (`9a278b0`) built on the same instance. Results: [MODELS.md](MODELS.md#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines).
+
+| Check | Where | Result |
+|---|---|---|
+| Token ids of 12 raw texts (a small model with the file's tokenizer) and 8 chat prompts (the real file) against `llama-tokenize` | Graviton3 r7g.4xlarge, ARM64 dual build | equal |
+| 48 greedy tokens after 8 chat prompts, exact mode, Unsloth's file | the same | equal on 7 of 8; the eighth parts after 12 characters at a near-tie |
+| The first 4 prompts, Qwen's file (`ssm_in`, F16 shared-expert gate) | the same | equal on 3 of 4; the fourth parts after 54 characters |
+| wikitext-2, 4 chunks of 512, `quality.py` | the same | same top token 97.8%, mean KL 0.0062 (fast) / 0.0033 (exact), perplexity 3.758 against 3.756; llama.cpp's own `--kl-divergence` agrees |
+| Exact mode: 86 prompt tokens and 16 written, sha256 of logits and text | Graviton3 (dual build at 1, 7, 16 threads; exact build at 5, 16), AMD Zen 4 m7a.4xlarge (1, 7, 16), Sapphire Rapids r7i.4xlarge (5, 16; before and after the prompt-chunk change of `MOE_PMAX`); on the final commits Graviton3 (dual build at 5 and 16, exact build at 16) and AMD Zen 4 r7a.4xlarge (5, 16) | one hash, `b2f5369ceed078a1`; Qwen's file: one hash at 5 and 16 threads |
+| Generated qwen3next files (`make test-moe-a64`: Q8_0 without the interval key, the `ssm_in` layout with Q4_K / Q6_K / BF16, 320 experts top-10; four refusals) against `scripts/gguf_ref.py`, threads, chunks | GitHub runners: x86-64 (AVX-512; exact, `--fast`, `--fast-native`) and ARM64 (exact, run-time and dual `--fast` builds), runs 48158273720, 48182148382, 48185451235 and 48188046236 (the last with fast mode's Q4_K experts as pool jobs) | pass; the 12 exact-mode results (logits and text, one-token prompts and chat prompts in chunks) equal on ARM64 and x86-64 |
+| The server (`build/server/server`, x86 Qwen3.5 build) on Unsloth's file: one `/v1/chat/completions` request, "What is the capital of France?", 32 tokens at most | Sapphire Rapids r7i.4xlarge | it chose `--fast-prompt` by itself (AMX-INT8), was ready after 1 min 42 s and answered "The capital of France is Paris." (15 prompt tokens, 7 written, stop) |
+| Every other model: base (main) against this branch on every generated file (`gen_synth_model.py` both architectures, `gen_gguf.py`, `gen_moe_gguf.py`'s qwen35moe files), two prompts, 1 and 3 threads, stdout, stderr, status and `--dump-all-logits` | the same runs: x86 default and Qwen3.5 builds; ARM64 exact, run-time and dual builds | byte-identical but for the refusal line of a file with more than 256 experts, whose limit is now 512 |
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |
@@ -457,6 +472,7 @@ Server:
 
 Engines:
 
+- Qwen3-Next through the server on ARM64, and more than one request; Qwen3-Coder-Next; the Thinking model (refused); llama.cpp on a 64 GiB x86 machine (did not fit beside TIE's run).
 - The native suites (`test-a64-native`) on hardware since the loader and the pre-tokenizer; they need a golden tarball made with this tree (`make golden-pack` on x86).
 - The Linux binary with the loader: start-up time, resident size and NUMA placement on Graviton5.
 - The x86 engine with the pre-tokenizer on real weights; `verify_qwen35_real.sh` with the pre-tokenizer as default.
