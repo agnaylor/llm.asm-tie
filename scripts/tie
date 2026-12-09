@@ -53,6 +53,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1043,7 +1044,7 @@ def cpuinfo_lines(eng):
 def chip_version(eng):
     rev = ""
     try:
-        rev = subprocess.run(["git", "-C", REPO, "describe", "--always", "--dirty", "--tags"],
+        rev = subprocess.run(["git", "-C", REPO, "describe", "--tags", "--match", "v*", "--always", "--dirty"],
                              capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
@@ -1056,23 +1057,74 @@ def fmt_force(force):
     return " ".join(force) if force else "(engine's pick)"
 
 
+def chip_settings(eng, arch, threads, q4):
+    """The engine's pick and the forced combinations at a thread count, from
+    --cpu-info (no model): (force, kernels) to time, and (force, reason) the
+    CPU refuses. A forced combination that gives the pick's kernels is the
+    pick again, so it is left out."""
+    def info(force):
+        rc, so, se = eng.run(["--cpu-info", "-t", str(threads)] + force)
+        d = parse_cpu_line(so.decode("utf-8", "replace").strip()) if rc == 0 else None
+        if d is None:
+            return None, (se.strip().splitlines() or ["exit %d" % rc])[-1]
+        if force and d["why"].startswith("fallback"):
+            return None, "the CPU cannot run it (%s)" % d["why"]
+        return d["kernels"], None
+    pick, err = info([])
+    if pick is None:
+        raise Refused("the engine gave no cpu line at %d threads: %s" % (threads, err))
+    run, refused = [([], pick)], []
+    for force in chip_combos(arch, q4):
+        k, err = info(force)
+        if k is None:
+            refused.append((force, err))
+        elif k != pick:
+            run.append((force, k))
+    return run, refused
+
+
+def median(xs):
+    s = sorted(xs)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
 def chip_bench(a, eng, line):
     model = chip_model(a.model)
     info = parse_cpu_line(line)
     ncpu = a.cpus or int((eng.shell("nproc").strip() or "0")) or os.cpu_count() or 1
     threads = a.threads or sorted({min(4, ncpu), ncpu})
+    rounds = max(1, a.rounds)
     log = lambda m: sys.stderr.write("tie: " + m + "\n")
-    results = []
+    # one run on the pick: whether the model has Q4 tensors (the Q4 kernel
+    # then matters), how long a run takes, and the prompt length
+    t0 = time.monotonic()
+    first = chip_run(eng, model, threads[0], a.tokens, [])
+    secs = time.monotonic() - t0
+    if first.get("refused"):
+        raise Refused("the engine failed on %s at %d threads: %s" % (model, threads[0], first["refused"]))
+    q4 = len(first["kernels"]) > 1
+    plan = {t: chip_settings(eng, info["arch"], t, q4) for t in threads}
+    n = sum(len(plan[t][0]) for t in threads) * rounds
+    est = n * secs
+    mins = lambda x: "%.0f min" % (x / 60) if x >= 90 else "%.0f s" % x
+    log("%d runs (%d settings x %d rounds), about %s at %.1f s a run (the first one; forced kernels can be slower)"
+        % (n, n // rounds, rounds, mins(est), secs))
+    runs = {}                     # (threads, settings index) -> [result per round]
+    done = 0
+    start = time.monotonic()
     for t in threads:
-        log("%d threads: the engine's pick" % t)
-        pick = chip_run(eng, model, t, a.tokens, [])
-        if pick.get("refused"):
-            raise Refused("the engine failed on %s at %d threads: %s" % (model, t, pick["refused"]))
-        results.append(pick)
-        for force in chip_combos(info["arch"], len(pick["kernels"]) > 1):
-            log("%d threads: %s" % (t, fmt_force(force)))
-            results.append(chip_run(eng, model, t, a.tokens, force))
-    sums = {r["checksum"] for r in results if "checksum" in r}
+        settings = plan[t][0]
+        for rnd in range(rounds):                  # rounds interleaved: drift hits every setting alike
+            for i, (force, _) in enumerate(settings):
+                left = "" if not done else ", %s left" % mins((time.monotonic() - start) / done * (n - done))
+                done += 1
+                log("[%d/%d%s] %d threads, round %d: %s" % (done, n, left, t, rnd + 1, fmt_force(force)))
+                r = chip_run(eng, model, t, a.tokens, force)
+                if r.get("refused"):
+                    raise Refused("%s at %d threads failed: %s" % (fmt_force(force), t, r["refused"]))
+                runs.setdefault((t, i), []).append(r)
+    sums = {r["checksum"] for rs in runs.values() for r in rs}
     out = []
     w = out.append
     w("Title: kernel timings: %s (%s), %s" % (info["chip"], info["id"], info["arch"]))
@@ -1093,20 +1145,29 @@ def chip_bench(a, eng, line):
     w("")
     w("- engine: %s" % chip_version(eng))
     w("- model: %s (%d bytes)" % (os.path.basename(model), os.path.getsize(model)))
-    w("- prompt: %d tokens, %d generated, exact mode, `--raw`" % (results[0]["prompt_tokens"], a.tokens))
+    w("- prompt: %d tokens, %d generated, exact mode, `--raw`" % (first["prompt_tokens"], a.tokens))
     w("- threads: %s (CPUs: %d)" % (", ".join(map(str, threads)), ncpu))
+    w("- %d rounds, settings interleaved; tok/s are medians, with the lowest and highest round" % rounds)
     w("")
     w("### Timings")
     w("")
     w("| threads | run | kernels | prefill tok/s | decode tok/s | checksum |")
     w("|---:|---|---|---:|---:|---|")
-    for r in results:
-        if r.get("refused"):
-            w("| %d | `%s` | refused | | | %s |" % (r["threads"], fmt_force(r["force"]), r["refused"].replace("|", "/")))
-        else:
-            w("| %d | %s | %s | %.2f | %.2f | `%s` |" % (r["threads"], "`%s`" % fmt_force(r["force"]) if r["force"]
-                                                     else "**engine's pick**", " + ".join(r["kernels"]),
-                                                     r["prefill"], r["decode"], r["checksum"]))
+    stats = {}
+    for t in threads:
+        settings, refused = plan[t]
+        for i, (force, kernels) in enumerate(settings):
+            rs = runs[(t, i)]
+            pf, dc = [r["prefill"] for r in rs], [r["decode"] for r in rs]
+            stats[(t, i)] = (pf, dc)
+            cs = sorted({r["checksum"] for r in rs})
+            w("| %d | %s | %s | %.2f (%.2f-%.2f) | %.2f (%.2f-%.2f) | %s |"
+              % (t, "`%s`" % fmt_force(force) if force else "**engine's pick**", " + ".join(kernels),
+                 median(pf), min(pf), max(pf), median(dc), min(dc), max(dc), " ".join("`%s`" % c for c in cs)))
+        for force, why in refused:
+            w("| %d | `%s` | refused | | | %s |" % (t, fmt_force(force), why.replace("|", "/")))
+    w("")
+    w("Forced combinations that give the engine's own kernels are not run again.")
     w("")
     w("All checksums equal: %s" % ("yes" if len(sums) == 1 else "no (exact mode must give the same bytes: a bug)"))
     w("")
@@ -1114,26 +1175,32 @@ def chip_bench(a, eng, line):
     w("")
     recs = []
     for t in threads:
-        runs = [r for r in results if r["threads"] == t and "checksum" in r]
-        pick = runs[0]
+        settings = plan[t][0]
+        ppf, pdc = stats[(t, 0)]
+        spread = lambda xs: (max(xs) - min(xs)) / median(xs)
         best = None
-        for r in runs[1:]:
-            gp, gd = r["prefill"] / pick["prefill"] - 1, r["decode"] / pick["decode"] - 1
-            if (gp >= 0.05 and gd >= -0.02) or (gd >= 0.05 and gp >= -0.02):
-                if best is None or gp + gd > best[1] + best[2]:
-                    best = (r, gp, gd)
+        for i in range(1, len(settings)):
+            pf, dc = stats[(t, i)]
+            gp, gd = median(pf) / median(ppf) - 1, median(dc) / median(pdc) - 1
+            for g1, g2, x, px, y, py in ((gp, gd, pf, ppf, dc, pdc), (gd, gp, dc, pdc, pf, ppf)):
+                if g1 < 0.05 or g2 < -0.02:
+                    continue
+                # every round (paired by round) or a margin over the run-to-run spread
+                every = all(x[k] > px[k] and y[k] >= 0.98 * py[k] for k in range(len(x)))
+                if (every and len(x) > 1) or g1 > spread(x) + spread(px):
+                    if best is None or gp + gd > best[1] + best[2]:
+                        best = (i, gp, gd)
         if best:
-            r, gp, gd = best
-            recs.append("At %d thread%s `%s` (%s) beats the engine's pick (%s): prefill %+.0f%%, decode %+.0f%%."
-                        % (t, "" if t == 1 else "s", fmt_force(r["force"]), " + ".join(r["kernels"]),
-                           " + ".join(pick["kernels"]),
-                           gp * 100, gd * 100))
+            i, gp, gd = best
+            force, kernels = settings[i]
+            recs.append("At %d thread%s `%s` (%s) beats the engine's pick (%s): prefill %+.0f%%, decode %+.0f%% "
+                        "(medians of %d rounds)." % (t, "" if t == 1 else "s", fmt_force(force), " + ".join(kernels),
+                                                     " + ".join(settings[0][1]), gp * 100, gd * 100, rounds))
     if recs:
         out.extend(recs)
-        w("")
-        w("(One run each: worth repeating before a selection table row changes.)")
     else:
-        w("None: no forced combination beats the engine's pick by 5% or more without losing over 2% elsewhere.")
+        w("None: no forced combination beats the engine's pick by 5% or more (in every round, or by more than "
+          "the rounds' spread) without losing over 2% elsewhere.")
     return "\n".join(out) + "\n"
 
 
@@ -1320,6 +1387,7 @@ def main(argv):
     ch.add_argument("-m", "--model", help="GGUF or .asmbin (default: Qwen3-1.7B Q4_K_M, downloaded)")
     ch.add_argument("-t", "--threads", type=int, nargs="+", help="thread counts (default: min(4, CPUs) and all CPUs)")
     ch.add_argument("-n", "--tokens", type=int, default=64, help="tokens generated per run (default 64)")
+    ch.add_argument("-r", "--rounds", type=int, default=3, help="runs of each setting, interleaved (default 3)")
     ch.add_argument("--engine", help="the asm-llm binary (default: TIE_ENGINE, /asm-llm, this checkout's build)")
     ch.add_argument("--cpus", type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)

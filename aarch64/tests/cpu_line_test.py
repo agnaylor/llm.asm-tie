@@ -287,25 +287,41 @@ def cmd_bench(a):
     if not d:
         return 1
     p_line = p.stdout.rstrip("\n")
-    p = subprocess.run(base + ["--bench", "-m", a.model, "-n", "4", "-t", "1", "2"], capture_output=True, text=True,
-                       env=env, timeout=7200)
+    p = subprocess.run(base + ["--bench", "-m", a.model, "-n", "4", "-t", "1", "2", "-r", "2"], capture_output=True,
+                       text=True, env=env, timeout=7200)
     body = p.stdout
     check(p.returncode == 0, "tie chip --bench: exit 0 (%s)" % p.stderr.strip()[-300:])
-    rows = re.findall(r"^\| ([0-9]+) \| (.+?) \| (.+?) \|\s*([0-9.]*)\s*\|\s*([0-9.]*)\s*\| (.*) \|$", body, re.M)
+    check(re.search(r"^tie: [0-9]+ runs \([0-9]+ settings x 2 rounds\), about [0-9]+ (min|s)", p.stderr, re.M) is not None,
+          "--bench: an estimate of the runs and time up front")
+    num = r"([0-9.]+) \(([0-9.]+)-([0-9.]+)\)"
+    timed = re.findall(r"^\| ([0-9]+) \| (.+?) \| (.+?) \| " + num + r" \| " + num + r" \| (.*) \|$", body, re.M)
+    refused = re.findall(r"^\| ([0-9]+) \| `(.+?)` \| refused \|\s*\|\s*\| (.*) \|$", body, re.M)
     n_forced = 12 if d["arch"] == "arm64" else 2       # Q8 x Q4 kernels (a Q4 model); avx2, vnni
     for t in ("1", "2"):
-        r = [x for x in rows if x[0] == t]
-        check(len(r) >= n_forced + 1 and "engine's pick" in r[0][1],
-              "--bench %s thread(s): the pick and %d forced runs (%d rows)" % (t, n_forced, len(r)))
-        ok = [x for x in r if x[2] != "refused"]
-        check(all(re.fullmatch(r"`[0-9a-f]{12}`", x[5]) and float(x[3]) > 0 and float(x[4]) > 0 for x in ok),
-              "--bench %s thread(s): tok/s and a checksum on every run that ran" % t)
+        r = [x for x in timed if x[0] == t]
+        rf = [x for x in refused if x[0] == t]
+        pick = r[0] if r and "engine's pick" in r[0][1] else None
+        # a forced combination that names the pick's kernels is the pick: left out
+        same = d["arch"] == "arm64" or (pick is not None and pick[2] in ("avx2", "vnni"))
+        check(pick is not None and len(r) + len(rf) == n_forced + (0 if same else 1),
+              "--bench %s thread(s): the pick and the %d forced runs but the pick's own (%d timed, %d refused)"
+              % (t, n_forced, len(r), len(rf)))
+        check(pick is not None and all(x[2] != pick[2] for x in r[1:]),
+              "--bench %s thread(s): no forced run with the pick's kernels" % t)
+        check(all(re.fullmatch(r"`[0-9a-f]{12}`", x[9]) and 0 < float(x[4]) <= float(x[3]) <= float(x[5])
+                  and 0 < float(x[7]) <= float(x[6]) <= float(x[8]) for x in r),
+              "--bench %s thread(s): median within the rounds' range, a checksum on every run" % t)
         if d["arch"] == "arm64":
-            mm = [x for x in r if "il8mmla" in x[1] and x[1].startswith("`")]
             if "i8mm" in d["features"]:
-                check(mm and all(x[2] != "refused" for x in mm), "--bench: il8mmla runs where i8mm is there")
+                check(not any("il8mmla" in x[1] for x in rf), "--bench: il8mmla runs where i8mm is there")
             else:
-                check(mm and all(x[2] == "refused" for x in mm), "--bench: il8mmla refused without i8mm")
+                check(sum("il8mmla" in x[1] for x in rf) == 2 and not any("il8mmla" in x[1] for x in r),
+                      "--bench: il8mmla refused without i8mm")
+    check("- 2 rounds, settings interleaved" in body, "--bench: the rounds named in the report")
+    m = re.search(r"^- engine: (.*)$", body, re.M)
+    check(m is not None and "archive/" not in m.group(1)
+          and re.search(r"commit (v[^ ,]+|[0-9a-f]{7,40}(-dirty)?)(,|$)", m.group(1)) is not None,
+          "--bench: the commit is a release tag or a hash (%s)" % (m and m.group(1)))
     check(re.search(r"^All checksums equal: yes$", body, re.M) is not None, "--bench: all checksums equal: yes")
     m = re.search(r"### Chip\n\n```\n(.*)\n```", body)
     check(m is not None and m.group(1) == p_line, "--bench: the issue body holds tie chip's line")
