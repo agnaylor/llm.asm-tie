@@ -112,6 +112,8 @@ mm_sel:         .skip   8                       // object of the current phase: 
         FASTALL q8_kernel_name_of
         FASTALL q4_kernel_lookup
         FASTALL q4_kernel_name_of
+        FASTALL q8_sel_why
+        FASTALL q8_sel_hold
 
         FASTONLY q8b_supported
         FASTONLY q8_layout
@@ -124,7 +126,7 @@ mm_sel:         .skip   8                       // object of the current phase: 
         BOTH    matmul_set_wq4
 
 // int64 q8_rt_init(x0 hwcap2, x1 threads, x2 forced Q8 kernel or -1, x3 MIDR
-// override or 0, x4 forced Q4 kernel or -1): --exact: the exact object's (a
+// override or 0, x4 forced Q4 kernel or -1, x5 flags): --exact: the exact object's (a
 // stub); --fast: the fast object's; --fast-prompt: both, the fast object held
 // to the file layout (an interleaved or automatic Q8 kernel -> r2pf512, any
 // Q4 kernel -> q4r1).

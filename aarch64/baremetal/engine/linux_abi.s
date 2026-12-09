@@ -40,14 +40,25 @@
         .global la_start, la_resume, la_add_file, g_la_exit_code
         .global la_hwcap2, la_midr
 
-// la_hwcap2() -> x0 = the guest's AT_HWCAP2: i8mm. Leaf; clobbers x9.
+// la_hwcap2() -> x0 = the guest's AT_HWCAP2: i8mm (bit 13), and for the
+// startup line bf16 (14) and sve2 (1). Leaf; clobbers x9, x10.
 la_hwcap2:
         mov     x0, #0
-        mrs     x9, id_aa64isar1_el1
-        ubfx    x9, x9, #52, #4
+        mrs     x10, id_aa64isar1_el1
+        ubfx    x9, x10, #52, #4                // I8MM
         cbz     x9, 1f
         orr     x0, x0, #(1 << 13)
-1:      ret
+1:      ubfx    x9, x10, #44, #4                // BF16
+        cbz     x9, 2f
+        orr     x0, x0, #(1 << 14)
+2:      mrs     x10, id_aa64pfr0_el1
+        ubfx    x9, x10, #32, #4                // SVE
+        cbz     x9, 3f
+        mrs     x10, s3_0_c0_c4_4               // ID_AA64ZFR0_EL1
+        ubfx    x9, x10, #0, #4                 // SVEver: SVE2 and later
+        cbz     x9, 3f
+        orr     x0, x0, #(1 << 1)
+3:      ret
 
 // la_midr() -> x0 = MIDR_EL1 as the text of the /sys file the engine reads
 // ("0x" + 16 hex digits + newline, NUL-terminated). Leaf; clobbers x9-x13.
@@ -127,7 +138,7 @@ la_start:
         add     x11, x11, #1
         b       2b
 3:      stp     xzr, xzr, [x10], #16            // argv end, envp end
-        // AT_HWCAP: fp, asimd, atomics (LSE), asimddp; AT_HWCAP2: i8mm
+        // AT_HWCAP: fp, asimd, atomics (LSE), asimddp, sve; AT_HWCAP2: la_hwcap2
         mov     x12, #3
         mrs     x13, id_aa64isar0_el1
         ubfx    x14, x13, #20, #4
@@ -137,7 +148,11 @@ la_start:
 4:      ubfx    x14, x13, #44, #4
         cbz     x14, 5f
         orr     x12, x12, #(1 << 20)
-5:      mov     x14, #16
+5:      mrs     x13, id_aa64pfr0_el1
+        ubfx    x14, x13, #32, #4
+        cbz     x14, 51f
+        orr     x12, x12, #(1 << 22)
+51:     mov     x14, #16
         stp     x14, x12, [x10], #16
         mov     x15, x10
         bl      la_hwcap2

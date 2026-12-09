@@ -72,6 +72,18 @@
         // 4T 129.8 / 147.0, 8T 196.7 / 241.8, 16T 191.2 / 320.4. The copy
         // costs 6-7% at 1-2 threads and wins from 3 up.
         .equ    Q8_NUMA_MIN_THREADS, 3
+        // Why the kernels are the ones they are (q8_sel_why; main.s cpu_line
+        // prints it): a table row, an engine rule on CPU features (worker
+        // slots: il8mmla with i8mm), forced (--kernel / --q4-kernel), or a
+        // fallback: no row for the chip, MIDR_EL1 unreadable, or the row's
+        // il8mmla on a CPU without i8mm. Q8_WHY_BUILD: no run-time selection
+        // in this build (matmul.s stubs).
+        .equ    Q8_WHY_TABLE, 0
+        .equ    Q8_WHY_FEATURES, 1
+        .equ    Q8_WHY_FORCED, 2
+        .equ    Q8_WHY_NOROW, 3
+        .equ    Q8_WHY_NOMIDR, 4
+        .equ    Q8_WHY_NOI8MM, 5
 
         .global matmul_q8_0_range
         .global q8_kernel_lookup
@@ -86,6 +98,8 @@
         .global q4_kernel_name
         .global q4_kernel_set
         .global q4_kernel_test
+        .global q8_sel_why
+        .global q8_sel_hold
 
 // ----------------------------------------------------------------------------
 // Selection table: THE place where the kernel choice per CPU lives.
@@ -110,6 +124,8 @@
 // 600-token prompt, exact mode, prompt 245 -> 542 tok/s against r2pf512 +
 // q4r1, decode level, same text. Not measured above 4 threads.
 // If il8mmla is chosen on a CPU without HWCAP2_I8MM, il16sdot is used.
+// Every row's chip also gets its name in cpu_names (main.s), for the startup
+// line (docs/USAGE.md "The cpu line").
 // Neoverse V3 (Graviton5): il8mmla at every thread count, from prompt and
 // decode tok/s of the forced kernels on a c9g.16xlarge (two NUMA nodes) and
 // a c9g.4xlarge, Qwen3-0.6B and 1.7B, 16 and 32 threads, 512- and
@@ -220,6 +236,8 @@ q8_sel_id:      .quad   Q8K_DEFAULT
 q8_prefer_mmla: .quad   0
         .endif
 q4_sel_id:      .quad   Q4K_DEFAULT
+q8_why:         .quad   Q8_WHY_TABLE            // q8_sel_why
+q8_held:        .quad   0                       // q8_sel_hold: q8_why kept
 q8_hwcap2:      .quad   0
 q8_test_mode:   .quad   0                       // kernel-test drivers: repack misses on the fly
 q8_numa_on:     .quad   0                       // copy weights under an interleave policy
@@ -755,24 +773,37 @@ q8_parse_hex:
 // ----------------------------------------------------------------------------
 // int64 q8_rt_init(x0 hwcap2, x1 threads (clamped to [1, 64]), x2 forced
 // Q8 kernel id or -1, x3 MIDR override string or 0, x4 forced Q4 kernel id
-// or -1): select the Q8 and the Q4 kernel. Each one that is not forced comes
-// from q8_sel_tab: MIDR_EL1 from x3 (test hook --midr) or from sysfs
-// (unreadable -> 0, which matches no row). Returns 0, or 1 when the forced
-// Q8 kernel needs i8mm and the CPU lacks it (nothing selected).
+// or -1, x5 bit 0: x2 is the engine's own rule (worker slots), not a user's
+// --kernel): select the Q8 and the Q4 kernel. Each one that is not forced
+// comes from q8_sel_tab: MIDR_EL1 from x3 (test hook --midr) or from sysfs
+// (unreadable -> 0, which matches no row). Records why (q8_sel_why) unless
+// q8_sel_hold was called. Returns 0, or 1 when the forced Q8 kernel needs
+// i8mm and the CPU lacks it (nothing selected).
 // ----------------------------------------------------------------------------
         .type q8_rt_init, %function
 q8_rt_init:
-        stp     x29, x30, [sp, #-128]!
+        stp     x29, x30, [sp, #-160]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
-        stp     x23, x24, [sp, #48]             // buffer at sp+64 .. sp+127
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]             // buffer at sp+80 .. sp+159
         adrp    x9, q8_hwcap2
         str     x0, [x9, :lo12:q8_hwcap2]
         mov     x19, x0                         // hwcap2
         mov     x20, x1                         // threads
         mov     x23, x2                         // forced Q8 kernel
         mov     x24, x4                         // forced Q4 kernel
+        mov     x25, #Q8_WHY_TABLE              // why
+        mov     x26, #0                         // 1: MIDR unreadable
+        tbnz    x24, #63, 10f
+        mov     x25, #Q8_WHY_FORCED             // --q4-kernel
+        b       12f
+10:     tbnz    x23, #63, 12f
+        mov     x25, #Q8_WHY_FORCED             // --kernel, or the slots rule
+        tbz     x5, #0, 12f
+        mov     x25, #Q8_WHY_FEATURES
+12:
         mov     x0, #0
         tbnz    x23, #63, 1f                    // both forced: no MIDR needed
         tbz     x24, #63, 4f
@@ -782,6 +813,7 @@ q8_rt_init:
         bl      q8_parse_hex
         b       4f
 2:
+        mov     x26, #1
         adrp    x0, q8_midr_path
         add     x0, x0, :lo12:q8_midr_path
         bl      sys_openat_ro
@@ -789,8 +821,8 @@ q8_rt_init:
         mov     x0, #0
         tbnz    x21, #63, 4f                    // unreadable: MIDR 0, no row
         mov     x0, x21
-        add     x1, sp, #64
-        mov     x2, #63
+        add     x1, sp, #80
+        mov     x2, #79
         mov     x8, #SYS_read
         svc     #0
         mov     x22, x0
@@ -798,12 +830,14 @@ q8_rt_init:
         bl      sys_close
         mov     x0, #0
         tbnz    x22, #63, 4f
-        add     x9, sp, #64
+        mov     x26, #0
+        add     x9, sp, #80
         strb    wzr, [x9, x22]
         mov     x0, x9
         bl      q8_parse_hex
 4:
         // table walk: x0 = MIDR -> x0 = Q8 kernel, x1 = Q4 kernel
+        mov     x22, #0                         // 1: a row matched
         ubfx    x10, x0, #24, #8                // implementer
         ubfx    x11, x0, #4, #12                // part number
         adrp    x9, q8_sel_tab
@@ -822,6 +856,7 @@ q8_rt_init:
         cmp     x13, x11
         b.ne    6f
 51:
+        mov     x22, #1
         ldrb    w12, [x9, #4]                   // T
         ldrb    w13, [x9, #5]                   // Q8: threads <= T
         ldrb    w14, [x9, #6]                   // Q8: threads > T
@@ -837,6 +872,13 @@ q8_rt_init:
         add     x9, x9, #Q8_SEL_ROW
         b       5b
 7:
+        cbnz    x22, 70f                        // no row: a fallback
+        cmp     x25, #Q8_WHY_TABLE
+        b.ne    70f
+        mov     x25, #Q8_WHY_NOROW
+        cbz     x26, 70f
+        mov     x25, #Q8_WHY_NOMIDR
+70:
         // il16sdot -> il8mmla where i8mm is there and prompts are read in
         // chunks (q8_prefer_mmla): the batched path works on il8mmla's layout
         cmp     x0, #Q8K_IL16SDOT
@@ -851,6 +893,9 @@ q8_rt_init:
         b.ne    8f
         tbnz    x19, #Q8_HWCAP2_I8MM_BIT, 8f
         mov     x0, #Q8K_IL16SDOT               // no i8mm: same layout family, sdot
+        cmp     x25, #Q8_WHY_TABLE
+        b.ne    8f
+        mov     x25, #Q8_WHY_NOI8MM
 8:
         tbnz    x24, #63, 81f
         mov     x1, x24                         // forced Q4 kernel
@@ -864,13 +909,40 @@ q8_rt_init:
         cset    x22, ne                         // only a forced il8mmla can fail
         mov     x0, x21
         bl      q4_kernel_set
+        adrp    x9, q8_held
+        ldr     x9, [x9, :lo12:q8_held]
+        cbnz    x9, 83f
+        adrp    x9, q8_why
+        str     x25, [x9, :lo12:q8_why]
+83:
         mov     x0, x22
+        ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
         ldp     x21, x22, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #128
+        ldp     x29, x30, [sp], #160
         ret
         .size q8_rt_init, . - q8_rt_init
+
+// ----------------------------------------------------------------------------
+// q8_sel_why() -> x0 = Q8_WHY_* of the last q8_rt_init. q8_sel_hold(): later
+// q8_rt_init calls keep it (the bare-metal engine selects before the engine's
+// own startup, which then runs with the chosen names forced). Leaves.
+// ----------------------------------------------------------------------------
+        .type q8_sel_why, %function
+q8_sel_why:
+        adrp    x0, q8_why
+        ldr     x0, [x0, :lo12:q8_why]
+        ret
+        .size q8_sel_why, . - q8_sel_why
+
+        .type q8_sel_hold, %function
+q8_sel_hold:
+        mov     x9, #1
+        adrp    x10, q8_held
+        str     x9, [x10, :lo12:q8_held]
+        ret
+        .size q8_sel_hold, . - q8_sel_hold
 
 // ----------------------------------------------------------------------------
 // q8_parse_nodes(x0 str) -> x0 mask of nodes 0..63, x1 number of nodes, from

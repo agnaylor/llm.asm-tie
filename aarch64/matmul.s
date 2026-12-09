@@ -1751,6 +1751,17 @@ q8_rt_init:
         mov     x0, #0
         ret
         .size q8_rt_init, . - q8_rt_init
+        .global q8_sel_why
+        .global q8_sel_hold
+        .type q8_sel_why, %function
+q8_sel_why:                                     // q8sel.inc Q8_WHY_*: 6, no selection
+        mov     x0, #6
+        ret
+        .size q8_sel_why, . - q8_sel_why
+        .type q8_sel_hold, %function
+q8_sel_hold:
+        ret
+        .size q8_sel_hold, . - q8_sel_hold
         .global q8b_pf_batched                  // prompt chunks never run q8b_range here
         .type q8b_pf_batched, %function
 q8b_pf_batched:

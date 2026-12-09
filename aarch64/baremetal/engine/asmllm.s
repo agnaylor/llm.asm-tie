@@ -212,6 +212,7 @@ engine_load:
         tbnz    x0, #63, .Lel_whole             // a one-mode build: the engine refuses it
         mov     x25, #-1
         mov     x26, #-1
+        mov     x28, #0                         // 1: x25 is the slots rule
         cbz     x22, 35f
         mov     x0, x22
         bl      q8_kernel_lookup
@@ -229,6 +230,7 @@ engine_load:
         bl      q8_kernel_lookup
         tbnz    x0, #63, 4f                     // a build without it
         mov     x25, x0
+        mov     x28, #1
 4:      cbz     x23, 5f
         mov     x0, x23
         bl      q4_kernel_lookup
@@ -251,8 +253,11 @@ engine_load:
         mov     x2, x25
         mov     x3, x27
         mov     x4, x26
+        mov     x5, x28
         bl      q8_rt_init
         cbnz    x0, .Lel_whole
+        bl      q8_sel_hold                     // the engine's startup line names
+                                                // this choice, not its own --kernel
         add     x0, x19, #ENV_READ              // read, alloc, free: the loader's three
         ldr     x1, [x19, #ENV_FILE_SIZE]
         mov     x2, #0                          // nothing can be mapped here

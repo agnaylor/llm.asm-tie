@@ -30,6 +30,9 @@
 //   - --no-pretok / --pretok: do not / do cut text into the pieces of the
 //     reference tokenizer's pre-tokenizer before BPE (pretok.s). Default: on,
 //     in both builds and in the x86 engine (shared/pretok.asm).
+//   - the startup line "cpu: arm64 · ..." on stderr once the model is loaded (cpu_line, the grammar
+//     in docs/USAGE.md "The cpu line"; the x86 engine prints its own), and
+//     --cpu-info: that line on stdout, then exit 0, no model needed.
 //     None of these options is in the usage text (the usage cases compare it).
 // ============================================================================
 
@@ -233,6 +236,7 @@ _start:
         b       2b
 3:
         STQ     x13, g_hwcap2
+        STQ     x11, g_hwcap
         // Without i8mm (Neoverse N1: Graviton2, Ampere Altra) prompt attention
         // over a 16-bit KV cache widens each block of K and V rows once for
         // all of an item's queries (g_gb_widen); faster there, not on V1 / V2.
@@ -275,6 +279,8 @@ _start:
         STQ     xzr, opt_pfcount
         STQ     xzr, opt_slots
         STQ     xzr, opt_midr
+        STQ     xzr, opt_cpuinfo
+        STQ     xzr, g_ksel_rule
         STQ     xzr, opt_numa_online
         STQ     xzr, opt_cpus
         STQ     xzr, opt_cg_root
@@ -484,9 +490,14 @@ _start:
         STQ     x0, opt_q4_kernel
         b       .Larg_next
 .Lchk_midr:
-        FLAG    flg_midr, .Lchk_numa0
+        FLAG    flg_midr, .Lchk_cpuinfo
         NEXTARG
         STQ     x0, opt_midr
+        b       .Larg_next
+.Lchk_cpuinfo:
+        FLAG    flg_cpuinfo, .Lchk_numa0
+        mov     x10, #1
+        STQ     x10, opt_cpuinfo
         b       .Larg_next
 .Lchk_numa0:
         FLAG    flg_numa0, .Lchk_numa1
@@ -555,8 +566,11 @@ _start:
         b       .Larg_lp
 
 .Largs_done:
+        LDQ     x0, opt_cpuinfo                 // --cpu-info: no model
+        cbnz    x0, 1f
         LDQ     x0, opt_model
         cbz     x0, .Lusage
+1:
         LDQ     x0, opt_mode                    // before q8_rt_init and model_init
         cmp     x0, #3                          // --fast-native: --fast-prompt, and Q6_K
         cset    x10, eq                         // matrices keep their rows for generating
@@ -626,6 +640,8 @@ _start:
         bl      q8_kernel_lookup
         tbnz    x0, #63, 2f                     // not the fast build
         mov     x24, x0
+        mov     x10, #1                         // the engine's rule, not --kernel
+        STQ     x10, g_ksel_rule
 2:
         mov     x0, #-1                         // Q4 kernel: forced (--q4-kernel) or from the table
         STQ     x0, opt_q4_id
@@ -654,8 +670,16 @@ _start:
         mov     x2, x24
         LDQ     x3, opt_midr
         LDQ     x4, opt_q4_id
+        LDQ     x5, g_ksel_rule
         bl      q8_rt_init
         cbnz    x0, .Lerr_kernel_cpu
+        LDQ     x0, opt_cpuinfo                 // the cpu line: --cpu-info alone on
+        cbz     x0, 6f                          // stdout, else on stderr at startup
+        mov     x0, #1
+        bl      cpu_line
+        mov     x0, #0
+        bl      sys_exit_group
+6:
         LDQ     x2, opt_threads                 // clamp as tp_init (signed)
         cmp     x2, #1
         b.ge    4f
@@ -675,6 +699,8 @@ _start:
         LDQ     x1, opt_ctx_len
         bl      model_init
         tbnz    x0, #63, .Lerr_model
+        mov     x0, #2                          // the cpu line, once the model is in
+        bl      cpu_line
 
         // Start thread pool
         LDQ     x0, opt_threads
@@ -5400,7 +5426,274 @@ rs_state_copy:
         ret
         .size rs_state_copy, . - rs_state_copy
 
+
+// ============================================================================
+// The cpu line (docs/USAGE.md "The cpu line"), the same grammar as the x86
+// engine's:
+//   cpu: arm64 · <chip> (0x<impl>/0x<part>) · <features> · kernels <q8> + <q4> (<why>)
+// <chip>: cpu_names below, else "unknown". <features>: dotprod i8mm bf16 sve
+// sve2 as AT_HWCAP / AT_HWCAP2 have them, or "none". A build without run-time
+// selection: "kernel fixed (build)". Startup only: nothing here runs per token.
+// ============================================================================
+.macro  CLCAT sym
+        mov     x0, x21
+        ADDR    x1, \sym
+        bl      cl_cat
+        mov     x21, x0
+.endm
+.macro  CLFEAT reg, bit, sym
+        tbz     \reg, #\bit, 1f
+        CLCAT   \sym
+1:
+.endm
+
+// cpu_line(x0 = fd): the line, in one write.
+        .type cpu_line, %function
+cpu_line:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        str     x0, [sp, #48]                   // fd
+        bl      cpu_midr
+        mov     x20, x0
+        ADDR    x21, cl_buf
+        CLCAT   cl_s_head
+        ubfx    x10, x20, #24, #8               // implementer
+        ubfx    x11, x20, #4, #12               // part number
+        ADDR    x9, cpu_names
+1:      ldr     x14, [x9, #8]
+        cbz     x14, 3f
+        ldrh    w12, [x9]
+        ldrh    w13, [x9, #2]
+        cmp     x12, x10
+        b.ne    2f
+        mov     w15, #0xFFFF                    // any part
+        cmp     w13, w15
+        b.eq    4f
+        cmp     x13, x11
+        b.eq    4f
+2:      add     x9, x9, #16
+        b       1b
+3:      ADDR    x14, cl_s_unknown
+4:      mov     x0, x21
+        mov     x1, x14
+        bl      cl_cat
+        mov     x21, x0
+        CLCAT   cl_s_id0
+        mov     x0, x21
+        ubfx    x1, x20, #24, #8
+        mov     x2, #2
+        bl      cl_hex
+        mov     x21, x0
+        CLCAT   cl_s_id1
+        mov     x0, x21
+        ubfx    x1, x20, #4, #12
+        mov     x2, #3
+        bl      cl_hex
+        mov     x21, x0
+        CLCAT   cl_s_id2
+        mov     x22, x21
+        LDQ     x19, g_hwcap
+        CLFEAT  x19, 20, cl_f_dotprod
+        LDQ     x20, g_hwcap2
+        CLFEAT  x20, 13, cl_f_i8mm
+        CLFEAT  x20, 14, cl_f_bf16
+        CLFEAT  x19, 22, cl_f_sve
+        CLFEAT  x20, 1, cl_f_sve2
+        cmp     x21, x22
+        b.ne    5f
+        CLCAT   cl_f_none
+5:      sub     x21, x21, #1                    // the last feature's blank
+        CLCAT   cl_s_sep
+        bl      q8_kernel_name
+        cbz     x0, 6f
+        mov     x20, x0
+        CLCAT   cl_s_kernels
+        mov     x0, x21
+        mov     x1, x20
+        bl      cl_cat
+        mov     x21, x0
+        CLCAT   cl_s_plus
+        bl      q4_kernel_name
+        mov     x1, x0
+        mov     x0, x21
+        bl      cl_cat
+        mov     x21, x0
+        b       7f
+6:      CLCAT   cl_s_kfixed
+7:      bl      q8_sel_why
+        cmp     x0, #6
+        mov     x9, #6
+        csel    x0, x9, x0, hi
+        ADDR    x9, cl_why_tab
+        ldr     x1, [x9, x0, lsl #3]
+        mov     x0, x21
+        bl      cl_cat
+        mov     x21, x0
+        ldr     x0, [sp, #48]                   // fd
+        ADDR    x1, cl_buf
+        sub     x2, x21, x1
+        bl      sys_write_all
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #64
+        ret
+        .size cpu_line, . - cpu_line
+
+// cl_cat(x0 = dst, x1 = NUL-terminated src) -> x0 = dst past the copy. Leaf.
+        .type cl_cat, %function
+cl_cat:
+1:      ldrb    w9, [x1], #1
+        cbz     w9, 2f
+        strb    w9, [x0], #1
+        b       1b
+2:      ret
+        .size cl_cat, . - cl_cat
+
+// cl_hex(x0 = dst, x1 = value, x2 = digits) -> x0 past them, lowercase. Leaf.
+        .type cl_hex, %function
+cl_hex:
+        add     x0, x0, x2
+        mov     x10, x0
+1:      cbz     x2, 2f
+        and     w9, w1, #15
+        cmp     w9, #10
+        add     w11, w9, #'0'
+        add     w9, w9, #'a' - 10
+        csel    w9, w11, w9, lo
+        strb    w9, [x10, #-1]!
+        lsr     x1, x1, #4
+        sub     x2, x2, #1
+        b       1b
+2:      ret
+        .size cl_hex, . - cl_hex
+
+// cpu_midr() -> x0 = MIDR_EL1: --midr, else the sysfs file (the bare-metal
+// image serves it, linux_abi.s), else 0.
+        .type cpu_midr, %function
+cpu_midr:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]             // buffer at sp+32 .. sp+95
+        LDQ     x0, opt_midr
+        cbnz    x0, 3f
+        ADDR    x0, cl_midr_path
+        bl      sys_openat_ro
+        mov     x19, x0
+        mov     x0, #0
+        tbnz    x19, #63, 9f
+        mov     x0, x19
+        add     x1, sp, #32
+        mov     x2, #63
+        mov     x8, #SYS_read
+        svc     #0
+        mov     x20, x0
+        mov     x0, x19
+        bl      sys_close
+        mov     x0, #0
+        tbnz    x20, #63, 9f
+        add     x0, sp, #32
+        strb    wzr, [x0, x20]
+3:      // optional blanks, optional 0x, hex digits
+        mov     x9, x0
+        mov     x0, #0
+4:      ldrb    w10, [x9]
+        cmp     w10, #' '
+        b.eq    41f
+        cmp     w10, #9
+        b.ne    5f
+41:     add     x9, x9, #1
+        b       4b
+5:      cmp     w10, #'0'
+        b.ne    6f
+        ldrb    w10, [x9, #1]
+        orr     w10, w10, #0x20
+        cmp     w10, #'x'
+        b.ne    6f
+        add     x9, x9, #2
+6:      ldrb    w10, [x9], #1
+        sub     w11, w10, #'0'
+        cmp     w11, #9
+        b.ls    7f
+        orr     w10, w10, #0x20
+        sub     w11, w10, #'a'
+        cmp     w11, #5
+        b.hi    9f
+        add     w11, w11, #10
+7:      lsl     x0, x0, #4
+        add     x0, x0, x11
+        b       6b
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #96
+        ret
+        .size cpu_midr, . - cpu_midr
+
         .section .rodata
+
+// The cpu line's chip names: implementer, part (0xFFFF: any), name. A chip
+// with a row in q8_sel_tab (q8sel.inc) gets its name here; then the makers of
+// those rows for their other parts. Anything else is "unknown".
+        .balign 8
+cpu_names:
+        .hword  0x41, 0xd0c
+        .word   0
+        .quad   cn_n1
+        .hword  0x41, 0xd40
+        .word   0
+        .quad   cn_v1
+        .hword  0x41, 0xd4f
+        .word   0
+        .quad   cn_v2
+        .hword  0x41, 0xd84
+        .word   0
+        .quad   cn_v3
+        .hword  0x51, 0x001
+        .word   0
+        .quad   cn_oryon
+        .hword  0x61, 0xFFFF
+        .word   0
+        .quad   cn_apple
+        .hword  0x41, 0xFFFF
+        .word   0
+        .quad   cn_arm
+        .hword  0x51, 0xFFFF
+        .word   0
+        .quad   cn_qcom
+        .quad   0, 0
+cl_why_tab:                                     // q8sel.inc Q8_WHY_*
+        .quad   cl_w_table, cl_w_feat, cl_w_forced, cl_w_norow, cl_w_nomidr, cl_w_noi8mm, cl_w_build
+cn_n1:          .asciz "Neoverse N1"
+cn_v1:          .asciz "Neoverse V1"
+cn_v2:          .asciz "Neoverse V2"
+cn_v3:          .asciz "Neoverse V3"
+cn_oryon:       .asciz "Qualcomm Oryon"
+cn_apple:       .asciz "Apple"
+cn_arm:         .asciz "Arm"
+cn_qcom:        .asciz "Qualcomm"
+cl_s_unknown:   .asciz "unknown"
+cl_s_head:      .asciz "cpu: arm64 \302\267 "
+cl_s_id0:       .asciz " (0x"
+cl_s_id1:       .asciz "/0x"
+cl_s_id2:       .asciz ") \302\267 "
+cl_s_sep:       .asciz " \302\267 "
+cl_s_kernels:   .asciz "kernels "
+cl_s_plus:      .asciz " + "
+cl_s_kfixed:    .asciz "kernel fixed"
+cl_f_dotprod:   .asciz "dotprod "
+cl_f_i8mm:      .asciz "i8mm "
+cl_f_bf16:      .asciz "bf16 "
+cl_f_sve:       .asciz "sve "
+cl_f_sve2:      .asciz "sve2 "
+cl_f_none:      .asciz "none "
+cl_w_table:     .asciz " (table)\n"
+cl_w_feat:      .asciz " (features)\n"
+cl_w_forced:    .asciz " (forced)\n"
+cl_w_norow:     .asciz " (fallback: chip not recognized)\n"
+cl_w_nomidr:    .asciz " (fallback: MIDR unreadable)\n"
+cl_w_noi8mm:    .asciz " (fallback: no i8mm)\n"
+cl_w_build:     .asciz " (build)\n"
+cl_midr_path:   .asciz "/sys/devices/system/cpu/cpu0/regs/identification/midr_el1"
         .balign 8
 d_consts:
         .quad   0x412E848000000000              // +0 d_1e6 = 1000000.0
@@ -5468,6 +5761,7 @@ flg_q4kernel:   .asciz "--q4-kernel"
 flg_dump_all:   .asciz "--dump-all-logits"
 flg_dump_exp:   .asciz "--dump-experts"
 flg_midr:       .asciz "--midr"
+flg_cpuinfo:    .asciz "--cpu-info"
 s_batched:      .asciz "batched"
 s_plain:        .asciz "plain"
 s_off:          .asciz "off"
@@ -5598,6 +5892,10 @@ opt_cpus:         .skip 8
 opt_cg_root:      .skip 8
 opt_proc_cg:      .skip 8
 g_hwcap2:         .skip 8
+g_hwcap:          .skip 8
+opt_cpuinfo:      .skip 8
+g_ksel_rule:      .skip 8               // 1: --slots chose il8mmla (q8_rt_init x5)
+cl_buf:           .skip 256             // cpu_line
 opt_rng:          .skip 8
 g_chat_pos:       .skip 8
 w_close_n:        .skip 8               // --chat: tokens that end an assistant turn (tok_tpl_close)
