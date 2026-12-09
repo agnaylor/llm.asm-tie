@@ -287,9 +287,15 @@ gh_heads_range:
     vaddsd  xmm0, xmm0, xmm1
     vucomisd xmm0, [rel gh_d20]
     ja      .sp                         ; softplus(v) = v (false on NaN)
+    vmovsd  xmm1, [rel gh_dm110]        ; below -110: log(1 + exp(v)) is 0 in f64
+    vucomisd xmm1, xmm0                 ; (exp_f64 has no range below about -708)
+    ja      .sp0
     call    exp_f64
     vaddsd  xmm0, xmm0, [rel gh_d1]
     call    log_f64
+    jmp     .sp
+.sp0:
+    vxorpd  xmm0, xmm0, xmm0
 .sp:
     vcvtsd2ss xmm0, xmm0, xmm0
     vmovss  [rsp], xmm0                 ; dt
@@ -297,7 +303,14 @@ gh_heads_range:
     mov     rax, [rbx + GHL_A]
     vcvtss2sd xmm1, xmm1, [rax + r12*4]
     vmulsd  xmm0, xmm0, xmm1
+    vmovsd  xmm1, [rel gh_dm110]        ; dA: below -110, exp is 0 in f32
+    vucomisd xmm1, xmm0
+    ja      .da0
     call    exp_f64
+    jmp     .da
+.da0:
+    vxorpd  xmm0, xmm0, xmm0
+.da:
     vcvtsd2ss xmm0, xmm0, xmm0
     vmovss  [rsp + 4], xmm0             ; dA
 
@@ -531,6 +544,7 @@ section .rodata
 align 8
 gh_d20:     dq 20.0
 gh_d1:      dq 1.0
+gh_dm110:   dq -110.0
 gh_e_mem:   db "error: not enough memory for the Mamba-2 state", 10
 gh_e_mem_len equ $ - gh_e_mem
 

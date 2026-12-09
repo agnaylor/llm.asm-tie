@@ -655,6 +655,8 @@ pretok_next:
 
     ; rax = end of the word: (?i:'s|'t|'re|'ve|'m|'ll|'d)?
 .g4_suffix:
+    cmp     qword [rel g_tok_gpt4o], 2  ; tekken (2): no contractions
+    je      .g4_s0
     mov     rcx, rbp
     sub     rcx, rax                    ; bytes left
     cmp     rcx, 2
@@ -834,7 +836,7 @@ align 8
 g_tok_num3:     dq 0                    ; 1 = numbers in runs of up to three (Llama 3); set at load
 g_tok_gpt2:     dq 0                    ; 1 = digits alone, then GPT-2's expression (smollm, refact);
                                         ; 2 = GPT-2's expression (granite-docling); set at load
-g_tok_gpt4o:    dq 0                    ; 1 = the gpt-4o expression (Phi-4-mini); set at load
+g_tok_gpt4o:    dq 0                    ; 1 = the gpt-4o expression (Phi-4-mini), 2 = tekken; set at load
 %else
 section .data
 align 8

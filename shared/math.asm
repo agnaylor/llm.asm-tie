@@ -87,6 +87,7 @@ global softmax_avx2
 global softmax_ml_avx2
 %endif
 global silu_mul_avx2
+global relu2_f32
 global vec_add_avx2
 %if M_SSM
 global sigmoid_mul_avx2
@@ -898,6 +899,27 @@ softmax_body:
     ret
 
 %endif
+; ----------------------------------------------------------------------------
+; void relu2_f32(float *x, uint64 n): x[i] = max(x[i], 0)^2 in place (Nemotron-H's
+; FFN: relu, then the square; one multiply per element: the bytes of
+; aarch64/math.s relu2_f32). rdi = x, rsi = n (a multiple of 4). Plain SSE (every
+; build). Leaf; clobbers rdi, rsi, xmm0, xmm1.
+; ----------------------------------------------------------------------------
+relu2_f32:
+    xorps   xmm1, xmm1
+.lp:
+    test    rsi, rsi
+    jz      .done
+    movups  xmm0, [rdi]
+    maxps   xmm0, xmm1                  ; (+0 for a zero of either sign, as fmax)
+    mulps   xmm0, xmm0
+    movups  [rdi], xmm0
+    add     rdi, 16
+    sub     rsi, 4
+    jmp     .lp
+.done:
+    ret
+
 ; ----------------------------------------------------------------------------
 ; void silu_mul_avx2(float *gate_inout, const float *up, uint64 n)
 ; rdi = gate, rsi = up, rdx = n (multiple of 8)

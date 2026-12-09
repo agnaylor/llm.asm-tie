@@ -70,6 +70,7 @@ extern g_spm
 extern g_tok_num3
 extern g_tok_gpt2
 extern g_tok_gpt4o
+extern g_bpe_bos
 extern g_arch_rot
 extern g_arch_af
 extern g_arch_ys
@@ -153,6 +154,7 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %define GT_F32          0
 %define GT_F16          1
 %define GT_Q8_0         8
+%define GT_Q5_0         6
 %define GT_Q2_K         10
 %define GT_Q3_K         11
 %define GT_Q4_K         12
@@ -804,6 +806,16 @@ gg_parse:
     mov     r13, rax
 .no_alias:
 %endif
+%if GH_ON
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h(_moe): its keys are read as the
+    je      .no_nm_alias                ; granitehybrid ones (gg_alias_nm)
+    mov     rdi, r13
+    mov     rsi, r14
+    call    gg_alias_nm
+    mov     r13, rax
+    mov     r14, rdx
+.no_nm_alias:
+%endif
     lea     rbx, [rel gg_keys]
     xor     ebp, ebp                    ; key index
 .find:
@@ -1026,6 +1038,13 @@ gg_parse:
     cmp     ebp, 9
     jae     .gh_sc
     inc     ebp
+    cmp     ebp, 4                      ; nemotron_h: feed_forward_length per layer
+    jne     .gh_nff                     ; (0: a Mamba-2 or attention block)
+    cmp     qword [rel gg_nemo], 0
+    je      .gh_nff
+    mov     ecx, 256
+    jmp     .kv_gm_ff
+.gh_nff:
     cmp     ebp, 6                      ; head_count_kv: KV heads per layer (an array),
     jne     .gh_std                     ; or one number for every layer
     bts     qword [rel gg_have], rbp
@@ -1383,6 +1402,27 @@ gg_parse:
     mov     ebx, GA_GRANITEH
     test    eax, eax
     jnz     .arch_ok
+    mov     rdi, r13                    ; nemotron_h: granitehybrid's layers one block
+    mov     rsi, r14                    ; each (gg_nemo 1), nemotron_h_moe: experts in
+    lea     rdx, [rel gg_s_nemoh]       ; the FFN blocks (2)
+    mov     ecx, 10
+    call    gg_eq
+    mov     r8d, 1
+    test    eax, eax
+    jnz     .arch_nm
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_nemoh]
+    mov     ecx, 14
+    call    gg_eq
+    mov     r8d, 2
+    test    eax, eax
+    jz      .arch_bad
+.arch_nm:
+    mov     [rel gg_nemo], r8
+    mov     ebx, GA_GRANITEH
+    jmp     .arch_ok
+.arch_bad:
 %endif
 %endif
     FAIL    gg_e_arch
@@ -1398,6 +1438,14 @@ gg_parse:
     mov     rdi, rax
     mov     rsi, rdx
     call    gg_tpl_sniff                ; what the template is (llama / qwen2 files)
+%if GH_ON
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: ChatML with <think></think> after
+    je      .tpl_nm                     ; its BOS (17)
+    cmp     rax, 16
+    jne     .tpl_nm
+    mov     eax, 17
+.tpl_nm:
+%endif
     mov     [rel gg_tplk], rax
 %ifdef QWEN35
     cmp     qword [rel gg_next], 0      ; qwen3next: ChatML that opens no think block
@@ -1529,6 +1577,22 @@ gg_parse:
     mov     ebx, 7
     test    eax, eax
     jnz     .pre_ok
+    mov     rdi, r13                    ; tekken / pixtral (Nemotron 3): o200k's expression
+    mov     rsi, r14                    ; without contractions, one digit at a time, and
+    lea     rdx, [rel gg_s_tekken]      ; the whole-token rule (llama.cpp's TEKKEN)
+    mov     ecx, 6
+    call    gg_eq
+    mov     ebx, 8
+    test    eax, eax
+    jnz     .pre_ok
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_pixtral]
+    mov     ecx, 7
+    call    gg_eq
+    mov     ebx, 8
+    test    eax, eax
+    jnz     .pre_ok
 %endif
     mov     rdi, r13                    ; Phi-4-mini: o200k's expression (pretok.asm)
     mov     rsi, r14
@@ -1654,6 +1718,14 @@ gg_parse:
     cmp     ebx, GA_GRANITEH            ; granitehybrid: and its scales and the five
     jne     .req_spm                    ; ssm keys (16..20)
     mov     rdx, (0xF << KEY_GSCALE) | (0x1F << KEY_Q35_FIRST)
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: no scales, no RoPE base (its
+    je      .req_gh_or                  ; attention has no RoPE)
+    mov     rdx, 0x1F << KEY_Q35_FIRST
+    btr     rcx, 9
+    bt      rax, 9
+    jc      .req_gh_or
+    mov     qword [rel gg_val + 9*8], 0x461C4000 ; (10000.0 for the tables nothing reads)
+.req_gh_or:
     or      rcx, rdx
 %endif
 .req_spm:
@@ -1928,6 +2000,10 @@ gg_parse:
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: KV heads per layer, 0 for a
     jne     .gh_ok                      ; Mamba-2 layer and one number for the others;
     mov     rax, [rel gg_ghexp]         ; no experts, no RoPE (Granite 4.0-H dense)
+    cmp     qword [rel gg_nemo], 2      ; (nemotron_h_moe: experts, refused below)
+    jne     .gh_exp
+    xor     eax, eax
+.gh_exp:
     or      rax, [rel gg_ghrope]
     jnz     .gh_bad
     mov     rcx, [rel gg_gm_nkvh]
@@ -1955,6 +2031,13 @@ gg_parse:
     test    edx, edx
     jz      .gh_bad
     mov     [rel gg_val + 6*8], rdx
+    cmp     qword [rel gg_nemo], 0
+    je      .gh_ok
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: experts not yet
+    jne     .gh_nm
+    FAIL    gg_e_nmmoe
+.gh_nm:
+    call    gg_nm_remap
     jmp     .gh_ok
 .gh_bad:
     FAIL    gg_e_gh
@@ -2013,6 +2096,212 @@ gg_alias9:
     cmp     r8, rsi
     jb      .cp
     mov     byte [r10 + r8], 0
+    mov     rax, r10
+.ret:
+    ret
+%endif
+
+%if GH_ON
+; gg_nm_remap: a nemotron_h file. A layer is attention (KV heads), FFN (a width)
+; or Mamba-2 (neither); an FFN block joins the mixer before it as one engine
+; layer (aarch64/gguf.s: gg_nm_map, mixer then FFN or 0xFF), every FFN block one
+; width (gg_val + 4*8), a multiple of 32, with no gate. The tensor records and
+; KV heads are rewritten in engine-layer order: the mixer's records, then the
+; FFN block's attn_norm as ffn_norm, ffn_up as both gate and up (the engine
+; reads one hidden-rows matrix, gg_walk writes it once) and ffn_down; a layer
+; with no FFN block gets the first FFN block's records (gg_walk lays out their
+; places and writes nothing there). gg_val + 1*8 becomes the engine's layers.
+gg_nm_remap:
+    push    rbx
+    push    rbp
+    push    r12
+    mov     r8, [rel gg_gm_nff]
+    cmp     r8, [rel gg_val + 1*8]
+    jne     .bad
+    mov     r9, [rel gg_val + 4*8]      ; the width
+    test    r9, r9
+    jz      .bad
+    test    r9d, 31
+    jnz     .bad
+    lea     r10, [rel gg_gm_kvh]
+    lea     r11, [rel gg_gm_ffa]
+    lea     rbx, [rel gg_nm_map]
+    xor     ecx, ecx                    ; file layer
+    xor     edx, edx                    ; engine layers
+    mov     rsi, -1                     ; the engine layer that may take an FFN block
+    mov     rdi, -1                     ; the first FFN block's file layer
+.lp:
+    cmp     rcx, r8
+    jae     .walked
+    mov     eax, [r11 + rcx*4]
+    test    eax, eax
+    jz      .mixer
+    cmp     byte [r10 + rcx], 0         ; attention and an FFN width: not one block
+    jne     .bad
+    cmp     rax, r9
+    jne     .bad
+    test    rsi, rsi                    ; an FFN block with no mixer before it
+    js      .bad
+    imul    eax, ecx, TN_PER_LAYER * TN_SIZE ; a gate: not this FFN
+    lea     r12, [rel gg_tens]
+    cmp     qword [r12 + rax + K_GATE * TN_SIZE + TN_SEEN], 0
+    jne     .bad
+    mov     [rbx + rsi*2 + 1], cl
+    mov     rsi, -1
+    test    rdi, rdi
+    jns     .next
+    mov     rdi, rcx
+    jmp     .next
+.mixer:
+    mov     [rbx + rdx*2], cl
+    mov     byte [rbx + rdx*2 + 1], 0xFF
+    mov     rsi, rdx
+    inc     edx
+.next:
+    inc     ecx
+    jmp     .lp
+.walked:
+    test    rdi, rdi
+    js      .bad
+    mov     [rel gg_nmlayers], rdx
+    mov     [rel gg_val + 1*8], rdx
+    ; the first FFN block's records (a no-FFN layer's stand-ins), before any is moved
+    imul    eax, edi, TN_PER_LAYER * TN_SIZE
+    lea     rsi, [rel gg_tens]
+    add     rsi, rax
+    lea     rdi, [rel gg_nm_dummy]
+    mov     ecx, TN_SIZE / 8
+    push    rsi
+    rep     movsq                       ; attn_norm (kind 0)
+    mov     rsi, [rsp]
+    add     rsi, K_UP * TN_SIZE
+    mov     ecx, 2 * TN_SIZE / 8        ; up, down (kinds 9, 10)
+    rep     movsq
+    pop     rsi
+    xor     ebp, ebp                    ; engine layer
+.mv:
+    cmp     rbp, [rel gg_nmlayers]
+    jae     .done
+    movzx   eax, byte [rbx + rbp*2]     ; the mixer's file layer (>= rbp: in place)
+    movzx   ecx, byte [r10 + rax]
+    mov     [r10 + rbp], cl
+    lea     r12, [rel gg_tens]
+    imul    esi, eax, TN_PER_LAYER * TN_SIZE
+    add     rsi, r12
+    imul    edi, ebp, TN_PER_LAYER * TN_SIZE
+    add     rdi, r12
+    cmp     rsi, rdi
+    je      .ffn
+    mov     ecx, TN_PER_LAYER * TN_SIZE / 8
+    rep     movsq
+.ffn:
+    imul    edi, ebp, TN_PER_LAYER * TN_SIZE
+    add     rdi, r12                    ; the engine layer's records
+    movzx   eax, byte [rbx + rbp*2 + 1]
+    lea     rsi, [rel gg_nm_dummy]
+    cmp     eax, 0xFF
+    je      .stand
+    imul    eax, eax, TN_PER_LAYER * TN_SIZE
+    lea     rsi, [r12 + rax]            ; the FFN block's (a later file layer)
+    push    rdi
+    lea     rdi, [rel gg_nm_dummy + 3 * TN_SIZE] ; (a copy: attn_norm, up, down)
+    mov     ecx, TN_SIZE / 8
+    push    rsi
+    rep     movsq
+    mov     rsi, [rsp]
+    add     rsi, K_UP * TN_SIZE
+    mov     ecx, 2 * TN_SIZE / 8
+    rep     movsq
+    pop     rsi
+    pop     rdi
+    lea     rsi, [rel gg_nm_dummy + 3 * TN_SIZE]
+.stand:
+    push    rdi
+    push    rsi
+    add     rdi, K_FFN_NORM * TN_SIZE
+    mov     ecx, TN_SIZE / 8
+    rep     movsq
+    mov     rsi, [rsp]
+    add     rsi, TN_SIZE                ; up -> gate and up
+    mov     rdi, [rsp + 8]
+    add     rdi, K_GATE * TN_SIZE
+    mov     ecx, TN_SIZE / 8
+    rep     movsq
+    mov     rsi, [rsp]
+    add     rsi, TN_SIZE
+    mov     ecx, 2 * TN_SIZE / 8        ; up, down
+    rep     movsq
+    pop     rsi
+    pop     rdi
+    inc     ebp
+    jmp     .mv
+.done:
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.bad:
+    FAIL    gg_e_nm
+
+; gg_alias_nm(rdi = name, rsi = length) -> rax, rdx: a nemotron_h.* or nemotron_h_moe.*
+; name as the same key under granitehybrid. (a copy in gg_name, names up to 63
+; bytes), else the name as it is (aarch64/gguf.s gg_alias_nm). Leaf; clobbers r8-r11.
+gg_alias_nm:
+    mov     rax, rdi
+    mov     rdx, rsi
+    lea     r10, [rel gg_s_nemoh]
+    mov     r11d, 15                    ; "nemotron_h_moe."
+    cmp     rsi, r11
+    jbe     .short
+    xor     r8d, r8d
+.c15:
+    mov     r9b, [rdi + r8]
+    cmp     r9b, [r10 + r8]
+    jne     .short
+    inc     r8d
+    cmp     r8d, r11d
+    jb      .c15
+    jmp     .copy
+.short:
+    mov     r11d, 10                    ; "nemotron_h", then a dot
+    cmp     rsi, 11
+    jbe     .ret
+    xor     r8d, r8d
+.c10:
+    mov     r9b, [rdi + r8]
+    cmp     r9b, [r10 + r8]
+    jne     .ret
+    inc     r8d
+    cmp     r8d, r11d
+    jb      .c10
+    cmp     byte [rdi + r11], '.'
+    jne     .ret
+    inc     r11d
+.copy:
+    mov     r9, rsi
+    sub     r9, r11                     ; the rest after the prefix
+    lea     r8, [r9 + 14]               ; "granitehybrid." + rest
+    cmp     r8, 63
+    ja      .ret
+    push    rsi
+    push    rdi
+    push    rcx
+    lea     r10, [rel gg_name]
+    mov     rdx, r8
+    lea     rsi, [rel gg_s_graniteh]
+    mov     rdi, r10
+    mov     ecx, 13
+    rep     movsb
+    mov     byte [rdi], '.'
+    inc     rdi
+    mov     rsi, [rsp + 8]
+    add     rsi, r11
+    mov     rcx, r9
+    rep     movsb
+    mov     byte [rdi], 0
+    pop     rcx
+    pop     rdi
+    pop     rsi
     mov     rax, r10
 .ret:
     ret
@@ -2513,6 +2802,8 @@ gg_header:
     cmp     qword [rel gg_arch], GA_GRANITE
     je      .eps_g
     cmp     qword [rel gg_arch], GA_GRANITEH
+    jne     .eps_ok
+    cmp     qword [rel gg_nemo], 0      ; (nemotron_h: no scales)
     jne     .eps_ok
 .eps_g:
     call    gg_granite                  ; eps / residual_scale^2
@@ -3671,6 +3962,30 @@ gg_count_tok:
     add     [rel gg_wpos], rax
     mov     qword [rel gg_pldef], 0
 %endmacro
+; nemotron_h: gg_dry set (the layout without the bytes) for a no-FFN layer's
+; FFN places (%1 = 1) or for every nemotron_h layer (%1 = 0: the up place,
+; gate's tensor again), the caller's gg_dry kept in gg_nm_dry; NM_DRY_END puts it back
+%macro NM_DRY 1
+%if GH_ON
+    mov     al, [rel gg_dry]
+    mov     [rel gg_nm_dry], al
+    cmp     qword [rel gg_nemo], 0
+    je      %%n
+%if %1
+    lea     rax, [rel gg_nm_map]
+    cmp     byte [rax + rbp*2 + 1], 0xFF
+    jne     %%n
+%endif
+    mov     byte [rel gg_dry], 1
+%%n:
+%endif
+%endmacro
+%macro NM_DRY_END 0
+%if GH_ON
+    mov     al, [rel gg_nm_dry]
+    mov     [rel gg_dry], al
+%endif
+%endmacro
 ; layer record + kind -> edi
 %macro REC 1
     lea     edi, [r12 + %1]
@@ -3767,9 +4082,11 @@ gg_walk:
     shl     eax, 3
     add     [rel gg_wpos], rax
 .qknorm_done:
+    NM_DRY  1
     REC     K_FFN_NORM
     mov     esi, r14d
     call    gg_e_vec
+    NM_DRY_END
 %if ARCH_GG
     call    gg_gh_ssm                   ; a Mamba-2 layer: no attention tensors
     test    eax, eax
@@ -3817,22 +4134,27 @@ gg_walk:
     mov     ecx, GQ_O
     call    gg_e_q6reg
 .gh_attn_done:
+    NM_DRY  1
     REC     K_GATE
     mov     esi, r15d
     mov     edx, r14d
     mov     ecx, GQ_GU
     call    gg_e_lmat
+    NM_DRY_END
     PAD64
+    NM_DRY  0
     REC     K_UP
     mov     esi, r15d
     mov     edx, r14d
     mov     ecx, GQ_GU
     call    gg_e_lmat
+    NM_DRY_END
     REC     K_GATE
     lea     esi, [r12 + K_UP]
     call    gg_same
     PLFLUSH
     PAD64
+    NM_DRY  1
     mov     ecx, GQ_GU
     call    gg_e_q6reg
     REC     K_DOWN
@@ -3844,6 +4166,7 @@ gg_walk:
     PAD64
     mov     ecx, GQ_DOWN
     call    gg_e_q6reg
+    NM_DRY_END
 %if ARCH_GG
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: a Mamba-2 layer's own
     jne     .no_gh                      ; tensors, every layer the same place for them
@@ -6038,6 +6361,8 @@ gg_row:
     jnz     gg_q4k_row                  ; Q4_K kept (the group is Q4_K)
     cmp     ecx, GT_Q8_0
     je      gg_q8_row
+    cmp     ecx, GT_Q5_0
+    je      gg_q5_row
     cmp     ecx, GT_Q6_K
     je      .ints
     cmp     ecx, GT_Q3_K
@@ -6066,6 +6391,19 @@ gg_row:
 
 ; gg_frow(rsi = file row, rdi = float32 out, edx = K, ecx = GGUF type): the file's values
 gg_frow:
+    cmp     ecx, GT_Q5_0                ; Q5_0: its Q8_0 row (no arithmetic), then as Q8_0
+    jne     .nq5
+    push    rdi
+    push    rdx
+    push    rsi
+    lea     rdi, [rel gg_fbuf]          ; (K int8 codes then K / 16 bytes of scales)
+    call    gg_q5_row
+    pop     rsi
+    pop     rdx
+    pop     rdi
+    lea     rsi, [rel gg_fbuf]
+    jmp     gg_q8e_frow
+.nq5:
     cmp     ecx, GT_Q8_0
     je      .q8
     cmp     ecx, GT_Q6_K
@@ -6139,6 +6477,78 @@ gg_q8_row:
     add     r8, 2
     dec     ecx
     jnz     .lp
+    ret
+
+; gg_q5_row(rsi = file row, rdi = engine row, edx = K): Q5_0 blocks (fp16 d, 32
+; high bits, 16 bytes of low nibbles; weight j = d * (q_j - 16)) -> the engine's
+; Q8_0 row with no arithmetic but the integers: q8 = q - 16 (it fits), the
+; block's own d (aarch64/gguf.s gg_q5_rows). Leaf; clobbers rax, rcx, rdx, rsi,
+; rdi, r8-r11.
+gg_q5_row:
+    mov     ecx, edx
+    shr     ecx, 5
+    lea     r8, [rdi + rdx]             ; scales
+.lp:
+    mov     ax, [rsi]
+    mov     [r8], ax
+    mov     r9d, [rsi + 2]              ; qh
+    xor     r10d, r10d
+.j:
+    movzx   eax, byte [rsi + 6 + r10]
+    mov     r11d, eax
+    and     eax, 15
+    shr     r11d, 4
+    bt      r9d, r10d
+    jnc     .lo
+    or      eax, 16
+.lo:
+    sub     eax, 16
+    mov     [rdi + r10], al
+    lea     edx, [r10 + 16]
+    bt      r9d, edx
+    jnc     .hi
+    or      r11d, 16
+.hi:
+    sub     r11d, 16
+    mov     [rdi + r10 + 16], r11b
+    inc     r10d
+    cmp     r10d, 16
+    jb      .j
+    add     rsi, 22
+    add     rdi, 32
+    add     r8, 2
+    dec     ecx
+    jnz     .lp
+    ret
+
+; gg_q8e_frow(rsi = engine Q8_0 row, rdi = float32 out, edx = K): q * fp16 scale,
+; one product each (as gg_frow's Q8_0)
+gg_q8e_frow:
+    push    rbx
+    lea     rbx, [rsi + rdx]            ; scales
+    mov     r10d, edx
+    xor     r9d, r9d
+.blk:
+    cmp     r9d, r10d
+    jae     .ret
+    push    rdi
+    movzx   edi, word [rbx]
+    call    gg_h2f
+    pop     rdi
+    add     rbx, 2
+    xor     r8d, r8d
+.w:
+    movsx   eax, byte [rsi + r9]
+    cvtsi2ss xmm1, eax
+    mulss   xmm1, xmm0
+    movss   [rdi + r9*4], xmm1
+    inc     r9d
+    inc     r8d
+    cmp     r8d, 32
+    jb      .w
+    jmp     .blk
+.ret:
+    pop     rbx
     ret
 
 ; gg_q4k_row: Q4_K super-blocks -> the engine's row: every code byte, then per
@@ -7365,8 +7775,11 @@ gg_walk_ext:
 .out:
     call    gg_walk_lm
 .whole:
-    cmp     qword [rel gg_pre], 1       ; llama-bpe: ignore_merges
+    cmp     qword [rel gg_pre], 1       ; llama-bpe, tekken: ignore_merges
+    je      .whole_on
+    cmp     qword [rel gg_pre], 8
     jne     .spm
+.whole_on:
     cmp     dword [rbx + GH_VOCAB], 1 << (TOK_WHOLE_BITS - 1) ; the hash at most half full
     jae     .spm                        ; (a vocabulary this large: merges only)
     PAD64
@@ -8065,7 +8478,12 @@ gg_publish:
     je      .bias
     or      eax, AF_NO_ROPE             ; granitehybrid: no position encoding
     cmp     qword [rel gg_arch], GA_GRANITEH
+    jne     .not_gh
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: FFN up, ReLU^2, down
     je      .bias
+    or      eax, AF_RELU2
+    jmp     .bias
+.not_gh:
     xor     eax, AF_NO_ROPE | AF_ROPE_PAIRS ; llama.cpp's llama (and granite) q / k rows: RoPE on pairs
 .bias:
     mov     rdx, [rel gg_x_bias]
@@ -8098,10 +8516,32 @@ gg_publish:
     sete    cl
     or      al, cl
     mov     [rel g_tok_num3], rax
-    xor     eax, eax                    ; gpt-4o: its own expression (pretok.asm)
-    cmp     rdx, 5
+    xor     eax, eax                    ; gpt-4o: its own expression (pretok.asm); tekken:
+    cmp     rdx, 5                      ; without contractions, single digits (2)
     sete    al
+    mov     ecx, 2
+    cmp     rdx, 8
+    cmove   eax, ecx
     mov     [rel g_tok_gpt4o], rax
+    xor     eax, eax                    ; tekken: a BOS before --raw text too (llama.cpp's
+    cmp     rdx, 8                      ; add_bos for tekken, unless the file says no)
+    jne     .bos_set
+    mov     rdx, [rel gg_have]
+    bt      rdx, KEY_ADDBOS
+    jnc     .bos_on
+    cmp     qword [rel gg_addbos], 0
+    je      .bos_set
+.bos_on:
+    mov     ecx, 1                      ; bos_token_id (1 unless the file names another)
+    bt      rdx, KEY_BOS
+    jnc     .bos_id
+    mov     rcx, [rel gg_bos]
+.bos_id:
+    cmp     ecx, [rel gg_hdr + GH_VOCAB]
+    jae     .bos_set
+    lea     eax, [rcx + 1]
+.bos_set:
+    mov     [rel g_bpe_bos], rax
     mov     rax, [rel gg_p3]          ; phi3: RoPE on the first rot dims (0: the
     cmp     eax, [rel gg_hdr + GH_HEAD_DIM] ; whole head), cos / sin times attn_factor
     jne     .rot
@@ -8284,6 +8724,20 @@ gg_publish:
     jb      .gh_f
     jmp     .gh_l
 .gh_l_done:
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: which layers have no FFN block
+    je      .gh_nf_done
+    xor     r8d, r8d
+    lea     r10, [rel gg_nm_map]
+.gh_nf:
+    cmp     r8d, [rel gg_hdr + GH_LAYERS]
+    jae     .gh_nf_done
+    imul    r9, r8, GHL_SZ
+    add     r9, rsi
+    cmp     byte [r10 + r8*2 + 1], 0xFF
+    sete    byte [r9 + GHL_NOFFN]
+    inc     r8d
+    jmp     .gh_nf
+.gh_nf_done:
     mov     [rel g_gh_lt], rsi
     mov     [rel g_gh_nssm], r11
     mov     dword [rel g_gh_ready], 0
@@ -8434,6 +8888,8 @@ gg_fmt:
     db GT_BF16, 64
     dw 32
     db GT_Q8_0, 34
+    dw 32
+    db GT_Q5_0, 22
     dw 32
     db GT_Q2_K, 84
     dw 256
@@ -8717,6 +9173,9 @@ KS gx45, "ssm_in.weight"                ; granitehybrid: Mamba-2
 KS gx46, "ssm_conv1d.bias"
 KS gx47, "ssm_d"
 gg_s_graniteh:  db "granitehybrid"
+gg_s_nemoh:     db "nemotron_h_moe."
+gg_s_tekken:    db "tekken"
+gg_s_pixtral:   db "pixtral"
 gg_s_dbrx:      db "dbrx"
 gg_s_gdocl:     db "granite-docling"
 KS gk146, "qwen3.rope.scaling.type"     ; gg_yarn
@@ -8923,6 +9382,8 @@ gg_e_phi3rot:   db "error: GGUF phi3.rope.dimension_count is larger than the hea
 gg_e_phi3freqs: db "error: GGUF phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read", 10, 0
 gg_e_outq4:     db "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head", 10, 0
 gg_e_gh:        db "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)", 10, 0
+gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (Nemotron-H with experts: not yet)", 10, 0
+gg_e_nm:        db "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)", 10, 0
 gg_e_ssm:       db "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads, 32-channel multiples)", 10, 0
 %ifdef QWEN35
 gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)", 10, 0
@@ -9022,6 +9483,11 @@ gg_x_gmff:      resq 1                  ; image offset of rope_freqs.weight (the
 gg_gm_cur:      resq 1                  ; gg_gm_layer: the layer's gg_gm_lt entry, head width, KV rows
 gg_gm_hd:       resq 1
 gg_gm_kvd:      resq 1
+gg_nm_dry:      resq 1                  ; NM_DRY: the caller's gg_dry
+gg_nemo:        resq 1                  ; 1: nemotron_h, 2: nemotron_h_moe (gg_arch GA_GRANITEH)
+gg_nmlayers:    resq 1                  ; nemotron: the engine's layers (a mixer, its FFN block)
+gg_nm_dummy:    resb 6 * TN_SIZE        ; gg_nm_remap: the first FFN block's attn_norm, up, down; a copy
+gg_nm_map:      resb 2 * MODEL_MAX_LAYERS + 2 ; per engine layer the file layers of its mixer and FFN (0xFF: none)
 gg_ghexp:       resq 1                  ; granitehybrid: expert_count (0: a dense FFN)
 gg_ghrope:      resq 1                  ; granitehybrid: rope.scaling.finetuned (1: RoPE)
 gg_gh_eps:      resq 1                  ; granitehybrid: the file's RMSNorm epsilon (f32 bits)

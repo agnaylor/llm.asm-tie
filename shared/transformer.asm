@@ -117,6 +117,7 @@ extern softmax_ml_avx2
 extern fast_expf_scalar
 %endif
 extern silu_mul_avx2
+extern relu2_f32
 extern vec_add_avx2
 %ifdef QWEN35
 extern sigmoid_mul_avx2
@@ -1587,6 +1588,13 @@ model_check:
     or      r15d, [rel g_gg_q4any]
     jmp     .mc_q4g
 .mc_q4all:
+%endif
+%if GH_ON
+    test    qword [rel g_arch_flags], AF_RELU2 ; Nemotron-H (dim 3136, 2688): the groups
+    jz      .mc_q4all2                  ; that are Q4_K somewhere
+    or      r15d, [rel g_gg_q4any]
+    jmp     .mc_q4g
+.mc_q4all2:
 %endif
     or      r15d, Q4C_ALL
 .mc_q4g:
@@ -3275,6 +3283,16 @@ transformer_forward:
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Nemotron-H: a mixer with no FFN block
+    je      .gh_ffn
+    mov     rax, [rsp + 16]
+    imul    rax, rax, GHL_SZ
+    add     rax, [rel g_gh_lt]
+    cmp     byte [rax + GHL_NOFFN], 0
+    jne     .gh_next_layer
+.gh_ffn:
+%endif
 
     ; --- 3h. Post-attention RMSNorm + SwiGLU MLP + residual ---
     mov     rdi, [rbx + CTX_BUF_XB]
@@ -3310,6 +3328,17 @@ transformer_forward:
     mov     rcx, [rbx + CTX_HIDDEN_DIM]
     add     rcx, rcx                    ; M = 2 * hidden_dim (6144)
     mov     r8,  [rbx + CTX_DIM]        ; K = dim (1024)
+%if GH_ON
+    test    qword [rel g_arch_flags], AF_RELU2 ; Nemotron-H: up only (in gate's place),
+    jz      .gu_mm                      ; then relu(x)^2
+    shr     rcx, 1
+    call    tp_matmul_q8_0
+    mov     rdi, [rbx + CTX_BUF_GATE]
+    mov     rsi, [rbx + CTX_HIDDEN_DIM]
+    call    relu2_f32
+    jmp     .swiglu_done
+.gu_mm:
+%endif
 %ifdef QWEN35
     mov     r9d, 4
     call    q35_mm
@@ -3354,6 +3383,9 @@ transformer_forward:
     mov     rdx, [rbx + CTX_DIM]
     call    vec_add_avx2
 
+%if GH_ON
+.gh_next_layer:
+%endif
 %ifdef QWEN35
     TAP_CALL [rsp + 16]
 %endif
@@ -3951,6 +3983,29 @@ bb_j_silu:
 .done:
     BB_JOB_LEAVE 8
 
+%if GH_ON
+; Rows: Nemotron-H's relu(up_b)^2 in place (gate's place), quantized into batch slot b
+bb_j_relu2:
+    BB_JOB_ENTER 8
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     r14, r12
+    imul    r14, [rbp + 176]
+    add     r14, [rbx + CTX_BB_GU]
+    mov     rdi, r14
+    mov     rsi, [rbx + CTX_HIDDEN_DIM]
+    call    relu2_f32
+    mov     rdi, r14
+    mov     rsi, [rbx + CTX_HIDDEN_DIM]
+    mov     rdx, r12
+    call    bb_quant
+    inc     r12
+    jmp     .lp
+.done:
+    BB_JOB_LEAVE 8
+%endif
+
 ; Items (row b, KV head g), b * n_kv_heads + g: QK-norm and RoPE of the
 ; query heads of g and of k head g, k and v head g stored into the row's
 ; KV cache at its position. With one attention job for all rows
@@ -4536,6 +4591,16 @@ transformer_forward_batch:
 %if GH_ON
 .tb_post:
 %endif
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Nemotron-H: a mixer with no FFN block (its
+    je      .tb_ffn                     ; output goes in at the next layer's 2a)
+    mov     rax, [rsp + 16]
+    imul    rax, rax, GHL_SZ
+    add     rax, [rel g_gh_lt]
+    cmp     byte [rax + GHL_NOFFN], 0
+    jne     .tb_next_layer
+.tb_ffn:
+%endif
     mov     rax, [rsp + 48]
     mov     [rsp + 256], rax
     mov     qword [rsp + 264], 1
@@ -4551,10 +4616,24 @@ transformer_forward_batch:
     mov     r9,  [rsp + 176]
     mov     rax, [rbx + CTX_HIDDEN_DIM]
     add     rax, rax
+%if GH_ON
+    test    qword [rel g_arch_flags], AF_RELU2 ; Nemotron-H: up only (gate's place),
+    jz      .tb_gu                      ; relu(x)^2 per token
+    shr     rax, 1
+    call    bb_matmul
+    lea     rdi, [rel bb_j_relu2]
+    mov     rsi, [rsp + 136]
+    BB_RUN_Q [rbx + CTX_HIDDEN_DIM]
+    jmp     .tb_down
+.tb_gu:
+%endif
     call    bb_matmul
     lea     rdi, [rel bb_j_silu]
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_HIDDEN_DIM]
+%if GH_ON
+.tb_down:
+%endif
 
     ; 2g. Down projection BXB[b] = Wdown @ gate_b (BX[b] += BXB[b] in the
     ; next layer's 2a, or below)
@@ -4566,6 +4645,9 @@ transformer_forward_batch:
     mov     rax, [rbx + CTX_DIM]
     call    bb_matmul
 
+%if GH_ON
+.tb_next_layer:
+%endif
     inc     qword [rsp + 16]
     jmp     .layer_lp
 

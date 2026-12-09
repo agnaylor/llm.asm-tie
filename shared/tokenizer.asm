@@ -26,6 +26,7 @@ global tok_encode_bpe
 global tok_build_chat_prompt
 %ifndef BARE_METAL
 global g_tok_pretok
+global g_bpe_bos
 extern pretok_next
 %endif
 global tok_write_stdout
@@ -333,6 +334,21 @@ tok_build_chat_prompt:
     mov     rsi, rax
     mov     rdx, r13
     mov     rcx, r14
+    mov     r8, [rel g_bpe_bos]         ; tekken (Nemotron 3): the BOS first
+    test    r8, r8
+    jz      .raw_enc
+    test    rcx, rcx
+    jz      .raw_enc
+    dec     r8d
+    mov     [rdx], r8d
+    add     rdx, 4
+    dec     rcx
+    call    tok_encode_bpe
+    test    rax, rax
+    js      .done
+    inc     rax
+    jmp     .done
+.raw_enc:
     call    tok_encode_bpe
     jmp     .done
 
@@ -1445,3 +1461,9 @@ tpl_datebuf:    resb 16                 ; tpl_date
 alignb 64
 tok_work:       resd TOK_WORK_SLOTS     ; tok_bpe_piece: a piece longer than its room
 %endif
+
+section .data
+align 8
+; 1 + the BOS id a --raw BPE prompt starts with, 0: none (gguf.asm gg_publish:
+; tekken; arch_reset clears it)
+g_bpe_bos:      dq 0

@@ -258,6 +258,7 @@
 %define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)
 %define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
 %define AF_NO_ROPE          8           ; no position encoding in attention (Granite 4.0-H)
+%define AF_RELU2            16          ; FFN: up, relu(x)^2, down, no gate (Nemotron-H: up in gate's place)
 %define TOK_WHOLE_BITS      19          ; slots of the whole-token hash (g_tok_whole)
 ; Gemma 4 layers (gemma.inc g_gm_lt, filled by gguf.asm gg_walk_gm / gg_publish):
 ; addresses of the layer's tensors, then flags
@@ -336,6 +337,7 @@
 %define GHL_ORD             64          ; u32 state index (Mamba-2 layers counted)
 %define GHL_TYPE            68          ; u8 LAYER_TYPE_MAMBA2, or 0: attention
 %define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K) of W_in, W_out
+%define GHL_NOFFN           71          ; u8 1: no FFN block after the mixer (Nemotron-H; every layer)
 %define GHL_SZ              72
 %define LAYER_TYPE_MAMBA2   2           ; GHL_TYPE of a Mamba-2 layer (aarch64/constants.inc's number)
 

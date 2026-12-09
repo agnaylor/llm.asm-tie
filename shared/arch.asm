@@ -57,6 +57,7 @@ extern vec_add_avx2
 extern compute_rope_cs
 extern g_gm_on
 extern g_gh_on
+extern g_bpe_bos
 
 global arch_reset
 global arch_qk
@@ -108,6 +109,7 @@ arch_reset:
     mov     [rel g_spm + SPM_RANK], rax
     mov     [rel g_gm_on], rax          ; no Gemma 4 model (gemma.inc)
     mov     [rel g_gh_on], rax          ; no Granite 4.0-H model (granite.inc)
+    mov     [rel g_bpe_bos], rax        ; no BOS before --raw text (tokenizer.asm)
     ret
 
 ; ----------------------------------------------------------------------------
@@ -631,6 +633,8 @@ arch_tpls:
     ; 16 ChatML with an empty system turn, the reply opened by an empty
     ; <think></think> (thinking off): Granite 4.2, Nemotron 3
     dq      tc_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
+    ; 17 template 16 after the BOS token <s> (Nemotron 3: add_bos_token)
+    dq      tn_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
 
 tl31_start:
     TS      "<|begin_of_text|>"
@@ -774,6 +778,13 @@ tg4_close:
     db      0
 
 tc_start:
+    TS      "<|im_start|>"
+    TT      `system\n`
+    TS      "<|im_end|>"
+    TT      `\n`
+    db      0
+tn_start:
+    TS      "<s>"
     TS      "<|im_start|>"
     TT      `system\n`
     TS      "<|im_end|>"
