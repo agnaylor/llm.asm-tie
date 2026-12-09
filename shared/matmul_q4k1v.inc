@@ -25,22 +25,35 @@
 ; added (exact) into T_j.
 ; ============================================================================
 
-; Q4K1V_LD z, off: 16 code bytes at off of rows 0..3 (rax + {0, 1, 2, 3} *
-; stride) into the lanes of zmm z
-%macro Q4K1V_LD 2
+; Q4K1V_LD z, off, amd: 16 code bytes at off of rows 0..3 (rax + {0, 1, 2,
+; 3} * stride) into the lanes of zmm z. amd = 1 (not Intel): rows 0, 1 and
+; 2, 3 meet in ymm halves first (zmm z + 4 a scratch), two 256-bit inserts
+; and one 512-bit one, where three 512-bit inserts kept Zen 4's shuffle pipes
+; the busiest of the loop (1-thread decode 4 to 6% faster there).
+%macro Q4K1V_LD 3
+%if %3
+%assign q1_t %1 + 4
+    vmovdqu      xmm%1, [rax + %2]
+    vinserti128  ymm%1, ymm%1, [rax + r10 + %2], 1
+    vmovdqu      xmm%[q1_t], [rax + r10*2 + %2]
+    vinserti128  ymm%[q1_t], ymm%[q1_t], [rax + r12 + %2], 1
+    vinserti64x4 zmm%1, zmm%1, ymm%[q1_t], 1
+%else
     vmovdqu      xmm%1, [rax + %2]
     vinserti32x4 zmm%1, zmm%1, [rax + r10 + %2], 1
     vinserti32x4 zmm%1, zmm%1, [rax + r10*2 + %2], 2
     vinserti32x4 zmm%1, zmm%1, [rax + r12 + %2], 3
+%endif
 %endmacro
 
-; Q4K1V_GRP g, a: the 64-weight group g of the super-block (32 code bytes per
+; Q4K1V_GRP g, a, amd: the 64-weight group g of the super-block (32 code bytes per
 ; row at rax + 32g; activation codes at rcx + 64g): sub-block 2g's partial
-; totals into zmm a, sub-block 2g+1's into zmm a+1. Clobbers zmm8..15.
-%macro Q4K1V_GRP 2
+; totals into zmm a, sub-block 2g+1's into zmm a+1. Clobbers zmm8..15
+; (zmm12, 13 as Q4K1V_LD's scratch before their broadcasts).
+%macro Q4K1V_GRP 3
 %assign q1_b %2 + 1
-    Q4K1V_LD     8, 32 * %1
-    Q4K1V_LD     9, 32 * %1 + 16
+    Q4K1V_LD     8, 32 * %1, %3
+    Q4K1V_LD     9, 32 * %1 + 16, %3
     vpsrlw       zmm10, zmm8, 4
     vpsrlw       zmm11, zmm9, 4
     vpandd       zmm8, zmm8, zmm31              ; low nibbles: sub-block 2g, weights 0..15
@@ -101,6 +114,93 @@
     vfmadd231ps  zmm21, zmm5, zmm9              ; G[i] += M_j * xsum_j
 %endmacro
 
+; Q4K1V_LOOP amd: the row groups; amd = 1 off Intel (Q4K1V_LD, the
+; prefetch), 0 on Intel: Sapphire Rapids keeps the code it was measured with
+%macro Q4K1V_LOOP 1
+align 16
+%%grp:                                   ; rdi = row 0 of the four, r9 = rows left
+    vpxord  zmm20, zmm20, zmm20         ; F, lane r = row r
+    vpxord  zmm21, zmm21, zmm21         ; G
+    mov     rax, rdi                    ; codes
+    mov     rbx, [rsp + 8]
+    add     rbx, rdi                    ; headers
+    lea     r14, [rdi + r10*4]          ; the next four rows (prefetch)
+    cmp     r9, 4
+    jne     %%pfn
+    mov     r14, rdi                    ; last four: not the rows past r1 (another thread's)
+%%pfn:
+    mov     rcx, r11                    ; activation codes
+    xor     edx, edx                    ; xs / xsum offset: 0, 32, ...
+    mov     r8, r15
+
+align 16
+%%sb:
+    ; the next four rows' bytes in order, 4 * 144 per super-block: their
+    ; codes and headers as one forward stream. Left to the hardware, the four
+    ; row streams made Zen 4 decode 40% slower than the AVX2 body. Not Intel:
+    ; non-temporal, the bytes being read once (Zen 4: level at 1 thread, 2 to
+    ; 3% faster at 4; on Sapphire Rapids it made decode 30% slower).
+%assign q1_p 0
+%rep 9
+%if %1
+    prefetchnta [r14 + q1_p]
+%else
+    prefetcht0 [r14 + q1_p]
+%endif
+%assign q1_p q1_p + 64
+%endrep
+    add     r14, 576
+%if %1
+    vmovdqu      xmm0, [rbx]            ; the four rows' super-block headers
+    vinserti128  ymm0, ymm0, [rbx + r10], 1
+    vmovdqu      xmm1, [rbx + r10*2]
+    vinserti128  ymm1, ymm1, [rbx + r12], 1
+    vinserti64x4 zmm0, zmm0, ymm1, 1
+%else
+    vmovdqu      xmm0, [rbx]            ; the four rows' super-block headers
+    vinserti32x4 zmm0, zmm0, [rbx + r10], 1
+    vinserti32x4 zmm0, zmm0, [rbx + r10*2], 2
+    vinserti32x4 zmm0, zmm0, [rbx + r12], 3
+%endif
+    vpermw       zmm1, zmm30, zmm0      ; words 0..15: d of lane k / 4; 16..31: dmin
+    vcvtph2ps    zmm2, ymm1             ; d
+    vextracti64x4 ymm1, zmm1, 1
+    vcvtph2ps    zmm3, ymm1             ; dmin
+    vpshufd      zmm4, zmm0, 0xFF       ; the high-bits dword
+    Q4K1V_SC     0, 16, 29, 27, 25
+    Q4K1V_SC     1, 17, 28, 26, 24
+
+    Q4K1V_GRP    0, 0, %1
+    Q4K1V_GRP    1, 2, %1
+    Q4K1V_RED    16                     ; sub-blocks 0..3
+    Q4K1V_GRP    2, 0, %1
+    Q4K1V_GRP    3, 2, %1
+    Q4K1V_RED    17                     ; sub-blocks 4..7
+
+    add     rax, 128
+    add     rbx, 16
+    add     rcx, 256
+    add     rdx, 32
+    dec     r8
+    jnz     %%sb
+
+    vpermilps zmm0, zmm20, 0xB1         ; F1 F0 F3 F2
+    vaddps  zmm0, zmm0, zmm20           ; F0+F1, ., F2+F3, .
+    vpermilps zmm1, zmm0, 0x4E
+    vaddps  zmm0, zmm0, zmm1            ; (F0+F1)+(F2+F3)
+    vpermilps zmm2, zmm21, 0xB1
+    vaddps  zmm2, zmm2, zmm21
+    vpermilps zmm1, zmm2, 0x4E
+    vaddps  zmm2, zmm2, zmm1            ; (G0+G1)+(G2+G3)
+    vsubps  zmm0, zmm0, zmm2
+    vpermps zmm0, zmm19, zmm0           ; dword 0 of each lane
+    vmovups [rsi], xmm0
+    add     rsi, 16
+    lea     rdi, [rdi + r10*4]
+    sub     r9, 4
+    jnz     %%grp
+%endmacro
+
 align 16
 q4k1v_body:
     mov     rax, r9
@@ -140,74 +240,13 @@ q4k1v_body:
     vpbroadcastd zmm22, [rel q4k_dw3]
     vmovdqu32 zmm19, [rel q4k1v_pick]
 
-align 16
-.grp:                                   ; rdi = row 0 of the four, r9 = rows left
-    vpxord  zmm20, zmm20, zmm20         ; F, lane r = row r
-    vpxord  zmm21, zmm21, zmm21         ; G
-    mov     rax, rdi                    ; codes
-    mov     rbx, [rsp + 8]
-    add     rbx, rdi                    ; headers
-    lea     r14, [rdi + r10*4]          ; the next four rows (prefetch)
-    cmp     r9, 4
-    jne     .pfn
-    mov     r14, rdi                    ; last four: not the rows past r1 (another thread's)
-.pfn:
-    mov     rcx, r11                    ; activation codes
-    xor     edx, edx                    ; xs / xsum offset: 0, 32, ...
-    mov     r8, r15
-
-align 16
-.sb:
-    ; the next four rows' bytes in order, 4 * 144 per super-block: their
-    ; codes and headers as one forward stream. Left to the hardware, the four
-    ; row streams made Zen 4 decode 40% slower than the AVX2 body.
-%assign q1_p 0
-%rep 9
-    prefetcht0 [r14 + q1_p]
-%assign q1_p q1_p + 64
-%endrep
-    add     r14, 576
-    vmovdqu      xmm0, [rbx]            ; the four rows' super-block headers
-    vinserti32x4 zmm0, zmm0, [rbx + r10], 1
-    vinserti32x4 zmm0, zmm0, [rbx + r10*2], 2
-    vinserti32x4 zmm0, zmm0, [rbx + r12], 3
-    vpermw       zmm1, zmm30, zmm0      ; words 0..15: d of lane k / 4; 16..31: dmin
-    vcvtph2ps    zmm2, ymm1             ; d
-    vextracti64x4 ymm1, zmm1, 1
-    vcvtph2ps    zmm3, ymm1             ; dmin
-    vpshufd      zmm4, zmm0, 0xFF       ; the high-bits dword
-    Q4K1V_SC     0, 16, 29, 27, 25
-    Q4K1V_SC     1, 17, 28, 26, 24
-
-    Q4K1V_GRP    0, 0
-    Q4K1V_GRP    1, 2
-    Q4K1V_RED    16                     ; sub-blocks 0..3
-    Q4K1V_GRP    2, 0
-    Q4K1V_GRP    3, 2
-    Q4K1V_RED    17                     ; sub-blocks 4..7
-
-    add     rax, 128
-    add     rbx, 16
-    add     rcx, 256
-    add     rdx, 32
-    dec     r8
-    jnz     .sb
-
-    vpermilps zmm0, zmm20, 0xB1         ; F1 F0 F3 F2
-    vaddps  zmm0, zmm0, zmm20           ; F0+F1, ., F2+F3, .
-    vpermilps zmm1, zmm0, 0x4E
-    vaddps  zmm0, zmm0, zmm1            ; (F0+F1)+(F2+F3)
-    vpermilps zmm2, zmm21, 0xB1
-    vaddps  zmm2, zmm2, zmm21
-    vpermilps zmm1, zmm2, 0x4E
-    vaddps  zmm2, zmm2, zmm1            ; (G0+G1)+(G2+G3)
-    vsubps  zmm0, zmm0, zmm2
-    vpermps zmm0, zmm19, zmm0           ; dword 0 of each lane
-    vmovups [rsi], xmm0
-    add     rsi, 16
-    lea     rdi, [rdi + r10*4]
-    sub     r9, 4
-    jnz     .grp
+    cmp     dword [rel g_cpu_intel], 0
+    jne     .intel
+    Q4K1V_LOOP 1
+    jmp     .rows_done
+.intel:
+    Q4K1V_LOOP 0
+.rows_done:
 
     pop     r8
     pop     r14

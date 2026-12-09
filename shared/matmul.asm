@@ -686,7 +686,7 @@ align 16
     vpmaddwd   ymm%1, ymm%1, ymm15      ; 8 x int32
 %endmacro
 
-%macro ROWDOT_A5 1                      ; %1 = 1: fp16 scales, 0: fp32
+%macro ROWDOT_A5 2                      ; %1 = 1: fp16 scales, 0: fp32; %2 = 1: Q8Z_PREFETCH
     vxorps  xmm10, xmm10, xmm10         ; F0..F3
     vxorps  xmm11, xmm11, xmm11         ; t
     xor     ebx, ebx                    ; byte offset
@@ -694,8 +694,12 @@ align 16
 %%grp:
     cmp     rbx, r13
     jae     %%tail
+%if %2
+    Q8Z_PREFETCH
+%else
     Q8_PREFETCH [r8 + rbx]
     Q8_PREFETCH [r8 + rbx + 64]
+%endif
     A5_BLK  0, rbx
     A5_BLK  1, rbx + 32
     A5_BLK  2, rbx + 64
@@ -748,10 +752,10 @@ align 16
 %unmacro ROWDOT_F32 0
 %unmacro ROWDOT_F16 0
 %macro ROWDOT_F32 0
-    ROWDOT_A5 0
+    ROWDOT_A5 0, 0
 %endmacro
 %macro ROWDOT_F16 0
-    ROWDOT_A5 1
+    ROWDOT_A5 1, 0
 %endmacro
 
 ; ----------------------------------------------------------------------------
@@ -914,7 +918,7 @@ align 16
     jb      %%tok
     jmp     %%next
 %%one:
-    ROWDOT_A5 %1
+    ROWDOT_A5 %1, 0
     vmovss  [rdi], xmm0
 %%next:
     add     rdx, 4
@@ -960,6 +964,11 @@ q8_range_rows:
     test    ecx, 127
     jz      q8v_k
 .a5rows:
+    cmp     dword [rel g_q8vnni], 0
+    je      .a5own
+    cmp     dword [rel g_cpu_intel], 0
+    je      q8z_rows                    ; AMD with AVX-512 VNNI: these rows, farther prefetch
+.a5own:
 %endif
     push    rbx
     push    rbp
@@ -1041,6 +1050,86 @@ align 16
     pop     rbp
     pop     rbx
     ret
+
+%if Q8V
+; ----------------------------------------------------------------------------
+; q8z_rows: q8_range_rows' AVX2 rows on CPUs other than Intel with AVX-512
+; VNNI (g_q8vnni: not with --kernel avx2, never on AVX2-only CPUs), the same
+; instructions but the prefetch: Q8Z_PFD bytes farther ahead and
+; non-temporal, the rows being read once. Zen 4 (m7a) at 1 thread: 8%
+; faster decode on Qwen3-1.7B Q4_K_M; prefetcht0 at the same distance gained
+; 4%. Intel keeps the rows it was measured with. Out of line (Q8X_TEXT).
+; ----------------------------------------------------------------------------
+%ifndef Q8Z_PFD
+%define Q8Z_PFD 4096
+%endif
+%macro Q8Z_PREFETCH 0
+    prefetchnta [r8 + rbx + Q8Z_PFD]
+    prefetchnta [r8 + rbx + Q8Z_PFD + 64]
+%endmacro
+section Q8X_TEXT
+q8z_rows:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rsi, r9
+    sub     rsi, r8                     ; rows
+    jle     .exit
+    lea     rdx, [rdx + r8 * 4]         ; out of row r0
+    vpbroadcastw ymm15, [rel q8_one16]
+    lea     r11, [rel q8_xq]
+    lea     rbp, [rel q8_xs]
+    mov     r15, rcx                    ; K
+    mov     r13, rcx
+    and     r13, -128                   ; K & ~127
+    mov     r14, rcx
+    cmp     dword [rel g_fp16_scales], 0
+    jne     .f16
+    shr     r14, 3
+    add     r14, rcx                    ; row stride, fp32 scales
+    mov     rax, r8
+    imul    rax, r14
+    add     rax, rdi
+align 16
+.row_f32:
+    lea     r12, [rax + r14]
+    lea     r8,  [rax + r15]            ; the row's scales
+    ROWDOT_A5 0, 1
+    vmovss  [rdx], xmm0
+    add     rdx, 4
+    mov     rax, r12
+    dec     rsi
+    jnz     .row_f32
+    jmp     .exit
+.f16:
+    shr     r14, 4
+    add     r14, rcx                    ; row stride, fp16 scales
+    mov     rax, r8
+    imul    rax, r14
+    add     rax, rdi
+align 16
+.row_f16:
+    lea     r12, [rax + r14]
+    lea     r8,  [rax + r15]
+    ROWDOT_A5 1, 1
+    vmovss  [rdx], xmm0
+    add     rdx, 4
+    mov     rax, r12
+    dec     rsi
+    jnz     .row_f16
+.exit:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+section .text
+%endif
 
 %if !AVX1
 
