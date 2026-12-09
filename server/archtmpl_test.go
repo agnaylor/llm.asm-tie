@@ -37,6 +37,8 @@ var testArch = map[uint32]struct {
 	tplGemma4:  {262144, 106, 1, []uint32{2, 105, 106, 100, 101}},
 	tplGemma4N: {262144, 106, 1, []uint32{2, 105, 106}},
 	tplGptOss:  {201088, 200002, 200012, []uint32{200006, 200008, 200007, 200005}},
+	// Nemotron 3 Nano 4B: <s>, <|im_start|>, <|im_end|>, <think>, </think>
+	tplChatMLBos: {131072, 11, 0, []uint32{1, 10, 11, 12, 13}},
 }
 
 // readyArch: the READY payload of a Llama / Qwen2 GGUF file (64 bytes, then
@@ -217,6 +219,11 @@ func TestArchTemplates(t *testing.T) {
 			`[2 105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"`,
 			`[2 105]"system\n""Be brief."[106]"\n"[105]"user\n""Hi"[106]"\n"[105]"model\n""<think>\nx\n</think>\n\nHello."` +
 				`[106]"\n"[105]"user\n""What is the capital of France?"[106]"\n"[105]"model\n"`},
+		// Nemotron 3: the BOS, an empty system turn, <think></think> opening every reply
+		{tplChatMLBos,
+			`[1 10]"system\n"[11]"\n"[10]"user\n""What is the capital of France?"[11]"\n"[10]"assistant\n"[12 13]`,
+			`[1 10]"system\n Be brief. "[11]"\n"[10]"user\n"" Hi "[11]"\n"[10]"assistant\n"[12 13]"Hello."[11]"\n"` +
+				`[10]"user\n""What is the capital of France?"[11]"\n"[10]"assistant\n"[12 13]`},
 		// gpt-oss: a first system message as the developer message's instructions;
 		// an answer in the final channel, without its reasoning
 		{tplGptOss,

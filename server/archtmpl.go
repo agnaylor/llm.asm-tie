@@ -30,6 +30,7 @@ package main
 //  15 Granite 4.1 the same, no default system message
 //  16 ChatML      <|im_start|> <|im_end|> <think> </think> (an empty system turn, a
 //                 reply opened by <think></think>: Granite 4.2, thinking off)
+//  17 ChatML      16 after the BOS <s> (Nemotron 3: add_bos_token)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -94,6 +95,7 @@ const (
 	tplGranite4  = 14 // Granite 4.0: its default system message, a newline after <|end_of_text|>
 	tplGranite41 = 15 // Granite 4.1: the same turns, no default system message
 	tplChatMLTh  = 16 // ChatML, an empty system turn, <think></think> opening a reply (Granite 4.2)
+	tplChatMLBos = 17 // 16 after the BOS <s> (Nemotron 3)
 )
 
 const (
@@ -107,7 +109,7 @@ const (
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
 	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4,
-	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4}
+	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -155,7 +157,7 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"</s>"}
 	case tplGranite, tplGranite4, tplGranite41:
 		return []string{"<|end_of_text|>"}
-	case tplChatMLTh:
+	case tplChatMLTh, tplChatMLBos:
 		return []string{"<|im_end|>"}
 	case tplPhi4:
 		return []string{"<|end|>", "<|endoftext|>"}
@@ -356,8 +358,13 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(eot)
 			b.text("\n")
 		}
-	case tplChatMLTh:
-		ims, ime, th, eth := id[0], id[1], id[2], id[3]
+	case tplChatMLTh, tplChatMLBos:
+		c16 := id[:]
+		if t.Kind == tplChatMLBos { // the BOS, then template 16's ids
+			b.tok(c16[0])
+			c16 = c16[1:]
+		}
+		ims, ime, th, eth := c16[0], c16[1], c16[2], c16[3]
 		sys := ""
 		if len(msgs) > 0 && msgs[0].Role == "system" {
 			sys, msgs = msgs[0].Content, msgs[1:]
@@ -501,6 +508,9 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplChatMLTh:
 		b.tok(t.IDs[1])
 		b.text("\n")
+	case tplChatMLBos:
+		b.tok(t.IDs[2])
+		b.text("\n")
 	case tplPhi4:
 		b.tok(t.IDs[1])
 	case tplGemma4, tplGemma4N:
@@ -533,6 +543,10 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[0])
 		b.text("assistant\n")
 		b.tok(t.IDs[2], t.IDs[3])
+	case tplChatMLBos:
+		b.tok(t.IDs[1])
+		b.text("assistant\n")
+		b.tok(t.IDs[3], t.IDs[4])
 	case tplPhi4:
 		b.tok(t.IDs[2])
 	case tplGemma4, tplGemma4N:
