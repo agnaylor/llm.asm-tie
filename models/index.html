@@ -87,6 +87,11 @@
       <p>Google&#39;s Gemma 4 chat models, text only, from the standard GGUF files on both engines: the dense 12B and 31B, the small E2B and E4B, and the 26B-A4B mixture of experts. Their answers match llama.cpp&#39;s on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode.</p>
       <p class="family-meta">12B 4-bit ships as a server image from release 0.6.2. E2B, E4B, 12B, 26B-A4B and 31B from GGUF files. Both engines.</p>
     </a>
+    <a class="family" href="/models/gptoss/">
+      <h2>gpt-oss</h2>
+      <p>OpenAI&#39;s open-weight 20B mixture of experts, text only, from the standard GGUF file on both engines. Its experts run in their native 4-bit format; on ARM64 and x86-64 it gives the same bytes in exact mode, and it reads and writes faster than llama.cpp on the same machines.</p>
+      <p class="family-meta">20B mixture of experts from the GGUF file. Both engines.</p>
+    </a>
     <a class="family" href="/models/qwen3/#post-v1-embeddings">
       <h2>Embeddings and reranking</h2>
       <p>Qwen3-Embedding behind an OpenAI-compatible <code>/v1/embeddings</code>, and Qwen3-Reranker behind <code>/v1/rerank</code>. Covered on the Qwen3 page.</p>
