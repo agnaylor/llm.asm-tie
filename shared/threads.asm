@@ -58,6 +58,7 @@ default rel
 
 extern sys_mmap_anon
 extern g_q8v1_paired
+extern g_q4kv1_dense
 extern sys_detect_cpus
 extern sys_openat_ro
 extern sys_close
@@ -320,6 +321,21 @@ tp_init:
     pop     rdi
     mov     eax, [rel tp_shared]
     mov     [rel g_q8v1_paired], eax    ; matmul_q8_0_range: AVX2 rows on SMT pairs
+    ; more than 2 of the pool's threads per L3 domain (threads go round-robin
+    ; over the domains): matmul_q4k_range keeps the AVX2 rows on AMD there
+    push    rdi
+    mov     ecx, [rel tp_ndom]
+    mov     eax, 1
+    test    ecx, ecx
+    cmovz   ecx, eax
+    lea     rax, [rdi + rcx - 1]
+    xor     edx, edx
+    div     rcx
+    xor     edx, edx
+    cmp     rax, 2
+    seta    dl
+    mov     [rel g_q4kv1_dense], edx
+    pop     rdi
     mov     dword [rel tp_gen], 0
     mov     dword [rel tp_stop], 0
     mov     dword [rel tp_waiters], 0

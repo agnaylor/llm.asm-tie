@@ -180,7 +180,7 @@ The grammar. Fields are separated by ` · ` (space, U+00B7 MIDDLE DOT, space); t
 | `CHIP` | ARM64: the chips of the selection table (`Neoverse N1`, `Neoverse V1`, `Neoverse V2`, `Neoverse V3`, `Apple`, `Qualcomm Oryon`), else the maker of one of its rows (`Arm`, `Qualcomm`), else `unknown`. x86-64: `Intel`, `AMD`, `Hygon`, else `unknown` |
 | `ID` | ARM64: `0x` + MIDR_EL1 implementer (2 hex digits) `/0x` + part number (3 hex digits), lowercase; `0x00/0x000` when MIDR_EL1 cannot be read. x86-64: `fam F model M`, decimal, extended fields added, as `/proc/cpuinfo` prints them |
 | `FEATURES` | the ones that bear on the kernels, in this order. ARM64: `dotprod i8mm bf16 sve sve2` (AT_HWCAP / AT_HWCAP2). x86-64: `avx2 avx512 avx512vnni amx` (CPUID, with the register state enabled by the OS; `avx512` is F, DQ, BW and VL). `none` when there are none |
-| `KW KERNELS` | ARM64: `kernels Q8 + Q4`, the kernel of the Q8_0 matrices and the one of the Q4_0 / Q4_K matrices (also for a model without Q4 tensors: the choice is made before the model is read). A build without run-time selection (`A64_EXACT=1`, a fixed `Q8_VARIANT`): `kernel fixed`. x86-64: `kernel NAME`: `avx2`; `vnni` (AVX-512 VNNI for prompt chunks and for one token); `vnni-avx2` (VNNI for chunks, AVX2 for one token: CPUs other than Intel without `--kernel vnni`); `amx-vnni`, `amx-avx2` (AMX-INT8 for chunks); `avx` and `f32` in the `AVX1=1` and `FAST_Q8=0` builds |
+| `KW KERNELS` | ARM64: `kernels Q8 + Q4`, the kernel of the Q8_0 matrices and the one of the Q4_0 / Q4_K matrices (also for a model without Q4 tensors: the choice is made before the model is read). A build without run-time selection (`A64_EXACT=1`, a fixed `Q8_VARIANT`): `kernel fixed`. x86-64: `kernel NAME`: `avx2`; `vnni` (AVX-512 VNNI for prompt chunks and for one token); `vnni-avx2` (VNNI for chunks, AVX2 for one token's Q8_0 rows: CPUs other than Intel without `--kernel vnni`; one token's Q4_K rows take VNNI there too, with up to 2 of the pool's threads per L3 domain); `amx-vnni`, `amx-avx2` (AMX-INT8 for chunks); `avx` and `f32` in the `AVX1=1` and `FAST_Q8=0` builds |
 | `WHY` | `table`: the selection table's row for this chip. `features`: a rule on CPU features (x86-64 always; ARM64 worker slots, which take `il8mmla` where i8mm is there). `forced`: `--kernel` or `--q4-kernel`. `build`: no choice in this build. `fallback: TEXT`: the engine wanted something else: `chip not recognized` (no row: the defaults), `MIDR unreadable` (the sysfs file is missing, as in some containers and under qemu-user on another architecture), `no i8mm` (the row names `il8mmla`; the CPU runs `il16sdot`), `no avx512vnni` (`--kernel vnni` on a CPU without it: AVX2) |
 
 As a regular expression (`scripts/tie`, `parse_cpu_line`, which the tests use):
@@ -251,7 +251,12 @@ integer lane dots, scale products, fused multiply-adds and reduction order,
 so the output bytes are the AVX2 kernel's, the x86 recordings' and the ARM
 exact build's (`make test-q8b` compares the kernels byte for byte;
 `make bench-q8b` times them). On Intel CPUs with VNNI the 1-token matmul of
-decode is `q8v_range`, the same arithmetic two rows at a time. A prompt chunk's
+decode is `q8v_range`, the same arithmetic two rows at a time. Q4_K rows of
+decode take `q4k1v_body` on CPUs with AVX-512 VNNI (on AMD with up to 2 of the
+pool's threads per L3 domain, beyond which decode is bound by memory and the
+AVX2 rows are as fast): four rows per pass,
+one per 128-bit lane, with the AVX2 rows' float steps in their order, so the
+same bytes (`make test-q4kv`). A prompt chunk's
 attention runs as one pool job; with pairs of query heads (Qwen3) an item is
 a pair of heads, a chunk of 512 positions and 8 of the chunk's tokens, which
 read each cached K row and each block of 32 V rows once for all 8, with each

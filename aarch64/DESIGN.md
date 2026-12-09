@@ -1326,6 +1326,47 @@ same inputs), `make test-fast-e2e-x86` (the e2e matrix recorded with the ARM
 fast build, less usage and argument errors and Q4 models, against the x86
 engine with `--fast`).
 
+### x86 Q4_K decode rows on AVX-512 VNNI (`q4k1v_body`)
+
+`shared/matmul_q4k1v.inc`, taken from `q4k_range_body` (every 1-token Q4_K
+caller: decode, `--no-batch` prompts, the MoE and Gemma per-token rows) where
+`matmul_isa_init` turns on the VNNI batched kernel; `--kernel avx2` and CPUs
+without AVX-512 VNNI keep the AVX2 rows. On AMD a pool with more than 2
+threads per L3 domain keeps them too (`g_q4kv1_dense`, set by `tp_init`):
+decode there is bound by memory, and on the m7a the AVX2 rows were as fast at
+8 threads (4 per CCD) and 1 to 3% faster at 16. Intel takes the VNNI rows at
+every thread count, SMT pairs included. Exact
+mode's Q4_K steps per row (docs/VERIFICATION.md) are kept as they are:
+
+- four rows per pass, row r in 128-bit lane r; one `vpdpbusd` takes 16 code
+  bytes of each row against the 16 matching activation bytes broadcast to
+  every lane, so dword i of lane r holds 4 of row r's products;
+- per sub-block the four dwords of a lane are added (integers, exact) into
+  `T_j`, laid out as dword `j % 4` of the row's lane: exactly the AVX2 rows'
+  `F[j % 4]` accumulator, so one `vfmadd231ps` does the step for all four
+  rows, sub-blocks 0..3 first, then 4..7;
+- `S_j` and `M_j` come from the four rows' 16-byte headers in one register
+  (`vpermw` for d / dmin, `vpshufb` and `vpsrlvd` for the 6-bit scales), the
+  same multiplies in the same order;
+- the end reduction `((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3))` runs
+  in the lanes with in-lane permutes.
+
+Rows left over (`(r1 - r0) % 4`) go through the AVX2 body, so a row's bytes
+do not depend on how rows are split between threads.
+
+Memory: the four rows are four streams a row apart, plus their headers.
+Left to the hardware prefetchers that ran Zen 4 decode 40% slower than the
+AVX2 body, which reads one forward stream. Each super-block step therefore
+prefetches the next four rows' bytes in file order, 576 bytes (their share
+of codes and headers), so the memory system sees one forward stream again,
+one row group ahead; a thread's last group prefetches its own rows instead
+of the next thread's. Prefetching two groups ahead, into L2, or adding a
+second near prefetch into L1 measured the same on Zen 4.
+
+Tests: `make test-q4kv` (the 1-token kernels over a split row range, row
+counts that leave 1 to 3 rows to the AVX2 body, against the AVX2 rows byte
+for byte); `make bench-q4kv` times both.
+
 ## The two version 3 layouts
 
 Two independent pieces of work gave the number 3 to different extensions of

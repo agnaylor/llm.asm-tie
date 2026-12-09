@@ -1385,6 +1385,18 @@ matmul_q4k_range_b:
     add     r13, rax
 %endif
 q4k_range_body:
+%if Q8V
+    ; AVX-512 VNNI, the same bytes; on AMD not with more than 2 pool threads
+    ; per L3 domain, where decode is bound by memory and the AVX2 rows were
+    ; as fast (m7a, 8 threads) or 1 to 3% faster (16 threads)
+    cmp     dword [rel g_q4kv1], 0
+    je      q4k_range_a5
+    cmp     dword [rel g_q4kv1_dense], 0
+    je      q4k1v_body
+    cmp     dword [rel g_cpu_intel], 0
+    jne     q4k1v_body
+%endif
+q4k_range_a5:
     mov     rsi, r9
     sub     rsi, r8                     ; rows_left
     jle     .exit
@@ -3210,10 +3222,11 @@ saxpy_f32q_avx2:
 ; uint32 matmul_isa_init(uint64 mode)
 ; Where the CPU and the OS support AVX-512 VNNI (AVX512F/DQ/BW/VL +
 ; AVX512_VNNI, ZMM state in XCR0):
-;   mode 0: the VNNI batched kernel (prompt chunks, batched decode); the
-;           VNNI 1-token kernel (decode) only on Intel CPUs, where it was
-;           measured faster than the AVX2 one (Sapphire Rapids); on Zen 4
-;           4-thread decode was slower with it, so other CPUs keep AVX2
+;   mode 0: the VNNI batched kernel (prompt chunks, batched decode) and the
+;           VNNI 1-token Q4_K rows (q4k1v_body); the VNNI 1-token Q8_0 kernel
+;           (decode) only on Intel CPUs, where it was measured faster than
+;           the AVX2 one (Sapphire Rapids); on Zen 4 4-thread decode was
+;           slower with it, so other CPUs keep AVX2 for Q8_0
 ;   mode 1: AVX2 only
 ;   mode 2: both VNNI kernels on any CPU that has them
 ; Returns bit 0: batched kernel on, bit 1: 1-token kernel on. Builds
@@ -3292,6 +3305,7 @@ matmul_isa_init:
     mov     [rel g_q8f_on], eax
     mov     [rel g_q8prep1], eax
     mov     [rel g_q8amx], eax
+    mov     [rel g_q4kv1], eax
     mov     [rel g_q8fast], r11d        ; 1 --fast, 2 --fast-prompt
     cmp     r11d, 1
     sete    al
@@ -3313,6 +3327,7 @@ matmul_isa_init:
     and     eax, 1
     mov     [rel g_q8vnni], eax
     mov     [rel g_q4kf_ok], eax
+    mov     [rel g_q4kv1], eax          ; 1-token Q4_K rows: VNNI where the batched kernel is
     mov     eax, r8d
     shr     eax, 1
     and     eax, 1
@@ -3348,6 +3363,9 @@ matmul_isa_init:
     ; q4kf; rsi = fast as above (1 --fast, 2 --fast-prompt). Without it every
     ; mode reads Q4_K matrices with the exact kernels.
     mov     r11d, esi
+%if Q8V
+    mov     dword [rel g_q4kv1], 0
+%endif
     cmp     edi, 1
     je      .q35n                       ; --kernel avx2
     xor     eax, eax
@@ -3395,6 +3413,7 @@ matmul_isa_init:
     mov     [rel g_cpu_intel], r10d
     mov     dword [rel g_q8vnni], 1
     mov     dword [rel g_q8f_on], 1
+    mov     dword [rel g_q4kv1], 1      ; 1-token Q4_K rows on q4k1v_body
     ; decode: the 1-token Q8_0 rows on q8v_range on Intel or with --kernel
     ; vnni, as in the other builds (the same bytes as the AVX2 rows)
     mov     eax, r10d
@@ -3427,7 +3446,8 @@ matmul_isa_init:
 ; matmul_kernel_name() -> rax = the name of the matmul kernels matmul_isa_init
 ; chose, for the cpu line and the statistics line (docs/USAGE.md "The cpu
 ; line"): avx2; vnni (AVX-512 VNNI for prompt chunks and one token); vnni-avx2
-; (VNNI chunks, AVX2 for one token: not Intel, no --kernel vnni); amx-vnni,
+; (VNNI chunks, AVX2 for one token's Q8_0 rows: not Intel, no --kernel vnni;
+; its Q4_K rows take q4k1v_body up to 2 pool threads per L3 domain); amx-vnni,
 ; amx-avx2 (AMX-INT8 for chunks). Builds without the choice: avx2, avx (AVX1),
 ; f32 (FAST_Q8=0), with edx = 1 (else 0). Leaf; clobbers rcx, rdx.
 ; ----------------------------------------------------------------------------
@@ -3501,6 +3521,9 @@ q8_prompt:
 %if FAST_Q8
 %if !AVX1
 section Q8X_TEXT
+%if Q8V
+%include "matmul_q4k1v.inc"
+%endif
 ; q8b_avx2: matmul_q8_0_batch_range's AVX2 rows (Q8B_ROWS), entered with its
 ; registers set up and leaving through its exit
 q8b_avx2:
@@ -4083,6 +4106,18 @@ q4kf_dw15:    dd 15
 q4e_magic:    dd 0x4B400000             ; 1.5 * 2^23 (matmul_q4kv.inc)
 q4kfa_w0f:    dd 0x000F000F             ; q4kfa_range: a nibble per word
 q4kfa_wff:    dd 0x00FF00FF             ; ... a byte per word
+%if Q8V
+align 64
+q4k1v_widx:   dw 0, 0, 0, 0, 8, 8, 8, 8, 16, 16, 16, 16, 24, 24, 24, 24   ; matmul_q4k1v.inc: d
+              dw 1, 1, 1, 1, 9, 9, 9, 9, 17, 17, 17, 17, 25, 25, 25, 25   ; ... dmin
+q4k1v_pick:   dd 0, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+q4k1v_b0:     db 4, 0x80, 0x80, 0x80, 5, 0x80, 0x80, 0x80, 6, 0x80, 0x80, 0x80, 7, 0x80, 0x80, 0x80
+q4k1v_b1:     db 8, 0x80, 0x80, 0x80, 9, 0x80, 0x80, 0x80, 10, 0x80, 0x80, 0x80, 11, 0x80, 0x80, 0x80
+q4k1v_s0:     dd 0, 2, 4, 6
+q4k1v_s1:     dd 8, 10, 12, 14
+q4k1v_m0:     dd 16, 18, 20, 22
+q4k1v_m1:     dd 24, 26, 28, 30
+%endif
 align 64
 q4kf_plo:     dq 0, 1, 8, 9, 4, 5, 12, 13      ; q4kf_batch_range: chunks of two
 q4kf_phi:     dq 2, 3, 10, 11, 6, 7, 14, 15    ; registers interleaved
@@ -4168,6 +4203,7 @@ g_q8prep1:      resd 1                  ; 1: quantize_x_q8_0 also writes q8v_xc1
 g_q8amx:        resd 1                  ; 1: fast batched kernel on AMX
 g_q4kf_on:      resd 1                  ; 1: Q4_K chunks through q4kf (matmul_q4kf_set)
 g_q4kf_ok:      resd 1                  ; 1: q4kf can run: the VNNI kernels, or q4kf2 in fast mode
+g_q4kv1:        resd 1                  ; 1: 1-token Q4_K rows on q4k1v_body (matmul_q4k1v.inc)
 alignb 8
 q4kf_nf:        resq 1                  ; its tokens: 0 .. q4kf_nf - 1
 %endif
@@ -4195,9 +4231,11 @@ g_cpu_intel:    resd 1                  ; 1: GenuineIntel (matmul_isa_init)
 %endif
 
 global g_q8v1_paired
+global g_q4kv1_dense
 section .bss
 alignb 4
 g_q8v1_paired:  resd 1                  ; 1: threads share cores (tp_init): no q8v_range
+g_q4kv1_dense:  resd 1                  ; 1: over 2 pool threads per L3 domain (tp_init): no q4k1v_body on AMD
 %if Q8V && !Q4KF35
 section .bss
 alignb 8

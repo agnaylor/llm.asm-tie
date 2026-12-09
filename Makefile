@@ -293,9 +293,9 @@ test-q8b: $(TEST_Q8B)
 bench-q8b: $(TEST_Q8B)
 	$(PYTHON) scripts/test_q8b.py --bin $(TEST_Q8B) --bench
 
-# Q4_K batched prefill (q4kv_batch_range, AVX-512 VNNI) against the AVX2 path
-# and the 1-token kernel, Q4_0 the AVX2 path against the 1-token kernel, byte
-# for byte; make bench-q4kv times them.
+# Q4_K batched prefill (q4kv_batch_range, AVX-512 VNNI) and the AVX-512 VNNI
+# 1-token kernel (q4k1v_body) against the AVX2 paths, Q4_0 the AVX2 path
+# against the 1-token kernel, byte for byte; make bench-q4kv times them.
 test-q4kv: $(TEST_Q8B)
 	$(PYTHON) scripts/test_q4kv.py --bin $(TEST_Q8B) $(Q8B_FLAGS)
 

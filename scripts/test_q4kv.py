@@ -5,11 +5,13 @@ For random Q4_K rows (asm layout: K/2 packed codes, then K/256 headers of
 fp16 d, fp16 dmin, 8 x (sc_lo | m_lo << 4), u32 high bits), token counts and
 row splits, the driver runs the AVX2 batched path (q4_batch_range: the
 1-token kernel's rows, two tokens a pass), the AVX-512 VNNI batched kernel
-(q4kv_batch_range, where the CPU has it) and the 1-token kernel per token.
-All must give the same bytes. Q4_0 rows (K/2 packed codes, then K/32 fp16
+(q4kv_batch_range, where the CPU has it) and the 1-token kernels per token
+(the AVX2 rows, and q4k1v_body where the CPU has VNNI), over the same row
+split. All must give the same bytes. Q4_0 rows (K/2 packed codes, then K/32 fp16
 scales) the same way; they have no VNNI kernel.
 
---bench prints the fastest call of each batched kernel per shape.
+--bench prints the fastest call of each batched kernel per shape, and of
+the two 1-token kernels (all rows, one token).
 --need-vnni fails when the CPU has no VNNI kernel (for hardware runs).
 """
 import argparse
@@ -74,6 +76,9 @@ def main():
                     ok = a == b == c == d == e
                     sp = tm[0] / tm[1] if tm[1] else 0
                     print(f"{name} {M:5d} x {K:5d}, {n:3d}: {tm[0]/1e6:8.3f} / {tm[1]/1e6:8.3f}  x{sp:.2f}  default {tm2[1]/1e6:8.3f}  vnni={vnni} same={ok}")
+                    if n == 2 and mode == 2:
+                        sp1 = tm[2] / tm[3] if tm[3] else 0
+                        print(f"{name} {M:5d} x {K:5d}, 1-token: AVX2 {tm[2]/1e6:8.3f} / VNNI {tm[3]/1e6:8.3f}  x{sp1:.2f}")
         return 0
 
     shapes = [(1, 256), (7, 256), (33, 512), (64, 1024), (37, 1280), (65, 3072),

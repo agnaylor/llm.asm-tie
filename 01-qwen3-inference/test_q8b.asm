@@ -147,7 +147,8 @@ bench:
     pop     rbx
     ret
 
-; one_all(out=rdi): quantize_x_q8_0 + matmul_q8_0_range (all rows) per token
+; one_all(out=rdi): quantize_x_q8_0 + matmul_q8_0_range per token, rows
+; 0..split and split..M
 one_all:
     push    rbx
     push    r12
@@ -168,8 +169,16 @@ one_all:
     mov     rdx, rbx
     imul    rdx, [rel hdr]
     lea     rdx, [r12 + rdx*4]
+    mov     r13, rdx
     mov     rcx, [rel hdr + 8]
     xor     r8d, r8d
+    mov     r9, [rel hdr + 32]          ; rows 0..split, then split..M
+    call    matmul_q8_0_range
+    lea     rdi, [rel wbuf]
+    xor     esi, esi
+    mov     rdx, r13
+    mov     rcx, [rel hdr + 8]
+    mov     r8, [rel hdr + 32]
     mov     r9, [rel hdr]
     call    matmul_q8_0_range
     inc     rbx
