@@ -11,7 +11,7 @@
   const io = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting && e.intersectionRatio > .6) { cur = slides.indexOf(e.target); mark(); } }, { root: tray, threshold: [.6] });
   slides.forEach(s => io.observe(s));
   document.querySelector('.uc #prev').onclick = () => { stop(); go(cur - 1); };
-  document.querySelector('.uc #next').onclick = () => { stop(); go(cur + 1); };
+  document.querySelector('.uc #uc-next').onclick = () => { stop(); go(cur + 1); };
   dotEls.forEach((d, i) => d.onclick = () => { stop(); go(i); });
   tray.addEventListener('keydown', e => { if (e.key === 'ArrowRight') { e.preventDefault(); stop(); go(cur + 1); } if (e.key === 'ArrowLeft') { e.preventDefault(); stop(); go(cur - 1); } });
   const start = () => { if (!still && !timer) timer = setInterval(() => go(cur + 1), 7000); };
