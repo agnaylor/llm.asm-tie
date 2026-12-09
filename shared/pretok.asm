@@ -31,7 +31,9 @@
 ;   's|'t|'re|'ve|'m|'ll|'d | ?\p{L}+ | ?\p{N}+ | ?[^\s\p{L}\p{N}]+ | \s+(?!\S) | \s+
 ;
 ; so a number ends the text that expression sees: a space before a digit is
-; no prefix of it, and a run of spaces before a digit stays whole.
+; no prefix of it, and a run of spaces before a digit stays whole. With
+; g_tok_gpt2 = 2 (tokenizer.ggml.pre granite-docling: Granite 4.2) GPT-2's
+; expression alone, numbers as runs ( ?\p{N}+) like the letters.
 ;
 ; With g_tok_gpt4o set (GGUF tokenizer.ggml.pre gpt-4o: Phi-4-mini) the
 ; expression is the gpt-4o one (o200k), as aarch64/pretok.s matches it:
@@ -467,8 +469,11 @@ pretok_next:
     call    pt_class
     mov     r12, rax                    ; class of the first character
     mov     rax, rdx                    ; \p{N}: one character
+    cmp     qword [rel g_tok_gpt2], 2   ; (2: granite-docling, numbers are runs)
+    je      .g_apos
     cmp     r12, C_NUMBER
     je      .ret
+.g_apos:
     ;  's|'t|'re|'ve|'m|'ll|'d (lower case only)
     cmp     byte [rbx], 0x27
     jne     .g_run
@@ -521,6 +526,10 @@ pretok_next:
     cmp     r15, C_LETTER
     je      .g_lp
     cmp     r15, C_OTHER
+    je      .g_lp
+    cmp     r15, C_NUMBER               ;  ?\p{N}+ (granite-docling)
+    jne     .g_space
+    cmp     qword [rel g_tok_gpt2], 2
     jne     .g_space
 .g_lp:
     cmp     r14, rbp
@@ -557,8 +566,11 @@ pretok_next:
     inc     r13
     jmp     .gs_lp
 .gs_end:
-    cmp     rax, C_NUMBER
-    je      .gs_all
+    cmp     rax, C_NUMBER               ; (a number ends the text: smollm, refact)
+    jne     .gs_two
+    cmp     qword [rel g_tok_gpt2], 2
+    jne     .gs_all
+.gs_two:
     cmp     r13, 2
     jb      .gs_all
     mov     rax, r15
@@ -820,7 +832,8 @@ pt_class4:
 section .data
 align 8
 g_tok_num3:     dq 0                    ; 1 = numbers in runs of up to three (Llama 3); set at load
-g_tok_gpt2:     dq 0                    ; 1 = digits alone, then GPT-2's expression (smollm, refact); set at load
+g_tok_gpt2:     dq 0                    ; 1 = digits alone, then GPT-2's expression (smollm, refact);
+                                        ; 2 = GPT-2's expression (granite-docling); set at load
 g_tok_gpt4o:    dq 0                    ; 1 = the gpt-4o expression (Phi-4-mini); set at load
 %else
 section .data

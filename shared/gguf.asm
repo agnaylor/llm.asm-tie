@@ -102,6 +102,18 @@ extern g_go_lm
 extern g_go_ready
 extern g_go_e
 extern g_go_k
+global g_gh_on
+global g_gh_lt
+global g_gh_nssm
+global g_gh_ready
+global g_gh_h
+global g_gh_p
+global g_gh_n
+global g_gh_g
+global g_gh_inner
+global g_gh_c
+global g_gh_gsize
+global g_gh_eps
 %endif
 
 global gguf_load
@@ -164,7 +176,7 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %else
 %define TN_D2           56              ; third dimension (gemma4 26B-A4B's stacked experts), 0: none
 %define TN_SIZE         64
-%define TN_PER_LAYER    45
+%define TN_PER_LAYER    48
 %endif
 %ifdef QWEN35
 %define GG_D2           1               ; stacked matrices (TN_D2): qwen35moe, gemma4 26B-A4B
@@ -252,6 +264,13 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %define GO_MAX_E        256             ; gpt-oss's experts: the limits of aarch64/gguf.s
 %define GO_MAX_K        16
 %define GO_MAX_F        4096
+%define K_SSM_IN        45              ; granitehybrid: Mamba-2 ssm_in, ssm_conv1d.bias, ssm_d
+%define K_CONV_B        46
+%define K_SSM_D         47
+%define KEY_GH          126             ; 126..134: keys 1..9 under the granitehybrid prefix,
+                                        ; 135..138 its scales (58..61), 139..143 its ssm keys
+                                        ; (16..20), 144 expert_count, 145 rope.scaling.finetuned
+%define GA_GRANITEH     9               ; granitehybrid (Granite 4.0-H: Mamba-2 and attention)
 %endif
 
 %define KEY_REQUIRED    0x7FFF          ; keys 0..14
@@ -827,6 +846,8 @@ gg_parse:
     jmp     .kv
 .not_moe:
 %else
+    cmp     ebp, KEY_GH                 ; granitehybrid.*: .kv_gh
+    jae     .kv_gh
     cmp     ebp, KEY_GO                 ; gpt-oss.*: keys 1..9 under its prefix (bit 7),
     jbe     .not_go                     ; then its own (gg_go)
     mov     ecx, 128
@@ -988,6 +1009,53 @@ gg_parse:
 .gm_ff_n:
     inc     r14
     jmp     .gm_ff_lp
+.kv_gh:                                 ; granitehybrid.* (bit 8): keys 1..9, its scales
+    mov     ecx, 256                    ; and ssm keys as those of granite / qwen35, then
+    or      [rel gg_pfx], rcx           ; expert_count and rope.scaling.finetuned
+    sub     ebp, KEY_GH
+    cmp     ebp, 18
+    jae     .gh_x
+    cmp     ebp, 9
+    jae     .gh_sc
+    inc     ebp
+    cmp     ebp, 6                      ; head_count_kv: KV heads per layer (an array),
+    jne     .gh_std                     ; or one number for every layer
+    bts     qword [rel gg_have], rbp
+    call    gg_u32                      ; value type
+    mov     r15d, eax
+    cmp     eax, 4
+    je      .kv_u32
+    jmp     .kv_gm_arr
+.gh_sc:
+    cmp     ebp, 13
+    jae     .gh_ssm
+    add     ebp, KEY_GSCALE - 9
+    jmp     .gh_std
+.gh_ssm:
+    add     ebp, KEY_Q35_FIRST - 13
+.gh_std:
+    xor     ecx, ecx
+    jmp     .pfx
+.gh_x:
+    call    gg_u32                      ; value type
+    mov     r15d, eax
+    cmp     ebp, 18
+    jne     .gh_rope
+    cmp     r15d, 4                     ; expert_count: UINT32
+    jne     .kv_type
+    call    gg_u32
+    mov     [rel gg_ghexp], rax
+    jmp     .kv
+.gh_rope:
+    cmp     r15d, 7                     ; rope.scaling.finetuned: BOOL
+    jne     .kv_type
+    mov     edi, 1
+    call    gg_adv
+    movzx   eax, byte [rax]
+    test    eax, eax
+    setnz   al
+    mov     [rel gg_ghrope], rax
+    jmp     .kv
 .gm_swa:
     mov     [rel gg_gm_nswa], r13
     cmp     r15d, 7                     ; BOOL
@@ -1265,6 +1333,16 @@ gg_parse:
     mov     ebx, GA_GPTOSS
     test    eax, eax
     jnz     .arch_ok
+%if GH_ON
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_graniteh]
+    mov     ecx, 13
+    call    gg_eq
+    mov     ebx, GA_GRANITEH
+    test    eax, eax
+    jnz     .arch_ok
+%endif
 %endif
     FAIL    gg_e_arch
 .arch_ok:
@@ -1393,6 +1471,24 @@ gg_parse:
     mov     ebx, 4
     test    eax, eax
     jnz     .pre_ok
+%ifndef QWEN35
+    mov     rdi, r13                    ; dbrx (Granite 4): llama-bpe's expression
+    mov     rsi, r14                    ; without its whole-token rule (llama.cpp)
+    lea     rdx, [rel gg_s_dbrx]
+    mov     ecx, 4
+    call    gg_eq
+    mov     ebx, 6
+    test    eax, eax
+    jnz     .pre_ok
+    mov     rdi, r13                    ; granite-docling (Granite 4.2): GPT-2's
+    mov     rsi, r14                    ; expression
+    lea     rdx, [rel gg_s_gdocl]
+    mov     ecx, 15
+    call    gg_eq
+    mov     ebx, 7
+    test    eax, eax
+    jnz     .pre_ok
+%endif
     mov     rdi, r13                    ; Phi-4-mini: o200k's expression (pretok.asm)
     mov     rsi, r14
     lea     rdx, [rel gg_s_gpt4o]
@@ -1491,9 +1587,16 @@ gg_parse:
     and     ecx, ~(1 << 7)              ; pre-tokenizer must be named
     bts     rcx, KEY_PRE
     cmp     ebx, GA_GRANITE             ; granite: and its four scales
-    jne     .req_spm
+    jne     .req_gh
     mov     rdx, 0xF << KEY_GSCALE
     or      rcx, rdx
+.req_gh:
+%ifndef QWEN35
+    cmp     ebx, GA_GRANITEH            ; granitehybrid: and its scales and the five
+    jne     .req_spm                    ; ssm keys (16..20)
+    mov     rdx, (0xF << KEY_GSCALE) | (0x1F << KEY_Q35_FIRST)
+    or      rcx, rdx
+%endif
 .req_spm:
     cmp     qword [rel gg_spm], 0       ; SentencePiece: scores, no merges, any
     je      .req                        ; pre-tokenizer (llama.cpp reads none)
@@ -1545,6 +1648,9 @@ gg_parse:
     mov     ecx, KEY_PHI3
     cmp     ebx, GA_PHI3
 %ifndef QWEN35
+    je      .req_alias
+    mov     ecx, KEY_GH - 1
+    cmp     ebx, GA_GRANITEH
     je      .req_alias
     mov     ecx, KEY_GEMMA
     cmp     ebx, GA_GEMMA4
@@ -1759,6 +1865,41 @@ gg_parse:
 .moe_bad:
     FAIL    gg_e_moe
 .moe_ok:
+%else
+    cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: KV heads per layer, 0 for a
+    jne     .gh_ok                      ; Mamba-2 layer and one number for the others;
+    mov     rax, [rel gg_ghexp]         ; no experts, no RoPE (Granite 4.0-H dense)
+    or      rax, [rel gg_ghrope]
+    jnz     .gh_bad
+    mov     rcx, [rel gg_gm_nkvh]
+    test    rcx, rcx
+    jz      .gh_bad
+    cmp     rcx, [rel gg_val + 1*8]
+    jne     .gh_bad
+    lea     r8, [rel gg_gm_kvh]
+    xor     edx, edx                    ; the attention layers' KV heads
+.gh_kv:
+    test    rcx, rcx
+    jz      .gh_kv_done
+    dec     rcx
+    movzx   eax, byte [r8 + rcx]
+    test    eax, eax
+    jz      .gh_kv
+    test    edx, edx
+    jz      .gh_kv_set
+    cmp     eax, edx
+    jne     .gh_bad
+.gh_kv_set:
+    mov     edx, eax
+    jmp     .gh_kv
+.gh_kv_done:
+    test    edx, edx
+    jz      .gh_bad
+    mov     [rel gg_val + 6*8], rdx
+    jmp     .gh_ok
+.gh_bad:
+    FAIL    gg_e_gh
+.gh_ok:
 %endif
     mov     rax, [rel gg_pos]           ; tensor data: the next multiple of the alignment
     sub     rax, [rel gg_base]
@@ -2309,8 +2450,12 @@ gg_header:
     mov     [rbx + GH_MAX_SEQ], eax
     mov     rax, [rel gg_val + 8*8]
 %if ARCH_GG
+    mov     [rel gg_gh_eps], rax        ; (the file's: a Mamba-2 layer's gated norm)
     cmp     qword [rel gg_arch], GA_GRANITE
+    je      .eps_g
+    cmp     qword [rel gg_arch], GA_GRANITEH
     jne     .eps_ok
+.eps_g:
     call    gg_granite                  ; eps / residual_scale^2
 .eps_ok:
 %endif
@@ -2326,6 +2471,10 @@ gg_header:
     jne     .not_go
     call    gg_header_go
 .not_go:
+    cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: the Mamba-2 shape
+    jne     .not_gh
+    call    gg_header_gh
+.not_gh:
 %endif
     mov     dword [rbx + GH_EOS_1], TOK_IM_END
     mov     dword [rbx + GH_EOS_2], TOK_ENDOFTEXT
@@ -2524,6 +2673,340 @@ gg_header:
     FAIL    gg_e_vocab
 
 %if ARCH_GG
+; ----------------------------------------------------------------------------
+; gg_header_gh: a granitehybrid file (Granite 4.0-H dense): the Mamba-2 shape
+; of its ssm keys, checked as aarch64/gguf.s .Lgp_gh checks it (and the conv
+; channels a multiple of 32), for granite.inc (g_gh_*), and the bytes of a
+; Mamba-2 layer's own tensors in the image, each from a 64-byte boundary,
+; ssm_in and ssm_out as Q8_0 rows (the larger type): gg_gh_ext. Leaf except
+; gg_fail.
+; ----------------------------------------------------------------------------
+gg_header_gh:
+    cmp     qword [rel gg_q35], 4       ; conv_kernel
+    jne     .bad
+    mov     r8, [rel gg_q35 + 3*8]      ; H: time_step_rank
+    mov     r9, [rel gg_q35 + 4*8]      ; inner
+    mov     r10, [rel gg_q35 + 1*8]     ; N: state_size
+    mov     r11, [rel gg_q35 + 2*8]     ; G: group_count
+    test    r8, r8
+    jz      .bad
+    test    r10, r10
+    jz      .bad
+    test    r11, r11
+    jz      .bad
+    cmp     r10, 4096                   ; (sizes the engine's buffers take)
+    ja      .bad
+    test    r10, 3
+    jnz     .bad
+    cmp     r9, MODEL_MAX_K
+    ja      .bad
+    mov     rax, r9
+    xor     edx, edx
+    div     r8                          ; P
+    test    rdx, rdx
+    jnz     .bad
+    test    rax, rax
+    jz      .bad
+    test    eax, 15
+    jnz     .bad
+    mov     [rel g_gh_p], rax
+    mov     rax, r8
+    xor     edx, edx
+    div     r11                         ; heads per group
+    test    rdx, rdx
+    jnz     .bad
+    mov     rax, r9
+    xor     edx, edx
+    div     r11                         ; norm group: inner / G, a multiple of 32
+    test    eax, 31
+    jnz     .bad
+    mov     [rel g_gh_gsize], rax
+    mov     rax, r11
+    imul    rax, r10
+    lea     rax, [r9 + rax*2]           ; C = inner + 2 G N (x | B | C)
+    test    eax, 31
+    jnz     .bad
+    cmp     rax, MODEL_MAX_K
+    ja      .bad
+    mov     [rel g_gh_c], rax
+    mov     [rel g_gh_h], r8
+    mov     [rel g_gh_inner], r9
+    mov     [rel g_gh_n], r10
+    mov     [rel g_gh_g], r11
+    mov     ecx, [rel gg_gh_eps]
+    mov     [rel g_gh_eps], ecx
+    ; bytes of a Mamba-2 layer's own tensors (gg_gh_layer)
+%macro GHX 1                            ; rcx += %1 bytes, up to a multiple of 64
+    add     rcx, %1
+    add     rcx, 63
+    and     rcx, -64
+%endmacro
+    xor     ecx, ecx
+    lea     rdx, [rax*4]
+    GHX     rdx                         ; ssm_conv1d bias [C]
+    shl     rdx, 2
+    GHX     rdx                         ; ssm_conv1d [4][C]
+    lea     rdx, [r8*4]
+    GHX     rdx                         ; ssm_a
+    GHX     rdx                         ; ssm_dt.bias
+    GHX     rdx                         ; ssm_d
+    lea     rdx, [r9*4]
+    GHX     rdx                         ; ssm_norm
+    add     rax, r9
+    add     rax, r8                     ; ssm_in rows: inner + C + H
+    mov     edx, [rbx + GH_DIM]
+    mov     r10d, edx
+    shr     r10d, 4
+    add     edx, r10d                   ; a Q8_0 row of dim
+    imul    rdx, rax
+    GHX     rdx
+    mov     rdx, r9
+    shr     rdx, 4
+    add     rdx, r9                     ; a Q8_0 row of inner
+    mov     eax, [rbx + GH_DIM]
+    imul    rdx, rax
+    GHX     rdx                         ; ssm_out
+    mov     [rel gg_gh_ext], rcx
+    ret
+.bad:
+    FAIL    gg_e_ssm
+
+; gg_gh_ssm(ebp = layer) -> eax = 1: a granitehybrid file's Mamba-2 layer
+; (head_count_kv 0), else 0. Leaf.
+gg_gh_ssm:
+    xor     eax, eax
+    cmp     qword [rel gg_arch], GA_GRANITEH
+    jne     .ret
+    lea     rcx, [rel gg_gm_kvh]
+    cmp     byte [rcx + rbp], 0
+    sete    al
+.ret:
+    ret
+
+; gg_gh_rows(esi = rows, edx = K, ecx = GQ_* group): gg_wpos past the rows
+; gg_e_lmat would lay out there, nothing written. Keeps r8. Leaf.
+gg_gh_rows:
+    mov     eax, edx
+    test    [rel gg_q4], ecx
+    jz      .q8
+    shr     eax, 1
+.q8:
+    shr     edx, 4
+    add     eax, edx
+    imul    rax, rsi
+    add     [rel gg_wpos], rax
+    ret
+
+; gg_gh_f32(edi = record, esi = d0, edx = d1, 0: a vector): an F32 tensor of
+; that shape, its d0 * max(d1, 1) floats as they are
+gg_gh_f32:
+    push    rbx
+    push    rbp
+    push    r12
+    mov     ebx, edi
+    mov     ebp, esi
+    mov     r12d, edx
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_F32
+    mov     edx, ebp
+    mov     ecx, r12d
+    call    gg_tensor
+    jmp     .adv
+.write:
+    mov     edi, ebx
+    call    gg_rec
+    mov     rsi, [rax + TN_PTR]
+    mov     rdi, [rel gg_img]
+    add     rdi, [rel gg_wpos]
+    mov     ecx, ebp
+    mov     eax, r12d
+    test    eax, eax
+    jz      .w1
+    imul    rcx, rax
+.w1:
+    shl     rcx, 2
+    rep     movsb
+.adv:
+    mov     eax, ebp
+    test    r12d, r12d
+    jz      .a1
+    imul    eax, r12d
+.a1:
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_gh_conv(edi = record): ssm_conv1d, F32 [channel][tap] in the file
+; ([4, C] in GGUF order), [tap][channel] in the image
+gg_gh_conv:
+    push    rbx
+    push    rbp
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     rbp, [rel g_gh_c]
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, GT_F32
+    mov     edx, 4
+    mov     ecx, ebp
+    call    gg_tensor
+    jmp     .adv
+.write:
+    call    gg_rec
+    mov     rsi, [rax + TN_PTR]
+    mov     rdi, [rel gg_img]
+    add     rdi, [rel gg_wpos]
+    xor     ecx, ecx                    ; channel
+.ch:
+    cmp     ecx, ebp
+    jae     .adv
+    xor     edx, edx                    ; tap
+.tap:
+    mov     eax, [rsi]
+    add     rsi, 4
+    mov     r8d, edx
+    imul    r8d, ebp
+    add     r8d, ecx
+    mov     [rdi + r8*4], eax
+    inc     edx
+    cmp     edx, 4
+    jb      .tap
+    inc     ecx
+    jmp     .ch
+.adv:
+    lea     eax, [rbp*4]
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+    add     rsp, 8
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_gh_wt(edi = record) -> ecx = its engine type: Q4_K stays Q4_K, every
+; other type becomes Q8_0 (aarch64/gguf.s GM_QT of one tensor)
+gg_gh_wt:
+    call    gg_rec
+    xor     ecx, ecx
+    cmp     qword [rax + TN_TYPE], GT_Q4_K
+    jne     .ret
+    mov     ecx, ET_Q4K
+.ret:
+    ret
+
+; gg_gh_layer: a granitehybrid layer's tail (gg_walk's frame: rbx = gg_hdr,
+; ebp = layer, r12 = its records, r14 = dim): from a 64-byte boundary, a
+; Mamba-2 layer's own tensors, their offsets in gg_gh_lt: conv weights
+; (tap-major), conv bias, A, dt bias, D, norm weights, ssm_in, ssm_out; then
+; gg_wpos is that boundary + gg_gh_ext in every layer (an attention layer
+; has nothing there), so every layer has the same stride. Both passes.
+%macro GH_AT 1                          ; gg_gh_lt field %1 = gg_wpos
+    add     qword [rel gg_wpos], 63
+    and     qword [rel gg_wpos], -64
+    mov     rcx, [rel gg_wpos]
+    mov     [r13 + %1], rcx
+%endmacro
+gg_gh_layer:
+    push    r13
+    push    r15
+    sub     rsp, 8
+    add     qword [rel gg_wpos], 63
+    and     qword [rel gg_wpos], -64
+    mov     r15, [rel gg_wpos]          ; the boundary
+    call    gg_gh_ssm
+    test    eax, eax
+    jz      .place
+    imul    r13d, ebp, GHL_SZ
+    lea     rax, [rel gg_gh_lt]
+    add     r13, rax                    ; the layer's entry
+    lea     rcx, [rel gg_gm_kvh]        ; state index: Mamba-2 layers before this one
+    xor     edx, edx
+    xor     eax, eax
+.ord:
+    cmp     eax, ebp
+    jae     .ord_done
+    cmp     byte [rcx + rax], 0
+    jne     .ord_n
+    inc     edx
+.ord_n:
+    inc     eax
+    jmp     .ord
+.ord_done:
+    mov     [r13 + GHL_ORD], edx
+    mov     byte [r13 + GHL_TYPE], LAYER_TYPE_MAMBA2
+    GH_AT   GHL_CONV
+    lea     edi, [r12 + K_CONV]
+    call    gg_gh_conv
+    GH_AT   GHL_CB
+    lea     edi, [r12 + K_CONV_B]
+    mov     esi, [rel g_gh_c]
+    xor     edx, edx
+    call    gg_gh_f32
+    GH_AT   GHL_A
+    lea     edi, [r12 + K_SSM_A]        ; [1, H]
+    mov     esi, 1
+    mov     edx, [rel g_gh_h]
+    call    gg_gh_f32
+    GH_AT   GHL_DTB
+    lea     edi, [r12 + K_DT]
+    mov     esi, [rel g_gh_h]
+    xor     edx, edx
+    call    gg_gh_f32
+    GH_AT   GHL_D
+    lea     edi, [r12 + K_SSM_D]        ; [1, H]
+    mov     esi, 1
+    mov     edx, [rel g_gh_h]
+    call    gg_gh_f32
+    GH_AT   GHL_NORM
+    lea     edi, [r12 + K_SSM_NORM]     ; [inner], or [inner / G, G]
+    mov     esi, [rel g_gh_inner]
+    xor     edx, edx
+    cmp     qword [rel g_gh_g], 1
+    je      .norm
+    mov     esi, [rel g_gh_gsize]
+    mov     edx, [rel g_gh_g]
+.norm:
+    call    gg_gh_f32
+    GH_AT   GHL_WIN
+    lea     edi, [r12 + K_SSM_IN]       ; rows z | x B C | dt
+    call    gg_gh_wt
+    mov     [r13 + GHL_WT], cl
+    mov     esi, [rel g_gh_inner]
+    add     esi, [rel g_gh_c]
+    add     esi, [rel g_gh_h]
+    mov     edx, r14d
+    mov     r8d, 1
+    lea     edi, [r12 + K_SSM_IN]
+    call    gg_e_mat
+    GH_AT   GHL_WOUT
+    lea     edi, [r12 + K_SSM_OUT]      ; [dim, inner]
+    call    gg_gh_wt
+    mov     [r13 + GHL_WT + 1], cl
+    mov     esi, r14d
+    mov     edx, [rel g_gh_inner]
+    mov     r8d, 1
+    lea     edi, [r12 + K_SSM_OUT]
+    call    gg_e_mat
+    add     qword [rel gg_wpos], 63
+    and     qword [rel gg_wpos], -64
+    mov     rax, [rel gg_wpos]
+    sub     rax, r15
+    cmp     rax, [rel gg_gh_ext]
+    ja      .over
+.place:
+    mov     rax, [rel gg_gh_ext]
+    add     rax, r15
+    mov     [rel gg_wpos], rax
+    add     rsp, 8
+    pop     r15
+    pop     r13
+    ret
+.over:
+    FAIL    gg_e_ssm
+
 ; ----------------------------------------------------------------------------
 ; gg_header_gm: a gemma4 file (Gemma 4 12B, 31B: dense text). Two kinds of
 ; layer (attention.sliding_window_pattern): sliding-window layers with
@@ -3228,6 +3711,11 @@ gg_walk:
     REC     K_FFN_NORM
     mov     esi, r14d
     call    gg_e_vec
+%if ARCH_GG
+    call    gg_gh_ssm                   ; a Mamba-2 layer: no attention tensors
+    test    eax, eax
+    jnz     .gh_skip
+%endif
     ; q, k, v [rows, dim]
     mov     eax, [rbx + GH_HEADS]
     imul    eax, [rbx + GH_HEAD_DIM]
@@ -3269,6 +3757,7 @@ gg_walk:
     PAD64
     mov     ecx, GQ_O
     call    gg_e_q6reg
+.gh_attn_done:
     REC     K_GATE
     mov     esi, r15d
     mov     edx, r14d
@@ -3296,6 +3785,12 @@ gg_walk:
     PAD64
     mov     ecx, GQ_DOWN
     call    gg_e_q6reg
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: a Mamba-2 layer's own
+    jne     .no_gh                      ; tensors, every layer the same place for them
+    call    gg_gh_layer
+.no_gh:
+%endif
     cmp     dword [rel gg_q4pl], 0      ; HDR_FLAG_Q4_PL: the layer's tail word,
     je      .no_tail                    ; its groups of gg_q4pl that are Q4_K
     cmp     byte [rel gg_dry], 0
@@ -3325,6 +3820,36 @@ gg_walk:
     mov     [rbx + GH_STRIDE], rax
     inc     ebp
     jmp     .layer
+%if ARCH_GG
+.gh_skip:                               ; the attention tensors' places, as gg_e_lmat
+    mov     eax, [rbx + GH_HEADS]       ; lays them out (Q4_K where the group is Q4_K
+    imul    eax, [rbx + GH_HEAD_DIM]    ; in every layer, else Q8_0), left unwritten
+    mov     [rsp], eax                  ; q_dim
+    mov     r8d, [rbx + GH_KV_HEADS]
+    imul    r8d, [rbx + GH_HEAD_DIM]    ; kv_dim
+    PAD64
+    mov     esi, [rsp]
+    mov     edx, r14d
+    mov     ecx, GQ_QKV
+    call    gg_gh_rows
+    PAD64
+    mov     esi, r8d
+    mov     edx, r14d
+    mov     ecx, GQ_QKV
+    call    gg_gh_rows
+    PAD64
+    mov     esi, r8d
+    mov     edx, r14d
+    mov     ecx, GQ_QKV
+    call    gg_gh_rows
+    PAD64
+    mov     esi, r14d
+    mov     edx, [rsp]
+    mov     ecx, GQ_O
+    call    gg_gh_rows
+    PAD64
+    jmp     .gh_attn_done
+%endif
 .layers_done:
     call    gg_check_emb
     PAD64
@@ -7479,7 +8004,10 @@ gg_publish:
     je      .bias
     cmp     qword [rel gg_arch], GA_PHI3 ; phi3: NeoX RoPE on the first rot dims
     je      .bias
-    or      eax, AF_ROPE_PAIRS          ; llama.cpp's llama (and granite) q / k rows: RoPE on pairs
+    or      eax, AF_NO_ROPE             ; granitehybrid: no position encoding
+    cmp     qword [rel gg_arch], GA_GRANITEH
+    je      .bias
+    xor     eax, AF_NO_ROPE | AF_ROPE_PAIRS ; llama.cpp's llama (and granite) q / k rows: RoPE on pairs
 .bias:
     mov     rdx, [rel gg_x_bias]
     test    rdx, rdx
@@ -7501,10 +8029,13 @@ gg_publish:
     PUB     gg_x_lm, g_arch_lm
     PUB     gg_x_whole, g_tok_whole
     mov     rdx, [rel gg_pre]
-    xor     eax, eax                    ; llama-bpe, gpt-4o: \p{N}{1,3}
+    xor     eax, eax                    ; llama-bpe, gpt-4o, dbrx: \p{N}{1,3}
     cmp     rdx, 1
     sete    al
     cmp     rdx, 5
+    sete    cl
+    or      al, cl
+    cmp     rdx, 6
     sete    cl
     or      al, cl
     mov     [rel g_tok_num3], rax
@@ -7526,6 +8057,9 @@ gg_publish:
     xor     eax, eax                    ; smollm, refact: digits alone, GPT-2's expression
     cmp     qword [rel gg_pre], 4
     sete    al
+    mov     ecx, 2                      ; granite-docling: GPT-2's expression (2)
+    cmp     qword [rel gg_pre], 7
+    cmove   eax, ecx
     mov     [rel g_tok_gpt2], rax
     mov     eax, [rel gg_g_emb]         ; granite: its scales (gg_granite), else 0
     mov     [rel g_arch_emb], eax
@@ -7537,6 +8071,8 @@ gg_publish:
     mov     [rel g_tok_tpl], rax
     cmp     qword [rel gg_arch], GA_GPTOSS
     je      .go
+    cmp     qword [rel gg_arch], GA_GRANITEH
+    je      .gh
     cmp     qword [rel gg_arch], GA_GEMMA4
     jne     .done
     ; gemma4 (gemma.inc): no arch_qk; the layers' tensors at their addresses,
@@ -7665,6 +8201,34 @@ gg_publish:
     mov     [rel g_go_k], rax
     mov     dword [rel g_go_ready], 0
     mov     qword [rel g_gm_on], 2
+    ret
+.gh:
+    ; granitehybrid (granite.inc): its Mamba-2 layers' tensors at their addresses
+    mov     rcx, [rel gg_img]
+    lea     rsi, [rel gg_gh_lt]
+    xor     r8d, r8d                    ; layer
+    xor     r11d, r11d                  ; Mamba-2 layers
+.gh_l:
+    cmp     r8d, [rel gg_hdr + GH_LAYERS]
+    jae     .gh_l_done
+    imul    r9, r8, GHL_SZ
+    add     r9, rsi
+    inc     r8d
+    cmp     byte [r9 + GHL_TYPE], LAYER_TYPE_MAMBA2
+    jne     .gh_l
+    inc     r11d
+    xor     r10d, r10d
+.gh_f:
+    add     [r9 + r10*8], rcx           ; GHL_CONV .. GHL_WOUT
+    inc     r10d
+    cmp     r10d, GHL_NPTR
+    jb      .gh_f
+    jmp     .gh_l
+.gh_l_done:
+    mov     [rel g_gh_lt], rsi
+    mov     [rel g_gh_nssm], r11
+    mov     dword [rel g_gh_ready], 0
+    mov     qword [rel g_gh_on], 1
     ret
 %endif
 
@@ -8070,8 +8634,34 @@ KS gx44, "ffn_down_exps.bias"
 gg_s_gemma4:    db "gemma4"
 gg_s_gptoss:    db "gpt-oss"
 gg_s_yarn:      db "yarn"
-%define GG_NKEYS 126
-%define GG_NSFX  45
+KS gk126, "granitehybrid.block_count"   ; keys 1..9 of a granitehybrid file
+KS gk127, "granitehybrid.context_length"
+KS gk128, "granitehybrid.embedding_length"
+KS gk129, "granitehybrid.feed_forward_length"
+KS gk130, "granitehybrid.attention.head_count"
+KS gk131, "granitehybrid.attention.head_count_kv" ; (an array: 0 for a Mamba-2 layer)
+KS gk132, "granitehybrid.attention.key_length"
+KS gk133, "granitehybrid.attention.layer_norm_rms_epsilon"
+KS gk134, "granitehybrid.rope.freq_base"
+KS gk135, "granitehybrid.embedding_scale" ; its four scales (keys 58..61)
+KS gk136, "granitehybrid.residual_scale"
+KS gk137, "granitehybrid.attention.scale"
+KS gk138, "granitehybrid.logit_scale"
+KS gk139, "granitehybrid.ssm.conv_kernel" ; its ssm keys (16..20)
+KS gk140, "granitehybrid.ssm.state_size"
+KS gk141, "granitehybrid.ssm.group_count"
+KS gk142, "granitehybrid.ssm.time_step_rank"
+KS gk143, "granitehybrid.ssm.inner_size"
+KS gk144, "granitehybrid.expert_count"
+KS gk145, "granitehybrid.rope.scaling.finetuned"
+KS gx45, "ssm_in.weight"                ; granitehybrid: Mamba-2
+KS gx46, "ssm_conv1d.bias"
+KS gx47, "ssm_d"
+gg_s_graniteh:  db "granitehybrid"
+gg_s_dbrx:      db "dbrx"
+gg_s_gdocl:     db "granite-docling"
+%define GG_NKEYS 146
+%define GG_NSFX  48
 %endif
 
 align 8
@@ -8170,6 +8760,9 @@ gg_tpl_rules:
     db      3
     NEEDLE  "<｜Assistant｜>"
     db      0
+    db      16                          ; ChatML, empty system turn, <think></think> when
+    NEEDLE  "<|im_start|>"              ; thinking is off (Granite 4.2, Nemotron 3)
+    NEEDLE  "<|im_start|>assistant\n<think></think>"
     db      5
     NEEDLE  "<|im_start|>"
     NEEDLE  "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
@@ -8182,6 +8775,12 @@ gg_tpl_rules:
     db      9                           ; Granite 3.0 / 3.1: the default system message
     NEEDLE  "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM."
     NEEDLE  "<|end_of_text|> '"         ; and a space after <|end_of_text|>
+    db      14                          ; Granite 4.0: its default system message
+    NEEDLE  "<|start_of_role|>"
+    NEEDLE  "Please ensure responses are professional, accurate, and safe."
+    db      15                          ; Granite 4.1: the 4.0 template's tool text, no
+    NEEDLE  "<|start_of_role|>"         ; default system message
+    NEEDLE  "tools_system_message_prefix"
     db      10                          ; Phi-4-mini
     NEEDLE  "<|assistant|>"
     NEEDLE  "|>' + message['content'] + '<|end|>'"
@@ -8260,6 +8859,8 @@ gg_e_tplspecial: db "error: GGUF tokenizer: a token the chat template needs is n
 gg_e_phi3rot:   db "error: GGUF phi3.rope.dimension_count is larger than the head or not a multiple of 16, which is not supported", 10, 0
 gg_e_phi3freqs: db "error: GGUF phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read", 10, 0
 gg_e_outq4:     db "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head", 10, 0
+gg_e_gh:        db "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)", 10, 0
+gg_e_ssm:       db "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads, 32-channel multiples)", 10, 0
 %ifdef QWEN35
 gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)", 10, 0
 gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0
@@ -8357,6 +8958,11 @@ gg_x_gmff:      resq 1                  ; image offset of rope_freqs.weight (the
 gg_gm_cur:      resq 1                  ; gg_gm_layer: the layer's gg_gm_lt entry, head width, KV rows
 gg_gm_hd:       resq 1
 gg_gm_kvd:      resq 1
+gg_ghexp:       resq 1                  ; granitehybrid: expert_count (0: a dense FFN)
+gg_ghrope:      resq 1                  ; granitehybrid: rope.scaling.finetuned (1: RoPE)
+gg_gh_eps:      resq 1                  ; granitehybrid: the file's RMSNorm epsilon (f32 bits)
+gg_gh_ext:      resq 1                  ; granitehybrid: bytes of a Mamba-2 layer's own tensors
+gg_gh_lt:       resb MODEL_MAX_LAYERS * GHL_SZ ; its Mamba-2 layers (image offsets until gg_publish)
 gg_gm_kvh:      resb MODEL_MAX_LAYERS + 1 ; KV heads per layer
 gg_gm_swa:      resb MODEL_MAX_LAYERS + 1 ; 1: a sliding-window layer
 alignb 8
@@ -8397,3 +9003,17 @@ g_gg_cstride:   resq 1                  ; gg_copy_layout: copy bytes per layer
 g_gg_cdelta:    resq 1                  ; ... the region's offset from the first layer
 g_gg_coff:      resq 5                  ; ... offsets in a layer's part (QKV, mix, O, GU, DOWN)
 gg_cbase:       resq 1                  ; ... the region's offset in the image
+%if ARCH_GG
+g_gh_on:        resq 1                  ; 1: a granitehybrid model (gg_publish; arch_reset clears it)
+g_gh_lt:        resq 1                  ; its layers: GHL_SZ bytes each (constants.inc GHL_*)
+g_gh_nssm:      resq 1                  ; Mamba-2 layers
+g_gh_h:         resq 1                  ; H heads of P channels, state size N, G groups of B / C
+g_gh_p:         resq 1
+g_gh_n:         resq 1
+g_gh_g:         resq 1
+g_gh_inner:     resq 1                  ; H * P
+g_gh_c:         resq 1                  ; conv channels: inner + 2 G N
+g_gh_gsize:     resq 1                  ; inner / G: channels of a norm group
+g_gh_eps:       resd 1                  ; f32 bits: the file's RMSNorm epsilon
+g_gh_ready:     resd 1                  ; granite.inc gh_setup done for this model
+%endif

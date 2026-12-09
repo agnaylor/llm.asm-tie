@@ -36,6 +36,18 @@ default rel
 %ifndef SSE2
 %define SSE2 0
 %endif
+%ifndef AVX1
+%define AVX1 0
+%endif
+; the Qwen3.5 / Mamba-2 kernels: the Qwen3.5 build, and the default build's
+; Granite 4.0-H layers (granite.inc: conv4_step_avx2, ssm_scan_head)
+%ifdef QWEN35
+%define M_SSM 1
+%elif SSE2 == 0 && AVX1 == 0
+%define M_SSM 1
+%else
+%define M_SSM 0
+%endif
 %if SSE2
 %include "sse2_compat.inc"
 
@@ -76,7 +88,7 @@ global softmax_ml_avx2
 %endif
 global silu_mul_avx2
 global vec_add_avx2
-%ifdef QWEN35
+%if M_SSM
 global sigmoid_mul_avx2
 global scale_f32_avx2
 global conv4_step_avx2
@@ -982,7 +994,7 @@ silu_mul_avx2:
     ret
 %endif
 
-%ifdef QWEN35
+%if M_SSM
 ; ----------------------------------------------------------------------------
 ; void sigmoid_mul_avx2(float *dst_inout, const float *gate, uint64 n)
 ; rdi = dst, rsi = gate, rdx = n (multiple of 8): dst[i] = dst[i] * sigmoid(gate[i])
@@ -1087,7 +1099,7 @@ conv4_step_ld:
     pop     r12
 %endif
     pop     rbx
-%ifdef QWEN35
+%if M_SSM
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1172,7 +1184,7 @@ deltanet_head_avx2:
 %endif
     ret
 
-%ifdef QWEN35
+%if M_SSM
 ; ----------------------------------------------------------------------------
 ; void ssm_scan_head(float *S, const float *x, const float *B, const float *C,
 ;                    float *y, uint64 P, [r10] uint64 N, float dA, float dt, float D)

@@ -1057,6 +1057,14 @@ model_init:
     jae     .kmax_ok
     mov     rax, [rbx + CTX_Q_DIM]
 .kmax_ok:
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: and ssm_out's K (inner)
+    je      .kmax_gh
+    cmp     rax, [rel g_gh_inner]
+    jae     .kmax_gh
+    mov     rax, [rel g_gh_inner]
+.kmax_gh:
+%endif
     ALLOC_BUF CTX_BUF_XQ, rax           ; max_K int8
     mov     rcx, rax
     shr     rcx, 3                      ; (max_K / 32) * 4
@@ -2637,6 +2645,12 @@ transformer_forward:
     mov     [rsp + 128], rdi            ; token
 %endif
     lea     rbx, [rel g_ctx]
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: the Mamba-2 state (granite.inc)
+    je      .no_gh
+    call    gh_begin
+.no_gh:
+%endif
 
 %ifdef QWEN35
     ; Start of a sequence: clear the DeltaNet state + conv history (covers /clear, ctx-full, bench)
@@ -2788,6 +2802,19 @@ transformer_forward:
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
 
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: a Mamba-2 layer's mixer
+    je      .gh_attn                    ; (granite.inc) in place of attention
+    mov     rax, [rsp + 16]
+    imul    rax, rax, GHL_SZ
+    add     rax, [rel g_gh_lt]
+    cmp     byte [rax + GHL_TYPE], LAYER_TYPE_MAMBA2
+    jne     .gh_attn
+    mov     rdi, rax
+    call    gh_mamba
+    jmp     .gh_resid
+.gh_attn:
+%endif
 %ifdef QWEN35
     cmp     qword [rsp + 40], LAYER_TYPE_LINEAR_ATTN
     jne     .full_attn
@@ -3214,6 +3241,9 @@ transformer_forward:
 
 %ifdef QWEN35
 .attn_residual:
+%endif
+%if GH_ON
+.gh_resid:
 %endif
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
@@ -4173,6 +4203,12 @@ transformer_forward_batch:
     mov     [rsp + 136], rdx
     mov     [rel bb_n], rdx
     lea     rbx, [rel g_ctx]
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: the Mamba-2 state (granite.inc)
+    je      .no_gh
+    call    gh_begin
+.no_gh:
+%endif
     mov     rax, [rel bb_pos]
     mov     [rsp + 208], rax
     mov     rax, [rel bb_kv]
@@ -4315,6 +4351,19 @@ transformer_forward_batch:
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
 
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: a Mamba-2 layer's mixer for
+    je      .tb_attn                    ; the chunk (granite.inc) in place of attention
+    mov     rax, [rsp + 16]
+    imul    rax, rax, GHL_SZ
+    add     rax, [rel g_gh_lt]
+    cmp     byte [rax + GHL_TYPE], LAYER_TYPE_MAMBA2
+    jne     .tb_attn
+    mov     rdi, rax
+    call    gh_chunk
+    jmp     .tb_post
+.tb_attn:
+%endif
     ; 2b. Fused Q|K|V for all tokens: BQKV[b] = Wqkv @ BXB[b]
     SET_WQ4 Q4C_QKV
     mov     rdi, [rsp + 56]
@@ -4458,6 +4507,9 @@ transformer_forward_batch:
     call    bb_matmul
 
     ; 2e. BX[b] += BXB[b]; BXB[b] = rmsnorm(BX[b], post_norm), quantized
+%if GH_ON
+.tb_post:
+%endif
     mov     rax, [rsp + 48]
     mov     [rsp + 256], rax
     mov     qword [rsp + 264], 1
@@ -9201,6 +9253,9 @@ ga_merge:
 %if ARCH_GG
 %include "gemma.inc"
 %include "gptoss.inc"
+%endif
+%if GH_ON
+%include "granite.inc"
 %endif
 
 section .rodata

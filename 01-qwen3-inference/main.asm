@@ -210,6 +210,7 @@ extern transformer_forward_batch
 extern transformer_q4kf_ok
 extern transformer_decode_batch
 extern g_gm_on
+extern g_gh_on
 extern kv_reserve
 extern kv_discard
 %endif
@@ -2561,6 +2562,11 @@ run_spec:
     mov     [rel spec_nemit], rax
     mov     [rel spec_acc], rax
     mov     [rsp + 8], rax
+%if ARCH_GG
+    mov     eax, WE_TYPE                ; Granite 4.0-H: no speculative steps (the
+    cmp     qword [rel g_gh_on], 0      ; Mamba-2 state cannot go back to a KV position)
+    jne     .err
+%endif
     test    dword [rbx], SF_PROMPT
     jz      .cont
 
@@ -2947,6 +2953,8 @@ spec_batch_ok:
     xor     eax, eax
 %if ARCH_GG
     cmp     qword [rel g_gm_on], 0      ; Gemma 4: its prompt chunks keep no logits but the last
+    jne     .r
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: no speculative steps
     jne     .r
 %endif
     cmp     qword [rcx + CTX_BB_X], 0
@@ -4490,6 +4498,8 @@ ws_init:
     cmp     r12d, 2
     jb      .out
     cmp     qword [rel g_gm_on], 0      ; Gemma 4: one sequence (gemma.inc)
+    jne     .out
+    cmp     qword [rel g_gh_on], 0      ; Granite 4.0-H: one sequence (one Mamba-2 state)
     jne     .out
     cmp     qword [rbx + CTX_BB_X], 0   ; batched buffers (transformer_forward_batch)
     je      .out

@@ -243,9 +243,21 @@
 %ifndef ARCH_GG
 %define ARCH_GG             0
 %endif
+; Granite 4.0-H Mamba-2 layers (granite.inc): the default Linux build, AVX2 + FMA
+%if ARCH_GG
+%ifdef AVX1
+%if AVX1 == 0
+%define GH_ON               1
+%endif
+%endif
+%endif
+%ifndef GH_ON
+%define GH_ON               0
+%endif
 %define AF_NO_QKNORM        1           ; g_arch_flags: no per-head QK RMSNorm
 %define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)
 %define AF_ROPE_PAIRS       4           ; RoPE on adjacent pairs (llama.cpp's q / k row order)
+%define AF_NO_ROPE          8           ; no position encoding in attention (Granite 4.0-H)
 %define TOK_WHOLE_BITS      19          ; slots of the whole-token hash (g_tok_whole)
 ; Gemma 4 layers (gemma.inc g_gm_lt, filled by gguf.asm gg_walk_gm / gg_publish):
 ; addresses of the layer's tensors, then flags
@@ -309,6 +321,24 @@
 %define GM_CB_SHIFT 7                   ; (= PREFILL_BATCH_MAX: one weight pass per 128 tokens)
 %endif
 %define GM_CB (1 << GM_CB_SHIFT)
+; Granite 4.0-H Mamba-2 layers (granite.inc g_gh_lt, filled by gguf.asm gg_walk /
+; gg_publish): addresses of a Mamba-2 layer's own tensors (the norms and the FFN
+; are in the layer's .asmbin place, transformer.asm LAYER_PTRS), then its kind
+%define GHL_CONV            0           ; ssm_conv1d [4][C] f32, tap-major
+%define GHL_CB              8           ; ssm_conv1d.bias [C]
+%define GHL_A               16          ; ssm_a [H] (-exp(A_log))
+%define GHL_DTB             24          ; ssm_dt.bias [H]
+%define GHL_D               32          ; ssm_d [H]
+%define GHL_NORM            40          ; ssm_norm [inner]
+%define GHL_WIN             48          ; ssm_in rows [z | x B C | dt]
+%define GHL_WOUT            56          ; ssm_out [dim, inner]
+%define GHL_NPTR            8           ; (pointer fields above)
+%define GHL_ORD             64          ; u32 state index (Mamba-2 layers counted)
+%define GHL_TYPE            68          ; u8 LAYER_TYPE_MAMBA2, or 0: attention
+%define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K) of W_in, W_out
+%define GHL_SZ              72
+%define LAYER_TYPE_MAMBA2   2           ; GHL_TYPE of a Mamba-2 layer (aarch64/constants.inc's number)
+
 %define GMP_NQ 1                        ; gm_phase steps (gemma.inc)
 %define GMP_AO 2
 %define GMP_PN 3
