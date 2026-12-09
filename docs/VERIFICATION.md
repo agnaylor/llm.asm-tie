@@ -274,6 +274,24 @@ Unsloth's `Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf` (unsloth/Qwen3-Next-80B-A3B-
 | gpt-oss on generated files, `make test-gptoss-cross` (logits, chunks, threads, x86 against ARM64), `make test-gptoss-a64`, `make test-gptoss-x86` | m8g.4xlarge (`test-gptoss-a64`), m7i.4xlarge (`test-gptoss-x86`); GitHub runners (runs 48186772239, 48189801895): Xeon 6975P-C (cross, natively and ARM64 under qemu; `test-gptoss-x86`), Neoverse-N2 (`test-gptoss-a64`); with Gemma 4 E2B / E4B / 26B-A4B and Qwen3-Next in the tree, an x86-64 Xeon with AVX-512 VNNI (cross, ARM64 under qemu, the run-time build also with `--kernel il8mmla`) and an Apple M5 Max (`test-gptoss-a64`, Linux arm64 container) | pass; the Go server tests pass too |
 | Existing families after the change: `test-gemma-cross`, `test-gguf-x86 GGUF_A64=1`, `test-phi3-x86`, `test-spm-x86`, and the ARM64 equivalents | GitHub runners (runs 48186772239, 48189801895); with Gemma 4 E2B / E4B / 26B-A4B and Qwen3-Next in the tree, `test-gemma-cross`, `test-gguf-x86 GGUF_A64=1`, `test-cpu-line` and `moe_test.py` on the Qwen3.5 build on an x86-64 Xeon (ARM64 under qemu) and `test-gemma-a64`, `test-gguf-a64` and `test-moe-a64` on an Apple M5 Max (Linux arm64 container) | pass (two refusal tests updated for the template line that now names gpt-oss), but for `test-phi3-a64` on the Neoverse-N2 runner: its fast build parts from the reference at a near-tie on `synth-phi3.gguf` (KL 4.6e-5), the same on main's tree |
 
+## Granite 4.0-H (Mamba-2): x86-64 against ARM64
+
+IBM's files as `scripts/bench/pins.tsv` pins them: `granite-4.0-h-350m-Q8_0.gguf`, `granite-4.0-h-1b-Q8_0.gguf`, `granite-4.0-h-micro-Q8_0.gguf`, `granite-4.0-h-micro-Q4_K_M.gguf`. Each run: the prompt "Explain in two sentences why the sky is blue, then list three colors." through the file's chat template, 24 tokens written, `--exact`; hashed: the last logits (`--dump-logits`), the text, and the logits of every prompt position (`--dump-all-logits`, 16 threads). First 64 bits of the sha256:
+
+| File | Last logits | Text | Every prompt position |
+|---|---|---|---|
+| 350m Q8_0 | `92df01a853142a6d` | `b79573271d908b54` | `40ef13d2b339aded` |
+| 1b Q8_0 | `9ce2fb6e4af7f310` | `0160936553098dc6` | `4404d6bbee6c6cf0` |
+| micro Q8_0 | `27912e0c6ec9f780` | `ba6c018a8e669995` | `d3036f47449affcb` |
+| micro Q4_K_M | `681b7e62b7135d69` | `24f30ff505051dd2` | `1d40a7540ee5fe65` |
+
+| Check | Where | Result |
+|---|---|---|
+| The four files at 1, 4, 8 and 16 threads, prompt in chunks | x86: m7i.4xlarge (Sapphire Rapids, AVX-512 and AMX), m7a.4xlarge (Zen 4, AVX-512); ARM64 exact build: c8g.4xlarge (350m, 1b), c7g.4xlarge (micro), Apple M5 VM (350m and micro last logits, the ARM change's own run) | the hashes above on every machine and thread count |
+| 350m at 1, 2, 3 and 8 threads, chunks and one token at a time | development host (Xeon, AMX), x86 and the ARM64 exact build under qemu | the hashes above |
+| Fast mode (`--fast`), the four files at 1, 8 and 16 threads | m7i.4xlarge, m7a.4xlarge | one hash per file at every thread count and on both machines (350m `57efec06c7054f6e`, 1b `9aa0724953ebed80`, micro Q8_0 `c9eeec0ad0aeab26`, micro Q4_K_M `32d0fce0ba84c4cf`); the same text as exact mode on 350m and micro; not compared with ARM64 fast mode |
+| Generated files, `make test-granite-cross` (logits against `scripts/arch_ref.py`, threads, chunks, token and chat ids, refusals; x86 against both ARM64 builds) | development host (x86 natively, ARM64 under qemu) | pass; every exact binary gives the same bytes |
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |
@@ -503,7 +521,7 @@ Engines:
 - Q4 weights for Qwen3.5 from the exporter (it refuses them; Q4_K Qwen3.5 GGUF files load).
 - Qwen3.5: the bare-metal Qwen3.5 kernel of upstream (builds, not booted); Qwen3.5-4B as a chat model and Qwen3.5-9B; sampling with `--temp` on real weights; `verify_export_qwen35.py`, upstream's `ref_numpy.py` and `verify_qwen35.py`; the RSS test and the pool stress driver with DeltaNet jobs; a kernel table tuned for Qwen3.5.
 - NaN / Inf inputs to the four Qwen3.5 math kernels, and overflow inside `conv4_step_avx2` and `deltanet_head_avx2`: their golden vectors are finite, because inf - inf gives a default NaN whose sign differs between x86 and A64 ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Exactness notes").
-- Granite 4.0-H (Mamba-2): the x86-64 engine (it refuses the files, so no ARM / x86 comparison of whole runs exists; only the scan kernel is compared, below); a synthetic `granitehybrid` file in `test-gguf-a64` (only IBM's real files ran); speculative decoding, the worker's SCORE and POINT, and the server on these files (the state copies are in place, not run); `--kv q8`; contexts past a few hundred tokens; Graviton2, 3 and 5, Apple hardware other than the M5 VM; granite-4.0-h-1b against llama.cpp's logits. Granite 4.1 and 4.2: the x86-64 engine (it lacks the `dbrx` and `granite-docling` pre-tokenizers and the templates); the 8B and 30B files; the server's rendering of template kinds 13 to 15 against a live engine.
+- Granite 4.0-H (Mamba-2): speculative decoding, the worker's SCORE and POINT, slots and the server on these files (ARM64: the state copies are in place, not run; x86-64: one sequence, SPEC refused); `--kv q8`; contexts past a few hundred tokens; Graviton2 and 5, Apple hardware other than the M5 VM, AVX2-only x86; granite-4.0-h-1b against llama.cpp's logits; x86-64 fast mode against ARM64 fast mode on the real files. Granite 4.1 and 4.2: the real files on the x86-64 engine (only the generated files of `make test-granite-cross` ran: pre-tokenizers, templates, an untied head); the 8B and 30B files; the server's rendering of template kinds 14 to 16 against a live engine.
 
 Bare-metal image (the full list is in [BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)):
 

@@ -707,6 +707,46 @@ The same-binary A/A spread was 1.2% or less on every row. TIE wrote the same tex
 
 In exact mode the A/A spread reached 3.6% (micro Q8_0, 16 threads) and 12.3% (micro Q4_K_M, 16 threads); every ratio there is larger than its spread.
 
+## x86, Granite 4.0-H (Mamba-2 hybrid)
+
+IBM's GGUF files, `scripts/bench/reproduce.sh` with the files pinned in `pins.tsv` (as on Graviton4 above): prompt = reading `prompt.txt` (513 tokens) against `llama-bench -p 513`, decode = writing 64 tokens against `llama-bench -n 64`; llama.cpp b12855 (`GGML_NATIVE=ON`); median of 3 interleaved rounds; `MODE=exact` (`--exact`) then `MODE=fast` (`--fast`) on the same Spot instance. tok/s, TIE / llama.cpp (llama.cpp's own numbers do not depend on the mode).
+
+m7i.4xlarge (Xeon Platinum 8488C, Sapphire Rapids, 16 vCPU):
+
+| model | threads | prompt exact | decode exact | prompt fast | decode fast |
+|---|---:|---:|---:|---:|---:|
+| granite-4.0-h-350m Q8_0 | 1 | 504 / 219 | 32.7 / 30.3 | 500 / 216 | 32.4 / 29.8 |
+| granite-4.0-h-350m Q8_0 | 8 | 2726 / 1410 | 218 / 170 | 2699 / 1385 | 218 / 170 |
+| granite-4.0-h-350m Q8_0 | 16 | 2890 / 1450 | 233 / 182 | 2886 / 1444 | 234 / 184 |
+| granite-4.0-h-1b Q8_0 | 1 | 136 / 46.5 | 7.4 / 6.8 | 136 / 46.6 | 7.4 / 6.9 |
+| granite-4.0-h-1b Q8_0 | 8 | 833 / 329 | 52.7 / 47.0 | 834 / 331 | 53.0 / 47.2 |
+| granite-4.0-h-1b Q8_0 | 16 | 830 / 361 | 59.4 / 48.4 | 831 / 360 | 59.3 / 48.3 |
+| granite-4.0-h-micro Q8_0 | 1 | 62.0 / 29.9 | 3.6 / 3.5 | 64.8 / 30.4 | 3.7 / 3.5 |
+| granite-4.0-h-micro Q8_0 | 8 | 433 / 208 | 26.0 / 24.5 | 432 / 211 | 26.3 / 24.9 |
+| granite-4.0-h-micro Q8_0 | 16 | 417 / 227 | 28.2 / 25.4 | 420 / 224 | 28.5 / 25.6 |
+| granite-4.0-h-micro Q4_K_M | 1 | 55.6 / 40.4 | 4.7 / 4.2 | 75.4 / 41.6 | 4.7 / 4.2 |
+| granite-4.0-h-micro Q4_K_M | 8 | 369 / 281 | 33.3 / 28.7 | 517 / 293 | 33.4 / 28.8 |
+| granite-4.0-h-micro Q4_K_M | 16 | 385 / 337 | 41.0 / 32.4 | 510 / 359 | 41.1 / 32.4 |
+
+m7a.4xlarge (EPYC 9R14, Zen 4, 16 vCPU):
+
+| model | threads | prompt exact | decode exact | prompt fast | decode fast |
+|---|---:|---:|---:|---:|---:|
+| granite-4.0-h-350m Q8_0 | 1 | 316 / 175 | 65.4 / 54.2 | 316 / 175 | 65.5 / 54.7 |
+| granite-4.0-h-350m Q8_0 | 8 | 1747 / 975 | 188 / 137 | 1748 / 975 | 189 / 137 |
+| granite-4.0-h-350m Q8_0 | 16 | 2970 / 1667 | 191 / 145 | 2993 / 1670 | 191 / 147 |
+| granite-4.0-h-1b Q8_0 | 1 | 75.8 / 39.8 | 16.1 / 13.6 | 75.9 / 40.0 | 16.2 / 13.6 |
+| granite-4.0-h-1b Q8_0 | 8 | 500 / 262 | 44.5 / 39.9 | 503 / 261 | 44.5 / 39.9 |
+| granite-4.0-h-1b Q8_0 | 16 | 867 / 462 | 45.3 / 40.6 | 864 / 463 | 45.5 / 40.6 |
+| granite-4.0-h-micro Q8_0 | 1 | 36.5 / 18.2 | 6.3 / 5.7 | 36.6 / 18.1 | 6.6 / 5.7 |
+| granite-4.0-h-micro Q8_0 | 8 | 260 / 130 | 21.1 / 19.8 | 261 / 130 | 21.0 / 19.9 |
+| granite-4.0-h-micro Q8_0 | 16 | 485 / 237 | 21.6 / 20.3 | 486 / 237 | 21.6 / 20.3 |
+| granite-4.0-h-micro Q4_K_M | 1 | 35.5 / 24.1 | 7.8 / 11.3 | 38.3 / 24.1 | 7.5 / 11.2 |
+| granite-4.0-h-micro Q4_K_M | 8 | 254 / 163 | 32.3 / 31.9 | 275 / 160 | 32.4 / 32.0 |
+| granite-4.0-h-micro Q4_K_M | 16 | 479 / 296 | 33.8 / 32.3 | 515 / 295 | 33.8 / 32.4 |
+
+TIE wrote the same text at every thread count and round in both modes on both machines; the A/A spread was 1.5% or less on every row but micro Q8_0 at 1 thread (3.3% m7i exact, 8.9% / 3.8% m7a exact / fast), where every ratio is larger. TIE is faster on every row but one: micro Q4_K_M at 1 thread on the EPYC wrote 7.8 (exact) / 7.5 (fast) tokens per second against llama.cpp's 11.3, the one-token Q4_K rows then being AVX2 only. Main has since moved those rows to AVX-512 VNNI with the same bytes (`q4k1v_body`, [x86, Q4_K decode rows on AVX-512 VNNI](#x86-q4_k-decode-rows-on-avx-512-vnni)): 8.3 there on m7a at one thread, still behind llama.cpp's 11.2; from 2 threads on, and on the Xeon, TIE leads.
+
 ## x86, SmolLM2 and Granite 3.x
 
 The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, mean of 2 runs; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on. tok/s, TIE / llama.cpp:

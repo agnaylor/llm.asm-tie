@@ -2922,7 +2922,8 @@ FFN of 8192 in every layer, Mamba-2 with 64 heads of 64 channels, state size
 Granite's four scales (embedding, residual, attention, logit) are those of
 Granite 3.x and are applied the same way (`.Lgp_family`, "SmolLM2 and
 Granite 3.x"). The engine reads llama.cpp's GGUF files
-(`general.architecture granitehybrid`); ARM64 engine only.
+(`general.architecture granitehybrid`); the x86-64 engine too (default
+build), with the same exact-mode bytes ("The x86-64 engine" below).
 
 Files: `aarch64/gguf.s` (keys `granitehybrid.*`, `.Lgp_gh`),
 `aarch64/transformer.s` (`mamba2_layer`, `ssm_conv_one`, `ssm_post_one`,
@@ -3030,17 +3031,59 @@ chunked prompt and `--dump-all-logits` give the same logits.
   Q4_K_M) the same text at 1, 8 and 16 threads in every round, exact and
   fast.
 - Kernel golden vectors (`make test-kernels-a64`): `ssm_scan_head` of
-  `shared/math.asm` (x86, AVX2, under `QWEN35`; not called by the x86
-  engine yet) recorded by `gen_golden.py` on 160 cases (head widths 16 to
+  `shared/math.asm` (x86, AVX2; the kernel the x86 engine runs) recorded by `gen_golden.py` on 160 cases (head widths 16 to
   128, state sizes 4 to 156, zero and denormal decays, empty states) and the
   A64 kernel give the same bytes; with `x * D` fused into the sum on A64,
   118 of the 160 differ.
 - Every other GGUF family is unchanged: `make test-gguf-a64`,
   `test-moe-a64`, `test-gemma-a64` pass.
 
+### The x86-64 engine
+
+Files: `shared/gguf.asm` (keys `granitehybrid.*`, `gg_header_gh`,
+`gg_gh_layer`), `shared/granite.inc` (`gh_mamba`, `gh_chunk`,
+`gh_heads_range`, `gh_conv_range`, `gh_j_post`), `shared/math.asm`
+(`ssm_scan_head`, `conv4_step_avx2` / `conv4_step_ld` in the default
+build), `shared/arch.asm` (`AF_NO_ROPE`, templates 14 to 16),
+`shared/pretok.asm` (`g_tok_gpt2` = 2).
+
+The x86 loader builds an `.asmbin` image in memory (`gguf_load`); a
+granitehybrid file gets every layer in the `.asmbin` layer layout (the
+norms, q | k | v and attn_output, the FFN), so the attention layers and
+every layer's FFN run as a granite file's do in `transformer_forward` and
+`transformer_forward_batch`. In a Mamba-2 layer the attention tensors'
+places are left unwritten (anonymous memory: never touched, never
+resident), and after its FFN, from a 64-byte boundary, come its own
+tensors: conv weights tap-major, conv bias, A, dt bias, D, norm weights,
+`ssm_in`, `ssm_out` (Q4_K stays Q4_K, any other type becomes Q8_0, as
+above), their addresses in `g_gh_lt` (`GHL_*`). Every layer reserves the
+bytes of a Mamba-2 layer's tensors there (`gg_gh_ext`), so the stride stays
+uniform. A Mamba-2 layer calls `gh_mamba` (one token) or `gh_chunk` (a
+prompt chunk) between its input norm and the residual add; both do the
+operations of `mamba2_layer` / `.Ltb_ssm` in the same order with the x86
+kernels whose bytes equal the A64 ones (`conv4_step_*`, `vec_add_avx2`,
+`silu_mul_avx2`, `rmsnorm_avx2`, `exp_f64`, `log_f64`, `ssm_scan_head`).
+In a chunk the conv runs on the pool in 32-channel slices, each over the
+tokens in order (a channel never mixes with another), the heads each over
+the tokens in order, the gated norm and z's quantization per token. The
+state and conv history are one mapping per model (`gh_setup`), cleared at
+position 0. One sequence: no slots (the batched-decode path is refused as
+for Gemma 4) and no speculative steps (the worker's SPEC answers
+`unknown frame type`). The x86 loader also refuses a conv width that is
+not a multiple of 32 channels (C = inner + 2 G N; every real file has
+one). Not in the AVX1 build (no FMA): there these files are not known.
+
+Verified: `make test-granite-cross` (x86-64 host, the ARM builds under
+qemu): the generated files give the same logits and tokens on the x86
+engine and the ARM exact and run-time builds; IBM's 350m, 1b, micro Q8_0
+and micro Q4_K_M: the same last-position logits, text and logits of every
+prompt position on x86-64 (m7i, AVX-512 / AMX; m7a, AVX-512) and arm64 (c8g, c7g, and
+the M5's 350m / micro hashes) at 1, 4, 8 and 16 threads
+(docs/VERIFICATION.md).
+
 ### Not done
 
-The x86-64 engine (it refuses these files), Granite 4.0-H tiny and small
+Granite 4.0-H tiny and small
 (Mamba-2 with a mixture of experts), NVIDIA Nemotron-H (`nemotron_h`,
 `nemotron_h_moe`: Mamba-2 with separate attention, ReLU² FFN and MoE
 blocks, the `pixtral` pre-tokenizer), batched decode and slots with a
