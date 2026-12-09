@@ -199,12 +199,13 @@ def needle(a, argv):
             results.append(dict(at=at, error=r["error"], msg=r["msg"]))
             continue
         ok = code in r["text"]
+        dtps = (r["n_gen"] - 1) / r["decode_s"] if r["decode_s"] and r["n_gen"] > 1 else 0
         results.append(dict(at=at, tokens=r["n_prompt"], ok=ok, code=code, answer=r["text"],
                             prompt_tps=r["n_prompt"] / r["prefill_s"], prefill_s=r["prefill_s"], wall_s=wall,
-                            hwm=w.hwm()))
-        print("at %.2f  %6d tok  %s  answer=%r  want=%s  prompt %.1f tok/s (%.0f s)  VmHWM %s GiB" % (
-            at, r["n_prompt"], "FOUND" if ok else "MISSED", r["text"].strip()[:60], code,
-            r["n_prompt"] / r["prefill_s"], r["prefill_s"], gib(w.hwm())), flush=True)
+                            decode_tps=dtps, hwm=w.hwm()))
+        print("at %.2f  %6d tok  %s  answer=%r  want=%s  prompt %.1f tok/s (%.0f s)  decode %.2f tok/s  "
+              "VmHWM %s GiB" % (at, r["n_prompt"], "FOUND" if ok else "MISSED", r["text"].strip()[:60], code,
+                                r["n_prompt"] / r["prefill_s"], r["prefill_s"], dtps, gib(w.hwm())), flush=True)
     w.close()
     return results
 

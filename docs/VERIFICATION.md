@@ -42,17 +42,18 @@ Against the 32-bit cache, exact mode, last-position logits after prompts of 450 
 
 ## 8-bit KV cache
 
-`--kv q8` stores each K and V row of a head as blocks of 32 int8 values with a 16-bit scale, written as llama.cpp's q8_0 writes them, and widens every value exactly (int8 times scale) before the arithmetic of the 32-bit cache ([DESIGN.md](../aarch64/DESIGN.md#8-bit-kv-cache---kv-q8)). The same bytes on every machine and thread count, as with 32 and 16 bits.
+`--kv q8` stores each K and V row of a head as blocks of 32 int8 values with a 16-bit scale, written as llama.cpp's q8_0 writes them. Scores read K as llama.cpp reads a q8_0 cache: the query quantized the same way, int8 dot products per block (exact integers), the two scales and a fixed order of additions; V is widened exactly (int8 times scale) before the arithmetic of the 32-bit cache ([DESIGN.md](../aarch64/DESIGN.md#8-bit-kv-cache---kv-q8)). The same bytes on every machine and thread count, as with 32 and 16 bits. Until December 2026 K was widened too; the evidence below is for the int8 dot products unless it says otherwise.
 
 Same bytes (December 2026):
 
-- Real files, a 11,922-token prompt of this repository's docs, 32 tokens written, `--exact --kv q8`: Qwen3-0.6B Q8_0 gives one md5 of the text and one of the logits at 1, 2 and 4 threads on a Neoverse N2 runner and on an x86-64 runner (GitHub Actions runs 47967000831 and 47973781565). Qwen3-4B Q4_K_M, 6,861 tokens, at 2 and 4 threads on both; `--fast --kv q8` on Qwen3-0.6B at 2 and 4 threads on both.
+- Real files, 32 tokens written: Qwen3-0.6B Q8_0 after a 12,731-token prompt of this repository's docs gives one md5 of the text and one of the logits with `--exact --kv q8` at 1, 2 and 4 threads and `--fast --kv q8` at 2 and 4, on a Neoverse V3 runner and on a Xeon Platinum 8573C runner (AVX-512 VNNI); Qwen3-4B Q4_K_M after 6,877 tokens at 2 and 4 threads on both; Unsloth's Qwen3-8B-128K Q4_K_M (YaRN) after 1,817 tokens, `--exact` and `--exact --kv q8`, at 2 and 4 threads on both (run 48147610907; run 48125515375 gave the same agreement on a Neoverse N2 and a Xeon 6975P runner before the rebase).
+- The ARMv8.0 build (`A64_PORTABLE=1`, `smull` / `sadalp` in place of `sdot`) under a Cortex-A72 CPU model gives the bytes of the default build and of x86 on the generated models.
 - Generated models (`make test-arch-parity`'s): every shape, `--exact --kv q8` and `--fast --kv q8`, x86 against ARM; one model with a 900-word prompt (two attention chunks) at 1 thread on x86 against 3 on ARM. Prompts of 23,244 tokens (head_dim 32) and 11,311 tokens (head_dim 64, the x86 AVX-512 attention path) give the x86 engine's logits on the ARM engine and at 1 and 2 threads.
-- The x86 engine reads the 8-bit cache in its AVX2 paths and in its AVX-512 attention (both checked against ARM above); the 32-bit and 16-bit caches give the bytes of the engine before the change in every mode, on both engines (Qwen3-0.6B Q8_0 and Qwen3-4B Q4_K_M, 6,861 tokens; the generated models).
+- The x86 engine reads K with AVX2 (four rows a pass) and, for prompt chunks on CPUs with AVX-512 VNNI, with up to 16 query heads as the lanes; both against ARM above (the VNNI path on the Xeon 6975P runner and on the development host). The 32-bit and 16-bit caches give the bytes of the engine before the change in every mode, on both engines (the generated models, `--no-batch` included).
 
-Against the 32-bit cache, exact mode, last-position logits of Qwen3-8B Q4_K_M after prompts of 1,036 to 4,512 tokens (two texts at about 1,000 and 4,000 tokens; ARM engine on an Apple M5 Max): KL divergence 2.1e-7 to 5.5e-3 (16-bit cache: 2.3e-8 to 3.5e-3), largest logit difference 0.22 to 0.49 (16-bit: 0.14 to 0.35); the same top token in 3 of 4 cases (16-bit: 4 of 4).
+Against the 32-bit cache, exact mode, the first written token's logits of Qwen3-4B Q4_K_M after 4,000, 12,000 and 22,000 bytes of this repository's docs (run 48147610907, both runners, the same numbers): KL divergence 0.0017, 0.0094 and 0.0015 (16-bit cache: 0.00036, 0.0085 and 0.00062), largest logit difference 0.26, 0.38 and 0.25 (16-bit: 0.19, 0.27, 0.18); the same top token in all three. Quantizing the query costs accuracy against the widened rows of before (Qwen3-8B, 1,000 to 4,500 tokens: KL 2.1e-7 to 5.5e-3, the same top token in 3 of 4 cases), as it does in llama.cpp.
 
-Retrieval (`scripts/load/longctx.py needle`: a code placed at a given depth of this repository's docs, asked for after them, greedy, exact mode, 4-vCPU GitHub runners, run 48016531897): Qwen3-8B Q4_K_M with `--kv q8` gave it back at 29,366 tokens at 10% and 90% depth (x86) and at 50% (ARM); with the 32-bit cache at 15,174 tokens at 50% (ARM); Qwen3-14B Q4_K_M with `--kv q8` at 15,174 tokens at 90% (ARM). Every run found it. None was run at 64k or 128k.
+Retrieval (`scripts/load/longctx.py needle`: a code placed at a given depth of this repository's docs, asked for after them, greedy, exact mode, 4-vCPU GitHub runners, run 48016531897): Qwen3-8B Q4_K_M with `--kv q8` gave it back at 29,366 tokens at 10% and 90% depth (x86) and at 50% (ARM); with the 32-bit cache at 15,174 tokens at 50% (ARM); Qwen3-14B Q4_K_M with `--kv q8` at 15,174 tokens at 90% (ARM). Every run found it (the earlier, widened 8-bit cache). At 64k and 128k, with the int8 dot products, on Graviton4 (32 vCPU, 32 threads): Unsloth's Qwen3-8B-128K Q4_K_M (YaRN) with `--kv q8` gave the code back at 60,331 and 125,704 tokens, and Qwen3.6-35B-A3B UD-Q4_K_M at 127,898 tokens, one run each ([BENCHMARKS.md](BENCHMARKS.md#reading-the-8-bit-cache-as-llamacpp-does-yarn-64k-and-128k)).
 
 ## Same output on every machine: Qwen3
 
@@ -482,10 +483,12 @@ Deployment and platforms:
 
 Long contexts and the 8-bit KV cache:
 
-- `--kv q8` on Graviton2 to 5 and on x86 CPUs with AVX-512 or AMX against ARM with real files (its AVX-512 attention path was checked against ARM on generated models only), on Qwen3.5 / Qwen3.6 (refused), and in the bare-metal image and the server under load.
-- Speed on ARM: the 8-bit cache's widening makes decode slower than the 16-bit cache's there; reading K as int8 dot products (llama.cpp's way) is not done.
-- Contexts past 73,870 tokens on any model (Qwen3.6 at 131k was cut short by a Spot interruption), Qwen3-14B past 16.7k tokens, and Qwen3 past its native 40,960 positions (no YaRN yet).
-- Requests over 64 KiB through the bare-metal image's HTTP front end, which still sends frames of at most 64 KiB.
+- `--kv q8` on Graviton2, 3 and 5, Apple silicon, AMD CPUs and x86 CPUs without AVX-512 VNNI with real files (the AVX2-only path was checked against ARM on the generated models); in the bare-metal image and the server under load. Gemma 4, gpt-oss, Qwen3.5, Qwen3.6 and Qwen3-Next refuse it.
+- Accuracy of the 8-bit cache past 22,000 bytes of prompt, and on tasks rather than single-token KL; the needles at 64k and 128k are one run each.
+- YaRN on any file but Unsloth's Qwen3-8B-128K (run to 126,000 tokens) and the generated one; other GGUF rope scaling types are refused.
+- Lowering the context to what memory holds: checked with cgroup limits given through `--cgroup-root` (both engines, the same numbers) and on machines with memory to spare; not on a machine running short of memory, nor with nested cgroups (only the mount root's files are read). Gemma 4 is not lowered (its KV store keeps windows).
+- The bare-metal image with a real request of more than 256 KiB of chat text that fits the context (the tests send 800 kB that the small test models refuse as too long).
+- Long-sequence attention beyond the 8-bit int8 dot products (a flash-attention style rework of the 32- and 16-bit paths is not done).
 
 Structured output:
 

@@ -60,6 +60,11 @@ variants:
     status: source
     size: 8.71, 15.70 and 34.82 GB (Q8_0); 9.00 and 19.76 GB (Q4_K_M, 14B and 32B)
     notes: "Qwen's GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B; 32B from the Q4_K_M file). In the engine; no prebuilt image."
+  - name: "[Qwen3-8B-128K](https://huggingface.co/unsloth/Qwen3-8B-128K-GGUF) (YaRN), Q4_K_M"
+    recipe: qwen3-128k
+    status: next
+    size: 5.03 GB
+    notes: "Unsloth's file for 131,072 tokens of context, which asks for YaRN. With the 8-bit KV cache (`--kv q8`, 76.5 KiB a token) the engine found a fact hidden in the middle of 60,331 tokens of text and in the middle of 125,704, on Graviton4."
 images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0, server-qwen3-embedding-0.6b-q8_0, server-qwen3-reranker-0.6b-q8_0]
 baremetal:
   rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
@@ -107,6 +112,15 @@ source:
         curl -L --create-dirs -o models/Qwen3-8B-Q8_0.gguf \
           https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf
         build/a64/asm-llm -m models/Qwen3-8B-Q8_0.gguf -p "What is the capital of France?" -n 32
+    - id: qwen3-128k
+      title: "Qwen3-8B with 128K of context"
+      status: next
+      text: "Unsloth's Q4_K_M file of Qwen3-8B-128K asks for YaRN (factor 4 over Qwen3's 32,768 positions), which the engine applies. `-ctx auto` takes the file's 131,072 tokens as far as the memory holds their KV cache; `--kv q8` keeps it at 8 bits: 76.5 KiB a token, 9.6 GiB at 131,072 tokens instead of 36 GiB at 32 bits. On a Graviton4 c8g.8xlarge or m8g.8xlarge (32 vCPU) a 125,704-token prompt took 71 minutes to read and answers came at 6.3 tok/s at that depth; peak memory 17.3 GiB. We ran these on the engine's worker, the way the server drives it; not through the server itself."
+      code: |-
+        curl -L --create-dirs -o models/Qwen3-8B-128K-Q4_K_M.gguf \
+          https://huggingface.co/unsloth/Qwen3-8B-128K-GGUF/resolve/4a4ca8eeed6a9f3cdf58de9a1e86f7376d0059f9/Qwen3-8B-128K-Q4_K_M.gguf
+        build/server/server -engine build/a64/asm-llm -model models/Qwen3-8B-128K-Q4_K_M.gguf -model-name qwen3-8b-128k \
+          -ctx auto -engine-args "--kv q8"
     - id: qwen3-embedding
       title: "Qwen3-Embedding-0.6B"
       status: tested
@@ -476,7 +490,7 @@ licence:
   - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
   - TIE itself is MIT.
 limits:
-  - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens."
+  - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can be at most 8,192 tokens in the released images; from the next release a prompt can fill the context, a GGUF file that asks for YaRN (Unsloth's 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (`CTX_LEN=auto`: as much as fits)."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
   - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure's v7 sizes (Intel and AMD) and Google Cloud's N2; the 0.6.1 release's file has run on all three. Google's C3 and later machine types need a gVNIC driver, which it doesn't have yet."
   - "Qwen3-8B, 14B and 32B: run from Qwen's GGUF files with the engine; through the server, only 8B Q4_K_M has run so far (arm64, in Docker: [Drafting](#drafting)). On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance's disk, 2 to 7 s once it is in the page cache."

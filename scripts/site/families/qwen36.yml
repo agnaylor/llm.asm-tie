@@ -40,6 +40,12 @@ what:
   - >-
     A prompt is read in chunks, by expert: each expert's weights are read once for all the tokens in the
     chunk that picked it. In exact mode that gives the same bytes as one token at a time.
+  - >-
+    Only the 10 full-attention layers keep a KV cache (40 KiB a token at 32 bits), so long contexts are cheap
+    in memory. With the next release (prompts as long as the context), on a Graviton4 c8g.8xlarge (32 vCPU),
+    it found a fact hidden in the middle of 127,898
+    tokens of text: the prompt took 30 minutes to read, the answer came at 12.8 tok/s, and
+    the engine peaked at 30.9 GiB.
 variants:
   - name: "[Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B), Q8_0"
     recipe: qwen36-q8

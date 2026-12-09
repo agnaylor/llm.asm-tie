@@ -138,6 +138,30 @@ Retrieval at depth (`longctx.py needle`, run 48016531897, 4-vCPU runners, exact 
 
 Prompt tok/s here is the whole prompt in one request, so it is lower than the per-step figures above.
 
+
+### Reading the 8-bit cache as llama.cpp does, YaRN, 64k and 128k
+
+`--kv q8` now reads K as int8 dot products against a quantized query ([USAGE.md](USAGE.md#exact-and-fast-mode)); the 8-bit columns above are the earlier version, which widened every value. Qwen3-8B Q4_K_M, one context filled to each depth in turn, exact mode, main and this change on one 4-vCPU GitHub runner per architecture (runs 48099541361 for ARM, 48125515375 for x86, before the rebase onto 4bea64c; prompt tok/s / decode tok/s):
+
+| Machine | Depth | 8-bit, main | 8-bit, int8 dots | 16-bit |
+|---|---:|---:|---:|---:|
+| Neoverse N2, 4 vCPU | 7,653 | 8.8 / 4.39 | 9.4 / 5.06 | 8.6 / 4.82 |
+| | 16,389 | 6.2 / 2.98 | 7.0 / 3.52 | 5.7 / 3.16 |
+| Xeon 6975P, 4 vCPU | 7,653 | 37.1 / 4.16 | 40.8 / 4.08 | 38.8 / 3.91 |
+| | 16,389 | 19.5 / 3.26 | 22.7 / 3.31 | 19.4 / 2.90 |
+
+On ARM the int8 dot products decode 18% faster than the widened rows at 16k and 11% faster than the 16-bit cache, and read prompts 13% faster; on x86 (prompt chunks on AVX-512 VNNI) prompts read 16% faster at 16k and decode is level (-2% at 8k, +1.5% at 16k, one run each). Peak RSS is the same as before.
+
+Retrieval and speed at 64k and 128k (`longctx.py needle`, one request each, the code at half depth, exact mode, Graviton4 (m8g.8xlarge or c8g.8xlarge, 32 vCPU, 32 threads); prompt tok/s is the whole prompt in one request, decode tok/s the 24 tokens of the answer at that depth):
+
+| Model, cache | Tokens | Found | Prompt tok/s | Decode tok/s | Peak RSS |
+|---|---:|---|---:|---:|---:|
+| Qwen3-8B-128K Q4_K_M, 8-bit (m8g.8xlarge) | 60,331 | yes | 56.1 | 13.48 | 11.24 GiB |
+| Qwen3-8B-128K Q4_K_M, 8-bit (c8g.8xlarge) | 125,704 | yes | 29.4 | 6.27 | 17.28 GiB |
+| Qwen3.6-35B-A3B UD-Q4_K_M, 32-bit in its 10 attention layers (c8g.8xlarge) | 127,898 | yes | 72.2 | 12.78 | 30.85 GiB |
+
+Qwen3-8B here is Unsloth's Qwen3-8B-128K Q4_K_M file, which asks for YaRN (factor 4 over 32,768 positions, [MODELS.md](MODELS.md#gguf)).
+
 ## AMD `--fast-native`, December 2026
 
 `--fast-native` ([USAGE.md](USAGE.md#exact-and-fast-mode)) is `--fast-prompt`, and while generating it reads a GGUF file's Q6_K matrices, and the q|k|v groups whose attn_v is Q6_K next to Q4_K attn_q and attn_k, as the file's rows (6.56 and 4.5 bits a weight) instead of the 8.5-bit rows they become at load. A Q4_K_M file has them in half its layers (attn_v, ffn_down) and as its LM head, so each generated token reads about as many bytes as llama.cpp's. The server turns it on by itself on AMD CPUs with AVX-512 VNNI. Decode tok/s writing 64 tokens after a one-word prompt and after one of about 2,300 tokens (`-c 8192`), all 16 vCPUs, best of 5 interleaved rounds: main's server mode (`--fast-prompt`) / `--fast-native` / llama.cpp b12855 `llama-bench -t 16` at depth 0 or 2,048, the faster of `-fa 0` and `-fa 1`, on the same instance:
