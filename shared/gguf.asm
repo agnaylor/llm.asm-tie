@@ -144,6 +144,7 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 
 %define GG_MAX_STR      0x100000        ; longest string taken from the file
 %define GG_SYS_MADVISE  28              ; Linux x86-64 (gg_unmap)
+%define GG_MADV_HUGEPAGE 14             ; the image (gguf_load)
 %define GG_MADV_DONTNEED 4
 %define GG_HASH_BITS    21              ; token text -> id (working memory)
 %define GG_MAX_VOCAB    (1 << 20)       ; the hash stays half empty
@@ -430,6 +431,16 @@ gguf_load:
     mov     [rel gg_imgsz], rdi
     call    gg_alloc
     mov     [rel gg_img], rax
+    ; transparent huge pages for the image (madvise, the default policy of
+    ; most distributions): decode reads all of it per token, and with 4 KB
+    ; pages the walks of a virtual machine's two page tables cost it (m7a,
+    ; one core: a read stream 24.5 GB/s with 4 KB pages, 31.6 with 2 MB).
+    ; Advice only: refused or ignored, the image is the same.
+    mov     rdi, rax
+    mov     rsi, [rel gg_imgsz]
+    mov     edx, GG_MADV_HUGEPAGE
+    mov     eax, GG_SYS_MADVISE
+    syscall
     mov     rdi, [rel gg_hdr + GH_VOCAB]
     mov     edi, edi
     shl     rdi, 3                      ; a pointer per token
