@@ -1,0 +1,243 @@
+slug: granite4
+order: 6
+name: Granite 4
+title: IBM Granite 4.0-H, 4.1 and 4.2 (GGUF)
+summary: "IBM's Granite 4.0-H hybrids (micro, 1b, 350m), mostly Mamba-2 layers, from the standard GGUF files on both engines: the same bytes on ARM64 and x86-64 in exact mode, and faster than llama.cpp on the same files in all but one case measured. Granite 4.1 and 4.2 run as Granite 3.x does."
+card: Granite 4.0-H micro, 1b and 350m from GGUF files, Mamba-2 hybrids. 4.1 and 4.2 too. Both engines.
+lede: >-
+  Granite 4.0-H runs on both TIE engines straight from IBM's GGUF files: micro (3B), 1b and 350m, whose layers
+  are mostly Mamba-2, a fixed-size state in place of a KV cache, with four attention layers among them. Its chat
+  prompts split into the same tokens as llama.cpp's, and ARM64 and x86-64 give the same output, byte for byte,
+  in exact mode, at every thread count. On AWS Graviton4, Sapphire Rapids and Zen 4 it reads prompts and writes
+  answers faster than llama.cpp on the same files, but for one case: micro's 4-bit file at one thread on Zen 4.
+  Granite 4.1 and 4.2 are plain transformers and run as Granite 3.x does. There is no server image: download
+  the file and point the engine at it.
+glance:
+  What it is: "Granite 4.0-H micro (3B), 1b and 350m, IBM's small hybrid chat models: 36 of micro's 40 layers are Mamba-2. Granite 4.1 and 4.2 (3B, 8B, 30B) are dense transformers. Apache-2.0."
+  Good for: "A small chat model with little memory per conversation: micro keeps 75.5 MB of Mamba-2 state, and a KV cache in 4 layers only. The 4-bit micro file is 1.9 GB, 350m is 366 MB."
+  Shipped: "Not as an image. Download the file and point the engine at it."
+  Endpoints: "`/v1/chat/completions` (not yet run with these models)."
+  Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
+compare:
+  title: Speed against llama.cpp
+  head: [" ", TIE, llama.cpp]
+  rows:
+    - [m8g.4xlarge (Graviton4), "micro Q8_0, reading the prompt", "329", "291"]
+    - [m8g.4xlarge (Graviton4), "micro Q8_0, writing", "64.9", "60.1"]
+    - [m8g.4xlarge (Graviton4), "micro Q4_K_M, writing", "88.2", "70.2"]
+    - [m7i.4xlarge (Sapphire Rapids), "micro Q8_0, reading the prompt", "420", "224"]
+    - [m7i.4xlarge (Sapphire Rapids), "micro Q8_0, writing", "28.5", "25.6"]
+    - [m7i.4xlarge (Sapphire Rapids), "micro Q4_K_M, writing", "41.1", "32.4"]
+    - [m7a.4xlarge (AMD Zen 4), "micro Q8_0, reading the prompt", "486", "237"]
+    - [m7a.4xlarge (AMD Zen 4), "micro Q8_0, writing", "21.6", "20.3"]
+    - [m7a.4xlarge (AMD Zen 4), "micro Q4_K_M, writing", "33.8", "32.4"]
+    - [m7a.4xlarge (AMD Zen 4), "micro Q4_K_M, writing, 1 thread", "7.5", "11.2"]
+  note: >-
+    Tokens per second at 16 threads unless noted, fast mode (the server's), median of 3 interleaved rounds:
+    a 513-token prompt, then 64 written tokens. llama.cpp b12855 (`llama-bench`) on the same file and Spot
+    instance, `scripts/bench/reproduce.sh` with the files pinned in `pins.tsv`. Exact mode is within 5% of
+    these on the Q8_0 files; on micro Q4_K_M it reads prompts up to a quarter slower (385 against 510 tok/s on the
+    Xeon) and writes 78.4 on Graviton4, still ahead of llama.cpp but in the same one case. The one loss is micro Q4_K_M at one thread on Zen 4; with the 4-bit one-token rows since
+    moved to AVX-512 VNNI it writes 8.3 tok/s there, still behind llama.cpp's 11.2. From 2 threads on, and on
+    the Xeon and Graviton4 at any count, TIE leads. 350m and 1b:
+    [benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#x86-granite-40-h-mamba-2-hybrid).
+what:
+  - >-
+    A Mamba-2 layer reads the conversation into a fixed-size state instead of a growing KV cache; only micro's
+    4 attention layers (of 40) keep one, and they use no position encoding. Prompts are read in chunks; the
+    state is updated token after token, in the same order on every CPU.
+    [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#granite-40-h-mamba-2-hybrid-gguf)
+  - >-
+    The chat prompt is the file's template with its default system message, no tools. Granite 4.1 uses the
+    same turns without a default system message; Granite 4.2 is ChatML with thinking off. Their pre-tokenizers
+    (`dbrx`, `granite-docling`) are read from the file.
+    [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#granite-41-and-42-gguf)
+  - >-
+    One conversation at a time with the 4.0-H models: no batched requests, slots or speculative decoding yet.
+variants:
+  - name: "[granite-4.0-h-micro-GGUF](https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF), Q8_0"
+    recipe: granite4-micro-q8
+    status: source
+    size: 3.40 GB
+    notes: "Apple M5 (ARM64): chat prompts split into the same tokens as llama.cpp's on 10 of 10; greedy answers equal on 9 of 10, the tenth at a near-tie. ARM64 (Graviton4, Graviton3, M5) and x86-64 (Sapphire Rapids, Zen 4) the same bytes at 1 to 16 threads."
+  - name: "[granite-4.0-h-micro-GGUF](https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF), Q4_K_M"
+    recipe: granite4-micro-q4
+    status: source
+    size: 1.94 GB
+    notes: "ARM64 and x86-64 the same bytes, as Q8_0. Faster than llama.cpp everywhere measured but at one thread on Zen 4 (above)."
+  - name: "[granite-4.0-h-1b-GGUF](https://huggingface.co/ibm-granite/granite-4.0-h-1b-GGUF), Q8_0"
+    recipe: granite4-1b
+    status: source
+    size: 1.56 GB
+    notes: "ARM64 and x86-64 the same bytes. Benchmarked; its answers not compared with llama.cpp's."
+  - name: "[granite-4.0-h-350m-GGUF](https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF), Q8_0"
+    recipe: granite4-350m
+    status: source
+    size: 366 MB
+    notes: "Apple M5: tokens equal llama.cpp's on 10 of 10 chat prompts; greedy answers equal on 6 of 10, each difference at a near-tie. ARM64 and x86-64 the same bytes."
+  - name: "[Granite 4.1](https://huggingface.co/ibm-granite/granite-4.1-3b) and [Granite 4.2](https://huggingface.co/ibm-granite/granite-4.2-8b), 3B Q4_K_M"
+    recipe: granite41-42
+    status: source
+    size: "-"
+    notes: "Apple M5 (ARM64), IBM's 3B Q4_K_M files: tokens equal llama.cpp's on 10 of 10 chat prompts; greedy answers equal on 6 of 10 (4.1) and 7 of 10 (4.2). On x86-64 only on generated files; the 8B and 30B files not run."
+  - name: granite-4.0-h-tiny, granite-4.0-h-small
+    status: unshipped
+    size: "-"
+    notes: "Mamba-2 hybrids with a mixture of experts: refused (`error: unsupported granitehybrid file`)."
+source:
+  text: "Build the engine once, then follow a recipe. ARM64 Linux needs the GNU assembler and linker. On x86-64, run `make inference` instead (needs `nasm`) and use `build/asm-llm` in place of `build/a64/asm-llm`. The last line of each recipe asks a question from the command line."
+  code: |-
+    git clone https://github.com/jpr5/llm.asm.git && cd llm.asm
+    make inference-a64
+  recipes:
+    - id: granite4-micro-q8
+      title: "granite-4.0-h-micro, Q8_0"
+      status: untested
+      text: "IBM's file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/granite-4.0-h-micro-Q8_0.gguf \
+          https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF/resolve/4a3531463f3d8d2294ee6f629e2f691f15f8f5c3/granite-4.0-h-micro-Q8_0.gguf
+        build/a64/asm-llm -m models/granite-4.0-h-micro-Q8_0.gguf -p "What is 2+2?" -n 64
+    - id: granite4-micro-q4
+      title: "granite-4.0-h-micro, Q4_K_M"
+      status: untested
+      text: "IBM's file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/granite-4.0-h-micro-Q4_K_M.gguf \
+          https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF/resolve/4a3531463f3d8d2294ee6f629e2f691f15f8f5c3/granite-4.0-h-micro-Q4_K_M.gguf
+        build/a64/asm-llm -m models/granite-4.0-h-micro-Q4_K_M.gguf -p "What is 2+2?" -n 64
+    - id: granite4-1b
+      title: "granite-4.0-h-1b, Q8_0"
+      status: untested
+      text: "IBM's file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/granite-4.0-h-1b-Q8_0.gguf \
+          https://huggingface.co/ibm-granite/granite-4.0-h-1b-GGUF/resolve/408580999f394d67b425c1e99ae9fe4a540c9672/granite-4.0-h-1b-Q8_0.gguf
+        build/a64/asm-llm -m models/granite-4.0-h-1b-Q8_0.gguf -p "What is 2+2?" -n 64
+    - id: granite4-350m
+      title: "granite-4.0-h-350m, Q8_0"
+      status: untested
+      text: "IBM's file, pinned to the one we tested."
+      code: |-
+        curl -L --create-dirs -o models/granite-4.0-h-350m-Q8_0.gguf \
+          https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF/resolve/ddc201ef6faff3b04a26f28055fe61cba9a8f9e7/granite-4.0-h-350m-Q8_0.gguf
+        build/a64/asm-llm -m models/granite-4.0-h-350m-Q8_0.gguf -p "What is 2+2?" -n 64
+    - id: granite41-42
+      title: "Granite 4.1 and 4.2"
+      status: untested
+      text: "No pinned file: we have not kept the revision of the files we ran. Download IBM's GGUF file from its `ibm-granite/granite-4.1-*-GGUF` or `granite-4.2-*-GGUF` repository into `models/`, then run it the same way."
+      code: |-
+        build/a64/asm-llm -m models/granite-4.1-3b-Q4_K_M.gguf -p "What is 2+2?" -n 64
+endpoints:
+  - path: POST /v1/chat/completions
+    status: untested
+    text: "The server has the Granite 4.0, 4.1 and 4.2 chat templates, but has not yet run with these models, not even with a stand-in engine."
+    code: |-
+      build/server/server -engine build/a64/asm-llm -model models/granite-4.0-h-micro-Q4_K_M.gguf
+      curl -s http://$HOST:8080/v1/chat/completions -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":64}'
+sizing:
+  - model: granite-4.0-h-micro, Q4_K_M
+    memory: 4 GB
+    cpus: 4 to 16
+    notes: "1.94 GB for the model, 75.5 MB of Mamba-2 state, and a KV cache in 4 layers only. Peak memory not measured."
+  - model: granite-4.0-h-micro, Q8_0
+    memory: 8 GB
+    cpus: 4 to 16
+    notes: "3.40 GB for the model, plus the same state. Peak memory not measured."
+  - model: granite-4.0-h-1b, Q8_0
+    memory: 4 GB
+    cpus: 1 to 16
+    notes: "1.56 GB for the model. Peak memory not measured."
+  - model: granite-4.0-h-350m, Q8_0
+    memory: 2 GB
+    cpus: 1 to 16
+    notes: "366 MB for the model. Peak memory not measured."
+speed:
+  - model: granite-4.0-h-micro, Q4_K_M
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 88.2
+  - model: granite-4.0-h-micro, Q4_K_M
+    where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 41.1
+  - model: granite-4.0-h-micro, Q4_K_M
+    where: AWS m7a.4xlarge (AMD Zen 4), 16 threads
+    vcpu: 16
+    tok_s: 33.8
+  - model: granite-4.0-h-micro, Q8_0
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 64.9
+  - model: granite-4.0-h-micro, Q8_0
+    where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 28.5
+  - model: granite-4.0-h-micro, Q8_0
+    where: AWS m7a.4xlarge (AMD Zen 4), 16 threads
+    vcpu: 16
+    tok_s: 21.6
+  - model: granite-4.0-h-1b, Q8_0
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 130
+  - model: granite-4.0-h-1b, Q8_0
+    where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 59.3
+  - model: granite-4.0-h-1b, Q8_0
+    where: AWS m7a.4xlarge (AMD Zen 4), 16 threads
+    vcpu: 16
+    tok_s: 45.5
+  - model: granite-4.0-h-350m, Q8_0
+    where: AWS m8g.4xlarge (Graviton4), 16 threads
+    vcpu: 16
+    tok_s: 465
+  - model: granite-4.0-h-350m, Q8_0
+    where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 234
+  - model: granite-4.0-h-350m, Q8_0
+    where: AWS m7a.4xlarge (AMD Zen 4), 16 threads
+    vcpu: 16
+    tok_s: 191
+numbers:
+  - what: Text split into tokens, vs llama.cpp
+    value: identical on 10 of 10 chat prompts (micro, 350m, 4.1-3b, 4.2-3b)
+    where: Apple M5 (ARM64, Linux VM)
+  - what: Answers, vs llama.cpp on the same file
+    value: "the same greedy 32 tokens on 9 of 10 prompts (micro Q8_0) and 6 of 10 (350m), each difference at a near-tie"
+    where: Apple M5
+  - what: KL to llama.cpp's logits, every prompt position
+    value: "3.9e-3 (micro), 1.0e-2 (350m); llama.cpp against itself, with a 32-bit instead of a 16-bit KV cache, gives 1e-2 on 350m"
+    where: Apple M5
+  - what: ARM64 vs x86-64, exact mode
+    value: "the same logits and text on all four files, at 1 to 16 threads"
+    where: "AWS m7i (Sapphire Rapids), m7a (Zen 4), c8g (Graviton4), c7g (Graviton3); Apple M5"
+  - what: Fast mode, run to run
+    value: "one result per file at 1, 8 and 16 threads and on both machines; the same text as exact mode on 350m and micro; not compared with ARM64 fast mode"
+    where: AWS m7i, m7a
+  - what: Speed vs llama.cpp
+    value: "faster reading and writing on every model and thread count measured, but micro Q4_K_M writing at 1 thread on Zen 4 (7.5 against 11.2 tok/s)"
+    where: AWS m8g, m7i, m7a, 16 vCPU
+how: [terms, threads, tiers]
+licence:
+  - Granite 4.0-H, 4.1 and 4.2 are Apache-2.0 (IBM). The GGUF files are IBM's own.
+  - TIE itself is MIT, and ships none of the weights.
+limits:
+  - "Not run yet: the server and `/v1/chat/completions` with these models, slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt."
+  - "On x86-64, checked on AVX-512 machines only (Sapphire Rapids, Zen 4); the AVX2 kernels on an AVX2-only CPU not yet."
+  - "Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files. Their 8B and 30B files have not run on either engine."
+  - "granite-4.0-h-tiny and -small (experts) are refused."
+docs:
+  - label: Granite 4.0-H in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#granite-40-h-mamba-2-hybrid-gguf
+  - label: Granite 4.1 and 4.2 in MODELS.md
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#granite-41-and-42-gguf
+  - label: ARM64 against x86-64 (VERIFICATION.md)
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md#granite-40-h-mamba-2-x86-64-against-arm64
+  - label: Benchmarks (BENCHMARKS.md)
+    url: https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#x86-granite-40-h-mamba-2-hybrid
+  - label: How it runs (DESIGN.md)
+    url: https://github.com/jpr5/llm.asm/blob/main/aarch64/DESIGN.md#mamba-2-layers-gguf-granitehybrid-granite-40-h
