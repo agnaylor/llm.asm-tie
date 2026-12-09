@@ -1,0 +1,29 @@
+name: Chip report
+description: Kernel timings from a CPU that TIE doesn't recognize yet, so it picks the fastest kernels on it.
+title: "Chip: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for measuring. In a checkout of this repository run `scripts/tie chip --bench` ([how](https://trustedinference.ai/models/#your-chip)) and paste what it prints below. Its first line is a title you can use.
+  - type: input
+    id: machine
+    attributes:
+      label: Chip and machine
+      description: The processor and what it's in.
+      placeholder: Snapdragon 8 Elite (SM8750), RedMagic 10 Pro, Android / Termux
+    validations:
+      required: true
+  - type: textarea
+    id: bench
+    attributes:
+      label: Output of scripts/tie chip --bench
+      description: Paste it unchanged.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Operating system, other thread counts or models you tried, anything odd.
