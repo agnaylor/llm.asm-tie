@@ -147,7 +147,7 @@ connection's TLS key, which `tie-attest offline --evidence FILE --nonce HEX
 
 | check | how |
 |---|---|
-| the SNP report is AMD's | go-sev-guest: VCEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK against AMD's root certificates embedded in go-sev-guest, TCB fields of the certificate against the report; the VCEK and chain come with the evidence (served by the Azure host), or from AMD's KDS with `--fetch-certs` |
+| the SNP report is AMD's | go-sev-guest: VCEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK and chain come with the evidence (served by the Azure host), or from AMD's KDS with `--fetch-certs` |
 | guest policy | debug off; report from VMPL0 (the paravisor) |
 | launch measurement | equals one given with `--snp-measurement`; otherwise a warning (it identifies Azure's paravisor build, which Microsoft does not publish; the value above is the one observed on DC2as_v5 in westus, December 2026) |
 | runtime data | SHA-256 equals the first 32 bytes of REPORT_DATA; its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
@@ -312,7 +312,9 @@ TCG2 measurements, then the endpoint.
   launch measurement, another manifest, a missing VCEK and an expected TLS
   key the recording does not have each fail; the `tls` recordings below
   verify against their connection's key and fail against the
-  terminator's.
+  terminator's. The VCEK in those recordings verifies against AMD's
+  certificates embedded in go-sev-guest, not against the chain served
+  with them.
 - Azure, Standard_DC2as_v5, westus, Ubuntu 24.04 CVM image, December 8,
   2026: an image built on the VM from this tree with `scripts/tie build
   --row qwen3-0.6b-q8_0 --form server --attest` (linux/amd64; the

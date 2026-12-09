@@ -28,6 +28,7 @@ import (
 	"github.com/google/go-sev-guest/abi"
 	spb "github.com/google/go-sev-guest/proto/sevsnp"
 	snpverify "github.com/google/go-sev-guest/verify"
+	"github.com/google/go-sev-guest/verify/trust"
 	"github.com/google/go-tpm/tpm2"
 	"llm-asm/server/internal/attest"
 )
@@ -60,6 +61,8 @@ type Expect struct {
 	TLSKey string
 	// Now: time for certificate validity; zero: now.
 	Now time.Time
+	// roots replaces AMD's roots (tests with a test-only signer).
+	roots map[string][]*trust.AMDRootCerts
 }
 
 // Check is one line of the verdict.
@@ -280,12 +283,7 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 			chain.AskCert = c.Raw
 		}
 	}
-	opts := snpverify.DefaultOptions()
-	opts.DisableCertFetching = !exp.FetchCerts
-	if !exp.Now.IsZero() {
-		opts.Now = exp.Now
-	}
-	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, opts)
+	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by the chip's VCEK, chained to AMD's root%s", errSuffix(err))
 	pol, err := abi.ParseSnpPolicy(rep.GetPolicy())
 	r.add(err == nil && !pol.Debug, "guest policy: debugging off")
