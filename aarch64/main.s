@@ -222,7 +222,32 @@ _start:
         add     x9, x9, #8                      // envp
 1:
         ldr     x10, [x9], #8
-        cbnz    x10, 1b                         // x9 -> auxv
+        cbz     x10, 14f                        // x9 -> auxv
+        ADDR    x11, env_date                   // TIE_DATE=YYYY-MM-DD: gpt-oss's
+        mov     x12, #0                         // system message date (tpl_date)
+11:
+        ldrb    w13, [x11, x12]
+        cbz     w13, 12f
+        ldrb    w14, [x10, x12]
+        cmp     w13, w14
+        b.ne    1b
+        add     x12, x12, #1
+        b       11b
+12:
+        add     x11, x10, x12                   // the value: 10 bytes, then its end
+        mov     x12, #0
+13:
+        ldrb    w13, [x11, x12]
+        cbz     w13, 1b
+        add     x12, x12, #1
+        cmp     x12, #10
+        b.lo    13b
+        ldrb    w13, [x11, x12]
+        cbnz    w13, 1b
+        adrp    x12, g_tie_date
+        str     x11, [x12, :lo12:g_tie_date]
+        b       1b
+14:
         mov     x11, #0                         // hwcap (0 if absent)
         mov     x13, #0                         // hwcap2 (0 if absent)
 2:
@@ -1249,6 +1274,7 @@ run_tokens:
         STQ     x0, tm_decode_start
 
         mov     x25, #0                         // last_tok_unfed = 0
+        STQ     xzr, go_state                   // gpt-oss: a reply starts outside any message
         mov     x23, #0                         // n_gen = 0
         LDQ     x19, opt_max_tok
 .Ldec_lp:
@@ -1269,7 +1295,7 @@ run_tokens:
         mov     x0, x22
         LDQ     w10, opt_worker
         cbnz    w10, .Ldec_emit_w
-        bl      tok_write_stdout
+        bl      go_emit
         b       .Ldec_emitted
 .Ldec_emit_w:
         LDQ     w10, w_lp_on
@@ -2323,6 +2349,119 @@ read_stdin_line:
         add     sp, sp, #16
         ret
         .size read_stdin_line, . - read_stdin_line
+
+// ----------------------------------------------------------------------------
+// go_emit(x0 token): a generated token to stdout. A gpt-oss chat reply (the
+// harmony template, not --raw) is messages: <|channel|> NAME <|message|>
+// TEXT <|end|> <|start|> assistant ...; only the text of the final channel
+// is written, and with --think the other channels' text too, each between
+// "<think>\n" and "\n</think>\n\n" (the shape a Qwen3 reply with thinking
+// has). Control tokens are never written. Every other reply: tok_write_stdout.
+// go_state: 0 outside a message, 1 after <|channel|> (its first token names
+// the channel), 2 writing a message, 3 a message not written; go_fin: the
+// channel is final. Ids from g_tpl_seq (arch.s template 13).
+// ----------------------------------------------------------------------------
+        .equ    GO_SEQ, TPL_ITEMS * 16          // bytes of a g_tpl_seq sequence
+        .type go_emit, %function
+go_emit:
+        LDQ     x9, g_tok_tpl
+        cmp     x9, #13
+        b.ne    tok_write_stdout
+        LDQ     w9, opt_raw
+        cbnz    w9, tok_write_stdout
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        ADDR    x20, g_tpl_seq
+        ldr     x9, [x20, #(4 * GO_SEQ + 8)]    // <|channel|>
+        cmp     x19, x9
+        b.eq    .Lge_chan
+        ldr     x9, [x20, #(1 * GO_SEQ + 40)]   // <|message|>
+        cmp     x19, x9
+        b.eq    .Lge_msg
+        ldr     x9, [x20, #(3 * GO_SEQ + 8)]    // <|end|>
+        cmp     x19, x9
+        b.eq    .Lge_end
+        ldr     x9, [x20, #(1 * GO_SEQ + 8)]    // <|start|>
+        cmp     x19, x9
+        b.eq    .Lge_end
+        LDQ     x9, go_state
+        cmp     x9, #1
+        b.eq    .Lge_name
+        cmp     x9, #2
+        b.ne    .Lge_ret
+        mov     x0, x19
+        bl      tok_write_stdout
+        b       .Lge_ret
+.Lge_chan:
+        mov     x10, #1
+        STQ     x10, go_state
+        mov     x10, #2                         // 2: the name's first token not seen yet
+        STQ     x10, go_fin
+        b       .Lge_ret
+.Lge_name:                                      // the channel's first token: "final"?
+        LDQ     x9, go_fin
+        cmp     x9, #2
+        b.ne    .Lge_ret
+        ADDR    x9, g_ctx
+        ldr     x10, [x9, #CTX_TOK_OFFS_PTR]
+        add     x10, x10, x19, lsl #2
+        ldp     w11, w12, [x10]
+        sub     x12, x12, x11
+        mov     x13, #0
+        cmp     x12, #5
+        b.ne    1f
+        ldr     x10, [x9, #CTX_TOK_BYTES_PTR]
+        add     x10, x10, x11
+        ldr     w11, [x10]
+        movz    w14, #0x6966                    // "fina"
+        movk    w14, #0x616e, lsl #16
+        cmp     w11, w14
+        b.ne    1f
+        ldrb    w11, [x10, #4]
+        cmp     w11, #'l'
+        cset    x13, eq
+1:
+        STQ     x13, go_fin
+        b       .Lge_ret
+.Lge_msg:
+        LDQ     x9, go_state
+        cmp     x9, #1
+        b.ne    .Lge_ret
+        LDQ     x10, go_fin
+        cmp     x10, #1
+        mov     x12, #2
+        b.eq    2f
+        LDQ     w11, opt_think
+        mov     x12, #3
+        cbz     w11, 2f
+        mov     x0, #1                          // --think: an analysis message, framed
+        ADDR    x1, go_think_open
+        mov     x2, #8
+        bl      sys_write_all
+        mov     x12, #2
+2:
+        STQ     x12, go_state
+        b       .Lge_ret
+.Lge_end:
+        LDQ     x9, go_state
+        cmp     x9, #2
+        b.ne    3f
+        LDQ     x10, go_fin
+        cmp     x10, #1
+        b.eq    3f
+        mov     x0, #1                          // the end of a written analysis message
+        ADDR    x1, go_think_close
+        mov     x2, #11
+        bl      sys_write_all
+3:
+        STQ     xzr, go_state
+.Lge_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size go_emit, . - go_emit
 
 // ----------------------------------------------------------------------------
 // uint64 pick_next_token(void) -> x0
@@ -5790,6 +5929,9 @@ cmd_think:      .asciz "/think"
 cmd_nothink:    .asciz "/nothink"
 
 def_prompt:     .asciz "Hello!"
+env_date:       .asciz "TIE_DATE="
+go_think_open:  .ascii "<think>\n"
+go_think_close: .ascii "\n</think>\n\n"
 msg_nl:         .byte  10
 msg_comma:      .ascii ","
 msg_slash:      .asciz "/"
@@ -5903,6 +6045,9 @@ w_close_i:        .skip 8
 w_close_toks:     .skip 64
 opt_temp:         .skip 4
 opt_topp:         .skip 4
+        .balign 8
+go_state:         .skip 8                       // go_emit
+go_fin:           .skip 8
 opt_think:        .skip 4
 opt_raw:          .skip 4
 opt_chat:         .skip 4

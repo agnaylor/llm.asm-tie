@@ -322,6 +322,10 @@ arch_tpls:
         .quad   tgm_start, tgm_pre, tgm_suf, tgm_close, tq_none, tgm_eot, tgm_eos
         // 12 Gemma 4, a template without the empty thought channel
         .quad   tgm_start, tgm_pre, tgm_suf12, tgm_close, tq_none, tgm_eot, tgm_eos
+        // 13 gpt-oss (harmony): the system message as the file's template writes
+        // it with no tools and no developer message, today's date ('D'); the reply
+        // ends at <|return|> or <|call|> (<|end|> ends a message, not the turn)
+        .quad   tho_start, tho_pre, tho_suf, tho_close, tho_more, tho_ret, tho_call
 
 tl31_start:
         TS      "<|begin_of_text|>"
@@ -489,6 +493,34 @@ tgm_close:
         .byte   0
 tgm_eot: TX     "<turn|>"
 tgm_eos: TX     "<eos>"
+
+tho_start:
+        TS      "<|start|>"
+        TT      "system"
+        TS      "<|message|>"
+        TT      "You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: "
+        .byte   'D', 0
+        TT      "\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
+        TS      "<|end|>"
+        .byte   0
+tho_pre:
+        TS      "<|start|>"
+        TT      "user"
+        TS      "<|message|>"
+        .byte   0
+tho_suf:
+        TS      "<|end|>"
+        TS      "<|start|>"
+        TT      "assistant"
+        .byte   0
+tho_close:
+        TS      "<|end|>"
+        .byte   0
+tho_more:
+        TS      "<|channel|>"
+        .byte   0
+tho_ret: TX     "<|return|>"
+tho_call: TX    "<|call|>"
 
         .data
         .balign 8

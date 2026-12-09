@@ -178,6 +178,29 @@ sys_clock_ns:
         .size sys_clock_ns, . - sys_clock_ns
 
 // ----------------------------------------------------------------------------
+// uint64 sys_clock_real_s(void)
+// Returns CLOCK_REALTIME seconds since 1970, 0 if the call fails. Clobbers
+// x1, x8, x9.
+// ----------------------------------------------------------------------------
+        .global sys_clock_real_s
+        .type sys_clock_real_s, %function
+sys_clock_real_s:
+        sub     sp, sp, #16
+        mov     x0, #0                  // CLOCK_REALTIME
+        mov     x1, sp
+        mov     x8, #SYS_clock_gettime
+        svc     #0
+        ldr     x9, [sp]
+        cmp     x0, #0
+        csel    x0, x9, xzr, eq
+        tbz     x0, #63, 1f
+        mov     x0, #0
+1:
+        add     sp, sp, #16
+        ret
+        .size sys_clock_real_s, . - sys_clock_real_s
+
+// ----------------------------------------------------------------------------
 // void sys_exit_group(int code)            Does not return.
 // ----------------------------------------------------------------------------
         .type sys_exit_group, %function

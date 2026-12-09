@@ -230,7 +230,7 @@ REFUSE = {
                           "(it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)"),
     "bad-phi3-template.gguf": (dict(template=b"{% for m in messages %}{{ m['content'] }}{% endfor %}"),
                                "error: the chat template in the GGUF file is none the engine knows "
-                               "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini)"),
+                               "(Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss)"),
     "bad-phi2.gguf": (dict(arch=b"phi2"),
                       "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)"),
 }

@@ -258,6 +258,8 @@ matmul_q8_0_range:
         b.le    9f
         adrp    x16, q8_wtype
         ldr     w9, [x16, :lo12:q8_wtype]       // weight type
+        cmp     w9, #5
+        b.eq    mxf4_dispatch                     // MXFP4 rows (mx.inc)
         cmp     w9, #3                          // Q6_K rows (q6k.inc): their kernel,
         b.lo    80f                             // or, for a prompt chunk, this matmul
         Q6ROUTE                                 // as Q8_0 on W

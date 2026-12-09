@@ -594,6 +594,8 @@ matmul_q4k_range_x:
 // (q8b_n not 0): the kernel's _x entry through q8b_plain.
         .type q4_plain_dispatch, %function
 q4_plain_dispatch:
+        cmp     w16, #5
+        b.eq    mxf4_dispatch                     // MXFP4 rows (mx.inc)
         cmp     w16, #3
         b.eq    q6_dispatch                     // Q6_K rows (q6k.inc)
         b.hi    q6m_dispatch                    // q | k Q4_K + v Q6_K (q6k.inc)

@@ -245,6 +245,7 @@
 .equ MF_GG_F16,             9           //   F16 -> float32 -> Q8_0 rows
 .equ MF_GG_BF16,            10          //   BF16 -> float32 -> Q8_0 rows
 .equ MF_GG_Q6_KEEP,         11          //   Q6_K rows as the file has them (fast mode's copies, engine type 3)
+.equ MF_GG_MXFP4,           12          //   MXFP4 blocks -> MXFP4 rows (gpt-oss's experts, engine type 5; mx.inc)
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
@@ -399,6 +400,7 @@
 .equ ARCH_QWEN2,            2           // GGUF general.architecture qwen2
 .equ ARCH_GRANITE,          3           // GGUF general.architecture granite
 .equ ARCH_PHI3,             4           // GGUF general.architecture phi3 (Phi-4-mini)
+.equ ARCH_GPTOSS,           5           // GGUF general.architecture gpt-oss (gptoss.inc)
 .equ AF_NO_QKNORM,          1           // no per-head QK RMSNorm
 .equ AF_QKV_BIAS,           2           // q, k, v biases: layer slots 6, 7, 9
 .equ AF_ROPE_PAIRS,         4           // RoPE on adjacent pairs (llama.cpp's q / k row order)
@@ -486,6 +488,8 @@
 .equ LT_GM_PN,              376         //   post_norm [dim]
 .equ LT_GM_WT_PG,           384         //   bytes: the weight types of inp_gate, proj
 .equ LT_GM_WT_PP,           385
+.equ LT_GO_FL,              392         // gpt-oss (gptoss.inc): GOF_* of the layer
+.equ GOF_SWA,               1           //   a sliding-window layer
 .equ GM_CB_SHIFT,           7           // gemma_chunk (gemma.inc): up to GM_CB prompt tokens
 .equ GM_CB,                 128
 .equ GMP_NQ,                1           // gm_phase steps (gemma.inc)

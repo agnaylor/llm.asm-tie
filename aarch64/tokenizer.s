@@ -479,8 +479,14 @@ tok_tpl_items:
         add     x22, x22, #1
         b       1b
 2:
+        cmp     x9, #3                          // today's date (gpt-oss's system message)
+        b.ne    21f
+        bl      tpl_date
+        b       22f
+21:
         ldrb    w1, [x10]
         add     x0, x10, #1
+22:
         add     x2, x20, x22, lsl #2
         sub     x3, x21, x22
         ADDR    x9, g_spm
@@ -627,6 +633,104 @@ tok_tpl_chat:
         add     sp, sp, #64
         b       .Ltc_ret
         .size tok_tpl_chat, . - tok_tpl_chat
+
+// tpl_date() -> x0 = "YYYY-MM-DD", x1 = 10: the TIE_DATE environment value
+// when main found one of 10 bytes (g_tie_date), else today's date in UTC
+// (CLOCK_REALTIME; 1970-01-01 if the clock gives none), as the gpt-oss
+// template's strftime_now("%Y-%m-%d"). Clobbers x0-x17.
+        .global tpl_date
+        .global g_tie_date
+        .type tpl_date, %function
+tpl_date:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x9, g_tie_date
+        ldr     x0, [x9]
+        cbnz    x0, 8f
+        bl      sys_clock_real_s                // seconds since 1970 (0 on failure)
+        movz    x9, #0x5180                     // 86400
+        movk    x9, #0x1, lsl #16
+        udiv    x0, x0, x9                      // days since 1970-01-01
+        // civil_from_days (H. Hinnant): z = days + 719468; era = z / 146097;
+        // doe = z - era * 146097; yoe = (doe - doe/1460 + doe/36524 -
+        // doe/146096) / 365; y = yoe + era * 400; doy = doe - (365 yoe +
+        // yoe/4 - yoe/100); mp = (5 doy + 2) / 153; d = doy - (153 mp + 2)/5
+        // + 1; m = mp < 10 ? mp + 3 : mp - 9; y += m <= 2
+        movz    x9, #0xFA6C                     // 719468
+        movk    x9, #0xA, lsl #16
+        add     x0, x0, x9
+        movz    x10, #0x3AB1                    // 146097
+        movk    x10, #0x2, lsl #16
+        udiv    x11, x0, x10                    // era
+        msub    x12, x11, x10, x0               // doe
+        mov     x13, #1460
+        udiv    x14, x12, x13
+        sub     x15, x12, x14
+        movz    x13, #0x8EAC                    // 36524
+        udiv    x14, x12, x13
+        add     x15, x15, x14
+        movz    x13, #0x3AB0                    // 146096
+        movk    x13, #0x2, lsl #16
+        udiv    x14, x12, x13
+        sub     x15, x15, x14
+        mov     x13, #365
+        udiv    x15, x15, x13                   // yoe
+        mov     x16, #400
+        madd    x16, x11, x16, x15              // y
+        mul     x14, x15, x13
+        add     x14, x14, x15, lsr #2
+        mov     x13, #100
+        udiv    x17, x15, x13
+        sub     x14, x14, x17
+        sub     x12, x12, x14                   // doy
+        mov     x13, #5
+        mul     x14, x12, x13
+        add     x14, x14, #2
+        mov     x13, #153
+        udiv    x14, x14, x13                   // mp
+        mul     x15, x14, x13
+        add     x15, x15, #2
+        mov     x13, #5
+        udiv    x15, x15, x13
+        sub     x12, x12, x15
+        add     x12, x12, #1                    // d
+        add     x15, x14, #3
+        sub     x17, x14, #9
+        cmp     x14, #10
+        csel    x15, x15, x17, lo               // m
+        cmp     x15, #2
+        cinc    x16, x16, ls                    // y
+        ADDR    x0, tpl_datebuf
+        mov     x13, #10
+        mov     x9, #3                          // four digits of y
+1:
+        udiv    x10, x16, x13
+        msub    x11, x10, x13, x16
+        add     w11, w11, #'0'
+        strb    w11, [x0, x9]
+        mov     x16, x10
+        subs    x9, x9, #1
+        b.pl    1b
+        mov     w11, #'-'
+        strb    w11, [x0, #4]
+        strb    w11, [x0, #7]
+        udiv    x10, x15, x13
+        msub    x11, x10, x13, x15
+        add     w10, w10, #'0'
+        add     w11, w11, #'0'
+        strb    w10, [x0, #5]
+        strb    w11, [x0, #6]
+        udiv    x10, x12, x13
+        msub    x11, x10, x13, x12
+        add     w10, w10, #'0'
+        add     w11, w11, #'0'
+        strb    w10, [x0, #8]
+        strb    w11, [x0, #9]
+8:
+        mov     x1, #10
+        ldp     x29, x30, [sp], #16
+        ret
+        .size tpl_date, . - tpl_date
 
         .type tok_tpl_close, %function
 tok_tpl_close:
@@ -1140,6 +1244,10 @@ tok_write_stdout:
         .balign 64
 tok_work:                                       // tok_bpe_piece: a piece longer than its room
         .skip   TOK_WORK_SLOTS * 4
+g_tie_date:                                     // TIE_DATE (main.s), or 0
+        .skip   8
+tpl_datebuf:                                    // tpl_date
+        .skip   16
 
         .data
         .balign 8

@@ -149,7 +149,9 @@
         .equ    GG_GM_S,        760             // layers with a KV cache of their own (the rest read S - 2 / S - 1)
         .equ    GG_GM_KVA,      768             // a layer's KV place: sliding layers' KV heads
         .equ    GG_NEXT,        776             // 1: general.architecture qwen3next (GG_MOE 1, GG_ARCH 2)
-        .equ    GG_SIZE,        784
+        .equ    GG_GO,          784             // gpt-oss: values of keys 136..145 (u32, or float bits)
+        .equ    GG_GOHAVE,      864             // bit i: value i of GG_GO was read
+        .equ    GG_SIZE,        872
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -158,7 +160,7 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   45
+        .equ    TN_PER_LAYER,   51
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -209,6 +211,19 @@
         .equ    K_PGATE,        40              // E2B / E4B: inp_gate [dim, ple], proj [ple, dim], post_norm
         .equ    K_PPROJ,        41
         .equ    K_PNORM,        42
+        .equ    KEY_GO,         126             // key 126 + i is key i (1..9) under the gpt-oss prefix
+        .equ    KEY_GOX,        136             // 136..145: gpt-oss's own keys (GG_GO)
+        .equ    GA_GPTOSS,      8               // gpt-oss (gpt-oss-20b, gpt-oss-120b)
+        .equ    GO_MAX_E,       256             // gpt-oss: experts, at most, and per token (the
+        .equ    GO_MAX_K,       16              // x86 engine's limits too)
+        .equ    GO_MAX_F,       4096            // gpt-oss: the widest expert (gptoss.inc buffers)
+        .equ    K_OBIAS,        45              // gpt-oss's tensor kinds (gg_suffixes)
+        .equ    K_SINKS,        46
+        .equ    K_RBIAS,        47
+        .equ    K_GBIAS,        48
+        .equ    K_UBIAS,        49
+        .equ    K_DBIAS,        50
+        .equ    GG_TYPE_MXFP4,  39
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
         .equ    GA_QWEN2,       4
         .equ    GA_GRANITE,     5
@@ -697,6 +712,18 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_GO                    // gpt-oss.*: keys 1..9 under its prefix (bit 8),
+        b.ls    69f                             // then its own (GG_GO)
+        mov     x9, #256
+        ldr     x10, [x20, #GG_PFX]
+        orr     x10, x10, x9
+        str     x10, [x20, #GG_PFX]
+        cmp     x27, #KEY_GOX
+        b.hs    .Lkv_go
+        sub     x27, x27, #KEY_GO
+        mov     x9, #0
+        b       72f
+69:
         cmp     x27, #KEY_GEMMA                 // gemma4.*: keys 1..9 under its prefix (bit 7),
         b.ls    79f                             // then its own (GG_GM)
         mov     x9, #128
@@ -956,6 +983,13 @@ gg_parse:
         mov     x3, #6
         bl      gg_eq
         mov     x9, #GA_GEMMA4
+        cbnz    x0, 92f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_gptoss
+        mov     x3, #7
+        bl      gg_eq
+        mov     x9, #GA_GPTOSS
         cbnz    x0, 92f
         FAIL    gg_e_arch
 92:
@@ -1287,6 +1321,55 @@ gg_parse:
         orr     x9, x9, x10
         str     x9, [x20, #GG_MOEHAVE]
         b       .Lkv
+.Lkv_go:                                        // gpt-oss's own keys: UINT32, the rope scaling
+        bl      gg_u32                          // factor and betas FLOAT32, its type a string
+        mov     x28, x0
+        sub     x27, x27, #KEY_GOX
+        ldr     x9, [x20, #GG_GOHAVE]
+        mov     x10, #1
+        lsl     x10, x10, x27
+        orr     x9, x9, x10
+        str     x9, [x20, #GG_GOHAVE]
+        cmp     x27, #4
+        b.eq    .Lkv_goscale
+        mov     x9, #4
+        mov     x10, #6
+        cmp     x27, #5
+        csel    x9, x10, x9, eq
+        cmp     x27, #7
+        csel    x9, x10, x9, eq
+        cmp     x27, #8
+        csel    x9, x10, x9, eq
+        cmp     x28, x9
+        b.ne    .Lkv_type
+        bl      gg_u32
+        add     x9, x20, x27, lsl #3
+        str     x0, [x9, #GG_GO]
+        b       .Lkv
+.Lkv_goscale:                                   // rope.scaling.type: yarn (1) or none (0)
+        cmp     x28, #8
+        b.ne    .Lkv_type
+        bl      gg_str
+        mov     x24, x0
+        mov     x25, x1
+        ADDR    x2, gg_s_yarn
+        mov     x3, #4
+        bl      gg_eq
+        cbnz    x0, 1f
+        mov     x0, x24
+        mov     x1, x25
+        ADDR    x2, gg_s_none
+        mov     x3, #4
+        bl      gg_eq
+        cbnz    x0, 2f
+        FAIL    gg_e_ropescale
+1:
+        mov     x9, #1
+        str     x9, [x20, #GG_GO + 4*8]
+        b       .Lkv
+2:
+        str     xzr, [x20, #GG_GO + 4*8]
+        b       .Lkv
 .Lkv_type:
         ldr     x0, [x20, #GG_KIDX]
         b       gg_fail_key
@@ -1369,6 +1452,9 @@ gg_parse:
         mov     x9, #KEY_PHI3
         cmp     x11, #GA_PHI3
         b.eq    151f
+        mov     x9, #KEY_GO
+        cmp     x11, #GA_GPTOSS
+        b.eq    151f
         mov     x9, #KEY_GEMMA
         cmp     x11, #GA_GEMMA4
         b.ne    15f
@@ -1388,8 +1474,28 @@ gg_parse:
         cmp     x11, #GA_GEMMA4                 // gemma4: bit 7
         mov     x13, #128
         csel    x12, x13, x12, eq
+        cmp     x11, #GA_GPTOSS                 // gpt-oss: bit 8
+        mov     x13, #256
+        csel    x12, x13, x12, eq
         bic     x10, x10, x12
         cbnz    x10, .Ltn_bad
+        cmp     x11, #GA_GPTOSS                 // gpt-oss: its expert keys and window; with
+        b.ne    136f                            // YaRN its factor and original context
+        ldr     x10, [x20, #GG_GOHAVE]
+        mov     x12, #0xF
+        tst     x10, #(1 << 4)
+        b.eq    135f
+        ldr     x13, [x20, #GG_GO + 4*8]
+        cbz     x13, 135f
+        orr     x12, x12, #0x60
+135:
+        bics    x13, x12, x10
+        b.eq    136f
+        rbit    x13, x13
+        clz     x0, x13
+        add     x0, x0, #KEY_GOX
+        b       gg_fail_key
+136:
         ldr     x9, [x20, #GG_SPM]              // SentencePiece: llama files only
         cbz     x9, 138f
         cmp     x11, #GA_GEMMA4                 // (gemma4's vocabulary: gemma4 files, and
@@ -1513,6 +1619,30 @@ gg_parse:
 2:
         FAIL    gg_e_moe
 1:
+        ldr     x9, [x20, #GG_ARCH]             // gpt-oss: the experts' shape (gptoss.inc
+        cmp     x9, #GA_GPTOSS                  // limits); hidden_dim is their width
+        b.ne    1f
+        ldr     x9, [x20, #GG_GO]               // experts, used, width
+        ldr     x10, [x20, #GG_GO + 8]
+        ldr     x11, [x20, #GG_GO + 16]
+        sub     x13, x9, #1
+        cmp     x13, #GO_MAX_E
+        b.hs    2f
+        sub     x13, x10, #1
+        cmp     x13, #GO_MAX_K
+        b.hs    2f
+        cmp     x10, x9
+        b.hi    2f
+        cbz     x11, 2f
+        tst     x11, #31
+        b.ne    2f
+        cmp     x11, #GO_MAX_F
+        b.hi    2f
+        str     x11, [x20, #GG_FF]
+        b       1f
+2:
+        FAIL    gg_e_gomoe
+1:
         ldr     x9, [x20, #GG_POS]              // tensor data: the next multiple of the alignment
         ldr     x10, [x20, #GG_ALIGN]
         sub     x10, x10, #1
@@ -1596,6 +1726,11 @@ gg_parse:
         str     w10, [x23, #HDR_FLAGS]
         str     wzr, [x23, #HDR_EOS_1]
         str     wzr, [x23, #HDR_EOS_2]
+        cmp     x9, #GA_GPTOSS
+        b.ne    28f
+        bl      gg_header_go
+        b       gg_ok
+28:
         cmp     x9, #GA_GEMMA4
         b.ne    gg_ok
         bl      gg_header_gm
@@ -1873,6 +2008,64 @@ gg_header_gm:
         FAIL    gg_e_gmmoe
 93:
         FAIL    gg_e_gmshape
+
+// ----------------------------------------------------------------------------
+// gg_header_go (gg_parse, a gpt-oss file; x20 = GG state, x23 = header copy):
+// the shape gptoss.inc runs: value_length = key_length, heads a multiple of
+// 32 wide up to 256, a sliding window, YaRN with a factor of at least 1 and
+// an original context (betas 32 and 1 where the file has none, as
+// llama.cpp's defaults). As the x86 loader's gg_header_go. Clobbers x0-x17.
+// ----------------------------------------------------------------------------
+gg_header_go:
+        ldr     x9, [x20, #GG_GOHAVE]
+        ldr     x11, [x20, #GG_KEY_LEN]
+        tbz     x9, #9, 1f                      // value_length = key_length
+        ldr     x10, [x20, #GG_GO + 9*8]
+        cmp     x10, x11
+        b.ne    9f
+1:
+        cbz     x11, 9f
+        tst     x11, #31
+        b.ne    9f
+        cmp     x11, #256
+        b.hi    9f
+        ldr     x10, [x20, #GG_GO + 3*8]        // sliding_window
+        cbz     x10, 9f
+        tbz     x9, #7, 2f                      // yarn_beta_fast (default 32)
+        ldr     w10, [x20, #GG_GO + 7*8]
+        b       3f
+2:
+        mov     w10, #0x42000000
+        str     x10, [x20, #GG_GO + 7*8]
+3:
+        tbnz    x9, #8, 4f                      // yarn_beta_slow (default 1)
+        mov     w10, #0x3F800000
+        str     x10, [x20, #GG_GO + 8*8]
+4:
+        ldr     x10, [x20, #GG_GO + 4*8]
+        cbz     x10, 8f                         // no scaling
+        ldr     w10, [x20, #GG_GO + 5*8]        // factor: >= 1, finite
+        mov     w12, #0x3F800000
+        cmp     w10, w12
+        b.lo    9f
+        mov     w12, #0x7F800000
+        cmp     w10, w12
+        b.hs    9f
+        ldr     x10, [x20, #GG_GO + 6*8]        // original context
+        cbz     x10, 9f
+        ldr     w10, [x20, #GG_GO + 7*8]        // betas: positive, finite, fast > slow
+        ldr     w11, [x20, #GG_GO + 8*8]
+        cmp     w11, #0
+        b.eq    9f
+        mov     w12, #0x7F800000
+        cmp     w10, w12
+        b.hs    9f
+        cmp     w11, w10
+        b.hs    9f
+8:
+        ret
+9:
+        FAIL    gg_e_goshape
 
 // gg_fail_key(x0 key index): "error: GGUF metadata key NAME is missing or has an unexpected type"
 gg_fail_key:
@@ -2468,6 +2661,40 @@ gg_tname:
         PLAN_Q6 3, 1
 .endm
 
+// gpt-oss: an F32 [\n, E] tensor (x21 = E) for layer slot \slot
+.macro  GO_BIAS kind, n, slot
+        add     x0, x23, #\kind
+        mov     x1, #GG_TYPE_F32
+        mov     x2, \n
+        mov     x3, x21
+        mul     x4, \n, x21
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x1, \n, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + \slot * 8
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+.endm
+// gpt-oss: run \seg of the matrix being put together at sp, an MXFP4 stack
+// (GG_D2 experts) of tensor kind \kind: \rows rows of \k weights as the file
+// has them (MF_GG_MXFP4, 17 bytes per 32 weights)
+.macro  GO_MXRUN seg, kind, rows, k
+        lsr     x9, \k, #5
+        mov     x10, #17
+        mul     x10, x9, x10
+        str     x10, [sp, #PL_RUNS + \seg * 32 + 24]
+        mul     x4, x10, \rows
+        add     x0, x23, #\kind
+        mov     x1, #GG_TYPE_MXFP4
+        mov     x2, \k
+        mov     x3, \rows
+        bl      gg_tensor
+        stp     x0, \rows, [sp, #PL_RUNS + \seg * 32]
+        mov     x9, #MF_GG_MXFP4
+        str     x9, [sp, #PL_RUNS + \seg * 32 + 16]
+.endm
+
 // fast mode (g_gg_q6, mm_mode_set): after the matrix just added from runs
 // 0 .. \n - 1 at sp, a second one of the same rows when every run is Q6_K:
 // the file's rows (MF_GG_Q6_KEEP, engine type 3) into LT_Q6 slot \gi of the
@@ -2581,6 +2808,8 @@ gg_plan:
         b.eq    .Lgp_phi3
         cmp     x9, #GA_GEMMA4
         b.eq    .Lgp_gm
+        cmp     x9, #GA_GPTOSS
+        b.eq    .Lgp_go_start
 1:
         str     xzr, [x24, #LT_TYPE]
         str     xzr, [x24, #LT_NPC]
@@ -2720,9 +2949,15 @@ gg_plan:
         ldr     x21, [x19, #CTX_VOCAB_SIZE]     // tied embedding / LM head
         mov     x23, #TN_EMB
         PLAN_SEG 0, 0, x21, x25
-        ldr     x9, [x20, #GG_ARCH]             // gemma4: Q4_K stays Q4_K (the LM head
-        cmp     x9, #GA_GEMMA4                  // is a Q4_K matrix; gemma.inc gm_emb
-        b.ne    32f                             // reads its rows)
+        ldr     x9, [x20, #GG_ARCH]             // gpt-oss: Q8_0 rows whatever the type
+        cmp     x9, #GA_GPTOSS                  // (gptoss.inc go_emb; the x86 loader's
+        b.ne    33f                             // gg_walk_go)
+        GM_Q8   1
+        b       31f
+33:
+        cmp     x9, #GA_GEMMA4                  // gemma4: Q4_K stays Q4_K (the LM head
+        b.ne    32f                             // is a Q4_K matrix; gemma.inc gm_emb
+                                                // reads its rows)
         ldr     x9, [sp, #PL_FMT]
         ADDR    x10, g_gm_embq4
         str     w9, [x10]
@@ -2774,6 +3009,8 @@ gg_plan:
 .Lgp_family:
         cmp     x9, #GA_GEMMA4
         b.eq    .Lgp_gm_fam
+        cmp     x9, #GA_GPTOSS
+        b.eq    .Lgp_go_fam
         mov     w10, #ARCH_LLAMA                // llama.cpp's llama q / k rows: RoPE on pairs
         mov     w11, #(AF_NO_QKNORM | AF_ROPE_PAIRS)
         cmp     x9, #GA_LLAMA
@@ -2837,6 +3074,7 @@ gg_plan:
 23:
         FAIL    gg_e_gscale
 25:
+.Lgp_tokflags:
         ldr     x9, [x20, #GG_PRE]              // llama-bpe, gpt-4o: \p{N}{1,3}
         cmp     x9, #1
         ccmp    x9, #5, #4, ne
@@ -2883,6 +3121,12 @@ gg_plan:
         ldr     x21, [x19, #CTX_VOCAB_SIZE]
         mov     x23, #TN_OUT
         PLAN_SEG 0, 0, x21, x25
+        ldr     x9, [x20, #GG_ARCH]             // gpt-oss: Q8_0 rows whatever the type
+        cmp     x9, #GA_GPTOSS                  // (as the x86 loader's gg_walk_go)
+        b.ne    3f
+        GM_Q8   1
+        b       5f
+3:
         ldr     x9, [sp, #PL_FMT]
         cmp     x9, #2
         b.ne    4f
@@ -2891,6 +3135,7 @@ gg_plan:
         Q6_HEAD                                 // fast mode, Q6_K: the file's rows
         ADDR    x9, g_gg_lmq6
         str     x0, [x9]
+5:
         mov     x0, x21
         mov     x1, x25
         add     x2, x19, #CTX_LM_PTR
@@ -3361,6 +3606,171 @@ gg_plan:
 5:
         FAIL    gg_e_phi3rot
 
+        // ---- gpt-oss: q | k | v and attn_output Q8_0 rows (any type the loader
+        // converts), their biases, the sinks, post_attention_norm as the FFN's
+        // norm; the router F32 with its bias; the experts as qwen35moe's (gate
+        // rows of every expert, then their up rows; down rows), MXFP4 rows as
+        // the file has them (weight type 5), other types Q8_0 rows; their
+        // biases F32 [E][F] / [E][dim]. Layer l is a sliding-window layer when
+        // l is even (llama.cpp's swa pattern 2). Slots: 0 attn_norm, 1
+        // post_attention_norm, 2 q | k | v, 3 attn_output, 4 / 5 the gate / up
+        // biases, 6 / 7 / 9 the q / k / v biases, 8 the down biases, 10 sinks,
+        // 11 the attn_output bias; LT_MOE_SHG the router's bias ----
+.Lgp_go_start:
+        ldr     x9, [x20, #GG_GO]
+        str     w9, [x19, #CTX_MOE_E]
+        ldr     x9, [x20, #GG_GO + 8]
+        str     w9, [x19, #CTX_MOE_K]
+        ldr     x9, [x20, #GG_GO + 16]
+        str     w9, [x19, #CTX_MOE_F]
+.Lgp_go:
+        str     xzr, [x24, #LT_TYPE]
+        str     xzr, [x24, #LT_NPC]
+        add     x9, x27, x28, lsl #1
+        str     x9, [x24, #LT_PROJ_M]
+        str     x27, [x24, #LT_OUT_K]
+        mvn     x9, x22
+        and     x9, x9, #GOF_SWA                // even layers: sliding window
+        str     x9, [x24, #LT_GO_FL]
+        PLAN_VEC 0, x25, 0                      // attn_norm
+        PLAN_VEC K_POST_NORM, x25, 1            // post_attention_norm
+        PLAN_VEC 21, x27, LT_BQ_SLOT            // attn_q.bias
+        PLAN_VEC 22, x28, LT_BK_SLOT            // attn_k.bias
+        PLAN_VEC 23, x28, LT_BV_SLOT            // attn_v.bias
+        PLAN_VEC K_OBIAS, x25, 11               // attn_output.bias
+        ldr     x21, [x19, #CTX_N_HEADS]
+        PLAN_VEC K_SINKS, x21, 10               // attn_sinks.weight
+        PLAN_RUN 0, 4, x27, x25                 // q | k | v: one matrix of Q8_0 rows
+        PLAN_RUN 1, 5, x28, x25
+        PLAN_RUN 2, 6, x28, x25
+        GM_Q8   3
+        add     x0, x27, x28, lsl #1
+        mov     x1, x25
+        add     x2, x24, #LT_SLOT + 2 * 8
+        mov     x3, #3
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_PROJ]
+        mov     w9, #LT_WT_FUSED
+        strb    w9, [x24, #LT_WT_V]
+        PLAN_RUN 0, 7, x25, x27                 // attn_output [dim, q rows]
+        GM_Q8   1
+        mov     x0, x25
+        mov     x1, x27
+        add     x2, x24, #LT_SLOT + 3 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_OUT]
+        ldr     w21, [x19, #CTX_MOE_E]
+        add     x0, x23, #24                    // ffn_gate_inp: F32 [dim, E]
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x25
+        mov     x3, x21
+        mul     x4, x25, x21
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_MOE_ROUTER
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        add     x0, x23, #K_RBIAS               // ffn_gate_inp.bias: F32 [E]
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x21
+        mov     x3, #0
+        lsl     x4, x21, #2
+        bl      gg_tensor
+        lsl     x1, x21, #2
+        add     x2, x24, #LT_MOE_SHG
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        GO_BIAS K_GBIAS, x26, 4                 // ffn_gate_exps.bias: F32 [F, E]
+        GO_BIAS K_UBIAS, x26, 5                 // ffn_up_exps.bias
+        GO_BIAS K_DBIAS, x25, 8                 // ffn_down_exps.bias: F32 [dim, E]
+        // the experts: MXFP4 stacks as their rows are; any other type as qwen35moe's
+        str     x21, [x20, #GG_D2]
+        mul     x27, x26, x21                   // rows of a gate / up stack: E x F
+        ADDR    x10, gg_tens                    // (x27, x28 are q_dim, kv_dim again below)
+        add     x11, x23, #25
+        mov     x12, #TN_SIZE
+        madd    x10, x11, x12, x10
+        ldr     x10, [x10, #TN_TYPE]
+        cmp     x10, #GG_TYPE_MXFP4
+        b.ne    .Lgp_go_q8
+        GO_MXRUN 0, 25, x27, x25                // ffn_gate_exps [dim, F, E]
+        GO_MXRUN 1, 26, x27, x25                // ffn_up_exps
+        mov     x9, #6                          // 6: MXFP4 rows, never repacked
+        str     x9, [sp, #PL_FMT]
+        lsl     x0, x27, #1
+        mov     x1, x25
+        add     x2, x24, #LT_MOE_GU
+        mov     x3, #2
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_GU]
+        mul     x27, x25, x21                   // E x dim rows of F
+        GO_MXRUN 0, 27, x27, x26                // ffn_down_exps [F, dim, E]
+        mov     x9, #6
+        str     x9, [sp, #PL_FMT]
+        b       .Lgp_go_down
+.Lgp_go_q8:
+        PLAN_RUN 0, 25, x27, x25
+        PLAN_RUN 1, 26, x27, x25
+        GM_Q8   2
+        mov     x9, #5                          // 5: Q8_0 rows, never repacked
+        str     x9, [sp, #PL_FMT]
+        lsl     x0, x27, #1
+        mov     x1, x25
+        add     x2, x24, #LT_MOE_GU
+        mov     x3, #2
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_GU]
+        mul     x27, x25, x21
+        PLAN_RUN 0, 27, x27, x26
+        GM_Q8   1
+        mov     x9, #5
+        str     x9, [sp, #PL_FMT]
+.Lgp_go_down:
+        mov     x0, x27
+        mov     x1, x26
+        add     x2, x24, #LT_MOE_DOWN
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_DOWN]
+        str     xzr, [x20, #GG_D2]
+        ldr     x27, [x19, #CTX_Q_DIM]
+        ldr     x28, [x19, #CTX_KV_DIM]
+        add     x24, x24, #LT_STRIDE
+        add     x23, x23, #TN_PER_LAYER
+        add     x22, x22, #1
+        ldr     x9, [x19, #CTX_N_LAYERS]
+        cmp     x22, x9
+        b.lo    .Lgp_go
+        b       .Lgp_emb
+
+        // gpt-oss: the forward pass's own globals (gptoss.inc), the tokenizer's
+        // flags (gpt-4o), the untied head
+.Lgp_go_fam:
+        mov     w10, #ARCH_GPTOSS
+        str     w10, [x19, #CTX_ARCH]
+        mov     w11, #(AF_NO_QKNORM | AF_QKV_BIAS)
+        str     w11, [x19, #CTX_AFLAGS]
+        ADDR    x9, g_go_win
+        ldr     x10, [x20, #GG_GO + 3*8]
+        str     x10, [x9]
+        ADDR    x9, g_go_yarn                   // scaling type, factor, original context,
+        add     x10, x20, #(GG_GO + 4*8)        // beta fast, beta slow
+        mov     x11, #5
+1:
+        ldr     x12, [x10], #8
+        str     x12, [x9], #8
+        subs    x11, x11, #1
+        b.ne    1b
+        ADDR    x9, g_go_ready
+        str     wzr, [x9]
+        ADDR    x9, g_gm_on                     // 2: gpt-oss (its own forward pass)
+        mov     x10, #2
+        str     x10, [x9]
+        b       .Lgp_tokflags
+
         // ---- Qwen3.5: a layer is full attention with an output gate, or Gated DeltaNet ----
 .Lgp35:
         mov     x9, #DESC_STRIDE
@@ -3830,6 +4240,14 @@ gg_add_mat:
         mov     x13, #1
         stp     x13, x3, [x19, #ME_FMT]
         mov     x21, #0
+        cmp     x12, #6                         // 6: MXFP4 rows, never repacked (gpt-oss's
+        b.ne    13f                             // experts): K/2 + K/32 bytes, type 5
+        mov     x20, #5
+        lsr     x9, x1, #1
+        add     x9, x9, x1, lsr #5
+        mov     x21, #1
+        b       1f
+13:
         cmp     x12, #5                         // 5: Q8_0 rows, never repacked (the experts)
         b.ne    12f
         mov     x12, #0
@@ -4544,6 +4962,32 @@ gg_q8_rows:
         ret
         .size gg_q8_rows, . - gg_q8_rows
 
+// gg_mx_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF MXFP4 rows (K/32 blocks of
+// an E8M0 byte and 16 code bytes) to the engine's (mx.inc): the code bytes of
+// the row, then its K/32 scale bytes. No arithmetic. Leaf; clobbers x0-x2,
+// x9-x12, v0.
+        .type gg_mx_rows, %function
+gg_mx_rows:
+        lsr     x9, x3, #5                      // blocks per row
+        cbz     x2, 3f
+1:
+        add     x10, x1, x3, lsr #1             // scale bytes of this row
+        mov     x11, x9
+2:
+        ldrb    w12, [x0]
+        ldur    q0, [x0, #1]
+        add     x0, x0, #17
+        str     q0, [x1], #16
+        strb    w12, [x10], #1
+        subs    x11, x11, #1
+        b.ne    2b
+        mov     x1, x10
+        subs    x2, x2, #1
+        b.ne    1b
+3:
+        ret
+        .size gg_mx_rows, . - gg_mx_rows
+
 // gg_q6_keep(x0 src, x1 dst, x2 rows, x3 K): Q6_K rows as they are (fast
 // mode's copies). Leaf; clobbers x0-x2, x9, v0, v1.
         .type gg_q6_keep, %function
@@ -4973,8 +5417,9 @@ gg_tokenizer:
         b.ne    17b
         ldp     x9, x28, [x20, #GG_MG_OFF]
         str     x9, [x20, #GG_POS]
-        mov     x10, #((MODEL_HT_MASK + 1) / 4 * 3) // three quarters full at most: probing stays
-                                                // short (Llama 3: 280,147 merges, 53%)
+        mov     x10, #((MODEL_HT_MASK + 1) / 8 * 7) // seven eighths full at most: probing stays
+                                                // short enough (Llama 3: 280,147 merges, 53%;
+                                                // gpt-oss: 446,189, 85%)
         cmp     x28, x10
         b.ls    18f
         FAIL    gg_e_merges
@@ -5699,6 +6144,12 @@ gg_tpl_compile:
         stp     x9, x0, [x23], #16
         b       5f
 4:
+        cmp     w9, #'D'                        // today's date (tok_tpl_items)
+        b.ne    41f
+        mov     x9, #3
+        stp     x9, xzr, [x23], #16
+        b       5f
+41:
         mov     x9, #2
         add     x10, x22, #1
         stp     x9, x10, [x23], #16
@@ -5789,6 +6240,9 @@ gg_tpl_rules:
         .byte   12                              // Gemma 4 without it (earlier templates)
         NEEDLE  "<|turn>"
         NEEDLE  "<turn|>"
+        .byte   13                              // gpt-oss: the harmony format
+        NEEDLE  "<|start|>"
+        NEEDLE  "<|channel|>"
         .byte   0
         .text
 
@@ -6028,6 +6482,27 @@ gg_k124:        .asciz  "gemma4.expert_count"
 gg_k125:        .asciz  "gemma4.expert_used_count"
 gg_k126:        .asciz  "gemma4.expert_feed_forward_length"
 gg_s_gemma4:    .ascii  "gemma4"
+gg_k127:        .asciz  "gpt-oss.block_count"           // keys 1..9 of a gpt-oss file
+gg_k128:        .asciz  "gpt-oss.context_length"
+gg_k129:        .asciz  "gpt-oss.embedding_length"
+gg_k130:        .asciz  "gpt-oss.feed_forward_length"
+gg_k131:        .asciz  "gpt-oss.attention.head_count"
+gg_k132:        .asciz  "gpt-oss.attention.head_count_kv"
+gg_k133:        .asciz  "gpt-oss.attention.key_length"
+gg_k134:        .asciz  "gpt-oss.attention.layer_norm_rms_epsilon"
+gg_k135:        .asciz  "gpt-oss.rope.freq_base"
+gg_k136:        .asciz  "gpt-oss.expert_count"          // keys 136..145: gpt-oss only (GG_GO)
+gg_k137:        .asciz  "gpt-oss.expert_used_count"
+gg_k138:        .asciz  "gpt-oss.expert_feed_forward_length"
+gg_k139:        .asciz  "gpt-oss.attention.sliding_window"
+gg_k140:        .asciz  "gpt-oss.rope.scaling.type"
+gg_k141:        .asciz  "gpt-oss.rope.scaling.factor"
+gg_k142:        .asciz  "gpt-oss.rope.scaling.original_context_length"
+gg_k143:        .asciz  "gpt-oss.rope.scaling.yarn_beta_fast"
+gg_k144:        .asciz  "gpt-oss.rope.scaling.yarn_beta_slow"
+gg_k145:        .asciz  "gpt-oss.attention.value_length"
+gg_s_gptoss:    .ascii  "gpt-oss"
+gg_s_yarn:      .ascii  "yarn"
 // texts of the template tokens of a Qwen3.5 file, in the order of the v3
 // header fields: 16 bytes each, the length first
         .balign 16
@@ -6105,6 +6580,12 @@ gg_x44:         .asciz  "ssm_in.weight"                 // qwen3next (older file
 gg_s_qwen3next: .ascii  "qwen3next"
 gg_s_think:     .byte   7
                 .ascii  "<think>"
+gg_x45:         .asciz  "attn_output.bias"              // gpt-oss
+gg_x46:         .asciz  "attn_sinks.weight"
+gg_x47:         .asciz  "ffn_gate_inp.bias"
+gg_x48:         .asciz  "ffn_gate_exps.bias"
+gg_x49:         .asciz  "ffn_up_exps.bias"
+gg_x50:         .asciz  "ffn_down_exps.bias"
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
@@ -6137,6 +6618,8 @@ gg_type_names:
         .asciz  "Q6_K"
         .byte   30
         .asciz  "BF16"
+        .byte   39
+        .asciz  "MXFP4"
         .byte   0xFF
 gg_m_key1:      .asciz  "error: GGUF metadata key "
 gg_m_key2:      .asciz  " is missing or has an unexpected type"
@@ -6173,7 +6656,9 @@ gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 e
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
 gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)\n"
-gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini)\n"
+gg_e_template2: .asciz  "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss)\n"
+gg_e_gomoe:     .asciz  "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 32 up to 4096)\n"
+gg_e_goshape:   .asciz  "error: gpt-oss shapes the engine does not run (head width, sliding window, RoPE scaling)\n"
 gg_e_gscale:    .asciz  "error: GGUF granite scales must be positive numbers\n"
 gg_e_ropescale: .asciz  "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported\n"
 gg_e_tplspecial: .asciz "error: GGUF tokenizer: a token the chat template needs is not in the vocabulary\n"
@@ -6184,7 +6669,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
         .global gg_conv
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
-        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep
+        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -6202,6 +6687,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     gg_d_f16, 0, 64, 32, 0          // F16
         FMT     gg_d_bf16, 0, 64, 32, 0         // BF16
         FMT     0, 0, 210, 256, 208             // Q6_K kept (fast mode)
+        FMT     0, 0, 17, 32, 0                 // MXFP4 kept (gpt-oss's experts)
 gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, gg_k8, gg_k9
                 .quad   gg_k10, gg_k11, gg_k12, gg_k13, gg_k14, gg_k15, gg_k16, gg_k17, gg_k18, gg_k19
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
@@ -6214,12 +6700,14 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k90, gg_k91, gg_k92, gg_k93, gg_k94, gg_k95, gg_k96, gg_k97, gg_k98, gg_k99
                 .quad   gg_k100, gg_k101, gg_k102, gg_k103, gg_k104, gg_k105, gg_k106, gg_k107, gg_k108, gg_k109
                 .quad   gg_k110, gg_k111, gg_k112, gg_k113, gg_k114, gg_k115, gg_k116, gg_k117, gg_k118, gg_k119
-                .quad   gg_k120, gg_k121, gg_k122, gg_k123, gg_k124, gg_k125, gg_k126, 0
+                .quad   gg_k120, gg_k121, gg_k122, gg_k123, gg_k124, gg_k125, gg_k126, gg_k127, gg_k128, gg_k129
+                .quad   gg_k130, gg_k131, gg_k132, gg_k133, gg_k134, gg_k135, gg_k136, gg_k137, gg_k138, gg_k139
+                .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
                 .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
-                .quad   gg_x41, gg_x42, gg_x43, gg_x44, 0
+                .quad   gg_x41, gg_x42, gg_x43, gg_x44, gg_x45, gg_x46, gg_x47, gg_x48, gg_x49, gg_x50, 0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)

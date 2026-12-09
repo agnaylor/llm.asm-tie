@@ -529,7 +529,8 @@ ctx_alloc_arena:
         ldr     x10, [x19, #CTX_KV_DIM]
         ADDR    x11, g_gm_on                    // Gemma 4: layers 0 .. S - 1 only (the rest
         ldr     x11, [x11]                      // read theirs), each place holding a global
-        cbz     x11, 1f                         // layer's wider rows too (gemma.inc)
+        cmp     x11, #1                         // layer's wider rows too (gemma.inc; not
+        b.ne    1f                              // gpt-oss, 2)
         ADDR    x11, g_gm_s
         ldr     x9, [x11]
         ldr     x11, [x19, #CTX_MAX_SEQ]
@@ -1451,9 +1452,9 @@ model_free:
 
         .type transformer_forward, %function
 transformer_forward:
-        adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc)
-        ldr     x9, [x9, :lo12:g_gm_on]
-        cbnz    x9, gemma_forward
+        adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc), gpt-oss (2:
+        ldr     x9, [x9, :lo12:g_gm_on]         // gptoss.inc)
+        cbnz    x9, .Ltf_own
         stp     x29, x30, [sp, #-TF_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -1885,6 +1886,11 @@ transformer_forward:
         .global tfb_init
         .global tfb_swap
         .global transformer_forward_batch
+
+.Ltf_own:
+        cmp     x9, #2
+        b.eq    gptoss_forward
+        b       gemma_forward
 
         .type tfb_swap, %function
 tfb_swap:
@@ -2912,7 +2918,15 @@ tfb_verify:
         str     x1, [sp, #40]
         mov     x0, x19
         mov     x2, x21
+        adrp    x9, g_gm_on                     // 2: gpt-oss (gptoss.inc)
+        ldr     x9, [x9, :lo12:g_gm_on]
+        cmp     x9, #2
+        b.ne    4f
+        bl      gptoss_chunk
+        b       5f
+4:
         bl      gemma_chunk
+5:
         ldr     x1, [sp, #40]
         add     x19, x19, x1, lsl #2
         add     x21, x21, x1
@@ -3346,6 +3360,8 @@ tfb_kvb:   .skip  8
 ga_pair:  .skip  8
 g_att_lo: .skip  8                              // ga_attend: the first position attended (0:
 g_att_c0: .skip  8                              // from the start), its chunk (gemma.inc)
+g_att_sink: .skip 8                             // ga_attend: f32 per head, the attention sinks
+                                                // (gpt-oss: gptoss.inc), 0: none
 ga_blk:   .skip  8                              // ga_attend: items of ga_block_range
 ga_nchunk: .skip 8                              // ga_attend: chunks of ATT_CHUNK positions (0: none)
 tfb_nolm: .skip  8
@@ -3851,7 +3867,8 @@ deltanet_heads_range:
         .equ    GA_HSTR,   312          // the slot stride of a head,
         .equ    GA_NCH,    320          // this sequence's chunk count
         .equ    GA_RB,     328          // bytes of a cached row (head_bytes; half with --kv f16)
-        .equ    GA_FRAME,  336
+        .equ    GA_SML,    336          // g_att_sink, one chunk: the softmax's max and sum
+        .equ    GA_FRAME,  352
 
         .equ    GA_LEFT, 8                      // offset of the count after o (head_bytes)
 
@@ -3884,6 +3901,7 @@ deltanet_heads_range:
         ldr     x1, [sp, #GA_OUTB]
         madd    x1, \hreg, x20, x1              // out of head hreg
         ldr     x2, [sp, #GA_NCH]
+        mov     x3, \hreg
         bl      ga_merge
 .Lgd_skip\@:
 .endm
@@ -3906,6 +3924,8 @@ gqa_attn_range:
         b.eq    moe_range                       // attention's is (gqa_ratio << 32) | scale)
         cmp     x2, #3                          // packed 3: a Gemma 4 experts job (gemma.inc)
         b.eq    gm_range
+        cmp     x2, #4                          // packed 4: a gpt-oss job (gptoss.inc)
+        b.eq    go_range
         stp     x29, x30, [sp, #-GA_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -4121,6 +4141,12 @@ gqa_attn_range:
         ldr     x9, [sp, #GA_ML]
         cmp     x9, #0
         csel    x2, xzr, x2, eq
+        cbnz    x9, .Lga_sm                     // attention sinks (gpt-oss), one chunk:
+        adrp    x10, g_att_sink                 // the max and the sum into GA_SML
+        ldr     x10, [x10, :lo12:g_att_sink]
+        cbz     x10, .Lga_sm
+        add     x2, sp, #GA_SML
+.Lga_sm:
         bl      softmax_ml_avx2
 
         // Zero the output (32-byte chunks as x86)
@@ -4170,6 +4196,31 @@ gqa_attn_range:
         b       5b
 6:
         ldr     x26, [sp, #GA_HEAD]
+        // attention sinks (gpt-oss), one chunk: the head's output times
+        // S / (S + expf(sink_h - M)), M and S the softmax's max and sum (with
+        // chunks ga_merge adds the sink's term to its sum)
+        ldr     x9, [sp, #GA_ML]
+        cbnz    x9, .Lga_nosink
+        adrp    x10, g_att_sink
+        ldr     x10, [x10, :lo12:g_att_sink]
+        cbz     x10, .Lga_nosink
+        ldr     s0, [x10, x26, lsl #2]
+        ldr     s1, [sp, #GA_SML]
+        fsub    s0, s0, s1
+        bl      fast_expf_scalar
+        ldr     s1, [sp, #(GA_SML + 4)]
+        fadd    s2, s1, s0
+        fdiv    s1, s1, s2
+        ldr     x9, [sp, #GA_O0]
+        mov     x10, #0
+.Lga_sk:
+        ldr     q2, [x9, x10]
+        fmul    v2.4s, v2.4s, v1.s[0]
+        str     q2, [x9, x10]
+        add     x10, x10, #16
+        cmp     x10, x20
+        b.lo    .Lga_sk
+.Lga_nosink:
         GA_DONE x26
 .Lga_next:
         add     x21, x21, #1
@@ -4533,6 +4584,7 @@ gqa_attn_range:
         ldr     x1, [x9, x28, lsl #3]
         madd    x1, \hreg, x20, x1              // out of head hreg
         mov     x2, x22
+        mov     x3, \hreg
         bl      ga_merge
 .Lgbd_skip\@:
 .endm
@@ -6039,11 +6091,13 @@ ga_left_init:
 // ----------------------------------------------------------------------------
         .type ga_merge, %function
 ga_merge:
-        stp     x29, x30, [sp, #-64]!
+        stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x23, [sp, #32]
         stp     x25, x26, [sp, #48]
+        str     x22, [sp, #64]
+        mov     x22, x3                         // the head (g_att_sink)
         ADDR    x9, g_ctx
         ldr     x20, [x9, #CTX_HEAD_DIM]
         lsl     x20, x20, #2                    // head_bytes
@@ -6084,6 +6138,15 @@ ga_merge:
         add     x26, x26, #1
         b       3b
 4:
+        // attention sinks (gpt-oss): L += expf(sink_h - M)
+        adrp    x9, g_att_sink
+        ldr     x9, [x9, :lo12:g_att_sink]
+        cbz     x9, 41f
+        ldr     s0, [x9, x22, lsl #2]
+        fsub    s0, s0, s16
+        bl      fast_expf_scalar
+        fadd    s17, s17, s0
+41:
         // a_c = w_c / L
         add     x11, x19, x20
         mov     x26, #0
@@ -6119,10 +6182,11 @@ ga_merge:
         add     x10, x10, #32
         cmp     x10, x20
         b.lo    7b
+        ldr     x22, [sp, #64]
         ldp     x25, x26, [sp, #48]
         ldp     x21, x23, [sp, #32]
         ldp     x19, x20, [sp, #16]
-        ldp     x29, x30, [sp], #64
+        ldp     x29, x30, [sp], #80
         ret
         .size ga_merge, . - ga_merge
 
@@ -6405,3 +6469,4 @@ g_q4mw: .skip   8                               // weight type 4: the Q4_K rows 
 g_q6split: .skip 8                              // ... its first Q6_K row (at g_q6w + row * row bytes)
 
         .include "gemma.inc"
+        .include "gptoss.inc"

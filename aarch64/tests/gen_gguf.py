@@ -780,7 +780,7 @@ def main():
                         "error: GGUF file asks for RoPE scaling (rope.scaling.type), which is not supported"),
         "bad-gr-template": (dict(template=gtpl.replace(b"<|end_of_text|> '", b"<|end_of_text|>\\n'")),
                             "error: the chat template in the GGUF file is none the engine knows (Llama 3, ChatML, "
-                            "DeepSeek-R1, Mistral, Granite, Phi-4-mini)"),
+                            "DeepSeek-R1, Mistral, Granite, Phi-4-mini, gpt-oss)"),
     }
     for name, (kw, line) in bad_arch.items():
         kw.setdefault("arch", b"llama" if name.startswith("bad-sm") else b"granite")
