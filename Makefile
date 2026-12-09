@@ -2535,6 +2535,32 @@ test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGE
 		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
 		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast"
 
+# Nemotron 3 Nano (GGUF nemotron_h: each layer one Mamba-2, attention or ReLU^2 FFN block;
+# nemotron_h_moe: sigmoid-routed experts in the FFN blocks): small generated files
+# (aarch64/tests/nemotron_test.py) against scripts/arch_ref.py: logits after prompts of 5, 17
+# and 40 tokens (Q5_0 / Q8_0 and Q4_K / Q6_K matrices), the same bytes at 1 and 3 threads, one
+# token at a time and in chunks, and from every exact binary given; token ids (tekken, pixtral,
+# BOS), chat ids, refusals.
+#   make test-nemotron-a64         exact and fast builds (under qemu on x86 hosts)
+#   make test-nemotron-x86         the x86 engine
+#   make test-nemotron-cross       x86-64 host: the x86 engine and the ARM exact and run-time
+#                                  builds (exact mode), byte for byte
+.PHONY: test-nemotron-a64 test-nemotron-x86 test-nemotron-cross
+test-nemotron-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) $(NEMOTRON_TEST_ARGS)
+
+test-nemotron-x86: $(TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
+		--bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
+
+test-nemotron-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-cross --run "$(A64_RUN)" \
+		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
+		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
+
 # Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
 # softcapping, a BPE vocabulary with merges; one of Q4_K, Q5_K and Q6_K matrices) against a
 # NumPy forward pass of llama.cpp's graph (aarch64/tests/gemma_test.py): token ids, chat ids,
