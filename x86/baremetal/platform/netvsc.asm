@@ -53,6 +53,12 @@
 
 extern vmbus_init, vmbus_find, vmbus_open, vmbus_gpadl, vmbus_write, vmbus_peek, vmbus_next
 extern plat_alloc, plat_clock_ns, k_memcpy, k_memset, kputs, kputu, kputx
+%ifdef BM_CVM
+extern hv_alloc_shared, g_cvm_low               ; buffers the host reads and writes
+%define NV_ALLOC hv_alloc_shared
+%else
+%define NV_ALLOC plat_alloc
+%endif
 
 section .text
 global netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac
@@ -164,6 +170,9 @@ nv_rndis_req:
     mov     [rsp + 24], r12d            ; length
     mov     dword [rsp + 28], 0         ; offset in the page
     mov     rax, [rbx + NV_CTL]
+%ifdef BM_CVM
+    and     rax, [rel g_cvm_low]        ; the GPA, not its shared alias
+%endif
     shr     rax, 12
     mov     [rsp + 32], rax
     mov     edi, NVSP_RNDIS_PKT
@@ -691,7 +700,7 @@ netvsc_probe:
     ; u32 num_sections, {u32 offset, u32 sub_alloc_size,
     ; u32 num_sub_allocs, u32 end_offset}} ----
     mov     edi, RECV_BYTES
-    call    plat_alloc
+    call    NV_ALLOC
     test    rax, rax
     jz      .mem
     mov     [rbx + NV_RECV], rax
@@ -720,7 +729,7 @@ netvsc_probe:
     ; ---- send buffer: {u32 gpadl, u16 id 0}; answer {u32 status,
     ; u32 section_size} ----
     mov     edi, SEND_BYTES
-    call    plat_alloc
+    call    NV_ALLOC
     test    rax, rax
     jz      .mem
     mov     [rbx + NV_SEND], rax
@@ -777,7 +786,7 @@ netvsc_probe:
     ; ---- RNDIS: every message is {u32 type, u32 length, u32 request id,
     ; ...}; a completion repeats the id and has a status of 0 ----
     mov     edi, 4096
-    call    plat_alloc
+    call    NV_ALLOC
     test    rax, rax
     jz      .mem
     mov     [rbx + NV_CTL], rax

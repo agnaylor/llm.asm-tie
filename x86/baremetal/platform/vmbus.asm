@@ -71,10 +71,37 @@
 
 extern hv_hvc, hv_hypercall_page, plat_alloc, plat_clock_ns, k_memcpy, k_memset, k_memeq
 extern kputs, kputu, kputx, cfg_num, g_cfg
+%ifdef BM_CVM
+; an isolated guest (cvm.asm): SynIC registers, HvPostMessage and
+; HvSignalEvent through the GHCB page, shared memory at GPA + vTOM
+extern cvm_init, cvm_ghcb_msr, cvm_hvcall, cvm_share, cvm_alias, g_cvm_on, g_cvm_low
+%endif
 
 section .text
 global hv_detect, hv_delay, vmbus_init, vmbus_find, vmbus_gpadl, vmbus_open
 global vmbus_write, vmbus_peek, vmbus_next
+%ifdef BM_CVM
+global hv_alloc_shared
+
+; hv_alloc_shared(rdi = bytes) -> rax = memory the host reads and writes,
+; zeroed, or 0: cvm_share's shared alias in an isolated guest, else plat_alloc
+hv_alloc_shared:
+    cmp     qword [rel g_cvm_on], 0
+    jne     cvm_share
+    jmp     plat_alloc
+
+; hv_synic(edi = MSR) -> rax = 1 for a SynIC register the hypervisor holds
+; in an isolated guest (SCONTROL .. SINT15)
+hv_synic:
+    xor     eax, eax
+    cmp     qword [rel g_cvm_on], 0
+    je      .r
+    lea     ecx, [rdi - MSR_SCONTROL]
+    cmp     ecx, 0x1F
+    ja      .r
+    inc     eax
+.r: ret
+%endif
 
 ; hv_detect() -> rax = 1 on Hyper-V
 hv_detect:
@@ -119,18 +146,105 @@ hv_detect:
 
 ; hv_wrmsr(edi = MSR, rsi = value); hv_rdmsr(edi = MSR) -> rax
 hv_wrmsr:
+%ifdef BM_CVM
+    call    hv_synic
+    test    eax, eax
+    jz      .native
+    push    rdi
+    push    rsi
+    sub     rsp, 8
+    mov     edx, 1
+    call    cvm_ghcb_msr
+    add     rsp, 8
+    pop     rsi
+    pop     rdi
+    lea     eax, [rdi - 0x40000090]     ; a SINT: natively too, with the proxy
+    cmp     eax, 15                     ; bit ([linux] hv_set_non_nested_msr)
+    ja      .done
+    bts     rsi, 20
+.native:
+%endif
     mov     ecx, edi
     mov     rax, rsi
     mov     rdx, rsi
     shr     rdx, 32
     wrmsr
+%ifdef BM_CVM
+.done:
+%endif
     ret
 hv_rdmsr:
+%ifdef BM_CVM
+    call    hv_synic
+    test    eax, eax
+    jz      .native
+    xor     esi, esi
+    xor     edx, edx
+    jmp     cvm_ghcb_msr
+.native:
+%endif
     mov     ecx, edi
     rdmsr
     shl     rdx, 32
     or      rax, rdx
     ret
+
+%ifdef BM_CVM
+; hv_overlay(edi = MSR_SIMP or MSR_SIEFP) -> rax = the page at its shared
+; alias, now enabled in the hypervisor's SynIC, or 0. The hypervisor names
+; the page (its GPA, the vTOM bit masked as [linux] does); if it names none,
+; a host-visible page of ours is given, without vTOM.
+hv_overlay:
+    push    rbx
+    push    r12
+    push    r13
+    mov     ebx, edi
+    call    hv_rdmsr
+    mov     r12, rax
+    mov     rdi, rax
+    and     rdi, ~0xFFF
+    and     rdi, [rel g_cvm_low]
+    jz      .own
+    call    cvm_alias
+    test    rax, rax
+    jz      .r
+    mov     r13, rax
+    mov     rsi, r12
+    jmp     .w
+.own:
+    mov     edi, 4096
+    call    cvm_share
+    test    rax, rax
+    jz      .r
+    mov     r13, rax
+    mov     rsi, rax
+    and     rsi, [rel g_cvm_low]
+    mov     rax, r12
+    and     eax, 0xFFE
+    or      rsi, rax
+.w: or      rsi, 1
+    push    rsi
+    sub     rsp, 8
+    KPUTS   "cvm: msr 0x"
+    mov     edi, ebx
+    call    kputx
+    KPUTS   " read 0x"
+    mov     rdi, r12
+    call    kputx
+    KPUTS   ", written 0x"
+    mov     rdi, [rsp + 8]
+    call    kputx
+    KPUTS   `\n`
+    add     rsp, 8
+    pop     rsi
+    mov     edi, ebx
+    call    hv_wrmsr
+    mov     rax, r13
+.r: pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
 
 ; hv_delay(rdi = nanoseconds): busy wait
 hv_delay:
@@ -169,10 +283,23 @@ hv_post:
     mov     rsi, r12
     mov     rdx, r13
     call    k_memcpy
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_on], 0     ; [linux] hv_post_message: the whole
+    je      .hvc                        ; 256-byte input through the GHCB
+    mov     edi, HVCALL_POST_MESSAGE
+    mov     rsi, rbx
+    mov     edx, 256
+    call    cvm_hvcall
+    jmp     .st
+.hvc:
+%endif
     mov     edi, HVCALL_POST_MESSAGE
     mov     rsi, rbx
     xor     edx, edx
     call    hv_hvc
+%ifdef BM_CVM
+.st:
+%endif
     movzx   ebp, ax
     test    ebp, ebp
     jz      .done
@@ -338,6 +465,11 @@ vmbus_init:
     mov     rdi, [rax + CFG_TRACE]
     call    cfg_num
     mov     [rbx + HV_TRACE], rax
+%ifdef BM_CVM
+    call    cvm_init                    ; 0: not isolated, nothing changes
+    test    rax, rax
+    js      .state
+%endif
     mov     qword [rbx + HV_GPADL], FIRST_GPADL
     mov     edi, 7 * 4096
     call    plat_alloc
@@ -362,6 +494,15 @@ vmbus_init:
     mov     edi, MSR_GUEST_OS_ID
     mov     rsi, 0x8100000606000000
     call    hv_wrmsr
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_on], 0     ; [linux] hyperv_init: with a paravisor
+    je      .osid                       ; the hypervisor is told too (GHCB)
+    mov     edi, MSR_GUEST_OS_ID
+    mov     rsi, 0x8100000606000000
+    mov     edx, 1
+    call    cvm_ghcb_msr
+.osid:
+%endif
     mov     edi, MSR_HYPERCALL
     call    hv_rdmsr
     and     eax, 0xFFE                  ; reserved bits kept
@@ -401,6 +542,30 @@ vmbus_init:
     mov     rdi, [rbx + HV_VP]
     call    kputu
 
+%ifdef BM_CVM
+    ; isolated: monitor pages host-visible; the message and event pages the
+    ; hypervisor's own ([linux] hv_synic_enable_regs with a paravisor)
+    cmp     qword [rel g_cvm_on], 0
+    je      .simp_own
+    mov     edi, 2 * 4096
+    call    cvm_share
+    test    rax, rax
+    jz      .cvm_mem
+    mov     [rbx + HV_MON], rax
+    mov     edi, MSR_SIMP
+    call    hv_overlay
+    test    rax, rax
+    jz      .cvm_mem
+    mov     [rbx + HV_SIMP], rax
+    mov     edi, MSR_SIEFP
+    call    hv_overlay
+    test    rax, rax
+    jnz     .sint
+.cvm_mem:
+    KPUTS   `\nhyperv: no shared memory for the SynIC pages\n`
+    jmp     .state
+.simp_own:
+%endif
     mov     edi, MSR_SIMP
     call    hv_rdmsr
     and     eax, 0xFFE
@@ -417,6 +582,9 @@ vmbus_init:
     or      rsi, 1
     mov     edi, MSR_SIEFP
     call    hv_wrmsr
+%ifdef BM_CVM
+.sint:
+%endif
     mov     edi, MSR_SINT2              ; vector, unmasked, no auto EOI
     call    hv_rdmsr
     and     rax, ~0x300FF
@@ -434,6 +602,32 @@ vmbus_init:
     mov     edi, HV_VECTOR
     call    kputu
     KPUTS   `\n`
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_on], 0     ; what the hypervisor's SynIC now holds
+    je      .synic_done
+    KPUTS   "cvm: synic scontrol 0x"
+    mov     edi, MSR_SCONTROL
+    call    hv_rdmsr
+    mov     rdi, rax
+    call    kputx
+    KPUTS   " simp 0x"
+    mov     edi, MSR_SIMP
+    call    hv_rdmsr
+    mov     rdi, rax
+    call    kputx
+    KPUTS   " siefp 0x"
+    mov     edi, MSR_SIEFP
+    call    hv_rdmsr
+    mov     rdi, rax
+    call    kputx
+    KPUTS   " sint2 0x"
+    mov     edi, MSR_SINT2
+    call    hv_rdmsr
+    mov     rdi, rax
+    call    kputx
+    KPUTS   `\n`
+.synic_done:
+%endif
 
     ; ---- INITIATE_CONTACT, newest version first ----------------------------
     ; [linux] struct vmbus_channel_initiate_contact: header 8, u32 version,
@@ -477,6 +671,24 @@ vmbus_init:
     mov     rdi, r14
     mov     esi, 40
     call    hv_post
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_on], 0     ; trace: the hypervisor's answer
+    je      .posted
+    cmp     qword [rbx + HV_TRACE], 0
+    je      .posted
+    push    rax
+    sub     rsp, 8
+    KPUTS   "cvm: INITIATE_CONTACT 0x"
+    mov     edi, ebp
+    call    kputx
+    KPUTS   " status 0x"
+    mov     rdi, [rsp + 8]
+    call    kputx
+    KPUTS   `\n`
+    add     rsp, 8
+    pop     rax
+.posted:
+%endif
     test    eax, eax
     jnz     .ver                        ; (18: no such connection on this host)
     mov     edi, MSG_VERSION_RESPONSE
@@ -579,6 +791,9 @@ vmbus_gpadl:
     ENTER   16
     mov     r12, rdi
     mov     r13, rsi
+%ifdef BM_CVM
+    and     r13, [rel g_cvm_low]        ; the GPA, not its shared alias
+%endif
     shr     r13, 12                     ; first frame number
     mov     r14, rdx
     shr     r14, 12                     ; pages
@@ -690,7 +905,11 @@ vmbus_open:
     mov     r15, rcx
     lea     rdi, [r14 + r15]
     shl     rdi, 12
+%ifdef BM_CVM
+    call    hv_alloc_shared
+%else
     call    plat_alloc
+%endif
     test    rax, rax
     jz      .fail
     mov     rbx, rax                    ; ring to the host
@@ -781,6 +1000,17 @@ vmbus_signal:
     and     eax, 31
     lock bts dword [rcx], eax
 .sig:
+%ifdef BM_CVM
+    cmp     qword [rel g_cvm_on], 0     ; [linux] vmbus_set_event: the 8-byte
+    je      .fast                       ; input through the GHCB, not fast
+    lea     rsi, [rdi + CH_SIG]
+    mov     edi, HVCALL_SIGNAL_EVENT
+    mov     edx, 8
+    call    cvm_hvcall
+    add     rsp, 8
+    ret
+.fast:
+%endif
     mov     rsi, [rdi + CH_SIG]
     mov     edi, HVCALL_SIGNAL_EVENT | HV_FAST
     xor     edx, edx

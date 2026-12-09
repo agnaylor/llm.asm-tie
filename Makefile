@@ -2957,6 +2957,30 @@ $(BMX_BUILD)/probe/BOOTX64.EFI: $(BMX_BUILD)/probe/image.elf
 baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/probe/disk.img $< $(BMX_CFG)
 
+# The Azure confidential VM image: the platform assembled with BM_CVM (cvm.asm:
+# VMBus through the GHCB page and host-visible memory under an SEV-SNP
+# paravisor). Release images are built without it.
+#   make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
+#     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm,$(BMX_BUILD)/platform-cvm/$(o).o)
+$(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM $< -o $@
+define BMX_CVM_RULES
+$(BMX_BUILD)/cvm-$(1)/image.elf: $$(BMX_CVM_OBJS) $$(BMX_ENG_$(1)) $$(BMX_DIR)/platform/link.ld
+	@mkdir -p $$(dir $$@)
+	$$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $$(BMX_DIR)/platform/link.ld $$(BMX_CVM_OBJS) $$(BMX_ENG_$(1)) -o $$@
+$(BMX_BUILD)/cvm-$(1)/BOOTX64.EFI: $(BMX_BUILD)/cvm-$(1)/image.elf
+	$$(X86_OBJCOPY) -O binary $$< $$@
+	truncate -s %4096 $$@
+endef
+$(foreach t,echo asmllm,$(eval $(call BMX_CVM_RULES,$(t))))
+.PHONY: baremetal-image-x86-cvm
+baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
+	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img $< $(BMX_CFG) \
+		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)
+
 baremetal-image-x86: $(BMX_EFI)
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG) \
 		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)
