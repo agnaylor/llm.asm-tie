@@ -89,9 +89,9 @@ FROM scratch AS engine-bin
 COPY --from=engine /out/asm-llm /asm-llm
 
 # ---- (c) front end: static Go binary, cross-compiled on the build platform ----
-# ATTEST=1 builds it with -tags attest: TPM attestation
-# (docs/ATTESTATION.md, scripts/tie build --attest). Default 0: standard
-# library only, no TPM code in the image.
+# ATTEST=1 builds it with -tags attest: attestation (vTPM, SEV-SNP;
+# docs/ATTESTATION.md, scripts/tie build --attest). Default 0: standard
+# library only, no attestation code in the image.
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS frontend
 ARG TARGETOS
 ARG TARGETARCH

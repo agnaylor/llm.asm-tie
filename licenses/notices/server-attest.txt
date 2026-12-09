@@ -1,5 +1,16 @@
   Built with attestation (scripts/tie build --attest), it also links:
   github.com/google/go-tpm: License: Apache-2.0 (APACHE-2.0.TXT).
   Copyright (c) 2018, Google LLC. No NOTICE file.
-  golang.org/x/sys: License: BSD-3-Clause (GO-LICENSE.TXT, the same text).
+  github.com/google/go-sev-guest: License: Apache-2.0 (APACHE-2.0.TXT).
+  Copyright 2022 Google LLC. No NOTICE file.
+  github.com/google/go-configfs-tsm: License: Apache-2.0 (APACHE-2.0.TXT).
+  Copyright 2023 Google LLC. No NOTICE file.
+  github.com/google/logger: License: Apache-2.0 (APACHE-2.0.TXT).
+  Copyright 2016 Google Inc. No NOTICE file.
+  github.com/google/uuid: License: BSD-3-Clause (GO-LICENSE.TXT, the same
+  terms). Copyright (c) 2009,2014 Google Inc.
+  go.uber.org/multierr: License: MIT (the text in MIT-LLMASM.TXT).
+  Copyright (c) 2017-2021 Uber Technologies, Inc.
+  golang.org/x/sys, golang.org/x/crypto, google.golang.org/protobuf:
+  License: BSD-3-Clause (GO-LICENSE.TXT, the same text).
   Copyright 2009 The Go Authors.

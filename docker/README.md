@@ -146,7 +146,7 @@ Variables: `IMAGE` (default `asm-llm`; the full `registry/name:tag` for the
 `-multi` targets), `TAG` (`latest`), `WEIGHTS`, `PLATFORM` (host platform),
 `PLATFORMS` (`linux/amd64,linux/arm64`), `OCI_OUT`, `FAST_Q8` (x86: 1 INT8
 kernel, 0 FP32 activations), `Q8_VARIANT` (ARM fast kernel, `rt`), `HF_DOWNLOAD` (0), `ATTEST`
-(0; 1 builds the server with TPM attestation, [ATTESTATION.md](../docs/ATTESTATION.md)), `DOCKER_FLAGS`
+(0; 1 builds the server with attestation, [ATTESTATION.md](../docs/ATTESTATION.md)), `DOCKER_FLAGS`
 (extra build flags). The same without make:
 
 ```bash

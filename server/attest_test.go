@@ -14,8 +14,8 @@ func TestAttestOffByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Attest || c.AttestPCR != 15 || c.AttestTPM != "/dev/tpmrm0" {
-		t.Fatalf("defaults: attest %v pcr %d tpm %q", c.Attest, c.AttestPCR, c.AttestTPM)
+	if c.Attest || c.AttestPCR != 15 || c.AttestTPM != "/dev/tpmrm0" || c.AttestPlatform != "auto" {
+		t.Fatalf("defaults: attest %v pcr %d tpm %q platform %q", c.Attest, c.AttestPCR, c.AttestTPM, c.AttestPlatform)
 	}
 }
 
@@ -29,6 +29,9 @@ func TestAttestConfig(t *testing.T) {
 			t.Errorf("TIE_RECEIPTS: %v", err)
 		}
 	})
+	if _, _, err := parseConfig([]string{"-attest-platform", "nitro"}, io.Discard); err == nil {
+		t.Error("attest-platform nitro accepted")
+	}
 	for _, p := range []string{"7", "16", "23"} {
 		if _, _, err := parseConfig([]string{"-attest", "-attest-pcr", p}, io.Discard); err == nil {
 			t.Errorf("attest-pcr %s accepted", p)

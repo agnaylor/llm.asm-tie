@@ -1,12 +1,15 @@
 // Package attest is the evidence that a TIE server is running a given
-// engine and model: measurements recorded in the machine's TPM (on a
-// confidential VM, its virtual TPM) once per start, among them the key of
-// the server's TLS certificate, a TPM quote over a client's nonce, and the
-// platform report that ties the TPM's attestation key to the CPU vendor's
-// signature chain.
+// engine and model: measurements made once per start, among them the key
+// of the server's TLS certificate, and a report signed for a client's
+// nonce that ties them to the CPU vendor's signature chain. On an Azure
+// confidential VM the measurements go into its virtual TPM, which quotes
+// them, and the platform report covers the TPM's attestation key
+// (tpm.go). On other SEV-SNP guests (AWS, Google Cloud), whose vTPM is
+// outside the hardware's trust boundary, the SNP report itself carries
+// the nonce and the measurements in its REPORT_DATA (snp.go).
 //
-// No cryptography is implemented here. Keys live in the TPM and every
-// signature is made by it; verification uses Go's standard library
+// No cryptography is implemented here. Keys live in the TPM or the AMD
+// secure processor, and every signature is made there; verification uses Go's standard library
 // (crypto/sha256, crypto/rsa, crypto/x509), go-tpm for the TPM
 // structures and go-sev-guest for AMD SEV-SNP reports and certificates.
 // docs/ATTESTATION.md describes the scheme and what it proves.
@@ -70,13 +73,23 @@ type Key struct {
 type Platform struct {
 	// Type: "azure-sev-snp" (an Azure confidential VM on AMD SEV-SNP; the
 	// HCL report holds an SNP report whose REPORT_DATA covers the vTPM's
-	// attestation key).
+	// attestation key) or "sev-snp" (an SEV-SNP guest that asks the AMD
+	// secure processor for the report itself, AWS and Google Cloud:
+	// REPORT_DATA = SHA-256(nonce) || the measurements replayed from zero;
+	// no TPM quote).
 	Type string `json:"type"`
+	// Report: the SEV-SNP attestation report (sev-snp), 1184 bytes.
+	Report []byte `json:"report,omitempty"`
+	// VLEK: the cloud's versioned loaded endorsement key certificate (PEM)
+	// when the report is signed by a VLEK (AWS), as the host returned it.
+	VLEK string `json:"vlek,omitempty"`
 	// HCLReport: Azure's HCL report from vTPM NV index 0x01400001.
 	HCLReport []byte `json:"hcl_report,omitempty"`
-	// VCEK: the chip's certificate (PEM) and Chain: the ASK and ARK (PEM),
-	// as the Azure host serves them; the verifier checks them against AMD's
-	// root and may fetch them from AMD instead.
+	// VCEK: the chip's certificate (PEM) and Chain: the ASK (or ASVK) and
+	// ARK (PEM), as the host serves them (Azure: THIM; sev-snp: the
+	// certificate table of the extended report, or AMD's KDS at start); the
+	// verifier checks the VCEK or VLEK against AMD's roots embedded in
+	// go-sev-guest, not against Chain.
 	VCEK  string `json:"vcek,omitempty"`
 	Chain string `json:"chain,omitempty"`
 	// UserData: the 64 bytes written to NV index 0x01400002 before the
@@ -92,12 +105,12 @@ type Evidence struct {
 	Schema   string            `json:"schema"`
 	Nonce    string            `json:"nonce"`
 	Arch     string            `json:"arch"`
-	PCR      int               `json:"pcr"`
+	PCR      int               `json:"pcr,omitempty"`
 	PCRBase  string            `json:"pcr_base"`
 	Events   []Event           `json:"events"`
-	PCRs     map[string]string `json:"pcrs"`
-	Quote    Signed            `json:"quote"`
-	AK       Key               `json:"ak"`
+	PCRs     map[string]string `json:"pcrs,omitempty"`
+	Quote    *Signed           `json:"quote,omitempty"`
+	AK       *Key              `json:"ak,omitempty"`
 	Platform *Platform         `json:"platform,omitempty"`
 	Mode     string            `json:"mode,omitempty"`
 	// Build: the build manifest's bytes as the server read them (base64),

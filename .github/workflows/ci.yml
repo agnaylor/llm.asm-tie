@@ -93,7 +93,7 @@ jobs:
           make build/server/server-linux-amd64 build/server/server-linux-arm64 \
             build/server/server-attest-linux-amd64 build/server/server-attest-linux-arm64 tie-attest
           cd server && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go vet -tags attest ./...
-      - name: The default server is standard library only; -tags attest adds go-tpm
+      - name: The default server is standard library only; -tags attest adds go-tpm and go-sev-guest
         run: |
           set -e
           cd build/server
@@ -101,13 +101,17 @@ jobs:
             file server-linux-$a server-attest-linux-$a | tee /dev/stderr | grep -c "statically linked" | grep -qx 2
             if go version -m server-linux-$a | grep -E '^\s+dep\s'; then echo "server-linux-$a links modules" >&2; exit 1; fi
             go version -m server-attest-linux-$a | grep -qE '^\s+dep\s+github.com/google/go-tpm\s'
-            if go version -m server-attest-linux-$a | grep -E 'go-sev-guest'; then echo "verifier code in the server" >&2; exit 1; fi
+            go version -m server-attest-linux-$a | grep -qE '^\s+dep\s+github.com/google/go-sev-guest\s'
             ls -l server-linux-$a server-attest-linux-$a
           done
           cd ../../server
           CGO_ENABLED=0 go build -trimpath -o /tmp/server-sym .
-          n=$(go tool nm /tmp/server-sym | grep -c -E 'go-tpm|internal/attest' || true)
-          echo "go-tpm / internal/attest symbols in the default server: $n"
+          n=$(go tool nm /tmp/server-sym | grep -c -E 'go-tpm|go-sev-guest|internal/attest' || true)
+          echo "go-tpm / go-sev-guest / internal/attest symbols in the default server: $n"
+          test "$n" = 0
+          CGO_ENABLED=0 go build -trimpath -tags attest -o /tmp/server-attest-sym .
+          n=$(go tool nm /tmp/server-attest-sym | grep -c -E 'go-sev-guest/verify\.|internal/attest/verify' || true)
+          echo "verifier symbols in the attest server: $n"
           test "$n" = 0
           CGO_ENABLED=0 go test -count=1 -run 'Attest|TLS|Stdlib' .
 

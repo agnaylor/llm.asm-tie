@@ -2013,7 +2013,7 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 	$(if $(BENCH_OUT),OUT="$(BENCH_OUT)") sh scripts/bench_q4.sh
 
 # HTTP front end (server/, Go standard library only). With -tags attest it
-# adds TPM attestation (go-tpm; docs/ATTESTATION.md).
+# adds attestation (go-tpm, go-sev-guest; docs/ATTESTATION.md).
 #   build/server/server              host build
 #   build/server/server-linux-arm64  static linux/arm64 build
 #   build/server/server-linux-amd64  static linux/amd64 build
@@ -2038,7 +2038,8 @@ $(BUILD)/server/server-attest-linux-%: $(SERVER_SRC)
 
 # tie-attest: the attestation verifier (scripts/tie verify --attest) for this host.
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'
-# simulator; needs cgo and libcrypto headers, e.g. libssl-dev).
+# simulator; needs cgo and libcrypto headers, e.g. libssl-dev) and
+# go-sev-guest's test-only AMD signer.
 tie-attest: $(BUILD)/tie-attest
 
 $(BUILD)/tie-attest: $(SERVER_SRC) $(wildcard server/internal/attest/verify/*.go server/cmd/tie-attest/*.go)
@@ -2108,8 +2109,8 @@ test-structured-perf: $(TARGET)
 #                                      one multi-arch tag (PLATFORMS) pushed with buildx;
 #                                      OCI_OUT=file.tar writes an OCI layout archive instead
 #   make image-test                    worker + server tests inside a PLATFORM build
-# ATTEST=1: the server image's front end built with -tags attest (TPM
-# attestation, docs/ATTESTATION.md); default 0, none in the image.
+# ATTEST=1: the server image's front end built with -tags attest
+# (attestation, docs/ATTESTATION.md); default 0, none in the image.
 IMAGE        ?= asm-llm
 TAG          ?= latest
 WEIGHTS      ?= models/qwen3-0.6b-bf16

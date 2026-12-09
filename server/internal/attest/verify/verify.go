@@ -177,8 +177,15 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		return r
 	}
 	r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
+	if ev.Platform != nil && ev.Platform.Type == "sev-snp" {
+		verifySNP(r, ev, exp)
+		return r
+	}
 	qd := attest.QualifyingData(exp.Nonce)
 
+	if !r.add(ev.AK != nil && ev.Quote != nil, "TPM quote and attestation key present") {
+		return r
+	}
 	akPub, err := tpm2.Unmarshal[tpm2.TPMTPublic](ev.AK.Public)
 	if !r.add(err == nil, "attestation key public area parses") {
 		return r

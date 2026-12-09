@@ -77,6 +77,8 @@ type Device struct {
 
 	azure       bool
 	vcek, chain string
+
+	snp *snpState // an SEV-SNP guest without a vTPM in its trust boundary (OpenSNP)
 }
 
 func pcrSelection(pcrs ...int) tpm2.TPMLPCRSelection {
@@ -113,23 +115,10 @@ func readPCR(t transport.TPM, pcr int) ([]byte, error) {
 	return r.PCRValues.Digests[0].Buffer, nil
 }
 
-// Open measures the files into the PCR and prepares the keys. t is closed
-// by Close (also when Open fails).
-func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
-	if opt.PCR < 8 || opt.PCR > 15 {
-		t.Close()
-		return nil, fmt.Errorf("PCR %d: use 8..15 (not resettable by software)", opt.PCR)
-	}
-	dev := &Device{t: t, opt: opt}
-	d = dev
-	defer func() {
-		if err != nil {
-			dev.Close()
-			d = nil
-		}
-	}()
-	digests := make([][]byte, 0, len(opt.Files))
-	for _, f := range opt.Files {
+// measure hashes opt.Files in order into d.events and returns the digests.
+func (d *Device) measure() ([][]byte, error) {
+	digests := make([][]byte, 0, len(d.opt.Files))
+	for _, f := range d.opt.Files {
 		h, err := f.Digest, error(nil)
 		if h == nil {
 			h, err = hashFile(f.Path)
@@ -150,6 +139,28 @@ func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
 		digests = append(digests, h)
 	}
 	if err := CheckEventNames(d.events); err != nil {
+		return nil, err
+	}
+	return digests, nil
+}
+
+// Open measures the files into the PCR and prepares the keys. t is closed
+// by Close (also when Open fails).
+func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
+	if opt.PCR < 8 || opt.PCR > 15 {
+		t.Close()
+		return nil, fmt.Errorf("PCR %d: use 8..15 (not resettable by software)", opt.PCR)
+	}
+	dev := &Device{t: t, opt: opt}
+	d = dev
+	defer func() {
+		if err != nil {
+			dev.Close()
+			d = nil
+		}
+	}()
+	digests, err := d.measure()
+	if err != nil {
 		return nil, err
 	}
 	if d.base, err = readPCR(t, opt.PCR); err != nil {
@@ -246,6 +257,9 @@ var akTemplate = tpm2.TPMTPublic{
 
 // Close flushes the keys TIE made and closes the TPM.
 func (d *Device) Close() error {
+	if d.t == nil {
+		return nil
+	}
 	if d.akFlush {
 		tpm2.FlushContext{FlushHandle: d.ak.Handle}.Execute(d.t)
 	}
@@ -358,11 +372,14 @@ func nvWrite(t transport.TPM, index uint32, data []byte) error {
 func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.snp != nil {
+		return d.snpEvidence(nonce, build)
+	}
 	qd := QualifyingData(nonce)
 	ev := &Evidence{
 		Schema: Schema, Nonce: hex.EncodeToString(nonce), Arch: d.opt.Arch, Mode: d.opt.Mode,
 		PCR: d.opt.PCR, PCRBase: hex.EncodeToString(d.base), Events: d.Events(), PCRs: map[string]string{},
-		AK: Key{Public: tpm2.Marshal(&d.akPub), Handle: d.akHandle, Cert: d.akCert},
+		AK: &Key{Public: tpm2.Marshal(&d.akPub), Handle: d.akHandle, Cert: d.akCert},
 	}
 	if len(build) > 0 {
 		ev.Build = build
@@ -398,6 +415,6 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	if err != nil {
 		return nil, fmt.Errorf("quote: %v", err)
 	}
-	ev.Quote = Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}
+	ev.Quote = &Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}
 	return ev, nil
 }

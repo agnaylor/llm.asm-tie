@@ -66,7 +66,7 @@ scripts/tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [opt
 | `--raw arm64,amd64` | raw bare-metal images (model under 4 GiB) |
 | `--ami` | a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
 | `--push REGISTRY/OWNER/NAME` | push to your registry; without it the images are written as OCI archives under `build/tie/NAME/` |
-| `--attest` | the server image can attest: TPM attestation on a confidential VM, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no TPM code and `TIE_ATTEST=1` stops the server at start |
+| `--attest` | the server image can attest on an AMD SEV-SNP confidential VM, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
 | `--template-as qwen3` | see [Chat templates](#chat-templates) |
 | `--llama-cpp COMMIT` | recorded in the manifest |
 | `--emulated-check` | see [What is checked](#what-is-checked) |
@@ -189,4 +189,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran on an Azure confidential VM and verified, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

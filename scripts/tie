@@ -14,8 +14,8 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       release scripts (scripts/dist/build-push.sh, raw-image.sh,
       publish-aws.sh) with a build manifest baked into every artifact. Runs
       where you run it: nothing is uploaded unless you --push or --ami.
-      --attest: the server image can attest (TPM attestation,
-      docs/ATTESTATION.md); without it the image has no TPM code at all
+      --attest: the server image can attest (vTPM or SEV-SNP,
+      docs/ATTESTATION.md); without it the image has no attestation code
 
   scripts/tie build --row ROW --form server|eval|raw [--attest]   (WEIGHTS=FILE, RAW_ARCH, STEPS)
       a row of scripts/dist/models.tsv, as the release workflow builds it
@@ -1363,7 +1363,7 @@ def main(argv):
     b.add_argument("--push")
     b.add_argument("--out")
     b.add_argument("--attest", action="store_true",
-                   help="build the server with TPM attestation (docs/ATTESTATION.md); off: none in the image")
+                   help="build the server with attestation (docs/ATTESTATION.md); off: none in the image")
     b.add_argument("--llama-cpp", help="the llama.cpp commit the file was converted with (recorded)")
     b.add_argument("--emulated-check", action="store_true",
                    help="also load the file with the other platform's engine under emulation (slow; Docker Desktop's "

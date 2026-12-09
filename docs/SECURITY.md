@@ -22,10 +22,12 @@ image takes its token from the user data it serves), the boot volume with
 with an error line; it is not treated as an attacker's input beyond that.
 
 Attestation (container, optional: an image built with `scripts/tie build
---attest`, run with `TIE_ATTEST=1` on an Azure confidential VM) takes the
+--attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM:
+verified on Azure, AWS and Google Cloud) takes the
 host out of one question: which engine and model are
-running. A client checks a vTPM quote, rooted in AMD's signature chain,
-over the measured engine, server, build manifest, model and TLS key, so
+running. A client checks evidence rooted in AMD's signature chain (on
+Azure a vTPM quote, elsewhere the SNP report itself) over the measured
+engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
 stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)).
 
@@ -156,19 +158,23 @@ Container (`server/`):
   with an error ([DESIGN.md](../aarch64/DESIGN.md), "Worker mode").
 - The default server binary is standard library only: no module outside
   Go's standard library is linked (CI checks `go version -m` and the
-  symbol table). The TPM code (go-tpm, `server/internal/attest`) is linked
+  symbol table). The attestation code (go-tpm, go-sev-guest,
+  `server/internal/attest`) is linked
   only into a server built with `-tags attest` (`scripts/tie build
   --attest`); the default build refuses `TIE_ATTEST` at start. The published images are default builds.
 - Attestation (images built with `--attest`; `TIE_ATTEST=1`, off by default): the engine, the server,
   the build manifest, the model and, with TLS, the certificate's public key
-  are hashed and extended into a TPM PCR once, before the engine starts;
-  `GET /v1/attestation` (behind the token) gives a quote over the client's
-  nonce and, on Azure, the SEV-SNP report that names the vTPM's key. A
+  are hashed once, before the engine starts (on Azure, extended into a
+  vTPM PCR); `GET /v1/attestation` (behind the token) gives, on Azure, a
+  quote over the client's nonce and the SEV-SNP report that names the
+  vTPM's key, and on AWS and Google Cloud an SEV-SNP report whose
+  REPORT_DATA holds the nonce and the measurements. A
   client over HTTPS checks that the measured key is the one its connection
   was made with, so the channel ends in the attested server; a reloaded
-  certificate must keep that key. No cryptography in TIE: the vTPM signs, go-tpm marshals, the verifier uses Go's standard library and
-  go-sev-guest ([ATTESTATION.md](ATTESTATION.md)). Tests:
-  `make test-attest` (TPM simulator, recorded Azure evidence).
+  certificate must keep that key. No cryptography in TIE: the vTPM or AMD's secure processor signs, go-tpm
+  and go-sev-guest marshal, the verifier uses Go's standard library and
+  go-sev-guest, with AMD's embedded roots ([ATTESTATION.md](ATTESTATION.md)). Tests:
+  `make test-attest` (TPM simulator, go-sev-guest's test signer, recorded Azure evidence).
 - Tests: `make test-server`, the fuzz targets of `server/fuzz_test.go`,
   the frame fuzz pass of `make test-worker-a64` / `test-worker-x86`.
 

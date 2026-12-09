@@ -1,7 +1,7 @@
 // Command server is the HTTP front end for the asm-llm engine: it runs
 // `asm-llm --worker` as a supervised child and serves an OpenAI-compatible
 // chat completions API. Standard library only; built with -tags attest it adds go-tpm
-// for attestation (attest.go, off unless TIE_ATTEST=1).
+// and go-sev-guest for attestation (attest.go, off unless TIE_ATTEST=1).
 package main
 
 import (
@@ -65,8 +65,9 @@ type Config struct {
 	APIKeyFile         string
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
 	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
-	Attest             bool   // TIE_ATTEST: measure into the TPM, serve GET /v1/attestation (attest.go)
+	Attest             bool   // TIE_ATTEST: measure at start, serve GET /v1/attestation (attest.go)
 	AttestTPM          string // TPM device
+	AttestPlatform     string // auto, azure (vTPM + HCL report), sev-snp (/dev/sev-guest)
 	AttestPCR          int    // PCR the measurements are extended into (8..15)
 }
 
@@ -137,8 +138,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.APIKeyFile, "api-key-file", "API_KEY_FILE", "", "file with the bearer token (its first line); not together with -api-key")
 	str(&c.KevHead, "kev-head", "KEV_HEAD", "", "head file of a Kev decision model (written by export_weights.py --kev as MODEL.kev): enables POST /v1/systemone")
 	str(&c.BuildManifest, "build-manifest", "BUILD_MANIFEST", "/licenses/BUILD.JSON", "build manifest written by scripts/tie build, served at GET /v1/build; a missing file: 404")
-	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model into a TPM PCR at start and serve GET /v1/attestation (a confidential VM's vTPM; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
+	fs.BoolVar(&c.Attest, "attest", envTrue("TIE_ATTEST"), "measure the engine, server, build manifest and model at start and serve GET /v1/attestation (an SEV-SNP confidential VM: Azure's vTPM, or SNP reports on AWS and Google Cloud; docs/ATTESTATION.md) (env TIE_ATTEST=1)")
 	str(&c.AttestTPM, "attest-tpm", "ATTEST_TPM", "/dev/tpmrm0", "TPM device for -attest")
+	str(&c.AttestPlatform, "attest-platform", "ATTEST_PLATFORM", "auto", "-attest evidence: auto (sev-snp when an SEV-SNP guest device answers, else azure), azure (the vTPM of an Azure confidential VM), sev-snp (SNP reports from /dev/sev-guest: AWS, Google Cloud)")
 	// not through str: the usage text shows a default, and the token must not appear there
 	c.APIKey = os.Getenv("API_KEY")
 	fs.Func("api-key", "bearer token: require 'Authorization: Bearer <token>' except on /healthz and /readyz (env API_KEY)", func(v string) error {
@@ -249,6 +251,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errNoReceipts
 	case c.Attest && !attestBuilt:
 		return c, false, errNoAttest
+	case c.AttestPlatform != "auto" && c.AttestPlatform != "azure" && c.AttestPlatform != "sev-snp":
+		return c, false, errors.New("attest-platform must be auto, azure or sev-snp")
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
 		return c, false, errors.New("attest-pcr must be 8..15")
 	}
