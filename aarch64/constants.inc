@@ -105,6 +105,7 @@
 .equ HDR_FLAG2_ATTN_OUT_GATE, 1         // attention W_proj also carries the sigmoid output gate rows
 .equ HDR_FLAG2_NORMS_1PW_BAKED, 2       // norm vectors already hold 1 + w
 .equ HDR_FLAG2_EXT_QUANT,   4           // DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
+.equ HDR_FLAG2_NO_THINK,    8           // the chat template opens no think block (GGUF qwen3next)
 // template token ids and sampling limit (0 = the Qwen3 id below / vocab_size)
 .equ HDR_TOK_ENDOFTEXT,     176
 .equ HDR_TOK_IM_START,      180
@@ -389,7 +390,7 @@
 .equ CTX_LIN_TILED,         700         // u32 1: DeltaNet value head h reads key head h % Hk (llama.cpp's
                                         // GGUF order), 0: h / (Hv / Hk) (Hugging Face, .asmbin)
 .equ CTX_SIZE,              704
-.equ MOE_MAX_E,             256         // limits of moe.s (gguf.s refuses more)
+.equ MOE_MAX_E,             512         // limits of moe.s (gguf.s refuses more)
 .equ MOE_MAX_K,             16
 .equ MOE_MAX_F,             2048
 .equ MOE_MAX_DIM,           8192

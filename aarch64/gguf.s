@@ -67,6 +67,8 @@
         // gg_item kinds (ld_add_citem)
         .equ    GI_CONV,        1               // F32 [channel][tap] -> [tap][channel]; parameter: taps
         .equ    GI_FROWS,       2               // rows of any matrix type -> F32; parameter: MF_* | K << 8
+        .equ    GI_BAROWS,      3               // qwen3next ssm_ba -> F32 beta or alpha rows; parameter:
+                                                // MF_* | K << 8 | (value heads per key head) << 32 | part << 40
         // gg_fmt_tab entry, by MF_*
         .equ    FT_FDEC,        0               // block -> float32 (0: the block is float32)
         .equ    FT_VDEC,        8               // block -> int16 v with weight = d * v, or 0
@@ -146,7 +148,8 @@
         .equ    GG_GM_NFF,      752             // entries of gg_gm_ffa (0: feed_forward_length was one number)
         .equ    GG_GM_S,        760             // layers with a KV cache of their own (the rest read S - 2 / S - 1)
         .equ    GG_GM_KVA,      768             // a layer's KV place: sliding layers' KV heads
-        .equ    GG_SIZE,        776
+        .equ    GG_NEXT,        776             // 1: general.architecture qwen3next (GG_MOE 1, GG_ARCH 2)
+        .equ    GG_SIZE,        784
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -155,7 +158,7 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   43
+        .equ    TN_PER_LAYER,   45
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -523,6 +526,43 @@ gg_eq:
         mov     x0, #1
         ret
 
+// gg_alias9(x0 name, x1 length, x2 prefix, x3 other prefix: 9 bytes each) -> x0 = the
+// name, or, when it is the prefix, a dot and more, a copy in gg_name with the other
+// prefix in front (names up to 63 bytes). x1 is kept. Leaf; clobbers x9-x13.
+gg_alias9:
+        cmp     x1, #10
+        b.lo    9f
+        cmp     x1, #63
+        b.hi    9f
+        ldrb    w9, [x0, #9]
+        cmp     w9, #'.'
+        b.ne    9f
+        mov     x9, #0
+1:
+        ldrb    w10, [x0, x9]
+        ldrb    w11, [x2, x9]
+        cmp     w10, w11
+        b.ne    9f
+        add     x9, x9, #1
+        cmp     x9, #9
+        b.lo    1b
+        ADDR    x12, gg_name
+        mov     x9, #0
+2:
+        ldrb    w10, [x0, x9]
+        cmp     x9, #9
+        b.hs    3f
+        ldrb    w10, [x3, x9]
+3:
+        strb    w10, [x12, x9]
+        add     x9, x9, #1
+        cmp     x9, x1
+        b.lo    2b
+        strb    wzr, [x12, x9]
+        mov     x0, x12
+9:
+        ret
+
 // gg_strlen(x0 NUL-terminated) -> x0. Leaf; clobbers x9, x10.
 gg_strlen:
         mov     x9, x0
@@ -629,6 +669,13 @@ gg_parse:
         bl      gg_str                          // key
         mov     x24, x0
         mov     x25, x1
+        ldr     x9, [x20, #GG_NEXT]             // qwen3next: its keys are read as the qwen35moe ones
+        cbz     x9, 49f                         // (general.architecture comes first in a file)
+        ADDR    x2, gg_s_qwen3next
+        ADDR    x3, gg_s_qwen35moe
+        bl      gg_alias9
+        mov     x24, x0
+49:
         ADDR    x26, gg_keys
         mov     x27, #0                         // key index
 5:
@@ -841,10 +888,21 @@ gg_parse:
 91:
         mov     x24, x0
         mov     x25, x1
+        ADDR    x2, gg_s_qwen3next              // qwen3next: the qwen35moe layers, its keys under
+        mov     x3, #9                          // its own prefix (gg_alias9)
+        bl      gg_eq
+        cbz     x0, 94f
+        mov     x9, #1
+        str     x9, [x20, #GG_NEXT]
+        b       95f
+94:
+        mov     x0, x24
+        mov     x1, x25
         ADDR    x2, gg_s_qwen35moe              // qwen35moe: Qwen3.5 layers with a mixture of experts
         mov     x3, #9
         bl      gg_eq
         cbz     x0, 93f
+95:
         mov     x9, #1
         str     x9, [x20, #GG_MOE]
         mov     x9, #2
@@ -910,6 +968,14 @@ gg_parse:
         stp     x0, x1, [sp, #-16]!
         bl      gg_tpl_sniff                    // what the template is (llama / qwen2 / granite files)
         str     x0, [x20, #GG_TPLK]
+        ldr     x9, [x20, #GG_NEXT]             // qwen3next: ChatML that opens no think block
+        cbz     x9, 1f                          // (Instruct, Coder); a thinking template is
+        ldp     x0, x1, [sp]                    // none the engine knows
+        ADDR    x2, gg_s_think
+        bl      gg_find
+        cbz     x0, 1f
+        str     xzr, [x20, #GG_TPLK]
+1:
         ldp     x0, x1, [sp], #16
         movz    x2, #0x2325
         movk    x2, #0x8422, lsl #16
@@ -1225,6 +1291,15 @@ gg_parse:
         ldr     x0, [x20, #GG_KIDX]
         b       gg_fail_key
 .Lkv_done:
+        ldr     x9, [x20, #GG_NEXT]             // qwen3next without full_attention_interval
+        cbz     x9, 1f                          // (Unsloth's Instruct files): 4, as llama.cpp takes it
+        ldr     x9, [x20, #GG_HAVE]
+        tbnz    x9, #(KEY_Q35_FIRST + 5), 1f
+        orr     x9, x9, #(1 << (KEY_Q35_FIRST + 5))
+        str     x9, [x20, #GG_HAVE]
+        mov     x9, #4
+        str     x9, [x20, #GG_INTERVAL]
+1:
         ldr     x9, [x20, #GG_HAVE]
         ldr     x11, [x20, #GG_ARCH]
         mov     x12, #KEY_REQUIRED
@@ -1342,6 +1417,13 @@ gg_parse:
         cbnz    x9, 143f
         FAIL    gg_e_template2
 140:
+        ldr     x9, [x20, #GG_NEXT]             // qwen3next: ChatML without a system message that
+        cbz     x9, 144f                        // opens no think block (HDR_FLAG2_NO_THINK)
+        ldr     x9, [x20, #GG_TPLK]
+        cmp     x9, #6
+        b.eq    143f
+        b       142f
+144:
         ADDR    x9, gg_templates                // the built-in template stands for the file's
         ADDR    x10, gg_templates35
         cmp     x11, #2
@@ -1564,6 +1646,10 @@ gg_parse:
         ldr     x9, [x20, #GG_ROT]
         str     w9, [x23, #HDR_ROT_DIM]
         mov     w9, #(HDR_FLAG2_ATTN_OUT_GATE | HDR_FLAG2_NORMS_1PW_BAKED)
+        ldr     x10, [x20, #GG_NEXT]            // qwen3next: its template opens no think block
+        cbz     x10, 1f
+        orr     w9, w9, #HDR_FLAG2_NO_THINK
+1:
         str     w9, [x23, #HDR_FLAGS2]
         // layer l is full attention when l + 1 is a multiple of the interval, else Gated DeltaNet
         ldr     x9, [x20, #GG_INTERVAL]
@@ -1794,8 +1880,17 @@ gg_fail_key:
         ldr     x19, [x9, x0, lsl #3]
         mov     x0, x19
         bl      gg_strlen
-        mov     x2, x0
-        mov     x1, x19
+        mov     x1, x0
+        mov     x0, x19
+        ADDR    x9, g_gg                        // qwen3next: the name under its own prefix
+        ldr     x9, [x9, #GG_NEXT]
+        cbz     x9, 1f
+        ADDR    x2, gg_s_qwen35moe
+        ADDR    x3, gg_s_qwen3next
+        bl      gg_alias9
+1:
+        mov     x2, x1
+        mov     x1, x0
         ADDR    x0, gg_m_key1
         ADDR    x3, gg_m_key2
         bl      gg_msg
@@ -2461,9 +2556,16 @@ gg_plan:
         cmp     x9, #ASMBIN_VERSION_V3
         b.ne    1f
         ldr     x9, [x19, #CTX_LIN_GROUP]       // grouped DeltaNet heads in a GGUF file: llama.cpp's
-        cmp     x9, #1                          // tiled order (value head h reads key head h % Hk)
-        cset    w9, hi
+        cmp     x9, #1                          // tiled order (value head h reads key head h % Hk);
+        cset    w9, hi                          // qwen3next files keep the Hugging Face order
+        ldr     x10, [x20, #GG_NEXT]
+        cmp     x10, #0
+        csel    w9, w9, wzr, eq
         str     w9, [x19, #CTX_LIN_TILED]
+        cbz     x10, 2f                         // qwen3next: Qwen3's pre-tokenizer (combining marks
+        ADDR    x9, g_tok_marks                 // are not letters), as tokenizer.ggml.pre qwen2
+        str     xzr, [x9]
+2:
         ldr     x9, [x20, #GG_MOE]              // qwen35moe: the experts' shape (gg_parse checked it)
         cbz     x9, .Lgp35
         ldr     x9, [x20, #GG_MOEV]
@@ -3334,8 +3436,20 @@ gg_plan:
         ldr     x21, [x19, #CTX_LIN_DIM]
         PLAN_VEC 18, x21, 9                     // ssm_norm
         ldr     x21, [x19, #CTX_LIN_HEADS]
+        ldr     x9, [x20, #GG_NEXT]
+        cbnz    x9, .Lgp35_ba
         PLAN_FMAT 19, 10                        // ssm_beta
         PLAN_FMAT 20, 11                        // ssm_alpha
+.Lgp35_wproj:
+        mov     x9, #TN_SIZE                    // qwen3next without attn_qkv: ssm_in
+        ADDR    x10, gg_tens
+        add     x11, x23, #12
+        madd    x10, x11, x9, x10
+        ldr     x10, [x10, #TN_SEEN]
+        cbnz    x10, 1f
+        ldr     x9, [x20, #GG_NEXT]
+        cbnz    x9, .Lgp35_ssmin
+1:
         ldr     x21, [x19, #CTX_CONV_DIM]       // W_proj = attn_qkv | attn_gate: one matrix, or
         PLAN_RUN 0, 12, x21, x25                // two when their weight types differ
         ldr     x21, [x19, #CTX_VAL_DIM]
@@ -3345,6 +3459,7 @@ gg_plan:
         mov     x1, x25
         mov     x2, x24
         bl      gg_add_proj
+.Lgp35_ssmout:
         PLAN_SEG 0, 14, x25, x21                // ssm_out [dim, value width]
         mov     x0, x25
         mov     x1, x21
@@ -3392,6 +3507,8 @@ gg_plan:
         add     x2, x24, #LT_MOE_ROUTER
         bl      ld_add_item
         cbnz    x0, .Lgp_range
+        ldr     x9, [x20, #GG_NEXT]
+        cbnz    x9, 2f
         add     x0, x23, #31                    // ffn_gate_inp_shexp: F32 [dim]
         mov     x1, #GG_TYPE_F32
         mov     x2, x25
@@ -3402,6 +3519,29 @@ gg_plan:
         add     x2, x24, #LT_MOE_SHG
         bl      ld_add_item
         cbnz    x0, .Lgp_range
+        b       3f
+2:
+        add     x0, x23, #31                    // qwen3next: [dim] of any type, as float32
+        mov     x1, #-1                         // (F16 and BF16 in Qwen's and Unsloth's files:
+        mov     x2, x25                         // the file's values exactly)
+        mov     x3, #0
+        bl      gg_tensor
+        mov     x4, x2                          // bytes in the file
+        cmp     x1, #MF_GG_F32
+        b.ne    1f
+        mov     x1, x4
+        add     x2, x24, #LT_MOE_SHG
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        b       3f
+1:
+        orr     x5, x1, x25, lsl #8
+        lsl     x1, x25, #2
+        add     x2, x24, #LT_MOE_SHG
+        mov     x3, #GI_FROWS
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+3:
         ldr     w9, [x19, #CTX_MOE_F]
         mul     x26, x9, x21                    // rows of a stack: E x F
         str     x21, [x20, #GG_D2]
@@ -3450,6 +3590,89 @@ gg_plan:
         strb    w0, [x24, #LT_MOE_WT_DOWN]
         ldr     x26, [x19, #CTX_HIDDEN_DIM]     // (x26: hidden, as the loop has it)
         b       .Lgp35_next
+
+        // ---- qwen3next: beta (slot 10) and alpha (slot 11) from ssm_ba [dim, 2 Hv], per key
+        // head the beta rows of its value heads, then their alpha rows; float32, the file's
+        // values (gg_item_ba). x21 = Hv ----
+.Lgp35_ba:
+        add     x0, x23, #43
+        mov     x1, #-1
+        mov     x2, x25
+        lsl     x3, x21, #1
+        bl      gg_tensor                       // x0 = offset, x1 = MF_*, x2 = bytes of a row
+        lsl     x9, x21, #1
+        mul     x4, x2, x9
+        orr     x5, x1, x25, lsl #8
+        ldr     x9, [x19, #CTX_LIN_GROUP]
+        orr     x5, x5, x9, lsl #32
+        sub     sp, sp, #32
+        stp     x0, x4, [sp]
+        str     x5, [sp, #16]
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + 10 * 8
+        mov     x3, #GI_BAROWS
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        ldp     x0, x4, [sp]
+        ldr     x5, [sp, #16]
+        orr     x5, x5, #(1 << 40)
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + 11 * 8
+        mov     x3, #GI_BAROWS
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        add     sp, sp, #32
+        b       .Lgp35_wproj
+
+        // ---- qwen3next files from before llama.cpp split it: W_proj from ssm_in, whose rows
+        // are per key head q (D), k (D), v (r D), z (r D). Four runs of one tensor, each a
+        // block of every key head's rows (ME_GRP: the block size per run, ME_GMASK >> 16 the
+        // rows from one key head to the next) ----
+.Lgp35_ssmin:
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        ldr     x21, [x19, #CTX_VAL_DIM]
+        add     x21, x9, x21
+        PLAN_RUN 0, 44, x21, x25                // ssm_in [dim, conv + value width]
+        ldp     x10, x11, [sp, #PL_RUNS]        // offset, rows
+        ldp     x12, x13, [sp, #PL_RUNS + 16]   // MF_*, bytes of a row
+        ldr     x14, [sp, #PL_RT]
+        str     x14, [sp, #PL_RT + 8]
+        str     x14, [sp, #PL_RT + 16]
+        str     x14, [sp, #PL_RT + 24]
+        ldr     x15, [x19, #CTX_LIN_DIM]        // D
+        ldr     x16, [x19, #CTX_LIN_GROUP]
+        mul     x16, x16, x15                   // r D
+        ldr     x17, [x19, #CTX_KEY_DIM]        // Hk D: q rows, k rows
+        ldr     x9, [x19, #CTX_VAL_DIM]         // Hv D: v rows, z rows
+        stp     x10, x17, [sp, #PL_RUNS]        // q from row 0
+        madd    x0, x15, x13, x10
+        stp     x0, x17, [sp, #PL_RUNS + 32]    // k from row D
+        stp     x12, x13, [sp, #PL_RUNS + 48]
+        add     x1, x15, x15
+        madd    x0, x1, x13, x10
+        stp     x0, x9, [sp, #PL_RUNS + 64]     // v from row 2D
+        stp     x12, x13, [sp, #PL_RUNS + 80]
+        add     x1, x1, x16
+        madd    x0, x1, x13, x10
+        stp     x0, x9, [sp, #PL_RUNS + 96]     // z from row 2D + r D
+        stp     x12, x13, [sp, #PL_RUNS + 112]
+        orr     x0, x15, x15, lsl #16           // blocks D, D, r D, r D
+        orr     x0, x0, x16, lsl #32
+        orr     x0, x0, x16, lsl #48
+        add     x1, x15, x16
+        lsl     x1, x1, #17                     // a key head's rows: 2D + 2 r D
+        orr     x1, x1, #15                     // all four runs
+        stp     x0, x1, [sp, #PL_GRP]
+        mov     x0, #4
+        mov     x1, x25
+        mov     x2, x24
+        bl      gg_add_proj
+        stp     xzr, xzr, [sp, #PL_GRP]
+        ldr     x21, [x19, #CTX_VAL_DIM]
+        str     x21, [x24, #LT_OUT_K]
+        b       .Lgp35_ssmout
         .size gg_plan, . - gg_plan
 
 // gg_add_proj(x0 runs, x1 K, x2 layer table entry): W_proj of a Qwen3.5 layer
@@ -3501,13 +3724,22 @@ gg_add_proj:
         b.eq    2b
 3:
         str     x26, [sp, #PL_FMT]
-        ldp     x10, x11, [x19, #PL_GRP]        // the runs of every other block among these
+        ldp     x10, x11, [x19, #PL_GRP]        // the runs of blocks among these (ME_GRP, ME_GMASK)
+        lsr     x14, x11, #16                   // (the rows from block to block)
+        and     x11, x11, #0xFFFF
         lsr     x11, x11, x23
         mov     x13, #1
         lsl     x13, x13, x12
         sub     x13, x13, #1
         ands    x11, x11, x13
         csel    x10, x10, xzr, ne
+        csel    x14, x14, xzr, ne
+        lsr     x15, x10, #16                   // a block size per run: from this matrix's first
+        cbz     x15, 31f
+        lsl     x15, x23, #4
+        lsr     x10, x10, x15
+31:
+        orr     x11, x11, x14, lsl #16
         stp     x10, x11, [sp, #PL_GRP]
         add     x2, x22, #LT_SLOT + 2 * 8
         cbz     x24, 4f
@@ -3687,6 +3919,8 @@ gg_item:
 9:
         ret
 3:
+        cmp     x0, #GI_BAROWS
+        b.eq    gg_item_ba
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -3740,6 +3974,76 @@ gg_item:
         ldp     x29, x30, [sp], #64
         ret
         .size gg_item, . - gg_item
+
+// gg_item_ba (gg_item, GI_BAROWS): x1 = all rows of a qwen3next ssm_ba [2 Hv rows][K],
+// per key head its r beta rows, then its r alpha rows (r = value heads per key head);
+// x4 = MF_* | K << 8 | r << 32 | part << 40. Writes the Hv beta (part 0) or alpha
+// (part 1) rows to x2 as float32, value head order: row i = file row
+// (i / r) * 2r + part * r + i % r, each as GI_FROWS makes it (F32: as it is).
+// x19 = source, x20 = destination, x21 = K, x22 = r, x23 = part, x24 = bytes of a
+// file row, x25 = Hv, x26 = i, x27 = parameter
+gg_item_ba:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        str     x27, [sp, #80]
+        mov     x19, x1
+        mov     x20, x2
+        ubfx    x21, x4, #8, #24
+        ubfx    x22, x4, #32, #8
+        ubfx    x23, x4, #40, #1
+        and     x27, x4, #0xFFFFFFFF
+        and     x9, x4, #0xFF
+        ADDR    x10, gg_fmt_tab
+        add     x10, x10, x9, lsl #5
+        ldr     w11, [x10, #FT_N]
+        ldr     w12, [x10, #FT_BYTES]
+        udiv    x24, x21, x11
+        mul     x24, x24, x12                   // bytes of a row
+        udiv    x25, x3, x24
+        lsr     x25, x25, #1                    // Hv
+        mov     x26, #0
+1:
+        cmp     x26, x25
+        b.hs    9f
+        udiv    x9, x26, x22
+        msub    x10, x9, x22, x26               // i % r
+        lsl     x9, x9, #1
+        madd    x9, x9, x22, x10                // (i / r) * 2r + i % r
+        madd    x9, x23, x22, x9                // + part * r
+        madd    x1, x9, x24, x19
+        mul     x2, x26, x21
+        add     x2, x20, x2, lsl #2
+        and     x9, x27, #0xFF
+        cmp     x9, #MF_GG_F32
+        b.ne    3f
+        mov     x9, #0
+2:
+        ldr     w10, [x1, x9, lsl #2]
+        str     w10, [x2, x9, lsl #2]
+        add     x9, x9, #1
+        cmp     x9, x21
+        b.lo    2b
+        b       4f
+3:
+        mov     x0, #GI_FROWS
+        mov     x3, x24
+        mov     x4, x27
+        bl      gg_item
+4:
+        add     x26, x26, #1
+        b       1b
+9:
+        ldr     x27, [sp, #80]
+        ldp     x25, x26, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #96
+        ret
 
 // ----------------------------------------------------------------------------
 // Rows of the types the engine has no kernel for -> Q8_0 rows.
@@ -5796,6 +6100,11 @@ gg_x39:         .asciz  "post_ffw_norm_2.weight"
 gg_x40:         .asciz  "inp_gate.weight"               // E2B / E4B
 gg_x41:         .asciz  "proj.weight"
 gg_x42:         .asciz  "post_norm.weight"
+gg_x43:         .asciz  "ssm_ba.weight"                 // qwen3next: beta and alpha rows per key head
+gg_x44:         .asciz  "ssm_in.weight"                 // qwen3next (older files): q, k, v, z per key head
+gg_s_qwen3next: .ascii  "qwen3next"
+gg_s_think:     .byte   7
+                .ascii  "<think>"
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
@@ -5860,7 +6169,7 @@ gg_e_nobyte:    .asciz  "error: GGUF tokenizer: a byte value has no token\n"
 gg_e_merges:    .asciz  "error: GGUF tokenizer: more merges than the merge table holds\n"
 gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is not in the vocabulary\n"
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
-gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
+gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
 gg_e_specials:  .asciz  "error: GGUF tokenizer: the Qwen special tokens are not at the ids the engine uses\n"
 gg_e_pre:       .asciz  "error: GGUF tokenizer.ggml.pre names a pre-tokenizer the engine does not have (it has llama-bpe, qwen2, deepseek-r1-qwen, smollm, refact, gpt-4o)\n"
@@ -5910,7 +6219,7 @@ gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, 
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
                 .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
-                .quad   gg_x41, gg_x42, 0
+                .quad   gg_x41, gg_x42, gg_x43, gg_x44, 0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)

@@ -402,6 +402,10 @@ model_load:
         ldr     w9, [x23, #HDR_TOK_IM_START]
         cmp     w9, #0
         cset    x9, ne
+        ldr     w10, [x23, #HDR_FLAGS2]         // 2: the template opens no think block
+        tst     w10, #HDR_FLAG2_NO_THINK
+        mov     x10, #2
+        csel    x9, x10, x9, ne
         str     x9, [x19, #CTX_TPL_THINK_NL]
         // layer types (model_check_v3 allowed only 0 and 1)
         mov     x9, x24
@@ -964,17 +968,27 @@ model_load:
         b.eq    173f
         cmp     x15, x20
         csel    x15, x15, x20, lo
-        ldr     x10, [x25, #ME_GMASK]           // a run of every other block of ME_GRP rows:
-        ldr     x9, [sp, #L_SEG]
-        lsr     x10, x10, x9
-        tbz     x10, #0, 170f
+        ldr     x16, [x25, #ME_GMASK]           // a run of blocks of ME_GRP rows, one every
+        ldr     x9, [sp, #L_SEG]                // ME_GMASK >> 16 rows (0: every other block);
+        lsr     x10, x16, x9                    // ME_GRP above 16 bits: a block size per run,
+        tbz     x10, #0, 170f                   // 16 bits each
         ldr     x10, [x25, #ME_GRP]
+        lsr     x11, x10, #16
+        cbz     x11, 168f
+        lsl     x11, x9, #4
+        lsr     x10, x10, x11
+        and     x10, x10, #0xFFFF
+168:
+        lsr     x16, x16, #16
+        cbnz    x16, 169f
+        lsl     x16, x10, #1
+169:
         udiv    x9, x14, x10                    // block of the run's row
         msub    x11, x9, x10, x14               // row in the block
-        sub     x11, x10, x11
-        cmp     x15, x11                        // up to the end of the block
-        csel    x15, x15, x11, lo
-        madd    x14, x9, x10, x14               // its row in the file
+        sub     x17, x10, x11
+        cmp     x15, x17                        // up to the end of the block
+        csel    x15, x15, x17, lo
+        madd    x14, x9, x16, x11               // its row in the file
 170:
         str     x15, [sp, #L_CNT]
         ldr     x9, [sp, #L_SEG]

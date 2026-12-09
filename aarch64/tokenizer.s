@@ -396,7 +396,11 @@ tok_build_chat_prompt:
 
         // think_mode == 0: append the empty think block <think>\n\n</think>\n\n.
         // think_mode != 0: Qwen3.5 appends "<think>\n", Qwen3 nothing.
+        // A template that opens no think block (CTX_TPL_THINK_NL 2): nothing either way.
         add     x10, x20, x9, lsl #2
+        ldr     x11, [x12, #CTX_TPL_THINK_NL]
+        cmp     x11, #2
+        b.eq    2f
         cbnz    x23, 3f
         ldr     w11, [x12, #CTX_TOK_THINK_START]
         str     w11, [x10, #0]
