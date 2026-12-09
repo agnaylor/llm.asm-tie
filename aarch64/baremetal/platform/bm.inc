@@ -301,7 +301,7 @@
 .equ    TF_DEAD,        16              // reset or timed out
 .equ    TF_APP_DONE,    32              // application let go of it
 .equ    TF_FIN_ACKED,   64
-// 32 records of 320 KiB (TCP_RX_SIZE + TCP_TX_SIZE): 10 MiB. Requests are
+// 32 records of 1.1 MiB (TCP_RX_SIZE + TCP_TX_SIZE): 36 MiB. Requests are
 // answered one at a time; the rest wait in their records, so this is how many
 // clients may be connected and waiting (a load balancer's connections, the
 // power event's waiters) before a SYN is answered with a cookie instead
@@ -313,5 +313,5 @@
 .ifndef TCP_PEER_MAX
 .equ    TCP_PEER_MAX,   16
 .endif
-.equ    TCP_RX_SIZE,    262144          // one request
+.equ    TCP_RX_SIZE,    1114112         // one request: a 1 MiB GENERATE frame's text and the JSON around it
 .equ    TCP_TX_SIZE,    65536

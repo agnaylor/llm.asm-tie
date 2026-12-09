@@ -491,6 +491,10 @@ http_conn:
     call    ob_reset
     lea     rdi, [rel s_models_a]
     call    ob_s
+    mov     rdi, [rel g_engine_info + EI_CTX] ; the context, as the Go server reports it
+    call    ob_u
+    lea     rdi, [rel s_models_a2]
+    call    ob_s
     call    plat_unix_time
     mov     rdi, rax
     call    ob_u
@@ -502,6 +506,10 @@ http_conn:
     mov     rdi, rbp
     mov     rsi, rax
     call    ob_json
+    lea     rdi, [rel s_models_b2]
+    call    ob_s
+    mov     rdi, [rel g_engine_info + EI_CTX]
+    call    ob_u
     lea     rdi, [rel s_models_c]
     call    ob_s
     jmp     .json200
@@ -1257,8 +1265,10 @@ s_c_notfound:   db "not_found", 0
 s_m_notfound:   db "unknown path", 0
 s_c_badreq:     db "bad_request", 0
 s_m_badreq:     db "malformed, oversized or unsupported HTTP request", 0
-s_models_a:     db `{"data":[{"created":`, 0
+s_models_a:     db `{"data":[{"context_length":`, 0
+s_models_a2:    db `,"created":`, 0
 s_models_b:     db `,"id":`, 0
+s_models_b2:    db `,"max_model_len":`, 0
 s_models_c:     db `,"object":"model","owned_by":"llm.asm"}],"object":"list"}\n`, 0
 s_e_code:       db `{"error":{"code":`, 0
 s_e_msg:        db `,"message":`, 0

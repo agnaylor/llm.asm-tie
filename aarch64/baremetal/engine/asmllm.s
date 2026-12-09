@@ -20,7 +20,8 @@
         .arch   armv8.2-a
         .include "bm.inc"
 
-        .equ    W_MAX_PAYLOAD,  65536
+        .equ    W_MAX_PAYLOAD,  65536           // a frame from the engine
+        .equ    W_MAX_REQUEST,  1048576         // a frame to it (GENERATE), as the engines read
         .equ    WT_GENERATE,    0x01
         .equ    WT_CANCEL,      0x02
         .equ    WT_READY,       0x81
@@ -420,7 +421,7 @@ build_generate:
         ADRL    x24, g_tx
         add     x20, x24, #8 + 32
         add     x21, x24, #8
-        add     x21, x21, #W_MAX_PAYLOAD
+        add     x21, x21, #W_MAX_REQUEST
         mov     x22, #0
         mov     x23, #0
         ldr     x25, [x19, #GR_NMSG]
@@ -983,5 +984,5 @@ g_tx_len:       .quad 0                         // frames for the guest: g_tx[po
 g_tx_pos:       .quad 0
 g_rx_len:       .quad 0
 g_errmsg:       .skip 256 * MAX_SLOTS
-g_tx:           .skip 8 + W_MAX_PAYLOAD + 8 * MAX_SLOTS + 64
+g_tx:           .skip 8 + W_MAX_REQUEST + 8 * MAX_SLOTS + 64
 g_rx:           .skip RX_SIZE

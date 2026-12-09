@@ -317,7 +317,7 @@ def case_malformed(t, m):
     c = Conn(net, t.port())
     if c.open():
         junk = b"J" * 1400
-        for _ in range(260):                        # 364 kB against a 256 kB buffer
+        for _ in range(820):                        # 1148 kB against a 1088 kB buffer
             c.write(junk)
             net.frame(0.0)
         c.pump(3.0)
@@ -340,7 +340,7 @@ HTTP_BAD = [
     b"GET /healthz HTTP/1.1\r\nContent-Length: -1\r\n\r\n",
     b"GET /healthz HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n",
     b"GET /healthz HTTP/1.1\r\nContent-Length: 18446744073709551616\r\n\r\n",
-    b"GET /healthz HTTP/1.1\r\nContent-Length: 262144\r\n\r\n",
+    b"GET /healthz HTTP/1.1\r\nContent-Length: 1114112\r\n\r\n",
     b"GET /healthz HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 0\r\n\r\n",
     b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
     b"POST /v1/chat/completions HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 10\r\n\r\n",

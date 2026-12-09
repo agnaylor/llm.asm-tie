@@ -696,7 +696,12 @@ def server_only(args, port):
     filler = [{"role": "system", "content": "x" * 1000} for _ in range(190)]
     st, _, data = post(port, "/v1/chat/completions", {"messages": filler + [U("hi")], "max_tokens": 4})
     check("200 kB request body is read", st == 400 and b"context_length_exceeded" in data, "-> %d" % st)
-    st, _, data = post(port, "/v1/chat/completions", b"x" * 300000)
+    # 800 kB: the text of a GENERATE frame of up to 1 MiB, as the engines read (asmllm.s
+    # W_MAX_REQUEST, TCP_RX_SIZE): the engine says the prompt is too long, not the front end
+    filler = [{"role": "system", "content": "x" * 4000} for _ in range(200)]
+    st, _, data = post(port, "/v1/chat/completions", {"messages": filler + [U("hi")], "max_tokens": 4})
+    check("800 kB request body is read", st == 400 and b"context_length_exceeded" in data, "-> %d" % st)
+    st, _, data = post(port, "/v1/chat/completions", b"x" * 1200000)
     check("body over the limit", st == 413, "-> %d" % st)
     # request written in small pieces
     body = json.dumps({"messages": [U("hello world")], "max_tokens": 12}).encode()
@@ -919,7 +924,7 @@ def echo_server(args):
         st, _, data = post(port, "/v1/chat/completions", {"messages": filler + [U("hi")], "max_tokens": 4}, headers=auth)
         check("200 kB request body is read", st == 200 and json.loads(data)["choices"][0]["message"]["content"] == "HI",
               "-> %d" % st)
-        st, _, _ = post(port, "/v1/chat/completions", b"x" * 300000, headers=auth)
+        st, _, _ = post(port, "/v1/chat/completions", b"x" * 1200000, headers=auth)
         check("body over the limit", st == 413, "-> %d" % st)
         st, _, _ = post(port, "/v1/chat/completions", b"", headers=dict(auth, **{"Transfer-Encoding": "chunked"}))
         check("chunked request body refused", st == 400, "-> %d" % st)

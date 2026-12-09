@@ -420,6 +420,11 @@ http_conn:
         bl      ob_reset
         ADRL    x0, s_models_a
         bl      ob_s
+        ADRL    x9, g_engine_info               // the context, as the Go server reports it
+        ldr     x0, [x9, #EI_CTX]
+        bl      ob_u
+        ADRL    x0, s_models_a2
+        bl      ob_s
         bl      plat_unix_time
         bl      ob_u
         ADRL    x0, s_models_b
@@ -431,6 +436,11 @@ http_conn:
         mov     x1, x0
         mov     x0, x28
         bl      ob_json
+        ADRL    x0, s_models_b2
+        bl      ob_s
+        ADRL    x9, g_engine_info
+        ldr     x0, [x9, #EI_CTX]
+        bl      ob_u
         ADRL    x0, s_models_c
         bl      ob_s
         mov     w0, #200
@@ -1170,8 +1180,10 @@ s_c_notfound:   .asciz "not_found"
 s_m_notfound:   .asciz "unknown path"
 s_c_badreq:     .asciz "bad_request"
 s_m_badreq:     .asciz "malformed, oversized or unsupported HTTP request"
-s_models_a:     .asciz "{\"data\":[{\"created\":"
+s_models_a:     .asciz "{\"data\":[{\"context_length\":"
+s_models_a2:    .asciz ",\"created\":"
 s_models_b:     .asciz ",\"id\":"
+s_models_b2:    .asciz ",\"max_model_len\":"
 s_models_c:     .asciz ",\"object\":\"model\",\"owned_by\":\"llm.asm\"}],\"object\":\"list\"}\n"
 s_e_code:       .asciz "{\"error\":{\"code\":"
 s_e_msg:        .asciz ",\"message\":"

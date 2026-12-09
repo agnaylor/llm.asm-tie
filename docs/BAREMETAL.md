@@ -1509,8 +1509,10 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
   `multi` rows above); not measured on a cloud. Up to `slots=` chat
   requests at once (one for a model without batched decode), `queue=`
   waiting, then 503; at most 32 connections are open at once, 16 from one
-  address (the TCP per-peer cap); one request per connection. One client
-  can still take every slot.
+  address (the TCP per-peer cap); one request per connection, of at most
+  1 MiB + 64 KiB (headers and body; 413 past that), whose chat text goes to
+  the engine in one frame of up to 1 MiB, as the Linux engines read. One
+  client can still take every slot.
 - Time limits on a connection, so that one client cannot hold the image
   (`platform/http.s`, `platform/tcp.s`, `platform/api.s`): a request has
   30 s from the moment the server first looks at its connection to arrive

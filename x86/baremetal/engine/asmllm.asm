@@ -20,7 +20,8 @@
 
 %include "bm.inc"
 
-%define W_MAX_PAYLOAD   65536
+%define W_MAX_PAYLOAD   65536           ; a frame from the engine
+%define W_MAX_REQUEST   1048576         ; a frame to it (GENERATE), as the engines read
 %define WT_GENERATE     0x01
 %define WT_CANCEL       0x02
 %define WT_READY        0x81
@@ -299,7 +300,7 @@ build_generate:
     mov     [rsp + EG_SLOT], rsi
     lea     rbp, [rel g_tx]
     lea     r12, [rbp + 8 + 32]
-    lea     r13, [rbp + 8 + W_MAX_PAYLOAD]
+    lea     r13, [rbp + 8 + W_MAX_REQUEST]
     xor     r14d, r14d
     xor     r15d, r15d
     mov     rax, [rbx + GR_NMSG]
@@ -902,5 +903,5 @@ g_tx_len:       resq 1                  ; frames for the guest: g_tx[pos, len)
 g_tx_pos:       resq 1
 g_rx_len:       resq 1
 g_errmsg:       resb 256 * MAX_SLOTS
-g_tx:           resb 8 + W_MAX_PAYLOAD + 8 * MAX_SLOTS + 64
+g_tx:           resb 8 + W_MAX_REQUEST + 8 * MAX_SLOTS + 64
 g_rx:           resb RX_SIZE

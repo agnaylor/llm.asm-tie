@@ -284,9 +284,9 @@ default rel
 %define TF_DEAD         16              ; reset or timed out
 %define TF_APP_DONE     32              ; application let go of it
 %define TF_FIN_ACKED    64
-%define TCP_MAX_CONN    32              ; as on ARM: 10 MiB of buffers
+%define TCP_MAX_CONN    32              ; as on ARM: 36 MiB of buffers
 %ifndef TCP_PEER_MAX                    ; the TCP per-peer cap's default size, as on
 %define TCP_PEER_MAX    16              ; ARM (nasm -DTCP_PEER_MAX=N)
 %endif
-%define TCP_RX_SIZE     262144          ; one request
+%define TCP_RX_SIZE     1114112         ; one request: a 1 MiB GENERATE frame's text and the JSON around it
 %define TCP_TX_SIZE     65536
