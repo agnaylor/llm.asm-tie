@@ -50,6 +50,9 @@ extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
 extern g_unprot, g_tcp_cap_off, g_tcp_hdr
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
+%ifdef BM_CVM
+extern attest_http
+%endif
 
 section .text
 global http_serve, http_reply, http_error, http_log, err_body
@@ -514,6 +517,37 @@ http_conn:
     call    ob_s
     jmp     .json200
 .boot:
+%ifdef BM_CVM
+    lea     rdi, [rel g_http_path]      ; attest.asm: the confidential VM image only
+    lea     rsi, [rel s_p_attest]
+    call    k_streq
+    test    rax, rax
+    jz      .boot1
+    call    is_get
+    test    rax, rax
+    jz      .e405get
+    call    ob_reset
+    mov     rdi, r12
+    mov     rsi, r14
+    call    attest_http                 ; eax = status; else rdx = code, rcx = message
+    cmp     eax, 200
+    je      .json200
+    mov     ebp, eax
+    mov     [rsp + HC_TMP], rcx
+    mov     r15, rdx
+    call    ob_reset
+    mov     edi, ebp
+    lea     rsi, [rel s_t_invalid]
+    lea     rax, [rel s_t_server]
+    cmp     edi, 500
+    cmove   rsi, rax
+    mov     rdx, r15
+    xor     ecx, ecx
+    mov     r8, [rsp + HC_TMP]
+    call    http_error
+    jmp     .close
+.boot1:
+%endif
     lea     rdi, [rel g_http_path]
     lea     rsi, [rel s_p_boot]
     call    k_streq
@@ -1232,6 +1266,10 @@ s_p_reboot:     db "/v1/internal/reboot", 0
 s_p_power:      db "/v1/internal/power", 0
 s_p_event:      db "/v1/internal/power/event", 0
 s_p_event_end:
+%ifdef BM_CVM
+s_p_attest:     db "/v1/attestation", 0
+s_t_server:     db "server_error", 0
+%endif
 s_off:          db `{"status":"powering off"}\n`, 0
 s_reboot:       db `{"status":"rebooting"}\n`, 0
 s_c_busy:       db "busy", 0

@@ -2985,10 +2985,11 @@ baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 
 # The Azure confidential VM image: the platform assembled with BM_CVM (cvm.asm:
 # VMBus through the GHCB page and host-visible memory under an SEV-SNP
-# paravisor). Release images are built without it.
-#   make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
-#     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img
-BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm,$(BMX_BUILD)/platform-cvm/$(o).o)
+# paravisor; attest.asm: measured boot into PCR 15 and GET /v1/attestation
+# through the vTPM). Release images are built without it.
+#   [LICENSES_DIR=dir] make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
+#     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img (LICENSES_DIR/BUILD.JSON: the measured manifest)
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm attest,$(BMX_BUILD)/platform-cvm/$(o).o)
 $(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM $< -o $@

@@ -58,6 +58,10 @@ global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
 global efi_puts, efi_puthex, efi_putu
 extern cvm_probe_efi
 %endif
+%ifdef BM_CVM
+global efi_puts, efi_puthex, efi_putu, efi_open
+extern attest_efi_cfg, attest_efi_files
+%endif
 
 efi_entry:
     push    rbp
@@ -146,6 +150,11 @@ efi_entry:
 .cfg_read:
     mov     rcx, r13
     call    [r13 + F_CLOSE]
+%ifdef BM_CVM
+    lea     rdi, [rel g_cfg_buf]        ; measured as read (cfg_parse changes it)
+    mov     rsi, r14
+    call    attest_efi_cfg
+%endif
     lea     rdi, [rel g_cfg_buf]
     mov     rsi, r14
     call    cfg_parse
@@ -318,6 +327,9 @@ efi_entry:
     call    efi_acpi_report
 %ifdef BM_CVMPROBE
     call    cvm_probe_efi
+%endif
+%ifdef BM_CVM
+    call    attest_efi_files            ; the manifest, the model, the event log
 %endif
 
     lea     rdi, [rel s_exit_bs]
