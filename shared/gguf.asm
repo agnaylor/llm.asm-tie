@@ -117,6 +117,7 @@ extern q35_moe_k                        ; their weight types per layer, the tile
 extern q35_moe_f                        ; order
 extern q35_moe_wt
 extern q35_tiled
+extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwen3's expression
 %endif
 
 %define GG_MAX_STR      0x100000        ; longest string taken from the file
@@ -152,7 +153,7 @@ extern q35_tiled
 %ifdef QWEN35
 %define TN_D2           56              ; third dimension (qwen35moe's stacked experts), 0: none
 %define TN_SIZE         64
-%define TN_PER_LAYER    32
+%define TN_PER_LAYER    34
 %else
 %define TN_D2           56              ; third dimension (gemma4 26B-A4B's stacked experts), 0: none
 %define TN_SIZE         64
@@ -204,10 +205,12 @@ extern q35_tiled
 %define K_GATE_SH       28              ; the shared expert (the layer's dense FFN)
 %define K_UP_SH         29
 %define K_DOWN_SH       30
-%define K_SHG           31              ; ffn_gate_inp_shexp: F32 [dim]
+%define K_SHG           31              ; ffn_gate_inp_shexp: F32 [dim] (qwen3next: F16, BF16 too)
+%define K_BA            32              ; qwen3next: ssm_ba [dim, 2 Hv]
+%define K_SSMIN         33              ; qwen3next (older files): ssm_in [dim, conv + value width]
 %define KEY_MOE         84              ; 84..90: keys 16..22, 91..99: keys 1..9 under the qwen35moe prefix
 %define KEY_MOE_X       100             ; 100..103: the qwen35moe expert keys (gg_moev)
-%define MOE_MAX_E       256             ; limits of moe.inc (aarch64/gguf.s refuses the same)
+%define MOE_MAX_E       512             ; limits of moe.inc (aarch64/gguf.s refuses the same)
 %define MOE_MAX_K       16
 %define MOE_MAX_F       2048
 %else
@@ -338,6 +341,7 @@ gguf_load:
 %ifdef QWEN35
     mov     dword [rel q35_moe_e], 0    ; a dense FFN and Hugging Face's head order
     mov     dword [rel q35_tiled], 0    ; until the file says otherwise
+    mov     qword [rel pt_nomarks], 0   ; (and Qwen3.5's pre-tokenizer)
 %endif
     mov     [rel gg_base], r12
     mov     [rel gg_fsize], r13
@@ -741,6 +745,17 @@ gg_parse:
     call    gg_str                      ; key
     mov     r13, rax
     mov     r14, rdx
+%ifdef QWEN35
+    cmp     qword [rel gg_next], 0      ; qwen3next: its keys are read as the qwen35moe ones
+    je      .no_alias                   ; (general.architecture comes first in a file)
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_qwen3next]
+    lea     rcx, [rel gg_s_qwen35moe]
+    call    gg_alias9
+    mov     r13, rax
+.no_alias:
+%endif
     lea     rbx, [rel gg_keys]
     xor     ebp, ebp                    ; key index
 .find:
@@ -1079,6 +1094,16 @@ gg_parse:
     mov     r13, rax
     mov     r14, rdx
 %ifdef QWEN35
+    mov     rdi, r13                    ; qwen3next: the qwen35moe layers, its keys under
+    mov     rsi, r14                    ; its own prefix (gg_alias9)
+    lea     rdx, [rel gg_s_qwen3next]
+    mov     ecx, 9
+    call    gg_eq
+    test    eax, eax
+    jz      .arch_nnext
+    mov     qword [rel gg_next], 1
+    jmp     .arch_moe
+.arch_nnext:
     mov     rdi, r13                    ; qwen35moe: Qwen3.5 layers with a mixture of experts
     mov     rsi, r14
     lea     rdx, [rel gg_s_qwen35moe]
@@ -1087,6 +1112,8 @@ gg_parse:
     mov     ebx, 2
     test    eax, eax
     jz      .arch_nmoe
+.arch_moe:
+    mov     ebx, 2
     mov     qword [rel gg_moe], 1
     jmp     .arch_ok
 .arch_nmoe:
@@ -1163,6 +1190,18 @@ gg_parse:
     mov     rsi, rdx
     call    gg_tpl_sniff                ; what the template is (llama / qwen2 files)
     mov     [rel gg_tplk], rax
+%ifdef QWEN35
+    cmp     qword [rel gg_next], 0      ; qwen3next: ChatML that opens no think block
+    je      .tpl_kind                   ; (Instruct, Coder); a thinking template is
+    mov     rdi, r13                    ; none the engine knows
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_think]
+    call    gg_find
+    test    eax, eax
+    jz      .tpl_kind
+    mov     qword [rel gg_tplk], 0
+.tpl_kind:
+%endif
     mov     rdi, r13
     mov     rsi, r14
     mov     rdx, 0xcbf29ce484222325
@@ -1329,6 +1368,15 @@ gg_parse:
     jmp     gg_fail_key
 
 .kv_done:
+%ifdef QWEN35
+    cmp     qword [rel gg_next], 0      ; qwen3next without full_attention_interval
+    je      .interval_ok                ; (Unsloth's Instruct files): 4, as llama.cpp takes it
+    bt      qword [rel gg_have], KEY_Q35_FIRST + 5
+    jc      .interval_ok
+    bts     qword [rel gg_have], KEY_Q35_FIRST + 5
+    mov     qword [rel gg_q35 + 5*8], 4
+.interval_ok:
+%endif
     mov     rax, [rel gg_have]
     mov     rbx, [rel gg_arch]
     mov     ecx, KEY_REQUIRED
@@ -1459,6 +1507,14 @@ gg_parse:
     jne     .tensors
     FAIL    gg_e_template2
 .tpl_hash:
+%ifdef QWEN35
+    cmp     qword [rel gg_next], 0      ; qwen3next: ChatML without a system message (kind 6,
+    je      .tpl_builtin                ; compiled by gg_tpl_compile)
+    cmp     qword [rel gg_tplk], 6
+    je      .tensors
+    jmp     .tpl_bad
+.tpl_builtin:
+%endif
     lea     rcx, [rel gg_templates]     ; the built-in template stands for the file's
     lea     rdx, [rel gg_templates35]
     cmp     ebx, 2
@@ -1584,6 +1640,44 @@ gg_parse:
     pop     rbx
     ret
 
+%ifdef QWEN35
+; gg_alias9(rdi = name, rsi = length, rdx = prefix, rcx = other prefix: 9 bytes each)
+; -> rax = the name, or, when it is the prefix, a dot and more, a copy in gg_name
+; with the other prefix in front (names up to 63 bytes). Leaf; clobbers r8-r10.
+gg_alias9:
+    mov     rax, rdi
+    cmp     rsi, 10
+    jb      .ret
+    cmp     rsi, 63
+    ja      .ret
+    cmp     byte [rdi + 9], '.'
+    jne     .ret
+    xor     r8d, r8d
+.cmp:
+    mov     r9b, [rdi + r8]
+    cmp     r9b, [rdx + r8]
+    jne     .ret
+    inc     r8d
+    cmp     r8d, 9
+    jb      .cmp
+    lea     r10, [rel gg_name]
+    xor     r8d, r8d
+.cp:
+    mov     r9b, [rdi + r8]
+    cmp     r8d, 9
+    jae     .put
+    mov     r9b, [rcx + r8]
+.put:
+    mov     [r10 + r8], r9b
+    inc     r8
+    cmp     r8, rsi
+    jb      .cp
+    mov     byte [r10 + r8], 0
+    mov     rax, r10
+.ret:
+    ret
+%endif
+
 ; gg_fail_key(rax = key index): "error: GGUF metadata key NAME is missing or has an unexpected type"
 gg_fail_key:
     lea     rcx, [rel gg_keys]
@@ -1591,6 +1685,17 @@ gg_fail_key:
     add     rcx, rax
     push    qword [rcx + 8]
     push    qword [rcx]
+%ifdef QWEN35
+    cmp     qword [rel gg_next], 0      ; qwen3next: the name under its own prefix
+    je      .named
+    mov     rdi, [rsp]
+    mov     rsi, [rsp + 8]
+    lea     rdx, [rel gg_s_qwen35moe]
+    lea     rcx, [rel gg_s_qwen3next]
+    call    gg_alias9
+    mov     [rsp], rax
+.named:
+%endif
     call    gg_mb_start
     lea     rsi, [rel gg_m_key1]
     call    gg_mb_cstr
@@ -2109,6 +2214,11 @@ gg_header:
     xor     edx, edx
     cmp     rax, rcx
     setb    dl
+    cmp     qword [rel gg_next], 0      ; (qwen3next files keep the Hugging Face order,
+    je      .hdr_tiled                  ; and their pre-tokenizer is Qwen3's)
+    xor     edx, edx
+    mov     qword [rel pt_nomarks], 1
+.hdr_tiled:
     mov     [rel q35_tiled], edx
     cmp     qword [rel gg_moe], 0       ; qwen35moe: the experts' shape (gg_parse checked it)
     je      .hdr_nmoe
@@ -2142,6 +2252,12 @@ gg_header:
     mov     rax, [rel gg_q35 + 6*8]
     mov     [rbx + GH_ROT], eax
     mov     dword [rbx + GH_FLAGS2], GG_FLAGS2
+%ifdef QWEN35
+    cmp     qword [rel gg_next], 0      ; qwen3next: its template opens no think block
+    je      .flags2
+    or      dword [rbx + GH_FLAGS2], HDR_FLAG2_NO_THINK
+.flags2:
+%endif
     mov     rcx, [rel gg_q35 + 5*8]     ; full_attention_interval
     test    rcx, rcx
     jz      .lin
@@ -3566,6 +3682,8 @@ gg_walk35:
     REC     K_SSM_NORM
     mov     esi, [rbx + GH_LIN_VD]
     call    gg_e_vec
+    cmp     qword [rel gg_next], 0
+    jne     .lin_ba
     PAD64
     WPOS_TO [r13 + 8 + 10*8]            ; 10 ssm_beta, 11 ssm_alpha: float32 rows
     REC     K_BETA
@@ -3574,6 +3692,16 @@ gg_walk35:
     WPOS_TO [r13 + 8 + 11*8]
     REC     K_ALPHA
     call    gg_e_fmat
+    jmp     .post
+.lin_ba:                                ; qwen3next: both from ssm_ba
+    PAD64
+    WPOS_TO [r13 + 8 + 10*8]
+    xor     esi, esi
+    call    gg_e_baf
+    PAD64
+    WPOS_TO [r13 + 8 + 11*8]
+    mov     esi, 1
+    call    gg_e_baf
 .post:
     PAD64
     WPOS_TO [r13 + 8 + 1*8]             ; slot 1 post_norm
@@ -3631,6 +3759,16 @@ gg_walk35:
     call    gg_e_slot
     jmp     .ffn
 .lin_proj:                              ; qkv | z, then out_proj
+    cmp     qword [rel gg_next], 0      ; qwen3next without attn_qkv: ssm_in
+    je      .lin_qkv
+    lea     eax, [r12 + K_QKV]
+    imul    eax, eax, TN_SIZE
+    lea     rcx, [rel gg_tens]
+    cmp     qword [rcx + rax + TN_SEEN], 0
+    jne     .lin_qkv
+    call    gg_e_ssmin
+    jmp     .lin_out
+.lin_qkv:
     REC     K_QKV
     mov     esi, [rbx + GH_LIN_KH]
     imul    esi, [rbx + GH_LIN_KD]
@@ -3645,6 +3783,7 @@ gg_walk35:
     imul    esi, [rbx + GH_LIN_VD]
     mov     edx, r14d
     call    gg_e_run
+.lin_out:
     PAD64
     WPOS_TO [r13 + 8 + 3*8]
     REC     K_SSM_OUT
@@ -3703,9 +3842,15 @@ gg_walk35:
     call    gg_e_f32m
     PAD64
     WPOS_TO [r13 + 8 + 13*8]
-    REC     K_SHG                       ; F32 [dim]
+    REC     K_SHG                       ; F32 [dim] (qwen3next: any type, as float32)
     mov     esi, r14d
+    cmp     qword [rel gg_next], 0
+    jne     .shg_any
     call    gg_e_vec
+    jmp     .shg_done
+.shg_any:
+    call    gg_e_fvec
+.shg_done:
     PAD64
     WPOS_TO [r13 + 8 + 14*8]
     mov     eax, [rel q35_moe_e]
@@ -4502,6 +4647,226 @@ gg_e_fmat:
     pop     rbp
     pop     rbx
     ret
+
+%ifdef QWEN35
+; gg_e_baf(esi = 0 beta, 1 alpha): qwen3next ssm_ba [dim, 2 Hv] (record r12 + K_BA),
+; per key head the beta rows of its r value heads, then their alpha rows: the Hv rows
+; of one part as float32, the file's values (aarch64/gguf.s gg_item_ba): value head i
+; is file row (i / r) * 2r + part * r + i % r
+gg_e_baf:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24
+    lea     ebx, [r12 + K_BA]
+    mov     r15d, esi                   ; part
+    mov     ebp, [rel gg_hdr + GH_LIN_VH]    ; Hv
+    mov     r13d, [rel gg_hdr + GH_DIM]      ; K
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     edi, ebx
+    mov     esi, -1
+    mov     edx, r13d
+    lea     ecx, [rbp + rbp]
+    call    gg_tensor
+    jmp     .adv
+.write:
+    mov     eax, ebp
+    xor     edx, edx
+    div     dword [rel gg_hdr + GH_LIN_KH]
+    mov     r14d, eax                   ; r
+    mov     edi, ebx
+    call    gg_rec
+    mov     [rsp + 8], rax
+    mov     r12, [rel gg_img]
+    add     r12, [rel gg_wpos]
+    mov     dword [rsp], 0
+.row:
+    mov     eax, [rsp]
+    cmp     eax, ebp
+    jae     .adv
+    xor     edx, edx
+    div     r14d
+    imul    eax, r14d
+    add     eax, eax
+    add     eax, edx
+    mov     ecx, r15d
+    imul    ecx, r14d
+    add     eax, ecx                    ; its row in the file
+    mov     r8, [rsp + 8]
+    imul    rax, [r8 + TN_SRS]
+    mov     rsi, [r8 + TN_PTR]
+    add     rsi, rax
+    mov     rdi, r12
+    mov     edx, r13d
+    mov     ecx, [r8 + TN_TYPE]
+    call    gg_frow
+    lea     r12, [r12 + r13*4]
+    inc     dword [rsp]
+    jmp     .row
+.adv:
+    mov     eax, ebp
+    imul    eax, r13d
+    shl     rax, 2
+    add     [rel gg_wpos], rax
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; gg_e_fvec(edi = record, esi = floats): a vector of any type as float32, the file's
+; values (qwen3next's ffn_gate_inp_shexp: F16 or BF16)
+gg_e_fvec:
+    push    rbx
+    push    rbp
+    sub     rsp, 8
+    mov     ebx, edi
+    mov     ebp, esi
+    cmp     byte [rel gg_dry], 0
+    je      .write
+    mov     esi, -1
+    mov     edx, ebp
+    xor     ecx, ecx
+    call    gg_tensor
+    mov     edi, ebx                    ; (gg_tensor checked no bytes for a vector)
+    call    gg_rec
+    mov     rcx, [rax + TN_PTR]
+    sub     rcx, [rel gg_base]
+    add     rcx, [rax + TN_SRS]
+    cmp     rcx, [rel gg_fsize]
+    ja      .range
+    jmp     .adv
+.write:
+    mov     edi, ebx
+    call    gg_rec
+    mov     rsi, [rax + TN_PTR]
+    mov     ecx, [rax + TN_TYPE]
+    mov     rdi, [rel gg_img]
+    add     rdi, [rel gg_wpos]
+    mov     edx, ebp
+    call    gg_frow
+.adv:
+    lea     rax, [rbp*4]
+    add     [rel gg_wpos], rax
+    add     rsp, 8
+    pop     rbp
+    pop     rbx
+    ret
+.range:
+    FAIL    gg_e_range
+
+; gg_e_ssmin (qwen3next files from before llama.cpp split it; record r12 + K_SSMIN):
+; W_proj from ssm_in, whose rows are per key head q (D), k (D), v (r D), z (r D):
+; every key head's q rows, then their k rows, v rows, z rows (aarch64/gguf.s: four
+; runs of blocks), in the tensor's weight type
+gg_e_ssmin:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 40
+    lea     ebx, [r12 + K_SSMIN]
+    mov     r13d, [rel gg_hdr + GH_LIN_KD]  ; D
+    mov     eax, [rel gg_hdr + GH_LIN_VH]
+    xor     edx, edx
+    div     dword [rel gg_hdr + GH_LIN_KH]
+    imul    eax, r13d
+    mov     r14d, eax                   ; r D
+    lea     ebp, [r13 + r14]
+    add     ebp, ebp                    ; a key head's rows: 2D + 2 r D
+    cmp     byte [rel gg_dry], 0
+    je      .typed
+    mov     edi, ebx
+    mov     esi, -1
+    mov     edx, [rel gg_hdr + GH_DIM]
+    mov     ecx, ebp
+    imul    ecx, [rel gg_hdr + GH_LIN_KH]
+    call    gg_tensor
+.typed:
+    mov     edi, ebx
+    call    gg_et35
+    mov     r15d, ecx
+    mov     edi, ecx
+    mov     esi, ebp
+    imul    esi, [rel gg_hdr + GH_LIN_KH]
+    call    gg_run
+    xor     r12d, r12d                  ; part: q, k, v, z
+.part:
+    cmp     r12d, 4
+    jae     .done
+    xor     eax, eax                    ; its first row in a key head's, its rows
+    mov     ecx, r13d
+    cmp     r12d, 1
+    jne     .p2
+    mov     eax, r13d
+.p2:
+    cmp     r12d, 2
+    jne     .p3
+    lea     eax, [r13 + r13]
+    mov     ecx, r14d
+.p3:
+    cmp     r12d, 3
+    jne     .set
+    lea     eax, [r13*2 + r14]
+    mov     ecx, r14d
+.set:
+    mov     [rsp + 16], rax
+    mov     [rsp + 24], rcx
+    mov     dword [rsp + 8], 0
+.grp:
+    mov     eax, [rsp + 8]
+    cmp     eax, [rel gg_hdr + GH_LIN_KH]
+    jae     .next_part
+    cmp     byte [rel gg_dry], 0
+    jne     .adv
+    mov     edi, ebx
+    mov     esi, eax
+    imul    esi, ebp
+    add     esi, [rsp + 16]
+    mov     edx, [rsp + 24]
+    mov     ecx, [rel gg_hdr + GH_DIM]
+    mov     r8d, r15d
+    call    gg_rows
+.adv:
+    mov     eax, [rel gg_hdr + GH_DIM]  ; bytes of an engine row: K or K / 2, then K / 16
+    mov     ecx, eax
+    shr     ecx, 4
+    test    r15d, r15d
+    jz      .q8
+    shr     eax, 1
+.q8:
+    add     eax, ecx
+    imul    eax, [rsp + 24]
+    add     [rel gg_wpos], rax
+    inc     dword [rsp + 8]
+    jmp     .grp
+.next_part:
+    inc     r12d
+    jmp     .part
+.done:
+    cmp     byte [rel gg_dry], 0
+    jne     .ret
+    mov     edi, ebx
+    call    gg_unmap
+.ret:
+    add     rsp, 40
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; gg_rows(edi = record, esi = first row, edx = rows, ecx = K, r8d = engine
@@ -7058,9 +7423,13 @@ KS gx28, "ffn_gate_shexp.weight"        ; the shared expert
 KS gx29, "ffn_up_shexp.weight"
 KS gx30, "ffn_down_shexp.weight"
 KS gx31, "ffn_gate_inp_shexp.weight"    ; its output gate
+KS gx32, "ssm_ba.weight"                ; qwen3next: beta and alpha rows per key head
+KS gx33, "ssm_in.weight"                ; qwen3next (older files): q, k, v, z per key head
 gg_s_qwen35moe: db "qwen35moe"
+gg_s_qwen3next: db "qwen3next"
+gg_s_think:     db 7, "<think>"
 %define GG_NKEYS 104
-%define GG_NSFX  32
+%define GG_NSFX  34
 %else
 KS gk84, "gemma4.block_count"           ; keys 1..9 of a gemma4 file
 KS gk85, "gemma4.context_length"
@@ -7284,7 +7653,7 @@ gg_e_phi3rot:   db "error: GGUF phi3.rope.dimension_count is larger than the hea
 gg_e_phi3freqs: db "error: GGUF phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read", 10, 0
 gg_e_outq4:     db "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head", 10, 0
 %ifdef QWEN35
-gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 256 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)", 10, 0
+gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)", 10, 0
 gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0
 %endif
 
@@ -7356,6 +7725,7 @@ gg_run_t:       resd 1                  ; W_proj: weight type of the last run, -
 gg_run_rows:    resd 1                  ; W_proj: rows so far
 alignb 8
 gg_moe:         resq 1                  ; 1: general.architecture qwen35moe (gg_arch 2)
+gg_next:        resq 1                  ; 1: general.architecture qwen3next (gg_moe 1, gg_arch 2)
 gg_moev:        resq 4                  ; its expert_count, expert_used_count,
                                         ; expert_feed_forward_length, expert_shared_feed_forward_length
 gg_moehave:     resq 1                  ; bit i: value i of gg_moev was read

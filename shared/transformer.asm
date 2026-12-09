@@ -836,6 +836,10 @@ model_init:
     xor     eax, eax
     cmp     dword [r15 + HDR_TOK_IM_START], 0
     setnz   al
+    test    dword [r15 + HDR_FLAGS2], HDR_FLAG2_NO_THINK ; 2: the template opens no think block
+    jz      .think_set
+    mov     eax, 2
+.think_set:
     mov     [rbx + CTX_TPL_THINK_NL], rax
     LOAD_TOK HDR_TOK_IM_START,    CTX_TOK_IM_START,    TOK_IM_START
     LOAD_TOK HDR_TOK_IM_END,      CTX_TOK_IM_END,      TOK_IM_END

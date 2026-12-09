@@ -40,7 +40,7 @@
 %define MOE_DB          16              ; rows per item of the down job
 %define MOE_NXP         (MOE_MAX_K + 2) ; activation slots: the experts' h, the shared h, x
 %define MOE_XQB         (MODEL_MAX_K + MODEL_MAX_K / 4) ; bytes of a slot: codes, scales, sums
-%define MOE_MAX_E       256             ; limits (gguf.asm refuses more, as aarch64/gguf.s)
+%define MOE_MAX_E       512             ; limits (gguf.asm refuses more, as aarch64/gguf.s)
 %define MOE_MAX_K       16
 %define MOE_MAX_F       2048
 

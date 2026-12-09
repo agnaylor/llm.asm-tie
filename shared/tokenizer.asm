@@ -400,6 +400,9 @@ tok_build_chat_prompt:
 %ifdef QWEN35
     ; think_mode == 0: empty think block <think>\n\n</think>\n\n (4 tokens), both families.
     ; think_mode == 1: Qwen3.5 appends "<think>\n" (2 tokens); Qwen3 appends nothing.
+    ; A template that opens no think block (CTX_TPL_THINK_NL 2): nothing either way.
+    cmp     qword [r15 + CTX_TPL_THINK_NL], 2
+    je      .ret_cnt
 %else
     ; If think_mode == 0, append empty think block: <think>\n\n</think>\n\n (4 tokens)
 %endif

@@ -64,6 +64,8 @@ global pretok_next
 global g_tok_num3
 global g_tok_gpt2
 global g_tok_gpt4o
+%else
+global pt_nomarks
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -208,6 +210,8 @@ pt_class:
     call    pt_in
     jc      .space
 %ifdef QWEN35
+    cmp     byte [rel pt_nomarks], 0    ; (a qwen3next GGUF file: Qwen3's expression)
+    jne     .other
     lea     r10, [rel uc_mark]          ; Qwen3.5: \p{M} with the letters
     lea     r11, [rel uc_mark_end]
     call    pt_in
@@ -818,6 +822,11 @@ align 8
 g_tok_num3:     dq 0                    ; 1 = numbers in runs of up to three (Llama 3); set at load
 g_tok_gpt2:     dq 0                    ; 1 = digits alone, then GPT-2's expression (smollm, refact); set at load
 g_tok_gpt4o:    dq 0                    ; 1 = the gpt-4o expression (Phi-4-mini); set at load
+%else
+section .data
+align 8
+pt_nomarks:     dq 0                    ; 1 = marks are no letters (a qwen3next GGUF file: Qwen3's
+                                        ; expression); set at load
 %endif
 
 section .rodata
